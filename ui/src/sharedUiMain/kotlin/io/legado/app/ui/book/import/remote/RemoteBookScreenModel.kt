@@ -1,11 +1,10 @@
 package io.legado.app.ui.book.import.remote
 
 import io.legado.app.data.entities.Book
-import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.ui.root.AppRoute
 import io.legado.app.ui.root.ImportStageOwner
 import io.legado.app.ui.root.ScreenModel
-import io.legado.app.ui.root.ensureBookSaveDirSelected
+import io.legado.app.ui.root.reselectBookSaveDir
 import io.legado.app.ui.root.screenModelScope
 import io.legado.app.ui.root.toReadRoute
 import io.legado.app.ui.root.toRouteRef
@@ -17,7 +16,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.withContext
 
 /**
  * 远程书籍页的宿主持有者 (按路由 entry 从 [io.legado.app.ui.root.ScreenModelStore] 取)。
@@ -61,11 +59,10 @@ class RemoteBookScreenModel : ScreenModel {
             val id = navSeq.incrementAndGet()
             _pendingNavigation.update { it + (id to book.toRouteRef().toReadRoute()) }
         },
-        // 上架/导入要落盘: 保存位置不可用时挂起等用户真选定, 返回是否已可用 (取消即 false)
+        // 落盘前保存位置不可用: 强弹选择器重选 (已设不可写也走这里, 不重选就无路可走)。
+        // 返回 true 仅当本次真的选定了新目录
         onPermissionDenied = {
-            withContext(mainDispatcher) {
-                ensureBookSaveDirSelected(currentCoroutineContext()[Job])
-            }
+            reselectBookSaveDir(currentCoroutineContext()[Job])
         },
         stages = importStages,
     )

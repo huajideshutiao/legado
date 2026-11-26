@@ -211,27 +211,39 @@ class RemoteBookViewModelShared(
             return
         }
         scope.launch(IoDispatcher) {
-            try {
-                // 对照 app 端 addSelectionToBookshelf / addToBookShelfAgain: loading=true
-                _isLoading.value = true
-                // 上架标记落在列表元素本身: 调用方选中的是列表副本, 标在副本上页面不会变
-                selection.forEach { remoteBook ->
+            _isLoading.value = true
+            // 已完成的 path: 不读列表也不依赖列表对象, 列表在导入期间被刷新也不影响判定
+            val done = mutableSetOf<String>()
+            suspend fun importAll(targets: Collection<RemoteBook>): Throwable? = try {
+                targets.forEach { remoteBook ->
                     operations.importRemoteBook(
                         authorization = auth,
                         serverID = serverID,
                         remoteBook = remoteBook,
                     )
+                    done.add(remoteBook.path)
                     sourceItems.firstOrNull { it.path == remoteBook.path }?.isOnBookShelf = true
                 }
+                null
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                AppLog.put("导入出错\n${e.message}", e, true)
-                // 写入被拒 (SecurityException) 与保存位置未设置 (InvalidBooksDirException) 都交
-                // "去设置目录"出口: 本地目录落盘前先让用户选一个保存位置, 选目录本身就是可见反馈
-                if (e.isSecurityException() || e is InvalidBooksDirException) {
-                    onPermissionDenied()
-                } else {
-                    Toasters.get().toast("导入出错:${e.localizedMessage ?: e}")
+                e
+            }
+            try {
+                var error = importAll(selection)
+                var pickedDir = false
+                if (error != null && (error.isSecurityException() || error is InvalidBooksDirException)) {
+                    // 选完保存位置后只重做没上成的那些一次
+                    pickedDir = onPermissionDenied()
+                    if (pickedDir) error = importAll(selection.filterNot { it.path in done })
+                }
+                if (error != null) {
+                    val reason = error.localizedMessage ?: error.toString()
+                    AppLog.put("导入出错\n$reason", error)
+                    // 用户放弃选目录不再报一次; 其余失败如实提示一次
+                    if (pickedDir || !(error.isSecurityException() || error is InvalidBooksDirException)) {
+                        Toasters.get().toast("导入出错:$reason")
+                    }
                 }
             } finally {
                 // 中途失败时前面已入库的条目同样要切成已上架, 故发布放在任何退出路径上都走
@@ -308,7 +320,7 @@ class RemoteBookViewModelShared(
             }
             // null = 包打不开 (定位不到/容器不支持): 如实报错, 不当作“包里没有书文件”
             if (names == null) {
-                AppLog.put("无法读取压缩包\n${remoteBook.filename}", NoStackTraceException("无法打开压缩包"), true)
+                AppLog.put("无法读取压缩包\n${remoteBook.filename}", null, true)
                 onStartRead(book)
                 return@launch
             }
@@ -328,31 +340,44 @@ class RemoteBookViewModelShared(
      * 打开包内某本书: 库里已有就直读, 否则导入该条目后读。
      *
      * 条目名即导入时落库的文件名, 按它取书与上架时的查库口径一致。
-     * 导入失败按上架链路的同一分类处理: 写入被拒 / 未设保存位置 → “去设置目录”出口,
-     * 其余如实提示 (不能把“没设目录”报成“包里没有支持的文件”)。
+     * 写入被拒或未设保存位置时, 先让用户选定目录再导入一次; 用户取消或再次失败则收手。
      */
     private suspend fun openArchiveEntry(shelfBook: Book, entryName: String, archiveSize: Long) {
+        // 包内条目在全系统以条目名作唯一标识 (落盘名、查库键都是它): 不同压缩包含同名条目时,
+        // 这里会命中另一包的那本书。
         appDb.bookDao.getBookByFileName(entryName)?.let {
             onStartRead(it)
             return
         }
-        val imported = try {
-            FileBook.importArchiveEntry(shelfBook, entryName, archiveSize)
+        // 先直接导入; 仅保存位置类失败时让用户选定目录后再导入一次
+        var needSaveDir = false
+        var book: Book? = null
+        try {
+            book = FileBook.importArchiveEntry(shelfBook, entryName, archiveSize)
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
-            AppLog.put("导入压缩包书籍失败\n${e.localizedMessage}", e, true)
-            if (e.isSecurityException() || e is InvalidBooksDirException) {
-                // 选完保存位置后续跑本次导入 (与上架链路的“去设置目录”同一出口)
-                if (onPermissionDenied()) openArchiveEntry(shelfBook, entryName, archiveSize)
-            } else {
-                Toasters.get().toast("导入压缩包书籍失败:${e.localizedMessage ?: e}")
+            needSaveDir = e.isSecurityException() || e is InvalidBooksDirException
+            if (!needSaveDir) {
+                AppLog.put("导入压缩包书籍失败\n${e.localizedMessage ?: e}", e, true)
+                return
             }
-            return
         }
-        if (imported != null) {
-            onStartRead(imported)
-        } else {
-            Toasters.get().toast(getString(Res.string.unsupport_archivefile_entry))
+        // 重选目录后重试一次; 用户取消则不再重试, 也不提示
+        val picked = needSaveDir && onPermissionDenied()
+        if (picked) {
+            try {
+                book = FileBook.importArchiveEntry(shelfBook, entryName, archiveSize)
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                AppLog.put("导入压缩包书籍失败\n${e.localizedMessage ?: e}", e, true)
+                return
+            }
+        }
+        when {
+            book != null -> onStartRead(book)
+            // 用户放弃了选目录: 不必再报一次
+            needSaveDir && !picked -> Unit
+            else -> Toasters.get().toast(getString(Res.string.unsupport_archivefile_entry))
         }
     }
 
