@@ -6,12 +6,16 @@ import androidx.compose.material.IconButton
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -47,6 +51,7 @@ import io.legado.app.ui.root.VideoPlayTarget
 import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.toRouteRef
 import io.legado.app.utils.format
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.bookmark_add
@@ -80,8 +85,7 @@ import org.jetbrains.compose.resources.stringResource
  * - 菜单项 (fullScreen/login/copyPlayUrl/sourceVar/bookVar/editSource/review/bookmark/log) →
  *   ScreenModel 方法 (平台能力走 PlatformCapabilityProviders, 平台专属 Dialog 占位)
  *
- * 平台专属能力 (播放器渲染层 videoRenderSlot + 播放控制实现 + 横竖屏切换) 待下沉,
- * 下沉前 videoRenderSlot 用空 Composable 占位, 播放控制方法为空实现。
+ * 播放器渲染与横竖屏切换由当前平台的 VideoPlayPlatformProvider 提供。
  */
 @Composable
 fun VideoPlayRoute(
@@ -90,10 +94,7 @@ fun VideoPlayRoute(
     screenModelStore: ScreenModelStore,
 ) {
     val route = entry.route as AppRoute.VideoPlay
-    // BookRef -> Book, 导航时再 toRouteRef() 转回 (防御性拷贝, 避免与路由持有对象别名)。
-    // asBook() 每次调用都 copy() 新实例, 若不 remember 固定, 路由每次重组 book 都变,
-    // LaunchedEffect(book) 会反复重启 → 重拉章节/重跑 JS header 规则 (调窗即报 js 错)。
-    // 外部直投 ([VideoPlayTarget.Direct]) 没有书 → null, 依赖书的入口整块不参与。
+    // 路由持有书籍对象，按路由身份固定初始化参数；直投目标没有书籍。
     val book = remember(route) { route.book?.asBook() }
 
     val screenModel = screenModelStore.getOrCreateTyped(entry) { VideoPlayScreenModel() }
@@ -199,7 +200,8 @@ fun VideoPlayRoute(
     // 画中画真实态 (支持的端): 小窗内标题栏/选集网格同全屏一样整体隐藏, 只留画面;
     // 进入请求期同样按小窗渲染 —— 系统过渡动画拿到的那一帧不能还挂着标题栏与选集网格
     val pipEntering by screenModel.pipEntering.collectAsState()
-    val isPip = screenModel.platform?.rememberIsInPictureInPicture() == true || pipEntering
+    val pipState = screenModel.platform?.rememberIsInPictureInPicture(screenModel.controller)
+    val isPip = pipState == true || pipEntering
 
     // 返回栈由导航器统一管理; 对照 Activity onBackPressedDispatcher 返回逻辑
     // (系统级全屏与窗口内全屏互斥: 当前是哪种全屏就退哪种, 退全屏后下次 ESC 才 pop)
@@ -215,6 +217,60 @@ fun VideoPlayRoute(
     // 两种全屏互斥, 同时只可能有一种激活; 非栈顶不拦截 (栈内页面全程留在 Composition)
     val backStack by navigator.backStack.collectAsState()
     val isTopEntry = backStack.lastOrNull()?.id == entry.id
+    SideEffect {
+        if (navigator.backStack.value.lastOrNull()?.id == entry.id) {
+            screenModel.platform?.bindCurrentVideo(screenModel.controller)
+        }
+    }
+
+    // 自动小窗 (openVideoPlayer isFloat=true): 初始意图 token 由 entry 稳定派生, 同址重开请求为随机 UUID。
+    // saveable「初始意图已接纳」事实在武装时记一次: 进程重建后已接纳即不再武装 (不补开旧意图),
+    // 重开页面 = 新路由实例 = 新事实; rearm 的新 token 不受该事实限制, 始终可响应。
+    var autoPipInitialAccepted by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(screenModel) {
+        if (route.isFloat && !autoPipInitialAccepted) {
+            autoPipInitialAccepted = true
+            screenModel.armAutoPictureInPicture("pip-init-${entry.id.value}")
+        }
+    }
+    val currentPipState by rememberUpdatedState(pipState)
+    val currentStartable by rememberUpdatedState(
+        screenModel.platform?.rememberPictureInPictureStartable(screenModel.controller)
+    )
+
+    // 自动小窗触发: 参与小窗的平台, 真实装源 + 平台必需前提齐备后, 走与手动钮同一条进入
+    // 序列; 待发 token 消费即清空, 重组/回前台不重放。画面比例不设门槛 (纯音频/未知
+    // 分辨率由 Android buildPipParams 按 16:9 收敛, 手动路径同款)。
+    if (screenModel.platform?.participatesInPictureInPicture == true) {
+        val playbackState = screenModel.controller?.playback?.collectAsState()
+        val pipEnteringState = screenModel.pipEntering.collectAsState()
+        LaunchedEffect(screenModel, screenModel.controller) {
+            snapshotFlow {
+                val token = screenModel.autoPipRequestToken
+                token != null &&
+                    backStack.lastOrNull()?.id == entry.id && (
+                    currentPipState == true ||
+                        (!pipEnteringState.value &&
+                            playbackState?.value?.let { !it.idle && !it.isBuffering } == true &&
+                            (currentStartable ?: true))
+                    )
+            }.filter { it }.collect {
+                if (currentPipState == true) {
+                    // 请求归属的视频已在系统小窗: 请求即达成, 消费不再发起 (用户关闭后无新调用不重放)
+                    screenModel.consumeAutoPictureInPictureRequest()
+                } else {
+                    if (screenModel.consumeAutoPictureInPictureRequest() == null) return@collect
+                    // 两帧窗口内失去栈顶或意图代次被同址后续打开取代则不再发起; 在飞期被新 true 取代的
+                    // 最新 token 仍待发, 序列结束后按新代次发起
+                    val generation = screenModel.autoPipGeneration
+                    screenModel.enterPictureInPicture(scope) {
+                        navigator.backStack.value.lastOrNull()?.id == entry.id &&
+                            screenModel.autoPipGeneration == generation
+                    }
+                }
+            }
+        }
+    }
     AppBackHandler(enabled = isTopEntry && (state.isFullScreen || systemFullScreen)) {
         val s = screenModel.state.value
         when {
@@ -323,7 +379,9 @@ fun VideoPlayRoute(
             val controller = screenModel.controller
             val platform = screenModel.platform
             if (controller != null && platform != null) {
-                VideoPlayerHostContainer(platform, controller, screenModel, modifier)
+                VideoPlayerHostContainer(platform, controller, screenModel, modifier) {
+                    navigator.backStack.value.lastOrNull()?.id == entry.id
+                }
             }
         },
         onTitleClick = onTitleClick,

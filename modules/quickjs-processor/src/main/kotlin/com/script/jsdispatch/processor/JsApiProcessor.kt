@@ -75,7 +75,7 @@ class JsApiProcessor(
             connect,createAsymmetricCrypto,createSign,createSymmetricCrypto,decompressString,digestBase64Str,digestHex,
             downloadFile,encodeURI,equals,evalJS,get,get7zStringContent,getCookie,getHeaderMap,
             getRarStringContent,getSource,getString,getStringList,getZipStringContent,hashCode,head,
-            HMacBase64,HMacHex,log,loginUi,logType,md5Encode,md5Encode16,openUrl,post,put,
+            HMacBase64,HMacHex,log,loginUi,logType,md5Encode,md5Encode16,openUrl,openVideoPlayer,post,put,
             queryBase64TTF,queryTTF,readTxtFile,replaceFont,
             startBrowser,startBrowserAwait,strToBytes,toURL,toString,webView,webViewGetOverrideUrl,
             webViewGetSource,

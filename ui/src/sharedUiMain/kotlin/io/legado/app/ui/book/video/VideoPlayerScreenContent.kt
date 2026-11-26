@@ -48,7 +48,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,7 +95,6 @@ import legado.ui.generated.resources.video_unlock
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
-import kotlinx.coroutines.launch
 
 /**
  * 手机 vs 宽屏断点: 容器宽 < DesignTokens.wideScreenMinWidth 视为手机 (宽边判定, 对齐音频页
@@ -976,6 +974,8 @@ fun VideoPlayerHostContainer(
     controller: VideoPlayerController,
     screenModel: VideoPlayScreenModel,
     modifier: Modifier = Modifier,
+    // 进入小窗前复核 (两帧窗口内栈顶/前提变化时不再发起, 由调用方提供)
+    canRequestPictureInPicture: () -> Boolean = { true },
 ) {
     val uiState by screenModel.state.collectAsState()
     val gestureText by screenModel.gestureText.collectAsState()
@@ -994,7 +994,7 @@ fun VideoPlayerHostContainer(
     val pipEnterScope = rememberCoroutineScope()
     // 平台真实态只决定"此刻在不在小窗", 不参与请求期结算: 请求期由平台回传的结果结束
     // (见 [VideoPlayScreenModel.requestEnterPictureInPicture]), 取值没变也照样结束
-    val pipState = platform.rememberIsInPictureInPicture()
+    val pipState = platform.rememberIsInPictureInPicture(screenModel.controller)
     val isPip = pipState == true || pipEntering
     // 系统级全屏以平台真实态为准: 桌面真全屏由窗口决定 (ESC / 标题栏 / 原生控制条三条入口
     // 都会改窗口全屏), 页面自存副本必然分叉成"按一次 ESC 只退一半"; 全屏切换失败的平台上
@@ -1142,12 +1142,7 @@ fun VideoPlayerHostContainer(
                 // 先进"只有画面"的渲染态并等它落两帧, 再请求系统进入: 系统过渡用的就是那一
                 // 帧, 否则它拿到的是带标题栏与选集的整页界面, 收小窗时先露出那片亮色页底
                 onEnterPictureInPicture = {
-                    screenModel.onEnterPictureInPicture()
-                    pipEnterScope.launch {
-                        withFrameNanos { }
-                        withFrameNanos { }
-                        screenModel.requestEnterPictureInPicture()
-                    }
+                    screenModel.onEnterPictureInPicture(pipEnterScope, canRequestPictureInPicture)
                 },
                 modifier = Modifier.fillMaxSize(),
             )

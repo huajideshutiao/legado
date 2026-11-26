@@ -59,6 +59,7 @@ import androidx.media3.ui.PlayerView
 import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.help.exoplayer.ExoPlayerHelper
+import io.legado.app.help.toast.Toasters
 import io.legado.app.model.analyzeRule.AnalyzeUrlCore
 import io.legado.app.ui.compose.component.zoomMaxPanX
 import io.legado.app.ui.compose.component.zoomMaxPanY
@@ -121,13 +122,18 @@ class AndroidVideoPlayPlatformProvider(
         onReleased = ::onControllerReleased,
     )
 
+    override val participatesInPictureInPicture: Boolean get() = true
+
     /** 画中画真实态 (Activity 回调驱动, Compose 可观察); 展开/关闭小窗后翻回 false。 */
     internal var isInPip: Boolean by mutableStateOf(false)
         private set
 
-    /** 当前可见页面的视频控制器 (退到后台暂停 / 小窗命令路由与参数刷新用)。
+    /** 当前可见页面的视频控制器 (退到后台暂停用)。
      *  登记跟随页面可见期 ([onControllerVisible]/[onControllerInvisible]), 释放时兼底注销。 */
     private var activeController: AndroidVideoPlayerController? = null
+
+    /** 栈顶视频控制目标，与 Activity 的小窗状态及前后台暂停目标独立。 */
+    private var pipController: AndroidVideoPlayerController? = null
 
     override fun onControllerVisible(controller: VideoPlayerController?) {
         if (controller is AndroidVideoPlayerController) activeController = controller
@@ -139,10 +145,8 @@ class AndroidVideoPlayPlatformProvider(
 
     private fun onControllerReleased(controller: AndroidVideoPlayerController) {
         if (activeController === controller) activeController = null
+        if (pipController === controller) pipController = null
     }
-
-    /** 视频渲染面引用 (画中画源矩形按它算); 渲染面离开组合时置空 */
-    private var playerView: PlayerView? = null
 
     /** 本次小窗请求的结算回调 (进入结果送达时调用并作废); null = 没有请求在飞。 */
     private var pipRequestSettled: (() -> Unit)? = null
@@ -150,44 +154,90 @@ class AndroidVideoPlayPlatformProvider(
     /** [MainActivity.onPictureInPictureModeChanged] 转发入口, 同时是进入请求的结果送达点。 */
     internal fun onPipModeChanged(isInPip: Boolean) {
         this.isInPip = isInPip
+        // 小窗退出即解绑: PiP 可控视频只按实际请求方账目存活到窗口退出
+        if (!isInPip) pipController = null
         val settled = pipRequestSettled ?: return
         pipRequestSettled = null
         settled()
     }
 
     @Composable
-    override fun rememberIsInPictureInPicture(): Boolean? =
+    override fun rememberIsInPictureInPicture(controller: VideoPlayerController?): Boolean? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) isInPip else null
+
+    override fun bindCurrentVideo(controller: VideoPlayerController?) {
+        // 调用方以 live 栈顶 guard 交入的实际当前视频; 绑定寿命由退出/释放账目接管
+        val c = controller as? AndroidVideoPlayerController ?: return
+        pipController = c
+        refreshPipParams(c)
+    }
 
     override fun enterPictureInPicture(
         controller: VideoPlayerController?,
         onSettled: () -> Unit,
     ): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            AppLog.put("画中画请求被拒: 系统版本低于 Android 8.0")
+            Toasters.get().toast("系统版本不支持画中画")
+            return false
+        }
         // 活动处于停止态 (onStop 之后、onStart 之前) 时进小窗必抛 IllegalStateException:
         // AOSP Activity.enterPictureInPictureMode 在 mCanEnterPictureInPicture 为 false 时抛
         // "Activity must be resumed to enter picture-in-picture", 该标志在 performStop 置 false
         // (AMS 侧另有同口径的状态校验)。画中画钮到真正请求之间隔两帧, 这两帧里应用被停止
         // (切后台/锁屏/他应用抢占) 时不得再发起, 按"平台当场判定没进去"回报 false
-        if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return false
+        if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            AppLog.put("画中画请求被拒: 应用已不在可见状态")
+            Toasters.get().toast("无法进入画中画")
+            return false
+        }
         val c = controller as? AndroidVideoPlayerController
+        if (isInPip) {
+            // 已在系统小窗: 请求目标已达成, 不再调用进入 (Activity 会返回 true 但不触发模式变化)
+            AppLog.put("画中画请求已达成: 当前已在系统小窗")
+            onSettled()
+            return false
+        }
         pipRequestSettled = onSettled
-        // 系统拒绝 (策略禁用/窗口不可用) 回 false: 共享层据此结束请求期, 页面回到常规渲染
-        val accepted = activity.enterPictureInPictureMode(buildPipParams(c))
-        // 拒绝时结果已经在手, 结算由共享层按返回值完成 (迟到的模式回调不得再结算一次)
-        if (!accepted) pipRequestSettled = null
+        // 系统拒绝回 false / IllegalStateException: 共享层据此结束请求期, 页面回常规渲染。
+        // AOSP Activity.enterPictureInPictureMode 在 mCanEnterPictureInPicture=false 时抛
+        // IllegalStateException (预检查后 AMS 侧仍有同口径校验, 平台定义确实会发生的拒绝);
+        // params 非空与宽高比收敛由本类保证, 系统服务死亡不吞, 均不捕。
+        val accepted = try {
+            activity.enterPictureInPictureMode(buildPipParams(c))
+        } catch (e: IllegalStateException) {
+            pipRequestSettled = null
+            AppLog.put("画中画请求被拒: 应用已不在可见状态", e)
+            Toasters.get().toast("无法进入画中画")
+            return false
+        }
+        if (!accepted) {
+            pipRequestSettled = null
+            AppLog.put("画中画请求被系统拒绝")
+            Toasters.get().toast("无法进入画中画")
+        }
+        // 受理后按实际请求方绑定画中画可控视频 (异步确认经 onPipModeChanged, 退出即解绑)
+        if (accepted) pipController = c
         return accepted
     }
 
-    /** 播放态/视频比例变化时刷新小窗参数 (RemoteAction 图标随播放态切换); 非小窗态是 no-op。 */
+    /** 播放态/视频比例变化时刷新小窗参数 (RemoteAction 图标随播放态切换); 非小窗态或非画中画可控视频是 no-op。 */
     internal fun refreshPipParams(controller: AndroidVideoPlayerController) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isInPip) return
+        // 实际当前视频归属校验在去重缓存之前: 隐藏页回调不得覆盖当前小窗参数
+        if (controller !== pipController) return
+        val view = controller.playerView
         val playing = controller.playback.value.isPlaying
         val size = controller.videoSize
-        // 去重: publishPlayback 在 seek/缓冲等高频路径也会调, 同参重复 set 系统参数纯浪费 IPC
-        if (playing == lastPipPlaying && size.width == lastPipWidth && size.height == lastPipHeight
+        // 去重: publishPlayback 在 seek/缓冲等高频路径也会调, 同参重复 set 系统参数纯浪费 IPC;
+        // 去重身份含 controller 与 view —— 换页或同控制器重挂新 view 后即使播放态/尺寸/标题相同,
+        // 也必须重设真实源矩形
+        if (controller === lastPipController && view === lastPipView &&
+            playing == lastPipPlaying && size.width == lastPipWidth && size.height == lastPipHeight
             && controller.pipTitle == lastPipTitle
         ) return
+        lastPipController = controller
+        lastPipView = view
         lastPipPlaying = playing
         lastPipWidth = size.width
         lastPipHeight = size.height
@@ -195,18 +245,20 @@ class AndroidVideoPlayPlatformProvider(
         activity.setPictureInPictureParams(buildPipParams(controller))
     }
 
+    private var lastPipController: AndroidVideoPlayerController? = null
+    private var lastPipView: PlayerView? = null
     private var lastPipPlaying = false
     private var lastPipWidth = 0
     private var lastPipHeight = 0
     private var lastPipTitle: String? = null
 
-    /** 小窗 RemoteAction 命令 ([MainActivity.pipControlReceiver] 转发) */
+    /** 小窗 RemoteAction 命令 ([MainActivity.pipControlReceiver] 转发); 命令定位到画中画可控视频。 */
     internal fun onPipControl(controlType: Int) {
         when (controlType) {
-            CONTROL_PREV -> activeController?.prevChapter()
-            CONTROL_PLAY -> activeController?.playPause()
-            CONTROL_PAUSE -> activeController?.pause()
-            CONTROL_NEXT -> activeController?.nextChapter()
+            CONTROL_PREV -> pipController?.prevChapter()
+            CONTROL_PLAY -> pipController?.playPause()
+            CONTROL_PAUSE -> pipController?.pause()
+            CONTROL_NEXT -> pipController?.nextChapter()
         }
     }
 
@@ -227,7 +279,7 @@ class AndroidVideoPlayPlatformProvider(
                 // 源矩形 = 视频区在窗口中的实际位置与尺寸: 官方指南明确设置它才能让进入画中画
                 // 的转场按这块区域无缝缩放, Android 12+ 对退出画中画同样生效 —— 不设就只能按
                 // 整窗插值, 小窗展开回页时画面跳变
-                pipSourceRect(playerView)?.let { setSourceRectHint(it) }
+                pipSourceRect(controller?.playerView)?.let { setSourceRectHint(it) }
                 // 无缝缩放保持系统默认 (开): 它是为视频内容准备的; 关掉会让系统在小窗里按新尺寸
                 // 重新呈现内容 —— 小窗里会看到完整界面而不是只有画面
                 // 小窗头部标题与视频页标题栏同源 (API 33+ 才有该展示位, 低版本不设置)
@@ -240,11 +292,13 @@ class AndroidVideoPlayPlatformProvider(
 
     /**
      * 视图重排后把最新参数 (含可见区域) 同步给系统; 非小窗态是 no-op。
+     * 仅画中画可控视频所属视图的重排才刷新。
      */
     @RequiresApi(Build.VERSION_CODES.O)
-    private fun refreshPipSourceRect() {
-        val controller = activeController ?: return
-        if (pipSourceRect(playerView) == null) return
+    private fun refreshPipSourceRect(view: PlayerView) {
+        val controller = pipController ?: return
+        if (controller.playerView !== view) return
+        if (pipSourceRect(view) == null) return
         activity.setPictureInPictureParams(buildPipParams(controller))
     }
 
@@ -358,20 +412,29 @@ class AndroidVideoPlayPlatformProvider(
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     setBackgroundColor(android.graphics.Color.BLACK)
                     player = androidController.player
-                    this@AndroidVideoPlayPlatformProvider.playerView = this
+                    androidController.playerView = this
                     // 独立合成的渲染面 (SurfaceView) 不参与 View 合成, 图层变换对它无效 ——
                     // 这种失效必须在日志里可见
                     if (videoSurfaceView !is TextureView) {
                         AppLog.put("视频渲染面不是纹理视图, 画面缩放不会生效")
                     }
                     // 退出小窗时系统会先把视图层级重排成全屏布局: 官方要求在动画开始前把最新
-                    // 可见区域交给系统, 否则展开动画按过时矩形插值, 画面跳变
+                    // 可见区域交给系统, 否则展开动画按过时矩形插值, 画面跳变;
+                    // 仅实际归属视图的重排才刷新 (旧隐藏页 layout 回调不刷新当前别页参数)
                     addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) refreshPipSourceRect()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) refreshPipSourceRect(this)
                     }
                 }
             },
-            update = { view -> view.player = androidController.player },
+            update = { view ->
+                view.player = androidController.player
+                // 复用视图换控制器时移交真实归属
+                androidController.playerView = view
+            },
+            onRelease = { view ->
+                // 按真实 view 身份释放 (旧隐藏页离开组合不误清当前别页的归属)
+                if (androidController.playerView === view) androidController.playerView = null
+            },
             modifier = modifier
                 .fillMaxSize()
                 // 放大后的画面不能盖到选集网格/控制栏上 (裁剪必须在变换外层)
@@ -413,10 +476,6 @@ class AndroidVideoPlayPlatformProvider(
                 ExternalVideoHandle.release()
                 releaseFullscreenOrientation()
             }
-        }
-        // 渲染面引用 (画中画源矩形按它算): 离开组合后置空
-        DisposableEffect(androidController) {
-            onDispose { playerView = null }
         }
     }
 
@@ -502,6 +561,9 @@ internal class AndroidVideoPlayerController(
 ) : VideoPlayerController {
     val player: ExoPlayer = ExoPlayerHelper.createHttpExoPlayer(activity)
     private var bound = false
+
+    /** 当前真实渲染面 (由 RenderSurface 接管); 画中画源矩形与参数只按这一份归属取。 */
+    internal var playerView: PlayerView? = null
 
     /** 当前媒体视频尺寸 (PiP 宽高比声明用); 未出画面/纯音频为 UNKNOWN。 */
     var videoSize: VideoSize = VideoSize.UNKNOWN

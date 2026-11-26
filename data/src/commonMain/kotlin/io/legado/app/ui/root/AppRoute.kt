@@ -134,6 +134,11 @@ sealed interface AppRoute {
         val legacyBook: BookRef? = null,
         val chapterIndex: Int? = null,
         val chapterPos: Int? = null,
+        /**
+         * 首次打开小窗意图: openVideoPlayer JS 直投为 true 时宿主进现有系统小窗
+         * (desktop 忽略小窗意图, 普通现有窗口播放)。
+         */
+        val isFloat: Boolean = false,
     ) : AppRoute {
         init {
             // 两个字段都没有 = 快照被写坏/伪造 (本项目两个 writer 都必带 target)。

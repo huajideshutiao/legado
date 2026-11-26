@@ -484,6 +484,7 @@ kotlin {
                 // 同签名 stub 类顶替 (与旧 :shared 同款处理)。
                 if (!isMacHost) {
                     kotlin.exclude(
+                        "io/legado/app/help/media/AvPictureInPicturePossibleObserver.ios.kt",
                         "io/legado/app/help/media/AvPlayerBufferingObserver.ios.kt",
                         "io/legado/app/help/media/AvPlayerItemStatusObserver.ios.kt",
                     )

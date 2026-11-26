@@ -25,6 +25,7 @@ import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.screenModelScope
 import io.legado.app.utils.systemCurrentTimeMillis
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.runtime.withFrameNanos
 import kotlin.concurrent.Volatile
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -258,7 +260,14 @@ interface VideoPlayPlatformProvider {
     fun rememberSystemFullScreen(): Boolean? = null
 
     /**
-     * 请求进入系统画中画（控制栏画中画钮，手动入口；退出永远由用户在系统小窗上操作）。
+     * 平台是否有系统小窗参与面: false = 平台无小窗机制 (桌面), 小窗打开意图按普通播放归一,
+     * 自动入口整体忽略; true = 参与自动小窗, 无能力 (Android<26/设备不支持) 与系统拒绝
+     * 均真实发起请求并按各端既有错误反馈, 不静默跳过。
+     */
+    val participatesInPictureInPicture: Boolean get() = false
+
+    /**
+     * 请求进入系统画中画（手动钮与 openVideoPlayer 小窗意图共用同一入口；退出永远由用户在系统小窗上操作）。
      * [controller] 供平台取当前媒体宽高比（Android 需显式声明宽高比，iOS/鸿蒙系统自动适配）。
      * 平台不支持（桌面）或系统版本不支持（Android API<26）时走默认空实现 —— 按钮显隐由
      * [rememberIsInPictureInPicture] 是否返回 null 决定，正常走不到这里。
@@ -279,9 +288,27 @@ interface VideoPlayPlatformProvider {
      * - null = 该端不支持画中画（控制栏不渲染画中画钮）
      * - true/false = 当前是否处于系统画中画窗口：共享层据此只渲染纯画面，隐藏手势/控制栏等一切覆盖层
      * （与 [rememberSystemFullScreen] 同一模式：平台真实态，页面不自存副本）。
+     * [controller] 供多页并存端按面归属判定（在窗 native 所对应的逻辑面才算本面在窗）;
+     * 端整体单窗口态（Android Activity 态 / OHOS 单例结构）忽略该参数。
      */
     @Composable
-    fun rememberIsInPictureInPicture(): Boolean? = null
+    fun rememberIsInPictureInPicture(controller: VideoPlayerController? = null): Boolean? = null
+
+    /**
+     * 实际当前视频绑定 (多页并存端的画中画可控性/参数/源矩形归属): 调用方以已有 live 栈顶
+     * guard 交入实际当前视频, 账目寿命由平台侧退出/释放管理; 无多页归属需求的端默认无动作。
+     */
+    fun bindCurrentVideo(controller: VideoPlayerController?) {}
+
+    /**
+     * 平台「系统真实可起小窗」就绪态（可选）。
+     * - null = 本端没有平台级就绪观察 (自动入口按媒体就绪判据, 系统可起性由请求时门禁判定)
+     * - true/false = 系统当前能否受理进入请求, 以平台事实为准 (iOS KVO pictureInPicturePossible /
+     *   鸿蒙画中画 surface 前提), 不以装载/画面比例推断; [controller] 供多页并存端读取所属渲染面状态,
+     *   多页压栈各自持有, 不取另页
+     */
+    @Composable
+    fun rememberPictureInPictureStartable(controller: VideoPlayerController?): Boolean? = null
 
     /**
      * 该平台是否有可用的"系统返回"通道 (返回键 / 滑动返回 / 桌面 ESC 统一返回链),
@@ -348,6 +375,60 @@ class VideoPlayScreenModel : ScreenModel {
      */
     private val _pipEntering = MutableStateFlow(false)
     val pipEntering: StateFlow<Boolean> = _pipEntering.asStateFlow()
+
+    /**
+     * 当前待发自动小窗请求身份 (openVideoPlayer isFloat=true / 同址重开投递; null = 无待发)。
+     * 消费即清空; 每个请求 token 只触发一次进入序列。
+     */
+    var autoPipRequestToken: String? by mutableStateOf(null)
+        private set
+
+    /**
+     * 自动小窗意图账户代次: 每次 rearm/取消递增。自动请求两帧窗口内被同址后续打开
+     * (false 或更新请求) 取代时, 发起方按代次复核, 不沿用旧意图。
+     */
+    var autoPipGeneration: Int by mutableStateOf(0)
+        private set
+
+    /** 初始路由意图只武装一次 (同 model 生命周期内), 不覆盖 rearm/cancel 账目; 调用方以 saveable 已接纳事实保证进程重建不重放。 */
+    private var initialTokenArmed = false
+
+    /** 页面按 isFloat=true 首次打开时武装初始意图 (token 由路由稳定派生)。 */
+    fun armAutoPictureInPicture(token: String) {
+        if (initialTokenArmed) return
+        initialTokenArmed = true
+        autoPipRequestToken = token
+    }
+
+    /**
+     * 同址重复打开: 新请求身份再武装 (取代在飞自动意图), Route 据新 token 重开请求机会。
+     * 先到的新调用优先: 接纳时一并关闭旧初始意图的初始化机会, 后到的初始 arm 不再覆盖。
+     */
+    fun rearmAutoPictureInPicture(token: String) {
+        initialTokenArmed = true
+        autoPipRequestToken = token
+        autoPipGeneration++
+    }
+
+    /**
+     * 同址普通打开复用: 取消尚未执行的自动意图并作废在飞自动请求代次; 已进小窗不退出。
+     * 先到的新调用优先: 接纳时一并关闭旧初始意图的初始化机会, 后到的初始 arm 不再覆盖。
+     */
+    fun cancelAutoPictureInPicture() {
+        initialTokenArmed = true
+        autoPipRequestToken = null
+        autoPipGeneration++
+    }
+
+    /** 消费一次待发请求身份; null = 无待发。 */
+    fun consumeAutoPictureInPictureRequest(): String? {
+        val token = autoPipRequestToken ?: return null
+        autoPipRequestToken = null
+        return token
+    }
+
+    /** 本页小窗进入序列 (实际 Job 身份, 完成含未启动取消时清理渲染态)。 */
+    private var pipEnterJob: Job? = null
 
     /**
      * 本次小窗请求的结算信号 (平台回传结果时完成); null = 没有请求在飞。
@@ -609,26 +690,60 @@ class VideoPlayScreenModel : ScreenModel {
     fun onSeekForward() = controller?.seekForward() ?: Unit
 
     /**
-     * 进入系统画中画（控制栏画中画钮）：平台能力，委托 [VideoPlayPlatformProvider.enterPictureInPicture]。
-     *
-     * 小窗是等比缩小的“整窗画面”: 放大裁剪的画面进去会变成局部特写, 所以进小窗先回默认视图;
-     * 退出小窗不做任何恢复 —— 一次进出只有这一个缩放动作。
+     * 进入系统画中画的统一动作 (手动钮与自动入口共用): 先按小窗语义渲染, 等两帧落版后
+     * 向系统发起请求。序列挂在调用方组合 scope 上, 页面失去组合/宿主即随协程取消;
+     * [canRequest] 在发起前复核 (两帧窗口内失去栈顶等前提变化时不再发起)。
+     * 请求在飞时重复调用直接忽略 (一次只有一个序列)。
      */
-    fun onEnterPictureInPicture() {
+    fun enterPictureInPicture(scope: CoroutineScope, canRequest: () -> Boolean = { true }) {
+        if (_pipEntering.value) return
         onResetZoom()
         _pipEntering.value = true
+        // 固化本次渲染资产: rebindHost 换控制器后旧两帧准备不得转给新播放器
+        val currentPlatform = platform
+        val currentController = controller
+        val sequence = scope.launch {
+            withFrameNanos { }
+            withFrameNanos { }
+            // 发起前复核: rebindHost 换平台/控制器后, 固化的旧两帧准备不得对已替换实例发请求
+            if (canRequest() && currentPlatform === platform && currentController === controller) {
+                requestEnterPictureInPicture(currentPlatform, currentController)
+            }
+        }
+        pipEnterJob = sequence
+        // 实际 Job 完成 (含未启动即随 scope 取消, body/finally 不执行) 清理渲染态;
+        // 按序列身份防旧清理新; 请求在飞时由结算路径复位
+        sequence.invokeOnCompletion {
+            if (pipEnterJob === sequence && pipRequestSettle == null) {
+                _pipEntering.value = false
+            }
+        }
+    }
+
+    /**
+     * 手动入口: 手动请求先到, 待发的自动意图作废, 再走统一进入序列。
+     */
+    fun onEnterPictureInPicture(scope: CoroutineScope, canRequest: () -> Boolean = { true }) {
+        autoPipRequestToken = null
+        enterPictureInPicture(scope, canRequest)
     }
 
     /**
      * 界面已按小窗语义绘制完成后真正请求系统进入 (调用方先等过两帧, 见画中画钮)。
      * 平台当场判定没进去时立刻结束请求期, 页面回到常规渲染。
+     * 平台/控制器为序列发起时的固化值 (rebindHost 换控制器不影响在飞请求)。
      */
-    fun requestEnterPictureInPicture() {
+    private fun requestEnterPictureInPicture(
+        currentPlatform: VideoPlayPlatformProvider?,
+        currentController: VideoPlayerController?,
+    ) {
         // 上一次请求没结算就被新请求顶掉: 它的信号不再改动状态 (结算身份对不上), 计时到点自行结束
         val settle = CompletableDeferred<Unit>()
         pipRequestSettle = settle
         val onSettled: () -> Unit = { settle.complete(Unit) }
-        if (platform?.enterPictureInPicture(controller, onSettled = onSettled) != true) onSettled()
+        if (currentPlatform?.enterPictureInPicture(currentController, onSettled = onSettled) != true) {
+            onSettled()
+        }
         scope.launch {
             // 进入成功 / 进入失败 / 平台不回送结果三条路径都在这里收口。不能只等平台回传结果:
             // 进入失败时平台把态置成与请求前相同的值, 取值不变就永远等不到结束信号, 页面会一直

@@ -25,12 +25,14 @@ import io.legado.app.help.source.SourceDebugLoggers
 import io.legado.app.help.source.SourceVerificationHelpShared
 import io.legado.app.help.toast.Toasters
 import io.legado.app.help.ui.OpenUrlProviders
+import io.legado.app.help.ui.OpenVideoPlayerProviders
 import io.legado.app.model.analyzeRule.AnalyzeUrlFactories
 import io.legado.app.model.analyzeRule.QueryTTF
 import io.legado.app.model.script.jsContext
 import io.legado.app.model.script.jsContextOrNull
 import io.legado.app.ui.root.AppNavigatorProviders
 import io.legado.app.ui.root.AppOverlay
+import io.legado.app.ui.root.VideoPlayTarget
 import io.legado.app.utils.Base64Lenient
 import io.legado.app.utils.EncoderUtils
 import io.legado.app.utils.EncodingDetect
@@ -41,6 +43,7 @@ import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.StringUtils
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getUrlSuffix
+import io.legado.app.utils.hasPlayableScheme
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.mapAsync
 import io.legado.app.utils.postEvent
@@ -656,7 +659,7 @@ interface JsExtensionsCommon {
      */
     fun androidId() = AppConst.androidId
 
-    //****************** P1: UI 反馈 (toast/longToast/getWebViewUA/openUrl, 走 Providers) ******************
+    //****************** P1: UI 反馈 (toast/longToast/getWebViewUA/openUrl/openVideoPlayer, 走 Providers) ******************
 
     /**
      * 弹窗提示 (走 [Toasters], 由宿主端注册)
@@ -679,7 +682,7 @@ interface JsExtensionsCommon {
      *
      * 完整文本存 [IntentData] (one-shot), payload 只带 key, 避免超长文本进
      * Overlay 快照序列化; 对话框内容只显示文本前面一截 (超长截断), 确认后
-     * 取完整文本写入剪贴板。前台无界面 (AppNavigator 未注册) 时静默忽略。
+     * 取完整文本写入剪贴板。无宿主/宿主已销毁时静默忽略。
      */
     fun copy(text: Any?) {
         jsContext.ensureActive()
@@ -724,6 +727,51 @@ interface JsExtensionsCommon {
 
     fun openUrl(url: String) {
         openUrl(url, null)
+    }
+
+    /**
+     * 打开内置视频播放器
+     * @param url 视频播放链接
+     * @param title 视频的标题
+     */
+    fun openVideoPlayer(url: String, title: String) {
+        openVideoPlayer(url, title, false)
+    }
+
+    /**
+     * 打开内置视频播放器
+     *
+     * 直链播放不查询书籍/书源数据库、不拉目录、不保存进度。
+     * 地址由 AnalyzeUrl 解析为实际地址与最终请求头，包含当前书源的请求头。
+     *
+     * @param url 视频播放链接 (legado url 规则串)
+     * @param title 视频的标题
+     * @param isFloat 是否悬浮窗打开 (Android/iOS/鸿蒙进现有系统小窗, desktop 忽略小窗意图,
+     *   普通现有窗口播放)
+     */
+    fun openVideoPlayer(url: String, title: String, isFloat: Boolean) {
+        // 无宿主完全静默失效: 不等待、不排队补开
+        val provider = OpenVideoPlayerProviders.getOrNull() ?: return
+        require(url.isNotBlank()) { "openVideoPlayer parameter url cannot be blank" }
+        require(url.length < 64 * 1024) { "openVideoPlayer parameter url too long" }
+        jsContext.ensureActive()
+        val (mediaUrl, headers) = AnalyzeUrlFactories.create(
+            url,
+            source = getSource(),
+            coroutineContext = jsContext.coroutineContext ?: EmptyCoroutineContext,
+            hasLoginHeader = true
+        ).resolveMedia()
+        require(mediaUrl.hasPlayableScheme()) {
+            "openVideoPlayer 解析结果不是可播地址 (http/https/file/content): $mediaUrl"
+        }
+        provider.openVideoPlayer(
+            VideoPlayTarget.Direct(
+                url = mediaUrl,
+                headers = headers,
+                title = title
+            ),
+            isFloat
+        )
     }
 
     //****************** P1: 字体反混淆 (queryTTF / replaceFont) ******************//

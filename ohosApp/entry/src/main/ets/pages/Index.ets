@@ -64,14 +64,17 @@ struct LegadoVideoSurface {
   @StorageLink('legadoVideoZoomPanY') panY: number = 0;
   @State boxWidth: number = 0;
   @State boxHeight: number = 0;
+  // 本面画中画认领身份 (Kotlin 经 ArkUIView2 builder 参数下发, 与视图建立同步; onLoad 回带)
+  pipClaim: string = '';
 
   build() {
     Stack() {
       XComponent({ id: 'legadoVideoSurface', type: XComponentType.SURFACE, controller: videoSurfaceController })
         .onLoad((): void => {
           setVideoSurfaceId(videoSurfaceController.getXComponentSurfaceId());
-          // controller 一并注入画中画通道 (PiPWindow.create 的 componentController 复用本 XComponent 的 surface)
-          setVideoPipSurfaceController(videoSurfaceController);
+          // controller 一并注入画中画通道 (PiPWindow.create 的 componentController 复用本 XComponent 的 surface),
+          // 就绪事件回带认领身份, Kotlin 侧按 token 记账
+          setVideoPipSurfaceController(videoSurfaceController, this.pipClaim);
         })
         .onAreaChange((_oldArea: Area, newArea: Area): void => {
           this.boxWidth = newArea.width as number;
@@ -114,9 +117,15 @@ struct LegadoVideoSurface {
   }
 }
 
+/** 读 builder 参数里的画中画认领身份 (Kotlin ArkUIView2 parameter 同步下发; 缺省为空串)。 */
+function videoSurfaceClaimOf(param: object): string {
+  const args = param as Record<string, Object>;
+  return typeof args.pipClaim === 'string' ? args.pipClaim : '';
+}
+
 @Builder
 function LegadoVideoSurfaceBuilder(param: object) {
-  LegadoVideoSurface()
+  LegadoVideoSurface({ pipClaim: videoSurfaceClaimOf(param) })
 }
 
 // ===== Markdown 查看器 Web 组件 (interop builder) =====

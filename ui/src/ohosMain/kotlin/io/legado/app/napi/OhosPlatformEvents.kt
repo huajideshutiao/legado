@@ -14,6 +14,7 @@ import io.legado.app.help.storage.BackupShared
 import io.legado.app.help.tts.OhosReadAloudHost
 import io.legado.app.model.analyzeRule.AnalyzeUrlCore
 import io.legado.app.ui.OhosPlatformCapabilities
+import io.legado.app.ui.book.video.OhosVideoPlayPlatformProvider
 import io.legado.app.ui.root.AppForegroundState
 import io.legado.app.utils.KS_JSON
 import io.legado.app.web.refreshOhosWebServerAddresses
@@ -239,6 +240,10 @@ internal object OhosPlatformEventChannel {
             // 服务没开时共享侧是 no-op, 故与 Android "只在 Service 存活期监听" 观感一致。
             "networkAvailable" -> refreshOhosWebServerAddresses()
 
+            // 视频画中画前置就绪 (Index.ets XComponent onLoad → MediaBridgeHandler.setVideoPipSurfaceController)
+            "videoPipSurfaceReady" ->
+                OhosVideoPlayPlatformProvider.onPipSurfaceReady(payload.claim)
+
             // 电话状态三态 → 朗读宿主 (门槛与恢复语义都在共享件里)
             "callStateChange" -> when (payload.state) {
                 "idle" -> OhosReadAloudHost.onPhoneCallState(PhoneCallState.Idle)
@@ -315,4 +320,7 @@ internal data class OhosPlatformEventPayload(
     val notificationId: Int = 0,
     val action: String? = null,
     val reason: Int = 0,
+    // 视频画中画 surface 就绪: 真实 surfaceId 与渲染面认领身份
+    val surfaceId: String? = null,
+    val claim: String? = null,
 )

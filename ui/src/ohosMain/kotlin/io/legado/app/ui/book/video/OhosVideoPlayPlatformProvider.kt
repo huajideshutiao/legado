@@ -9,16 +9,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.interop.ArkUIView2
+import androidx.compose.ui.napi.js
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import io.legado.app.help.toast.Toasters
 import io.legado.app.napi.OhosNativeBridge
 import io.legado.app.utils.KS_JSON
+import io.legado.app.utils.randomUUIDString
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -83,11 +88,26 @@ object OhosVideoPlayPlatformProvider : VideoPlayPlatformProvider {
         // 新 url 到达后重建 XComponent, onLoad 重新上报 surfaceId,
         // `setVideoSurfaceId` / `bindVideoSurfaceIfNeeded` 两条路径都会把当前 player 绑上去。
         if (url != null) {
+            // 认领记录在组合内登记, 先于 ArkUIView2 内部的 native 面构造; 认领身份随 parameter
+            // 同步下发, onLoad 事件按 token 记账; RememberObserver onForgotten/onAbandoned 清账,
+            // onRelease (真实卸载信号) 按认领身份解除绑定; 非空源切换分支不重建, 就绪态延续
+            val pipSurfaceClaim = remember(ohosController) {
+                ohosController?.let {
+                    OhosVideoPlayPlatformProvider.PipSurfaceClaim(it, randomUUIDString())
+                        .also(OhosVideoPlayPlatformProvider::registerPipSurfaceClaim)
+                }
+            }
+            // 认领身份经 builder 参数下发 (与视图建立同步, 不经异步命令通道); 按本次面/claim 固定
+            val pipClaimParameter = remember(pipSurfaceClaim) {
+                js { "pipClaim"(pipSurfaceClaim?.token.orEmpty()) }
+            }
             ArkUIView2(
                 name = ARKUI_BUILDER_VIDEO_SURFACE,
                 modifier = modifier.fillMaxSize(),
                 background = Color.Black,
                 interactive = false,
+                parameter = pipClaimParameter,
+                onRelease = { pipSurfaceClaim?.release() },
             )
         } else {
             Box(modifier.fillMaxSize().background(Color.Black))
@@ -165,11 +185,62 @@ object OhosVideoPlayPlatformProvider : VideoPlayPlatformProvider {
     /** 画中画真实态 (ArkTS PiPWindow stateChange 事件驱动, Compose 可观察)。 */
     internal var pipActive: Boolean by mutableStateOf(false)
 
+    /**
+     * 画中画前置就绪账目 (Compose 可观察), 与真实 interop surface 挂载/卸载对齐: 每个
+     * 渲染面分支组合时认领, 认领身份经 ArkUIView2 parameter 同步下发, onLoad 平台事件
+     * 携认领身份按面记账。
+     */
+    private class PipSurfaceClaim(
+        val controller: VideoPlayerController,
+        val token: String,
+    ) : RememberObserver {
+        val ready: MutableState<Boolean> = mutableStateOf(false)
+
+        /** 按认领身份解除本面绑定 (两个索引一致清除); 组合离开/放弃/onRelease 共用。 */
+        fun release() {
+            // 仅控制器槽位仍是本 claim 时清槽位; token 索引始终清自己, 不误删接替者账目
+            if (pipSurfaceClaims[controller]?.token == token) {
+                pipSurfaceClaims.remove(controller)
+            }
+            pipSurfaceClaimsByToken.remove(token)
+        }
+
+        override fun onRemembered() {}
+        override fun onForgotten() = release()
+        override fun onAbandoned() = release()
+    }
+
+    private val pipSurfaceClaims = mutableStateMapOf<VideoPlayerController, PipSurfaceClaim>()
+    private val pipSurfaceClaimsByToken = mutableStateMapOf<String, PipSurfaceClaim>()
+
+    /** 分支组合时登记 (先于 native 面构造, onLoad 事件按 token 记账); 同面重认领时作废被替换 token 账目。 */
+    private fun registerPipSurfaceClaim(claim: PipSurfaceClaim) {
+        pipSurfaceClaims.put(claim.controller, claim)?.let { pipSurfaceClaimsByToken.remove(it.token) }
+        pipSurfaceClaimsByToken[claim.token] = claim
+    }
+
+    /** ArkTS onLoad 平台事件 (认领身份); 无认领身份的迟到事件是卸载取消, 静默丢弃。 */
+    internal fun onPipSurfaceReady(claim: String?) {
+        val entry = claim?.let(pipSurfaceClaimsByToken::get) ?: return
+        entry.ready.value = true
+    }
+
     /** 本次小窗请求的结算回调 (ArkTS 回传进入结果/失败时调用并作废); null = 没有请求在飞。 */
     private var pipRequestSettled: (() -> Unit)? = null
 
+    /**
+     * 画中画真实态 (ArkTS PiPWindow stateChange 事件驱动, Compose 可观察)。
+     * 原生 player 与系统 PiP surface 为 ArkTS 单例: controller 参数不参与归属判定;
+     * 不支持画中画的设备不会收到 stateChange, 恒为 false。
+     */
     @Composable
-    override fun rememberIsInPictureInPicture(): Boolean? = pipActive
+    override fun rememberIsInPictureInPicture(controller: VideoPlayerController?): Boolean = pipActive
+
+    override val participatesInPictureInPicture: Boolean get() = true
+
+    @Composable
+    override fun rememberPictureInPictureStartable(controller: VideoPlayerController?): Boolean? =
+        controller?.let(pipSurfaceClaims::get)?.ready?.value ?: false
 
     /**
      * 经 media 命令通道请求 ArkTS 拉起画中画 (PiPWindow); 进入成功/失败由 onPipStateChanged 事件

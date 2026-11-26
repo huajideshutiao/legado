@@ -17,6 +17,7 @@ import io.legado.app.help.crypto.NativeSymmetricCrypto
 import io.legado.app.help.http.StrResponse
 import io.legado.app.help.source.SourceCacheProvider
 import io.legado.app.help.source.SourceNetworkProvider
+import io.legado.app.help.ui.OpenVideoPlayerProviders
 import io.legado.app.model.analyzeRule.AnalyzeRuleCore
 import io.legado.app.model.analyzeRule.AnalyzeUrlCore
 import io.legado.app.model.analyzeRule.QueryTTF
@@ -115,7 +116,7 @@ import kotlinx.atomicfu.locks.synchronized
  * - 1200-1299: Sign 对象方法 (setPrivateKey/setPublicKey/sign/signHex/verify)
  * - 300-399: 网络族手写特例 (ajax/ajaxAll/connect/webView 系/getCookie; 309-311 java get/head/post,
  *   312 java.post 字节体重载, 313 java.strResponse)
- * - 400-499: UI/杂项手写特例 (log/logType/openUrl/startBrowser 系/startBrowserAwait)
+ * - 400-499: UI/杂项手写特例 (log/logType/openUrl/startBrowser 系/startBrowserAwait/openVideoPlayer 410/411)
  * - 500-599: 字体族手写特例
  * - 600-699: 文件/压缩族手写特例 (getZip/getRar/get7zStringContent、decompressString 613、
  *   downloadFile 616、cacheFile 617; getFile/readFile/readTxtFile/deleteFile/解压全族/importScript 已由生成表接管)
@@ -315,6 +316,13 @@ object NativeJsExtensionsBridge {
         methodId: Int,
         argsArray: CValue<JSValue>
     ): CValue<JSValue> {
+        // 无界面宿主时直接返回 undefined，不转换或校验参数。
+        if ((methodId == 410 || methodId == 411) &&
+            obj is JsExtensionsCommon &&
+            OpenVideoPlayerProviders.getOrNull() == null
+        ) {
+            return jsUndefined()
+        }
         // KSP 生成表优先: 未命中 (NONE) 落下方手写分支。生成物为纯 Kotlin (无 cinterop 依赖),
         // 返回值经 [nativeResultToJs] 转 JSValue (与手写分支同层转换语义)。
         // registerHandle: REF 返回白名单方法 (如 Response.parse) 注册对象 handle,
@@ -787,6 +795,23 @@ object NativeJsExtensionsBridge {
                 val resp = obj.startBrowserAwait(args.getString(0), args.getString(1), refetch)
                 qjs_NewFloat64(ctx, registerScopedObject(resp).toDouble())
             }
+            obj is JsExtensionsCommon && methodId == 410 -> {
+                // openVideoPlayer(url, title) — 元数严格 2 (wrapper 按真实元数路由)
+                require(args.size == 2) {
+                    "openVideoPlayer: 需要 2 个参数, 收到 ${args.size}"
+                }
+                obj.openVideoPlayer(args.getString(0), args.getString(1))
+                jsUndefined()
+            }
+            obj is JsExtensionsCommon && methodId == 411 -> {
+                // openVideoPlayer(url, title, isFloat) — 第三参严格 Boolean, 非法类型报错
+                val isFloat = args.getOrNull(2)
+                require(isFloat is Boolean) {
+                    "openVideoPlayer: 第三参 isFloat 需要 Boolean, 收到 $isFloat"
+                }
+                obj.openVideoPlayer(args.getString(0), args.getString(1), isFloat)
+                jsUndefined()
+            }
             // ============ 字体族 (500-599) ============
             obj is JsExtensionsCommon && methodId == 501 -> {
                 // queryTTF(data[, useCache]) → QueryTTF handle (null → 0, JS 层转 null)
@@ -1060,6 +1085,11 @@ function __createJavaObj(handle) {
     obj.startBrowser = function(url, title) { __nativeDispatch(handle, 408, [url, title]); };
     obj.startBrowserAwait = function(url, title, refetchAfterSuccess) {
         return __createStrResponseObj(__nativeDispatch(handle, 409, [url, title, refetchAfterSuccess]));
+    };
+    obj.openVideoPlayer = function(url, title, isFloat) {
+        // 两重载按实参个数选择，三参重载的 Boolean 由 native 校验。
+        var args = Array.prototype.slice.call(arguments);
+        __nativeDispatch(handle, arguments.length === 3 ? 411 : 410, args);
     };
     // ============ 字体族 (500-599) ============
     obj.queryTTF = function(data, useCache) { return __createQueryTTFObj(__nativeDispatch(handle, 501, [data, useCache])); };

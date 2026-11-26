@@ -202,6 +202,17 @@ java.startBrowserAwait(url: String, title: String, refetchAfterSuccess: Boolean 
 java.startBrowserAwait(url: String, title: String): StrResponse
 
 ```
+* 打开内置视频播放器
+```js
+java.openVideoPlayer(url: String, title: String)
+java.openVideoPlayer(url: String, title: String, isFloat: Boolean)
+```
+> `url` 支持视频直链及阅读的地址参数，请求头按地址参数、书源和登录信息解析后交给播放器。
+> 两参调用等同于 `isFloat=false`，打开普通播放界面。
+> `isFloat=true` 在 Android、iOS、鸿蒙请求进入系统小窗；桌面忽略此参数，使用普通窗口。
+> 小窗受系统能力和状态限制，进入失败会反馈；没有界面宿主时调用静默失效。
+> 单链播放不创建书籍、不加载目录、不保存播放进度。
+
 * 调试
 ```js
 java.log(msg)
@@ -228,7 +239,7 @@ java.longToast(msg: Any?)
 java.toast(msg: Any?)
 ```
 
-* 复制文本到剪贴板(会先弹出确认对话框，用户确认后才写入；无前台界面时静默忽略)
+* 复制文本到剪贴板(会先弹出确认对话框，用户确认后才写入；无界面宿主时静默忽略)
 
 ```js
 java.copy(text: Any?)

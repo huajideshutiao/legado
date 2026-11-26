@@ -154,9 +154,16 @@ let videoPipController: PiPWindow.PiPController | undefined = undefined;
 /**
  * 注入视频画面 XComponent 的 controller (Index.ets XComponent.onLoad 时调用),
  * 画中画拉起时作为 PiPConfiguration.componentController 交给系统。
+ * claim = 本面画中画认领身份 (Kotlin 经 ArkUIView2 builder 参数下发, 与视图建立同步)。
  */
-export function setVideoPipSurfaceController(controller: XComponentController): void {
+export function setVideoPipSurfaceController(controller: XComponentController, claim: string): void {
   videoPipSurfaceController = controller;
+  // 画中画前置 (XComponent onLoad) 经统一平台事件通道回送 Kotlin: 携真实 surfaceId 与认领身份
+  emitPlatformEvent({
+    type: 'videoPipSurfaceReady',
+    surfaceId: controller.getXComponentSurfaceId(),
+    claim: claim,
+  });
 }
 
 /** 本地事件监听项: listener + 关注的 playerId (null = 全收)。 */

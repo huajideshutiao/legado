@@ -193,10 +193,17 @@ export interface ContinuousTaskCancelEvent {
   notificationId: number;  // 被取消方的业务通知 id (0 = 不是本应用申请的那条)
 }
 
+/** 视频画中画前置就绪事件载荷 (XComponent onLoad, 与 Kotlin OhosPlatformEventPayload 对齐)。 */
+export interface VideoPipSurfaceReadyEvent {
+  type: string;            // 'videoPipSurfaceReady'
+  surfaceId: string;       // XComponent 真实 surface id
+  claim: string;           // 渲染面画中画认领身份 (Kotlin ArkUIView2 parameter 下发)
+}
+
 /** 后加的平台事件载荷集合 (共用 [emitPlatformEvent])。 */
 export type ExtraPlatformEvent =
   AudioDeviceChangeEvent | AudioFocusChangeEvent | PhoneCallStateEvent | NetworkAvailableEvent |
-  NotificationActionEvent | ContinuousTaskCancelEvent;
+  NotificationActionEvent | ContinuousTaskCancelEvent | VideoPipSurfaceReadyEvent;
 
 /**
  * 推送一条后加类型的平台事件 (媒体设备变化/音频焦点/电话状态/网络可用/通知按钮点击/长时任务取消)。

@@ -46,6 +46,8 @@ import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.showSourceLogin
+import io.legado.app.help.ui.OpenVideoPlayerProvider
+import io.legado.app.help.ui.OpenVideoPlayerProviders
 import io.legado.app.model.ActiveReadBookRegistry
 import io.legado.app.model.AudioPlayShared
 import io.legado.app.model.CheckSourceShared
@@ -71,6 +73,9 @@ import io.legado.app.ui.book.read.ReadBookEvents
 import io.legado.app.ui.book.read.ReadConfigChange
 import io.legado.app.ui.book.read.readerAutoPageActive
 import io.legado.app.ui.book.read.readerMenuLayoutVisible
+import io.legado.app.ui.book.video.VideoPlayScreenModel
+import io.legado.app.ui.book.video.VideoPlayPlatformProviders
+import io.legado.app.utils.randomUUIDString
 import io.legado.app.ui.bookshelf.CoverSlotRatio
 import io.legado.app.ui.bookshelf.LocalBookCoverSlot
 import io.legado.app.ui.bookshelf.toCoverBook
@@ -142,6 +147,32 @@ fun LegadoApp(
         SideEffect { AppNavigatorProviders.registerHost(navigatorHost) }
         DisposableEffect(navigatorHost) {
             onDispose { AppNavigatorProviders.unregisterHost(navigatorHost) }
+        }
+        // openVideoPlayer 窄 SPI: data 层解析直链后回调, 推现有视频播放页路由。
+        // 桌面 (无系统小窗参与面的平台) 在创建路由前把 isFloat 归一为 false。
+        // 栈顶已是同一 Direct target (全字段含 title/headers/mime) 的视频页时复用该页,
+        // 是否小窗用模型请求表达 (true 重新武装 / false 取消未执行意图), 不靠叠新页。
+        val openVideoPlayerProvider = remember(navigatorHost, screenModelStore) {
+            OpenVideoPlayerProvider { target, isFloat ->
+                val wantFloat =
+                    isFloat && (VideoPlayPlatformProviders.getOrNull()?.participatesInPictureInPicture == true)
+                AppNavigatorProviders.dispatchOn(navigatorHost) {
+                    val topEntry = backStack.value.lastOrNull()
+                    val topVideoPlay = topEntry?.route as? AppRoute.VideoPlay
+                    if (topEntry != null && topVideoPlay != null && topVideoPlay.playTarget == target) {
+                        val model =
+                            screenModelStore.getOrCreateTyped(topEntry) { VideoPlayScreenModel() }
+                        if (wantFloat) model.rearmAutoPictureInPicture(randomUUIDString())
+                        else model.cancelAutoPictureInPicture()
+                    } else {
+                        push(AppRoute.VideoPlay(target = target, isFloat = wantFloat))
+                    }
+                }
+            }
+        }
+        DisposableEffect(openVideoPlayerProvider) {
+            OpenVideoPlayerProviders.register(openVideoPlayerProvider)
+            onDispose { OpenVideoPlayerProviders.unregister(openVideoPlayerProvider) }
         }
 
         val entries by navigator.backStack.collectAsState()
