@@ -202,9 +202,9 @@ class XPathEvaluator {
     }
 
     /**
-     * 单个路径步的选取。与 [selectDescendants] 共用同一份 `when`（此前两处各写一遍，
-     * 同名分支只有一处差异：[PathPart.AllChildren] 与空标签的 [PathPart.TagWithPredicate]
-     * 在后代步下取全部后代、在相对步下只取直接子级，故用 [descendants] 显式区分）。
+     * 单个路径步的选取。轴语义按 XPath 1.0 §2.2: `descendants=true` 是后代步, 取全部后代且不含
+     * 上下文节点自身; `descendants=false` 是 child 步, 只取直接子级。标签步与通配步共用
+     * [stepByTag] 一份口径。
      */
     private fun selectStep(part: PathPart, element: Element, descendants: Boolean): List<Element> {
         return when (part) {
@@ -213,29 +213,51 @@ class XPathEvaluator {
                 if (parent is Element) listOf(parent) else emptyList()
             }
             is PathPart.Current -> listOf(element)
-            is PathPart.AllChildren ->
-                if (descendants) collectAllDescendants(element) else element.children()
-            is PathPart.Tag -> element.getElementsByTag(part.name)
-            is PathPart.TagWithPredicate -> {
-                val elements = if (part.tag.isEmpty()) {
-                    if (descendants) collectAllDescendants(element) else element.children()
-                } else {
-                    element.getElementsByTag(part.tag)
-                }
-                filterByPredicate(elements, part.predicates)
-            }
+            is PathPart.AllChildren -> stepByTag(element, "", descendants)
+            is PathPart.Tag -> stepByTag(element, part.name, descendants)
+            is PathPart.TagWithPredicate ->
+                filterByPredicate(stepByTag(element, part.tag, descendants), part.predicates)
         }
     }
 
-    /** 多个谓词求交：`div[a][b]` 两个谓词都要成立（基准为 XPath 1.0 的位置步语义）。 */
+    /** 标签步。空标签即通配: 后代步取全部后代, child 步取直接子级。 */
+    private fun stepByTag(element: Element, tag: String, descendants: Boolean): List<Element> {
+        if (tag.isEmpty()) return if (descendants) collectAllDescendants(element) else element.children()
+        val name = tag.trim().lowercase()
+        return if (descendants) {
+            //getElementsByTag 含上下文节点自身, 后代轴按规范不含自身, 显式剔除
+            element.getElementsByTag(name).filter { it !== element }
+        } else {
+            element.children().filter { it.tagName() == name }
+        }
+    }
+
+    /**
+     * 多个谓词按声明顺序逐轮过滤 (规范 §2.4: 每个谓词的上下文节点表是其余谓词过滤后的候选集),
+     * position()/last() 与位置测试在每组内逐轮按当前候选集重编序号, `div[a][b]` 两个谓词都要成立。
+     */
     private fun filterByPredicate(elements: List<Element>, predicates: List<String>): List<Element> {
         if (predicates.isEmpty()) return elements
 
         //谓词各解析一次成 AST, 再逐个元素复用 (旧实现每个元素重跑一遍全部正则)
         val exprs = predicates.map { parsePredicate(it) }
-        return elements.filter { element -> exprs.all { it.eval(element) } }
+        //§2.5: `//` = `/descendant-or-self::node()/`, 其后标签步仍是子轴 → 每个父上下文各是一份节点表,
+        //序号在组内逐轮按当前候选集重编 (§2.4); 直接子步按调用点本就只含一个上下文的子级, 不需再拆
+        val survivors = elements.groupBy { it.parent() }.values.map { group ->
+            var candidates = group
+            for (expr in exprs) {
+                val round = candidates
+                candidates = round.filterIndexed { index, element ->
+                    val v = expr.of(element, index + 1, round.size)
+                    //位置步谓词的最终数值才是位置测试 (§2.4), 其余结果按布尔取值 (§3.4)
+                    if (v is PV.Num) v.v == (index + 1).toDouble() else v.bool()
+                }
+            }
+            candidates
+        }
+        //嵌套父组的候选在文档序上交错: 按原序合回 (Ksoup Node.equals/hashCode 按对象身份, Set 可用)
+        return survivors.flatten().toHashSet().let { kept -> elements.filter(kept::contains) }
     }
-
 
     /** 谓词切词。引号内不作任何切分, 引号内反斜杠无效 (与 [parsePredicates] 同口径)。 */
     private fun tokenizePredicate(src: String): List<PTok> {
@@ -347,7 +369,7 @@ class XPathEvaluator {
      * `normalize-space()`/`local-name()`。
      * 语法不整 (残缺括号、多余 token、不认识的函数) 同样按不支持抛错, 不静默放行。
      */
-    private fun parsePredicate(predicate: String): PredExpr {
+    private fun parsePredicate(predicate: String): Operand {
         val toks = tokenizePredicate(predicate)
         if (toks.isEmpty()) throw NoStackTraceException("XPath 谓词为空")
         val parser = PredParser(toks, predicate)
@@ -371,24 +393,23 @@ class XPathEvaluator {
 
     private enum class RelOp { Eq, Ne, Lt, Le, Gt, Ge }
 
-    /** 谓词表达式 AST 节点。 */
-    private fun interface PredExpr {
-        fun eval(element: Element): Boolean
-    }
-
-    /** 操作数在某个元素上的取值。 */
+    /**
+     * 操作数/子表达式在某个元素上的取值, 求值为 [PV] 而不是布尔 —— 数值只有在位置步谓词顶层
+     * 才解释成位置测试, not()/分组/比较内部的数字按 §3.4 的 boolean/number 规则取值。
+     * [position]/[size] 是谓词所在轮次父上下文候选组的序号与总数 (§2.4 上下文节点表)。
+     */
     private fun interface Operand {
-        fun of(element: Element): PV
+        fun of(element: Element, position: Int, size: Int): PV
     }
 
-    /** 数字字面量操作数: 只有它能让"纯数字谓词"按位置测试解释 (`[3]`)。 */
+    /** 数字字面量操作数。 */
     private class NumberLiteral(val value: Double) : Operand {
-        override fun of(element: Element): PV = PV.Num(value)
+        override fun of(element: Element, position: Int, size: Int): PV = PV.Num(value)
     }
 
     /** 属性操作数: 单用它当谓词时是"存在性测试" (`[@a]` 与值是否为空串无关)。 */
     private class AttrOperand(val name: String) : Operand {
-        override fun of(element: Element): PV =
+        override fun of(element: Element, position: Int, size: Int): PV =
             if (element.hasAttr(name)) PV.Text(element.attr(name)) else PV.Missing
     }
 
@@ -438,9 +459,9 @@ class XPathEvaluator {
 
         fun atEnd() = pos >= toks.size
 
-        fun parseExpression(): PredExpr = parseOr()
+        fun parseExpression(): Operand = parseOr()
 
-        private fun parseOr(): PredExpr {
+        private fun parseOr(): Operand {
             var left = parseAnd()
             while (true) {
                 val t = toks.getOrNull(pos)
@@ -448,54 +469,46 @@ class XPathEvaluator {
                     pos++
                     val right = parseAnd()
                     val prev = left
-                    left = PredExpr { e -> prev.eval(e) || right.eval(e) }
+                    left = Operand { e, p, s ->
+                        PV.Flag(prev.of(e, p, s).bool() || right.of(e, p, s).bool())
+                    }
                 } else {
                     return left
                 }
             }
         }
 
-        private fun parseAnd(): PredExpr {
-            var left = parseUnary()
+        private fun parseAnd(): Operand {
+            var left = parsePrimary()
             while (true) {
                 val t = toks.getOrNull(pos)
                 if (t is PTok.Kw && t.word == "and") {
                     pos++
-                    val right = parseUnary()
+                    val right = parsePrimary()
                     val prev = left
-                    left = PredExpr { e -> prev.eval(e) && right.eval(e) }
+                    left = Operand { e, p, s ->
+                        PV.Flag(prev.of(e, p, s).bool() && right.of(e, p, s).bool())
+                    }
                 } else {
                     return left
                 }
             }
         }
 
-        private fun parseUnary(): PredExpr {
-            val t = toks.getOrNull(pos) ?: throw NoStackTraceException(unsupported(src))
-            if (t is PTok.Kw && t.word == "not") {
-                pos++
-                expect(PTok.Open)
-                val inner = parseExpression()
-                expect(PTok.Close)
-                return PredExpr { e -> !inner.eval(e) }
-            }
-            return parsePrimary()
-        }
-
-        private fun parsePrimary(): PredExpr {
+        private fun parsePrimary(): Operand {
             val operand = parseOperand()
             val opTok = toks.getOrNull(pos)
             if (opTok is PTok.Rel) {
                 pos++
                 val rhs = parseOperand()
                 val op = opTok.op
-                return PredExpr { e -> compare(op, operand.of(e), rhs.of(e)) }
+                return Operand { e, p, s -> PV.Flag(compare(op, operand.of(e, p, s), rhs.of(e, p, s))) }
             }
             return when (operand) {
-                is NumberLiteral -> PredExpr { e -> positionEquals(e, operand.value) }
                 //裸属性 = 存在性测试: 规范里属性节点集非空即为真, 与属性值是不是空串无关
-                is AttrOperand -> PredExpr { e -> e.hasAttr(operand.name) }
-                else -> PredExpr { e -> operand.of(e).bool() }
+                is AttrOperand -> Operand { e, _, _ -> PV.Flag(e.hasAttr(operand.name)) }
+                //数值原样上抛: 是否解释成位置测试由位置步谓词顶层统一决定 (见 filterByPredicate)
+                else -> operand
             }
         }
 
@@ -515,7 +528,7 @@ class XPathEvaluator {
                 is PTok.Str -> {
                     pos++
                     val value = t.value
-                    Operand { PV.Text(value) }
+                    Operand { _, _, _ -> PV.Text(value) }
                 }
 
                 is PTok.Func -> {
@@ -527,7 +540,8 @@ class XPathEvaluator {
                     pos++
                     val inner = parseExpression()
                     expect(PTok.Close)
-                    Operand { e -> PV.Flag(inner.eval(e)) }
+                    //分组直传取值: `(2)` 仍是数 2, 布尔化只发生在 §3.4 取值处 (not/and/or/顶层)
+                    Operand { e, p, s -> inner.of(e, p, s) }
                 }
 
                 else -> throw NoStackTraceException(unsupported(src))
@@ -540,15 +554,20 @@ class XPathEvaluator {
             return when (name) {
                 "position", "last" -> {
                     expect(PTok.Close)
-                    Operand { e ->
-                        val (at, total) = siblingPositionAndTotal(e)
-                        PV.Num(if (name == "position") at.toDouble() else total.toDouble())
+                    Operand { _, p, s ->
+                        PV.Num(if (name == "position") p.toDouble() else s.toDouble())
                     }
                 }
 
                 "true", "false" -> {
                     expect(PTok.Close)
-                    Operand { PV.Flag(name == "true") }
+                    Operand { _, _, _ -> PV.Flag(name == "true") }
+                }
+
+                "not" -> {
+                    val inner = parseExpression()
+                    expect(PTok.Close)
+                    Operand { e, p, s -> PV.Flag(!inner.of(e, p, s).bool()) }
                 }
 
                 "contains", "starts-with" -> {
@@ -556,9 +575,9 @@ class XPathEvaluator {
                     expect(PTok.Comma)
                     val b = parseOperand()
                     expect(PTok.Close)
-                    Operand { e ->
-                        val target = a.of(e).text()
-                        val arg = b.of(e).text()
+                    Operand { e, p, s ->
+                        val target = a.of(e, p, s).text()
+                        val arg = b.of(e, p, s).text()
                         PV.Flag(if (name == "contains") target.contains(arg) else target.startsWith(arg))
                     }
                 }
@@ -598,34 +617,6 @@ class XPathEvaluator {
         val b = right.num()
         if (a.isNaN() || b.isNaN()) return null
         return a.compareTo(b)
-    }
-
-    /** 纯数字谓词 `[n]`: 规范里是位置测试, 序号取同名兄弟的 1 基序号 (§2.1)。 */
-    private fun positionEquals(element: Element, n: Double): Boolean =
-        n >= 1 && n == kotlin.math.floor(n) && siblingPositionAndTotal(element).first.toDouble() == n
-
-    /**
-     * 元素在其父节点**同名**子元素序列中的 1 基序号，与同名子元素总数。
-     *
-     * 基准为 W3C XPath 1.0 的谓词位置语义（节点先经节点测试过滤、位置从 1 开始）：
-     * archive 在 `modules/jsoup-compat` 自带一份同名的手写实现（`selectDescendants` 的 `[n]` 走 0 基
-     * 且未按标签名过滤、`position()=n` 走 1 基全兄弟），三处互相矛盾。本件不拿“原版也这么错”当包袱，
-     * 只按规范定对错，并让 `[n]`/`position()=n`/`last()` 共用本函数一个序号口径。
-     */
-    private fun siblingPositionAndTotal(element: Element): Pair<Int, Int> {
-        //无父节点（文档根）时它就是候选集里唯一节点: 序号 1、总数 1, `[1]`/`last()` 都应命中
-        val parent = element.parent() ?: return 1 to 1
-        val tag = element.tagName()
-        var position = 0
-        var total = 0
-        for (child in parent.children()) {
-            if (child.tagName() == tag) {
-                total++
-                if (child === element) position = total
-            }
-        }
-        //找不到自身序号时不做"当成第 1 个"的回退: 那会把错选伪装成命中
-        return position to total
     }
 }
 

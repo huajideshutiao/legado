@@ -160,9 +160,9 @@ class XPathEvaluatorPredicateTest {
         XPathEvaluator.evaluateElements(xpath, Ksoup.parse(html)).map { it.attr("id") }
 
     @Test
-    fun `纯数字与 position()=n 与 last() 共用同名兄弟 1 基序号`() {
+    fun `纯数字与 position()=n 与 last() 按父上下文候选组 1 基序号`() {
         val body = """<body><div id="a"></div><span id="s"></span><div id="b"></div><div id="c"></div></body>"""
-        // 同名兄弟计数: span 不得占位（旧实现 [n] 按全部子元素下标取）
+        // 节点测试先滤掉 span; 序号与总数在每个父上下文的候选组内取 (§2.4/§2.5)
         assertEquals(listOf("a"), idsOf(body, "//div[1]"))
         assertEquals(listOf("b"), idsOf(body, "//div[2]"))
         assertEquals(listOf("c"), idsOf(body, "//div[3]"))
@@ -264,6 +264,47 @@ class XPathEvaluatorPredicateTest {
         assertFailsWith<NoStackTraceException> { idsOf(deepHtml, "//div[string-length(@id)>1]") }
         assertFailsWith<NoStackTraceException> { idsOf(deepHtml, "//div[@id='b1' extra]") }
         assertFailsWith<NoStackTraceException> { idsOf(deepHtml, "//div[not(@id='b1']") }
+    }
+
+    // ─────────────────── 数值表达式与多谓词逐轮重编号（§2.4/§3.4 机制回归） ───────────────────
+
+    @Test
+    fun `数值表达式按布尔与数规则取值 内部数字不转位置测试`() {
+        val body = """<body><div id="a"></div><div id="b"></div><div id="c"></div></body>"""
+        // not(1): 数 1 按布尔取真 → 取反为假 (not 内部的数不得先转成位置测试再取反)
+        assertTrue(idsOf(body, "//div[not(1)]").isEmpty())
+        assertEquals(listOf("a", "b", "c"), idsOf(body, "//div[not(0)]"))
+        // (2)>1 与 (2)=2: 分组直传数值, 比较按数比 (括号内的数不得转成位置)
+        assertEquals(listOf("a", "b", "c"), idsOf(body, "//div[(2)>1]"))
+        assertEquals(listOf("a", "b", "c"), idsOf(body, "//div[(2)=2]"))
+        // 括号在谓词顶层化出数值仍是位置测试 (§2.4)
+        assertEquals(listOf("b"), idsOf(body, "//div[(2)]"))
+    }
+
+    @Test
+    fun `多谓词逐轮重编号且多父上下文含嵌套时按文档序合回`() {
+        val body = """<body><div id="a"></div><div id="b"></div><div id="c"></div></body>"""
+        // 第一轮 position()>1 后组内候选剩 [b, c], 第二轮在这轮候选集上重编序号: position()=1 取 b
+        assertEquals(listOf("b"), idsOf(body, "//div[position()>1][position()=1]"))
+        // 第二轮 last() 也是这轮的候选总数 (2), 不再按元素原父节点同名兄弟计
+        assertEquals(listOf("c"), idsOf(body, "//div[position()>1][last()]"))
+        // 纯数字谓词连用同口径: [2] 剩 b, 再 [1] 取该轮首位
+        assertEquals(listOf("b"), idsOf(body, "//div[2][1]"))
+        assertTrue(idsOf(body, "//div[1][2]").isEmpty())
+
+        // §2.5: // = /descendant-or-self::node()/, 其后标签步仍是子轴 → 每个父上下文各取各的序号
+        val nested = """<body><ul id="u1"><li id="a1"><ul id="u2"><li id="b1"></li><li id="b2"></li></ul></li><li id="a2"></li></ul></body>"""
+        assertEquals(listOf("a1", "b1"), idsOf(nested, "//li[1]"))
+        // 嵌套父组的候选在文档序上交错: 组间结果按原位合回 (u2 的 b2 在 u1 的 a2 之前)
+        assertEquals(listOf("b2", "a2"), idsOf(nested, "//li[2]"))
+        assertEquals(listOf("a1", "b1"), idsOf(nested, "//li[position()=1]"))
+
+        // 书源真实入口 (AnalyzeByXPath) 同样吃到逐轮重编结果
+        val viaSource = AnalyzeByXPath(body).getElements("//div[position()>1][position()=1]")
+            ?.filterIsInstance<Element>()
+            .orEmpty()
+            .map { it.attr("id") }
+        assertEquals(listOf("b"), viaSource)
     }
 }
 
