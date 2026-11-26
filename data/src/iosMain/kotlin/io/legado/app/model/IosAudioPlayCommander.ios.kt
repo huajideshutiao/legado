@@ -18,6 +18,9 @@ import io.legado.app.model.audio.AudioPlaySession
 import io.legado.app.model.audio.LyricPublisher
 import io.legado.app.model.audio.NowPlayingSessionHost
 import io.legado.app.help.media.maxLoadedTimeRangeEndMs
+import io.legado.app.constant.DirUsage
+import io.legado.app.utils.IosSecurityScopeLease
+import io.legado.app.utils.IosSecurityScopedStorage
 import io.legado.app.utils.canonicalizeUri
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
@@ -105,6 +108,9 @@ private class IosAvAudioPlayController : AudioPlayController {
     private var failObserver: Any? = null
     private var statusObserver: AvPlayerItemStatusObserver? = null
 
+    /** 本地音频文件在本端容器外时持有的目录租约 (播放期间一直生效, 卸源即释放)。 */
+    private var sourceLease: IosSecurityScopeLease? = null
+
     /**
      * 本次装载的就绪信号: [prepare] await 它, 由 onReady/onFailed 唤醒。
      *
@@ -161,6 +167,18 @@ private class IosAvAudioPlayController : AudioPlayController {
         val nsUrl = NSURL.URLWithString(url.canonicalizeUri()) ?: run {
             listener?.onPlayerError(IllegalArgumentException("非法 URL: $url"))
             return
+        }
+        // 本地音频在容器外: AVPlayer 读文件需要 security scope; 播放期间持有租约
+        if (url.startsWith("file://", ignoreCase = true)) {
+            val path = nsUrl.path
+            if (path != null) {
+                sourceLease = runCatching {
+                    IosSecurityScopedStorage.acquireLease(path, DirUsage.BookTree)
+                }.getOrElse {
+                    listener?.onPlayerError(it)
+                    return
+                }
+            }
         }
         // AVURLAssetHTTPHeaderFieldsKey 非公开头文件常量, platform 库无符号, 用字面量 key
         val options: Map<Any?, *>? = if (headers.isEmpty()) null else {
@@ -300,6 +318,8 @@ private class IosAvAudioPlayController : AudioPlayController {
         player = null
         item = null
         pendingSeekMs = 0
+        sourceLease?.close()
+        sourceLease = null
     }
 
     private companion object {

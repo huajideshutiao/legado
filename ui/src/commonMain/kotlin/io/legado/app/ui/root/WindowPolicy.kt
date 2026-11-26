@@ -58,7 +58,7 @@ object WindowPolicies {
         is AppRoute.Reader -> Reader
         is AppRoute.MangaReader -> Manga
         is AppRoute.VideoPlay -> VideoPlayer
-        is AppRoute.AudioPlay -> AudioPlay
+        is AppRoute.AudioPlay, is AppRoute.AudioDirect -> AudioPlay
         is AppRoute.BookInfo -> BookInfo
         // 其余页面无窗口特化: 编辑页/搜索/列表/WebView 曾各自声明 adjustResize, 现已是
         // 全局默认 (见 WindowPolicy.softInput), 逐页声明只剩重复

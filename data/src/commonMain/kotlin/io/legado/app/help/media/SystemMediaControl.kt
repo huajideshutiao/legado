@@ -196,7 +196,7 @@ object SystemMediaControl {
         val isPlaying = status == Status.PLAY
         val book = AudioPlayShared.book
         val lyric = publishedLyric
-        val chapterTitle = AudioPlayShared.durChapter?.title ?: ""
+        val chapterTitle = AudioPlayShared.durChapter?.title ?: AudioPlayShared.directTitle.orEmpty()
         sink?.sync(
             NowPlayingInfo(
                 // 开了车载歌词时标题就是当前歌词行 (车机/锁屏只有这一个文本通道),

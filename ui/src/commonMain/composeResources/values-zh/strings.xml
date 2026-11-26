@@ -233,6 +233,7 @@
     <string name="audio_energy_glow_title">动态文本辉光</string>
     <string name="audio_edge_glow_title">边缘光效</string>
     <string name="audio_lyric_overlay">桌面歌词</string>
+    <string name="audio_pick_lrc">选择歌词文件</string>
     <string name="audio_lyric_overlay_style">歌词外观</string>
     <string name="audio_lyric_overlay_enable">开启桌面歌词</string>
     <string name="audio_lyric_overlay_disable">关闭桌面歌词</string>

@@ -21,6 +21,7 @@ import io.legado.app.model.AudioPlayShared
 import io.legado.app.model.Lrc
 import io.legado.app.model.audioCoverFallback
 import io.legado.app.model.chapter.ChapterProgressSnapshot
+import io.legado.app.ui.root.AppRoute
 import io.legado.app.ui.root.BookContentKey
 import io.legado.app.ui.root.BookRef
 import io.legado.app.ui.root.ScreenModel
@@ -117,6 +118,10 @@ data class AudioPlayOverflowActions(
     val onToggleLyricOverlay: () -> Unit = {},
     /** 打开歌词外观设置 (iOS/鸿蒙浮窗自身没有设置按钮时由音频页菜单提供) */
     val onOpenLyricOverlayStyle: (() -> Unit)? = null,
+    /** 选择本地歌词文件 (仅本地音频书提供; null = 本端/本书不显示该入口) */
+    val onPickLrc: (() -> Unit)? = null,
+    /** 外部直投音频页: 隐藏依赖书籍/书源的菜单项 */
+    val isDirect: Boolean = false,
 )
 
 object AudioPlayPlatformProviders {
@@ -261,6 +266,9 @@ class AudioPlayScreenModel : ScreenModel {
     private var pendingLocateIndex: Int? = null
     private var pendingLocatePos = 0
 
+    /** 当前直投音频地址 (null = 书籍音频态)。 */
+    private var directUrl: String? = null
+
     /**
      * 路由目标 + 定位接纳。
      *
@@ -273,6 +281,7 @@ class AudioPlayScreenModel : ScreenModel {
         chapterIndex: Int?,
         chapterPos: Int?,
     ) {
+        directUrl = null
         val locateIndex = chapterIndex?.takeIf { it >= 0 }
         val locatePos = if (locateIndex != null) chapterPos ?: 0 else 0
         if (acceptedContentKey != key) {
@@ -312,6 +321,48 @@ class AudioPlayScreenModel : ScreenModel {
         when {
             index != AudioPlayShared.durChapterIndex -> AudioPlayShared.skipTo(index, pos)
             pos != AudioPlayShared.durChapterPos -> AudioPlayShared.adjustProgress(pos)
+        }
+    }
+
+    /**
+     * 接纳外部直投音频 (无书、不查书源、不落进度): 换掉原书籍内容, 地址直接交播放会话。
+     *
+     * 同地址重入只刷新标题, 不重起播 (与书籍音频页的同内容重入同一口径)。
+     */
+    fun acceptDirect(route: AppRoute.AudioDirect) {
+        if (directUrl == route.url) {
+            _state.update { it.copy(title = route.displayTitle) }
+            return
+        }
+        directUrl = route.url
+        // 与书籍目标交接同一顺序: 旧初始化退休 → 旧书最后进度落库 → 接纳直投 → 起播
+        val previousInit = initJob
+        previousInit?.cancel()
+        val handoffSnapshot = AudioPlayShared.progressSnapshot()
+        initJob = scope.launch {
+            previousInit?.join()
+            if (handoffSnapshot != null) {
+                withContext(NonCancellable) {
+                    AudioPlayShared.saveReadSnapshot(handoffSnapshot)
+                }
+            }
+            withContext(mainDispatcher) {
+                ensureActive()
+                acceptedContentKey = null
+                acceptedRequest = null
+                catalogLoadFailed = false
+                pendingLocateIndex = null
+                AudioPlayShared.beginDirectContent(route.url, route.displayTitle)
+                _state.value = AudioPlayUiState(
+                    title = route.displayTitle,
+                    inShelf = false,
+                    loading = true,
+                    prevEnabled = false,
+                    nextEnabled = false,
+                    isDirect = true,
+                )
+            }
+            AudioPlayShared.play()
         }
     }
     // endregion
@@ -655,6 +706,8 @@ data class AudioPlayUiState(
     val hasReview: Boolean = false,
     /** 书源是否配置了登录入口 (loginUrl/loginUi 非空, 决定右上角登录项显隐) */
     val hasLogin: Boolean = false,
+    /** 外部直投音频页 (无书: 隐藏目录/书签/书源等入口) */
+    val isDirect: Boolean = false,
 )
 
 /** 音频播放 UI 事件 (对照 [AudioPlayScreenContent] onXxx 回调) */

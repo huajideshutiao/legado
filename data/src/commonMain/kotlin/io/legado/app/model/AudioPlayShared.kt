@@ -8,7 +8,10 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.BookSource
+import io.legado.app.help.book.isAudio
+import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isNotShelf
+import io.legado.app.help.book.isVideo
 import io.legado.app.help.book.readSimulating
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.config.PreferenceProviders
@@ -124,6 +127,8 @@ object AudioPlayShared {
     /** 新内容被接纳: 旧书的就绪身份作废 (目录/媒体尚未就绪)。 */
     fun acceptContent(key: BookContentKey) {
         acceptedBookKey = key
+        directUrl = null
+        directTitle = null
         // 同内容重入保持原就绪身份 (媒体未重装)
         if (readyBookKey != key) readyBookKey = null
     }
@@ -160,6 +165,8 @@ object AudioPlayShared {
         durLrc.value = null
         acceptedBookKey = null
         readyBookKey = null
+        directUrl = null
+        directTitle = null
     }
 
     var chapterSize = 0
@@ -267,6 +274,38 @@ object AudioPlayShared {
     var durAudioSize = 0
     var inBookshelf = false
     var bookSource: BookSource? = null
+
+    /** 外部直投音频目标 (null = 当前是书籍音频/无目标): 页面/通知点击回跳用。 */
+    var directUrl: String? = null
+        private set
+    var directTitle: String? = null
+        private set
+
+    /** 接纳外部直投音频: 清书籍态、不建书不落库, 只把地址交给播放会话。 */
+    fun beginDirectContent(url: String, title: String?) {
+        stopPlay()
+        // 旧书的听书时长到此收尾; 直投没有可归属的书, 不再计入时长
+        ReadTimeRecorder.end(ReadTimeRecorder.Source.AUDIO)
+        status = Status.STOP
+        book = null
+        chapterList = null
+        bookSource = null
+        durChapter = null
+        durChapterIndex = 0
+        durChapterPos = 0
+        chapterSize = 0
+        simulatedChapterSize = 0
+        durPlayUrl = url
+        durCoverUrl = null
+        durAudioSize = 0
+        publishedLrcKey = null
+        durLrc.value = null
+        inBookshelf = false
+        acceptedBookKey = null
+        readyBookKey = null
+        directUrl = url
+        directTitle = title
+    }
 
     // ---------- Service 派发 (经 AudioPlayCommander 抽象, 平台差异见接口注释) ----------
 
@@ -443,6 +482,8 @@ object AudioPlayShared {
         durChapterPos = book.durChapterPos
         durPlayUrl = ""
         durAudioSize = 0
+        directUrl = null
+        directTitle = null
         upDurChapter()
         postEvent(EventBus.AUDIO_BUFFER_PROGRESS, 0)
     }
@@ -465,6 +506,64 @@ object AudioPlayShared {
             cur.simulatedTotalChapterNum()
         } else {
             list.size
+        }
+    }
+
+    /**
+     * 目录重排后按章址把当前播放索引同步到新目录 (目录更新按 url 映射新旧 index)。
+     *
+     * 找不到当前章址时保持原值: 目录删章等情形不猜新位置。
+     */
+    fun syncActiveChapterIndex() {
+        val chapter = durChapter ?: return
+        val list = chapterList ?: return
+        val newIndex = list.indexOfFirst { it.url == chapter.url }
+        if (newIndex < 0 || newIndex == durChapterIndex) return
+        durChapterIndex = newIndex
+        durChapter = list[newIndex]
+        book?.durChapterIndex = newIndex
+    }
+
+    /** 媒体目录书 (本地音频/视频): 目录里的一级子目录是卷, 不是可播章。 */
+    private fun isMediaChapterBook(): Boolean = book?.let {
+        it.isLocal && (it.isAudio || it.isVideo)
+    } == true
+
+    /**
+     * 从 [from] 起按 [step] 找最近的非卷章; [wrap] 为真时到边界后从头/尾再扫一轮。
+     *
+     * 非媒体目录书原样返回 [from], 不改变普通音频书的既有切章行为。
+     */
+    private fun playableIndex(from: Int, step: Int, wrap: Boolean = false): Int? {
+        if (!isMediaChapterBook()) return from
+        val list = chapterList ?: return from
+        var index = from
+        while (index in list.indices) {
+            if (!list[index].isVolume) return index
+            index += step
+        }
+        if (!wrap) return null
+        val range = if (step > 0) 0..list.lastIndex else list.lastIndex downTo 0
+        return range.firstOrNull { !list[it].isVolume }
+    }
+
+    /**
+     * 落库章节变量 (当前实现是章级手选歌词引用); 未入架书只改内存。
+     */
+    suspend fun saveChapterVariable(chapter: BookChapter) {
+        durChapter = chapter
+        chapterList?.let { list ->
+            val index = list.indexOfFirst { it.url == chapter.url }
+            if (index >= 0 && list[index] !== chapter) {
+                chapterList = list.toMutableList().also { it[index] = chapter }
+            }
+        }
+        val book = book ?: return
+        if (!inBookshelf) return
+        withContext(IoDispatcher) {
+            AppDbProviders.get().bookChapterDao.upVariable(
+                book.bookUrl, chapter.url, chapter.variable
+            )
         }
     }
 
@@ -506,13 +605,14 @@ object AudioPlayShared {
 
     fun skipTo(index: Int, startPos: Int = 0) {
         if (index !in 0..<simulatedChapterSize) return
+        val target = playableIndex(index, step = 1) ?: return
         ReadTimeRecorder.flushAll()
         stopPlay()
-        durChapterIndex = index
+        durChapterIndex = target
         durChapterPos = startPos
         // 同步落到 book, 否则 Service 读 book.durChapterPos 会拿到旧值(saveRead 是 async 落库)
         book?.durChapterPos = startPos
-        book?.durChapterIndex = index
+        book?.durChapterIndex = target
         durPlayUrl = ""
         saveRead()
         AudioPlayCommanders.get().loadPlayUrl()
@@ -520,9 +620,10 @@ object AudioPlayShared {
 
     fun prev() {
         if (durChapterIndex <= 0) return
+        val target = playableIndex(durChapterIndex - 1, step = -1) ?: return
         ReadTimeRecorder.flushAll()
         stopPlay()
-        durChapterIndex -= 1
+        durChapterIndex = target
         durChapterPos = 0
         durPlayUrl = ""
         // 同步落到 book (saveRead 是 async 落库): doLoadPlayUrl 的章节作废校验
@@ -539,10 +640,16 @@ object AudioPlayShared {
         if (simulatedChapterSize <= 0) return false
         val newIndex = when (playMode) {
             PlayMode.LIST_END_STOP ->
-                if (durChapterIndex + 1 < simulatedChapterSize) durChapterIndex + 1 else return false
-            PlayMode.SINGLE_LOOP -> durChapterIndex
-            PlayMode.RANDOM -> (0 until simulatedChapterSize).random()
-            PlayMode.LIST_LOOP -> (durChapterIndex + 1) % simulatedChapterSize
+                if (durChapterIndex + 1 < simulatedChapterSize) {
+                    playableIndex(durChapterIndex + 1, step = 1, wrap = false) ?: return false
+                } else return false
+            PlayMode.SINGLE_LOOP -> playableIndex(durChapterIndex, step = 1, wrap = true) ?: return false
+            PlayMode.RANDOM -> playableIndex(
+                (0 until simulatedChapterSize).random(), step = 1, wrap = true
+            ) ?: return false
+            PlayMode.LIST_LOOP -> playableIndex(
+                (durChapterIndex + 1) % simulatedChapterSize, step = 1, wrap = true
+            ) ?: return false
         }
         ReadTimeRecorder.flushAll()
         stopPlay()

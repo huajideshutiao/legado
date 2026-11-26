@@ -150,6 +150,7 @@ fun SharedAudioPlayScreenContent(
         onNext = { onEvent(AudioPlayUiEvent.Next) },
         onChangePlayMode = { onEvent(AudioPlayUiEvent.ChangePlayMode) },
         onOpenToc = onOpenToc,
+        showToc = !state.isDirect,
         onSeek = { onEvent(AudioPlayUiEvent.Seek(it)) },
         onSetTimer = { onEvent(AudioPlayUiEvent.SetTimer(it)) },
         onSetSpeed = { onEvent(AudioPlayUiEvent.SetSpeed(it)) },

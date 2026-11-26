@@ -11,6 +11,8 @@ import io.legado.app.data.entities.VideoResolution
 import io.legado.app.data.entities.VideoSource
 import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.book.BookChapterLoader
+import io.legado.app.help.book.BookHelpShared
+import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.resolveWebDavPlayable
@@ -31,7 +33,7 @@ import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.root.VideoPlayTarget
 import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.screenModelScope
-import io.legado.app.utils.hasPlayableScheme
+import io.legado.app.model.video.VideoMediaParser
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.systemCurrentTimeMillis
 import kotlinx.coroutines.CancellationException
@@ -258,6 +260,12 @@ class VideoPlayViewModelShared(
     /** 播放错误已重试标记 (配合 [retryOnPlayError] 仅首次重试) */
     private var hasRetriedOnError = false
 
+    /** 本次媒体输入来自缓存副本 (播不出来时首次重试改走直链, 不重试同一坏缓存)。 */
+    private var playingFromCache = false
+
+    /** 已确认播不出的缓存章节 (书址+章节地址): 本章后续装载不再优先缓存。 */
+    private var cacheBypassKey: String? = null
+
     /**
      * 章节装载守卫 (四模式共用, 见 [ChapterLoadingGuard])。
      *
@@ -381,6 +389,8 @@ class VideoPlayViewModelShared(
         publishedEpoch = epoch
         pendingSeekMs = 0L
         hasRetriedOnError = false
+        playingFromCache = false
+        cacheBypassKey = null
         _chapterSize.value = 0
         _curChapterIndex.value = 0
         _curChapterTitle.value = direct?.displayTitle.orEmpty()
@@ -511,6 +521,29 @@ class VideoPlayViewModelShared(
 
     /** 内存目录里的章 (进度快照/书签取章名用)。 */
     fun chapterAt(index: Int): BookChapter? = chapterList?.getOrNull(index)
+
+    /** 缓存章节的键: 书名+章址, 跨书同地址不串。 */
+    private fun mediaCacheKey(book: Book?, chapter: BookChapter): String =
+        "${book?.bookUrl}\u0000${chapter.url}"
+
+    /**
+     * 本章可用的缓存媒体副本 (线上音视频书才有); 已确认播不出的章节不再命中。
+     *
+     * 文件名规则与缓存下载队列同源: [BookHelpShared.chapterMediaSuffixes] 白名单后缀 +
+     * 章节基名; 文件引用由 [BookStorageProviders] 给出本端可播形态。
+     */
+    private fun cachedMediaUri(book: Book, chapter: BookChapter): String? {
+        if (cacheBypassKey == mediaCacheKey(book, chapter)) return null
+        if (!BookHelpShared.isChapterMediaBook(book)) return null
+        val storage = BookStorageProviders.get()
+        for (suffix in BookHelpShared.chapterMediaSuffixes) {
+            val fileName = chapter.getFileName(suffix)
+            if (storage.hasCacheFile(book, fileName)) {
+                return storage.getCacheFileUri(book, fileName)
+            }
+        }
+        return null
+    }
 
     /**
      * 交接快照落库后的云端收尾: 独立 scope, 不进入新内容装载等待 (时机与次数同原交接)。
@@ -672,6 +705,35 @@ class VideoPlayViewModelShared(
                     if (!stillCurrent()) return@withContext
                     _curChapterTitle.value = chapter.title
 
+                    // 有效缓存副本优先: 离线/断网也能直接起播; 清晰度选择在缓存态下不可用,
+                    // 播不出时首次重试改走直链并恢复源配置
+                    cachedMediaUri(book, chapter)?.let { cachedUri ->
+                        publishCachedVideo(cachedUri, index, currentJob, epoch)
+                        if (source != null && stillCurrent()) {
+                            preloader.preload(
+                                book = book,
+                                chapters = chapters,
+                                centerIndex = chapterIndex,
+                                inBookshelf = !book.isNotShelf,
+                            ) { target ->
+                                WebBook.getContentAwait(
+                                    source,
+                                    book,
+                                    target,
+                                    chapters.nextPlayable(target.index + 1, +1)?.url,
+                                    needSave = false
+                                )
+                            }
+                        }
+                        if (persistProgress && stillCurrent()) {
+                            saveRead(book, chapterIndex, 0L, chapter)
+                        }
+                        if (stillCurrent()) {
+                            upToc()
+                        }
+                        return@withContext
+                    }
+
                     // 拉章节内容 (needSave=false: 视频内容是 URL 字符串非文件, 不写本地缓存)
                     val nextChapterUrl = chapters.nextPlayable(chapterIndex + 1, +1)?.url
                     val content = runCatching {
@@ -797,18 +859,33 @@ class VideoPlayViewModelShared(
         )
     }
 
-    /**
-     * 一次解析的产物 (不碰共享状态): 在守卫锁外算好, 提交时再整体写入。
-     *
-     * [error] 非 null = 解析出了坏配置, 只写三个状态源 + 加载错误, 不换 url。
-     */
-    private class ParsedVideo(
-        val videoSource: VideoSource?,
-        val resolutions: List<VideoResolution>,
-        val resolutionIndex: Int,
-        val url: AnalyzeUrlCore? = null,
-        val error: String? = null,
-    )
+    /** 缓存副本起播: 清掉上一轮的清晰度入口, 只发布本地媒体引用。 */
+    private fun publishCachedVideo(
+        cachedUri: String,
+        index: Int,
+        currentJob: Job?,
+        epoch: Int,
+    ) {
+        loadGuard.withCurrentJob(index, currentJob) {
+            if (!isCurrentContent(epoch)) return@withCurrentJob
+            _videoSource.value = null
+            _resolutions.value = emptyList()
+            _currentResolutionIndex.value = 0
+            _startPositionMs.value = pendingSeekMs
+            pendingSeekMs = 0L
+            playingFromCache = true
+            _videoUrl.value = AnalyzeUrlFactories.create("").apply { url = cachedUri }
+            // 本代媒体输入已真正发布 (守卫与代次在同一点成立)
+            mediaInputEpoch = epoch
+        }
+    }
+
+    /** 一次解析的产物 (data 层 [VideoMediaParser]), 在守卫锁外算好, 提交时整体写入。 */
+    private fun buildParsedVideo(
+        content: String,
+        source: BookSource?,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): VideoMediaParser.ParsedVideoMedia = VideoMediaParser.parse(content, source, extraHeaders)
 
     /**
      * 解析视频源内容 (对照 desktop `VideoPlayerViewModel.parseVideoContent` /
@@ -823,7 +900,7 @@ class VideoPlayViewModelShared(
      *    - 其他: 当作内存 m3u8 内容, 用 fakeUrl `https://example.com/memory.m3u8` 作 Referer
      *    - `#BASE:` 前缀: 提取真正的 Referer (前缀行), 余下为 m3u8 内容
      *
-     * 解析算法委托同包 [parseVideoSource] + [extractVideoUrlAndReferer] (已下沉工具函数);
+     * 解析算法委托 data 层 [VideoMediaParser] (播放页与缓存下载队列共用);
      * 解析在守卫锁外完成, 状态写入整体放在 [ChapterLoadingGuard.withCurrentJob] 内 ——
      * 校验与写入同锁, 切章/加载中切档的作废写不会插在"校验通过 → 写入"之间, 否则晚到的
      * 解析结果会把用户刚选的清晰度覆盖回默认档。
@@ -848,6 +925,7 @@ class VideoPlayViewModelShared(
         loadGuard.withCurrentJob(index, currentJob) {
             if (!isCurrentContent(epoch)) return@withCurrentJob
             if (parsed.error != null) {
+                playingFromCache = false
                 _videoSource.value = parsed.videoSource
                 _resolutions.value = parsed.resolutions
                 _currentResolutionIndex.value = parsed.resolutionIndex
@@ -862,59 +940,11 @@ class VideoPlayViewModelShared(
             _currentResolutionIndex.value = parsed.resolutionIndex
             _startPositionMs.value = pendingSeekMs
             pendingSeekMs = 0L
+            playingFromCache = false
             _videoUrl.value = parsed.url
             // 本代媒体输入已真正发布 (守卫与代次在同一点成立)
             mediaInputEpoch = epoch
         }
-    }
-
-    /** 纯解析 (不碰共享状态): JSON / `name::url` 多分辨率 → 默认档 URL; 否则直链 / 内存 m3u8。 */
-    private fun buildParsedVideo(
-        content: String,
-        source: BookSource?,
-        extraHeaders: Map<String, String> = emptyMap(),
-    ): ParsedVideo {
-        val videoSource = parseVideoSource(content)
-        if (videoSource != null && videoSource.resolutions.isNotEmpty()) {
-            val resolution = videoSource.resolutions.getOrNull(videoSource.defaultIndex)
-            if (resolution == null) {
-                // defaultIndex 越界等坏配置: 不得静默回 Idle (那是“纯黑且连重试入口都没有”)
-                return ParsedVideo(
-                    videoSource = videoSource,
-                    resolutions = videoSource.resolutions,
-                    resolutionIndex = videoSource.defaultIndex,
-                    error = "视频源分辨率配置错误 (defaultIndex=${videoSource.defaultIndex})",
-                )
-            }
-            return ParsedVideo(
-                videoSource = videoSource,
-                resolutions = videoSource.resolutions,
-                resolutionIndex = videoSource.defaultIndex,
-                url = AnalyzeUrlFactories.create(
-                    rawUrl = resolution.url,
-                    source = source,
-                    headerMapF = resolution.headers.ifEmpty { videoSource.headers },
-                ),
-            )
-        }
-        // 直接 URL / 内存 m3u8
-        val url = if (content.hasPlayableScheme()) {
-            // 可播直链: 用 AnalyzeUrlCore 包装 (带书源 header / cookie / charset);
-            // extraHeaders 是播放器必需的凭据 (WebDav 视频书), 不得被书源头覆盖
-            AnalyzeUrlFactories.create(
-                rawUrl = content,
-                source = source,
-                headerMapF = extraHeaders.ifEmpty { null },
-            )
-        } else {
-            // 内存 m3u8: 保留 fakeUrl + Referer 语义, 供 UI 层播放库接入时复用
-            val (videoUrl, fakeUrl) = extractVideoUrlAndReferer(content)
-            AnalyzeUrlFactories.create("").apply {
-                url = videoUrl
-                headerMap["Referer"] = fakeUrl
-            }
-        }
-        return ParsedVideo(videoSource = null, resolutions = emptyList(), resolutionIndex = 0, url = url)
     }
 
     /**
@@ -936,6 +966,8 @@ class VideoPlayViewModelShared(
         val source = _videoSource.value ?: return
         val resolution = source.getResolution(index) ?: return
         val startMs = cancelInFlightLoad(seekPositionMs)
+        // 手选清晰度即明确不走缓存副本 (缓存件只对应下载时的那一档)
+        playingFromCache = false
         _currentResolutionIndex.value = index
         _startPositionMs.value = startMs
         _videoUrl.value = AnalyzeUrlFactories.create(
@@ -1037,6 +1069,13 @@ class VideoPlayViewModelShared(
         if (isDirect) return false
         if (hasRetriedOnError) return false
         hasRetriedOnError = true
+        // 缓存副本播不出: 本次重试改走直链, 不拿同一条坏缓存再试一遍
+        if (playingFromCache) {
+            chapterAt(_curChapterIndex.value)?.let { chapter ->
+                cacheBypassKey = mediaCacheKey(curBook, chapter)
+            }
+            playingFromCache = false
+        }
         refreshChapter(persistProgress = false, seekPositionMs = seekPositionMs)
         return true
     }

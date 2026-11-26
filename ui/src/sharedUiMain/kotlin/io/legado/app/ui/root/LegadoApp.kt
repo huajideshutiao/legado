@@ -874,6 +874,14 @@ private suspend fun handleLaunchRequest(
                             chapterPos = AudioPlayShared.durChapterPos,
                         )
                     )
+                } else if (AudioPlayShared.directUrl != null) {
+                    // 外部直投音频正在播: 通知点击回到直投页 (无书可解析)
+                    navigator.push(
+                        AppRoute.AudioDirect(
+                            url = AudioPlayShared.directUrl!!,
+                            title = AudioPlayShared.directTitle,
+                        )
+                    )
                 } else if (request.bookUrl != null) {
                     // 冷启动(进程被杀)内存 book 已丢: 回落 DB 解析 bookUrl (书架书)
                     val bookUrl = request.bookUrl!!

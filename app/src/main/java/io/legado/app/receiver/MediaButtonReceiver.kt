@@ -15,6 +15,7 @@ import io.legado.app.ui.book.read.HeadlessReadAloud
 import io.legado.app.ui.book.read.ReadBookEvents
 import io.legado.app.ui.root.AppNavigatorProviders
 import io.legado.app.ui.root.AppRoute
+import io.legado.app.ui.root.isAudioPage
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.postEvent
 
@@ -112,9 +113,9 @@ class MediaButtonReceiver : BroadcastReceiver() {
                     // break
                 }
 
-                // AudioPlay 已下沉为共享路由, 栈顶为该路由时由页面响应媒体键事件
+                // AudioPlay/AudioDirect 在栈顶时由页面响应媒体键事件
                 // getOrNull: 广播接收器在无界面 (仅前台服务) 时也会收到媒体键
-                AppNavigatorProviders.getOrNull()?.currentRoute is AppRoute.AudioPlay ->
+                AppNavigatorProviders.getOrNull()?.currentRoute?.isAudioPage == true ->
                     postEvent(EventBus.MEDIA_BUTTON, true)
 
                 // Reader 阅读页在栈顶时由页面响应媒体键事件 (对照原版 ReadBookActivity 分支

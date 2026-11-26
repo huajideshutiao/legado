@@ -118,6 +118,27 @@ sealed interface AppRoute {
         val chapterPos: Int? = null,
     ) : AppRoute
 
+    /**
+     * 外部交给我们的可直接播放音频 (本地文件 / content URI): 没有书、不查书源、
+     * 不拉目录、不落进度、不写书签。需要书源规则解析的网页地址不走这里。
+     *
+     * [url] 必须是已归一化的可播 URI (带 http/https/file/content scheme)。
+     */
+    @Serializable
+    @SerialName("audio_direct")
+    data class AudioDirect(
+        val url: String,
+        val title: String? = null,
+    ) : AppRoute {
+        /** 标题栏显示名: 显式标题优先, 否则取地址末段 (先切掉 fragment/query)。 */
+        val displayTitle: String
+            get() = title?.takeIf { it.isNotBlank() }
+                ?: url.substringBefore('#').substringBefore('?')
+                    .substringAfterLast('/').substringAfterLast('\\')
+                    .takeIf { it.isNotBlank() }
+                ?: url
+    }
+
     @Serializable
     @SerialName("video_play")
     data class VideoPlay(

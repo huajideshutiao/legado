@@ -233,6 +233,7 @@
     <string name="audio_energy_glow_title">Dynamic text glow</string>
     <string name="audio_edge_glow_title">Edge glow</string>
     <string name="audio_lyric_overlay">Lyrics overlay</string>
+    <string name="audio_pick_lrc">Choose lyric file</string>
     <string name="audio_lyric_overlay_style">Lyrics appearance</string>
     <string name="audio_lyric_overlay_enable">Turn on lyrics overlay</string>
     <string name="audio_lyric_overlay_disable">Turn off lyrics overlay</string>

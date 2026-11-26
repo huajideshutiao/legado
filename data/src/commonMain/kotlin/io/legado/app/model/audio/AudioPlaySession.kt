@@ -234,7 +234,9 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
             // 先落播放意图再判直链 (顺序对照 app 原版 resume): 暂停作废了在途装载时直链为空,
             // 这条补资源的早退路径同样要切到"在播"、并计入听书时长
             isPaused = false
-            ReadTimeRecorder.start(ReadTimeRecorder.Source.AUDIO, AudioPlayShared.book?.name ?: "")
+            AudioPlayShared.book?.let {
+                ReadTimeRecorder.start(ReadTimeRecorder.Source.AUDIO, it.name)
+            }
             // 直链还没解析过 (会话刚起 / 播完停在末章 / 暂停作废了在途装载): 先补齐资源再起播
             if (url.isEmpty() || AudioPlayShared.durPlayUrl.isEmpty()) {
                 AudioPlayShared.loadOrUpPlayUrl()
@@ -315,7 +317,9 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
             onTimeout = { AudioPlayShared.stop() },
             onTick = { host.onSessionSync() },
         )
-        ReadTimeRecorder.start(ReadTimeRecorder.Source.AUDIO, AudioPlayShared.book?.name ?: "")
+        AudioPlayShared.book?.let {
+            ReadTimeRecorder.start(ReadTimeRecorder.Source.AUDIO, it.name)
+        }
         host.onSessionStart()
         val pending = host.pendingTimerMinute
         if (pending > 0) {
@@ -511,12 +515,14 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
     override fun onPlayerError(error: Throwable) {
         handleEngineCallback {
             if (host.onPlayerErrorIntercept(error)) return@handleEngineCallback
-            if (!hasRefreshedOnPlayError) {
+            if (!hasRefreshedOnPlayError && AudioPlayShared.directUrl == null) {
                 // 首错静默: 直链多半过期了, 清掉 resourceUrl 重新解析一次
+                // (直投没有章节可重新解析, 不吞首错, 直接走下面的真实报错)
                 hasRefreshedOnPlayError = true
                 manager.refreshChapter()
                 return@handleEngineCallback
             }
+            hasRefreshedOnPlayError = true
             manager.cancelProgressJob()
             isPaused = true
             // 对照 app 原版 onPlayerError: 只落 STOP + 提示, 不终结会话 —— 通知与播控卡片留着,

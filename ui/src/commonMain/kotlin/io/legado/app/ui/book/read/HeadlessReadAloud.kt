@@ -17,6 +17,7 @@ import io.legado.app.model.ReadBookPlatforms
 import io.legado.app.model.ReadBookShared
 import io.legado.app.ui.root.AppNavigatorProviders
 import io.legado.app.ui.root.AppRoute
+import io.legado.app.ui.root.isAudioPage
 import io.legado.app.ui.root.screenModelScope
 import io.legado.app.utils.postEvent
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -102,7 +103,7 @@ object HeadlessReadAloud {
             }
 
             // 音频页在栈顶: 交页面切换 (AudioPlayScreenModel 订阅 EventBus.MEDIA_BUTTON)
-            AppNavigatorProviders.getOrNull()?.currentRoute is AppRoute.AudioPlay ->
+            AppNavigatorProviders.getOrNull()?.currentRoute?.isAudioPage == true ->
                 postEvent(EventBus.MEDIA_BUTTON, true)
 
             // 阅读页在 / 都不在: 由 [start] 分流 (前者交页面, 后者无头起播)

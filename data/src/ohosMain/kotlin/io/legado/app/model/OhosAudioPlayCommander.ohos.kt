@@ -1,10 +1,12 @@
 package io.legado.app.model
 
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.DirUsage
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.help.file.OhosDirAuthorizations
 import io.legado.app.help.coroutine.SingleJobSlot
 import io.legado.app.help.http.KmpRequestBuilder
 import io.legado.app.help.http.OkHttpClientProviders
@@ -112,6 +114,19 @@ class OhosAudioPlayCommander : NowPlayingSessionHost() {
         ).resolveMedia()
         resolvedUrl = mediaUrl
         resolvedHeaders = headers
+        // 本地音频: 桥侧只认本地 fd 源, 先激活目录授权并把 file:// 还原为路径; 不走网络流播
+        if (mediaUrl.startsWith("/") || mediaUrl.startsWith("file://", ignoreCase = true)) {
+            val path = if (mediaUrl.startsWith("file://", ignoreCase = true)) {
+                mediaUrl.substring("file://".length)
+            } else {
+                mediaUrl
+            }
+            val authorizedPath = OhosDirAuthorizations.ensureActivatedFor(path, DirUsage.BookTree)
+            streaming = false
+            avController.setSource(authorizedPath, startPosMs)
+            avController.prepare()
+            return
+        }
         startStreaming(mediaUrl, headers)
     }
 

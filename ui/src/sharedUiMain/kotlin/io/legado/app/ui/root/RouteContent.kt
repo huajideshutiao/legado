@@ -248,7 +248,7 @@ fun RouteContent(
             true
         }
 
-        is AppRoute.AudioPlay -> {
+        is AppRoute.AudioPlay, is AppRoute.AudioDirect -> {
             AudioPlayRoute(entry, navigator, screenModelStore)
             true
         }

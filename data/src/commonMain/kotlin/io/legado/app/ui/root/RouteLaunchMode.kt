@@ -24,8 +24,8 @@ val AppRoute.launchMode: RouteLaunchMode
     get() = when (this) {
         // 原版 singleTask
         is AppRoute.Main, is AppRoute.Reader, is AppRoute.MangaReader, is AppRoute.BookInfoEdit,
-        is AppRoute.AudioPlay, is AppRoute.BookSourceEdit, is AppRoute.ReplaceEdit,
-        is AppRoute.About -> RouteLaunchMode.SingleTask
+        is AppRoute.AudioPlay, is AppRoute.AudioDirect, is AppRoute.BookSourceEdit,
+        is AppRoute.ReplaceEdit, is AppRoute.About -> RouteLaunchMode.SingleTask
 
         // 四类内容页 (小说/音频/视频/漫画) 各最多一页: 视频页按单例页处理
         is AppRoute.VideoPlay -> RouteLaunchMode.SingleTask
@@ -40,8 +40,15 @@ val AppRoute.launchMode: RouteLaunchMode
         else -> RouteLaunchMode.Standard
     }
 
+/** 音频页 (书籍音频页或外部直投音频页): 媒体键交页面响应, 窗口策略一致。 */
+val AppRoute.isAudioPage: Boolean
+    get() = this is AppRoute.AudioPlay || this is AppRoute.AudioDirect
+
 /** 两个路由是否指向同一类页面: 单例判定按页面类型, 不看参数 (对照原版按 Activity 类判定)。 */
-internal fun AppRoute.samePage(other: AppRoute): Boolean = this::class == other::class
+internal fun AppRoute.samePage(other: AppRoute): Boolean =
+    this::class == other::class ||
+        (this is AppRoute.AudioPlay && other is AppRoute.AudioDirect) ||
+        (this is AppRoute.AudioDirect && other is AppRoute.AudioPlay)
 
 /**
  * 四类内容页 (小说/音频/视频/漫画): 每类在栈中最多一个 entry, 不同类可并存。
@@ -49,5 +56,5 @@ internal fun AppRoute.samePage(other: AppRoute): Boolean = this::class == other:
  * 恢复导航快照、替换栈顶时据此收拢同类页面, 不触碰其它页面。
  */
 internal val AppRoute.isSingletonContentPage: Boolean
-    get() = this is AppRoute.Reader || this is AppRoute.AudioPlay ||
+    get() = this is AppRoute.Reader || this is AppRoute.AudioPlay || this is AppRoute.AudioDirect ||
         this is AppRoute.VideoPlay || this is AppRoute.MangaReader
