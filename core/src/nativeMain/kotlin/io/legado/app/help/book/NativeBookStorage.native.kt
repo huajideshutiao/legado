@@ -25,23 +25,16 @@ import okio.IOException
  * - 章节文件: `book_cache/{bookFolderName}/{chapterFileName}`
  *   (chapterFileName 由 [BookChapter.getFileName] 派生, 形如 `00001-abc123.nb`)
  *
- * # 行为对齐 jvmMain JvmBookStorage / 原 iOS IosBookStorage / 原 ohos OhosBookStorage
- * - [saveText]: [File.mkdirs] + [File.writeText] (UTF-8)
+ * # 行为清单
+ * - [saveText]: [File.mkdirs] + [io.legado.app.help.writeTextAtomically] (同目录临时件 + 改名
+ *   就位; 阅读页与写入并发整读同一章节文件, 不能让读方拿到半截正文)
  * - [getContent]: [File.readText] (UTF-8) + 空字符串视为无内容
  * - [hasContent]: [File.exists]
  * - [delContent]/[clearCache]: [File.deleteRecursively] (递归删除整本书缓存目录)
  * - [getChapterFiles]: [File.listFiles] + 过滤普通文件 (排除子目录)
- * - [updateCacheFolder]: [File.renameTo] 查返回值 (与 JVM Files.move / iOS NSFileManager.moveItemAtPath 等价),
- *   失败时原目录原地不动并如实记日志
+ * - [updateCacheFolder]: [File.renameTo] 查返回值, 失败时原目录原地不动并如实记日志
  * - [clearInvalidCache]/[clearInvalidBookFolders]: 委托 [BookHelpShared] 统一编排
  *   (遍历 + 累计大小 + 按修改时间淘汰, 三端共用)
- *
- * # 与原 iOS 端差异 (统一为 kotlin.io.File 后)
- * - 原子写: iOS 用 NSData.writeToFile(atomically=true); 统一后用 [File.writeText]
- *   (Kotlin/Native kotlin.io.File 无原子写 API, 与 jvmMain Files.write 行为一致, 已足够)
- * - 文件大小/修改时间: iOS 用 NSFileManager.attributesOfItemAtPath 取 NSFileSize/NSFileModificationDate;
- *   统一后用 [File.length] / [File.lastModified] (返回 epoch millis, 与 iOS NSDate.timeIntervalSince1970*1000 等价)
- * - 普通文件判断: iOS 用 attributesOfItemAtPath 取 NSFileType; 统一后用 [File.isFile]
  *
  * 模式参考 [io.legado.app.help.book.JvmBookStorage] / [io.legado.app.help.config.AppConfigProviders]。
  */
@@ -56,7 +49,6 @@ class NativeBookStorage(
         val dir = File(bookDir)
         if (!dir.exists()) return emptyList()
         // listFiles 返回目录下所有项的 File 对象 (含子目录), 过滤出普通文件
-        // 与 JVM Files.list + Files.isRegularFile / iOS contentsOfDirectoryAtPath + isRegularFile 行为对齐
         val files = dir.listFiles() ?: return emptyList()
         return files.filter { it.isFile }.map { it.name }
     }
@@ -67,8 +59,9 @@ class NativeBookStorage(
 
     override fun readCacheFile(book: Book, fileName: String): String? {
         val file = File(resolveCacheFile(book, fileName))
+        // 不存在 = null 未命中; 真实读取错误原样抛出, 不吞成未命中
         if (!file.exists()) return null
-        return runCatching { file.readText() }.getOrNull()
+        return file.readText()
     }
 
     override fun createCacheFile(book: Book, fileName: String) {
@@ -97,24 +90,21 @@ class NativeBookStorage(
 
     override fun getContent(book: Book, chapter: BookChapter): String? {
         val file = File(resolveChapterFile(book, chapter))
+        // 不存在 = null 未命中; 真实读取错误原样抛出, 不吞成未命中
         if (!file.exists()) return null
-        // readText (UTF-8) (与 JVM Files.readAllBytes + UTF-8 解码 / iOS NSData→String 行为等价)
-        val text = runCatching { file.readText() }.getOrNull() ?: return null
-        // 与 Android BookHelp.getContent 行为对齐: 空字符串视为无内容
-        return text.ifEmpty { null }
+        return file.readText().ifEmpty { null }
     }
 
     override fun delContent(book: Book) {
         val bookDir = File(resolveBookDir(book))
         if (bookDir.exists()) {
-            // 递归删除整本书缓存目录 (与 Android FileUtils.delete / iOS removeItemAtPath 行为对齐)
+            // 递归删除整本书缓存目录
             bookDir.deleteRecursively()
         }
     }
 
     override fun delContent(book: Book, chapter: BookChapter) {
-        // 删除单个章节缓存文件 (与 Android BookHelp.delContent 行为对齐)
-        // 路径: {rootPath}/{bookFolderName}/{chapterFileName}
+        // 删除单个章节缓存文件, 路径: {rootPath}/{bookFolderName}/{chapterFileName}
         val file = File(resolveChapterFile(book, chapter))
         if (file.exists()) {
             file.delete()
@@ -137,27 +127,23 @@ class NativeBookStorage(
     }
 
     override fun updateCacheFolder(oldBook: Book, newBook: Book) {
-        // 与 Android BookHelp.updateCacheFolder / iOS updateCacheFolder 行为对齐:
-        // 用 getFolderNameNoCache 比较 + rename
         val oldName = oldBook.getFolderNameNoCache()
         val newName = newBook.getFolderNameNoCache()
         if (oldName == newName) return
         val oldDir = File("$rootPath/$oldName")
         if (!oldDir.exists()) return
         val newDir = File("$rootPath/$newName")
-        // 确保新目录父目录存在 (与 JVM Files.createDirectories(newDir.parent) 行为对齐)
         newDir.parentFile?.mkdirs()
-        // renameTo 替换已存在目标 (与 JVM StandardCopyOption.REPLACE_EXISTING / iOS moveItemAtPath 行为对齐)
-        // 注意: kotlin.io.File.renameTo 在目标已存在时行为依赖平台 (POSIX rename 会原子替换)
-        // 返回值必须查: 该名字下已有残留目录时改名失败, 旧目录原地不动; 静默当成成功会让缓存目录
-        // 没跟着书走 (章节全部重下, 旧目录留成待淘汰的死缓存)
+        // renameTo 在目标已存在时按平台语义替换; 返回值必须查: 该名字下已有残留目录时改名
+        // 失败, 旧目录原地不动; 静默当成成功会让缓存目录没跟着书走 (章节全部重下,
+        // 旧目录留成待淘汰的死缓存)
         if (!oldDir.renameTo(newDir)) {
             AppLog.put("章节缓存目录改名失败, 原目录未动: ${oldDir.path} → ${newDir.path}")
         }
     }
 
     override fun clearInvalidCache(maxSize: Long) {
-        // 统一编排下沉 [BookHelpShared.evictMangaCache] (原本地 evictMangaCache 平行实现已删)
+        // 漫画缓存淘汰统一走共享编排
         runBlocking {
             BookHelpShared.evictMangaCache(rootPath, BookHelpShared.cacheImageFolderName, maxSize)
         }
@@ -168,7 +154,7 @@ class NativeBookStorage(
         imageSubFolderName: String,
         maxSize: Long
     ) {
-        // 统一编排下沉 [BookHelpShared.clearInvalidBookFolders] (原本地实现已删)
+        // 无效书籍缓存目录清理统一走共享编排
         runBlocking {
             BookHelpShared.clearInvalidBookFolders(
                 rootPath, validFolderNames, imageSubFolderName, maxSize

@@ -1,6 +1,5 @@
 package io.legado.app.help.book
 
-import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDbProviders
@@ -63,6 +62,8 @@ object BookHelpShared {
      * 删缓存目录后, 若其中有书正在阅读则丢弃它的内存章节 —— 只删盘不清内存的话,
      * 阅读页仍拿旧正文渲染 (原版 `if (ReadBook.book?.bookUrl == book.bookUrl)
      * ReadBook.clearTextChapter()`)。调用方负责 toast 与 IO 调度。
+     *
+     * 清理不取消在途正文装载; 在途装载在清理后完成会重新生成缓存。
      */
     fun clearBookCache(books: List<Book>) {
         val storage = BookStorageProviders.get()
@@ -255,18 +256,10 @@ object BookHelpShared {
         removeSameTitleCacheRegistry[book.name + book.origin]
             ?.contains(chapter.getFileName("nr")) == true
 
-    /**
-     * 保存章节正文并通知阅读页 (对照 app 端 `BookHelp.saveContent`)。
-     *
-     * 失败只记日志不抛出, 与 app 端一致。
-     */
+    /** 保存章节正文并通知阅读页 (对照 app 端 `BookHelp.saveContent`)。 */
     fun saveContent(book: Book, chapter: BookChapter, content: String) {
-        try {
-            BookStorageProviders.get().saveText(book, chapter, content)
-            postEvent(EventBus.SAVE_CONTENT, Pair(book, chapter))
-        } catch (e: Exception) {
-            AppLog.put("保存正文失败 ${book.name} ${chapter.title}", e)
-        }
+        BookStorageProviders.get().saveText(book, chapter, content)
+        postEvent(EventBus.SAVE_CONTENT, Pair(book, chapter))
     }
 
     /**

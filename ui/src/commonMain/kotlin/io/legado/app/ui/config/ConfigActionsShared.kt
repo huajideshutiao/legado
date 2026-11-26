@@ -37,6 +37,8 @@ object ConfigActionsShared {
      * 3. 丢弃正在阅读那本书的内存章节 (同 [io.legado.app.help.book.BookHelpShared.clearBookCache]:
      *    只删盘不清内存, 阅读页仍拿旧正文渲染)
      *
+     * 清理不取消在途正文装载; 在途装载在清理后完成会重新生成缓存。
+     *
      * 成功后调用方应 toast `clear_cache_success`。
      */
     suspend fun clearCache() {
