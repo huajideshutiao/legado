@@ -294,7 +294,7 @@ internal suspend fun buildDialogEntries(
                 TocDialogHost(
                     book = tocBook,
                     navigator = navigator,
-                    onOpenChapter = { _, _ -> onDismiss() },
+                    onOpenChapter = { _, _, _, _ -> onDismiss() },
                     onDismiss = onDismiss,
                 )
             }

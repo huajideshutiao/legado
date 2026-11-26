@@ -108,9 +108,13 @@ class WebViewFetchResult(
  *   由调用方决定关窗 (对照原版 `saveVerificationResult` 后 finish)。
  *
  * @param html 渲染内容 (对照 app 端 `loadDataWithBaseURL` 分支): POST / dataUri / 非 http 源
- *   由调用方先抓取解码后传入; 非空时引擎渲染 html 而非 [url]。两个引擎 (WebView2
- *   `NavigateToString` / JavaFX `loadContent`) 都无 base URL 参数, 页面相对资源按
- *   about:blank 根解析, 与原版 `loadDataWithBaseURL` 存在此语义差异 (实现时评估)。
+ *   由调用方先抓取解码后传入; 非空时引擎渲染 html 而非 [url]。三端均以 [url] 作 base 原点
+ *   (Windows 经文档请求响应替换承载, GTK/macOS 原生带 base 的 loadHtml/loadHTMLString),
+ *   页面相对资源按文章地址解析。
+ * @param headerMap 导航请求头 (对照 app 端 `loadUrl(url, headerMap)`): url 模式随文档请求
+ *   全量透传; html 模式下 GTK/macOS 的 loadHtml/loadHTMLString 不支持携带请求头, 仅
+ *   [userAgent] 生效 (Windows 文档请求可全量携带)。
+ * @param userAgent 书源 UA (空则回落 HTTP UA, 见 [effectiveUserAgent])。
  * @param isLogin 登录页语义 (对照 WebViewActivity isLogin): "确定"按钮走 check_host_cookie
  * @param saveResult 验证语义 (对照 WebViewActivity sourceVerificationEnable): "确定"按钮
  *   抓 html 回传 [onSaveResult]
@@ -129,13 +133,16 @@ class WebViewFetchResult(
  *   WebKitGTK fullscreen-changed 信号), 供 shared 侧 WebViewScreen 隐藏顶栏并把返回键
  *   优先路由到 WebViewHost.exitFullScreen; 引擎无等价事件时不上报, 行为与未接一致
  * @param rssActions RSS 阅读模式 (2026-08-07: RSS 阅读去页面外壳, 收藏/朗读/分享/登录
- *   移入窗口工具栏; 目录不入工具栏, 弹层在主窗口会被本窗口遮挡); 非空时工具栏显示 RSS 按钮组, 动作经 [io.legado.app.help.RssToolbarActions]
- *   回调回 shared, 星收藏态经 [io.legado.app.help.RssToolbarActions.onStarChanged] 反推更新
+ *   移入窗口工具栏; 目录不入工具栏, 弹层在主窗口会被本窗口遮挡); 非空时工具栏显示 RSS 按钮组,
+ *   动作经 [io.legado.app.help.RssToolbarActions] 回调回 shared, 星收藏态经
+ *   [io.legado.app.help.RssToolbarActions.onStarChanged] 反推更新; 刷新钮回调
+ *   [io.legado.app.help.RssToolbarActions.onRefresh] (shared 侧发起明确加载), 非 RSS 窗口仍为引擎 reload
  */
 data class WebViewWindowRequest(
     val url: String,
     val title: String,
     val html: String? = null,
+    val headerMap: Map<String, String> = emptyMap(),
     val userAgent: String? = null,
     val cookieTag: String? = null,
     val sourceType: Int = SourceType.book,
@@ -177,6 +184,17 @@ interface WebViewWindowHandle {
     suspend fun evaluateJavascript(script: String): String?
 
     fun reload()
+
+    /**
+     * 更新窗口承载内容 (RSS 直开窗每次明确加载结果推给原窗口, 不新开窗口)。
+     *
+     * 参数为本次实际应用的完整请求快照: 窗口标题、书源菜单目标、cookie 标签、UA 与
+     * 渲染内容都取自同一份, 不混用上一次加载的字段。 [WebViewWindowRequest.html]
+     * 非空时以 [WebViewWindowRequest.url] 为 base 原点渲染 (Windows 经文档请求响应
+     * 替换承载, GTK/macOS 原生带 base 的 loadHtml/loadHTMLString); 为空时导航到该
+     * 地址并携带 [WebViewWindowRequest.headerMap]。
+     */
+    fun loadContent(request: WebViewWindowRequest)
 
     /** 页面内是否可后退 (窗口手动历史栈), 供路由侧「页面可后退则后退」逻辑转发; 默认不支持。 */
     fun canGoBack(): Boolean = false

@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.rss
 
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.BookSource
 import io.legado.app.ui.browser.WebViewConfig
 import io.legado.app.ui.root.ScreenModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +21,8 @@ import kotlinx.coroutines.flow.update
 data class ReadRssUiState(
     val isLoading: Boolean = false,
     val currArticle: BookChapter? = null,
+    /** 本次成功结果实际用的书源 (webJs 注入/跳转拦截同份使用; 失败保留上次成功值) */
+    val source: BookSource? = null,
     val pageTitle: String? = null,
     val starVisible: Boolean = false,
     val inShelf: Boolean = false,
@@ -44,6 +47,7 @@ class ReadRssScreenModel : ScreenModel {
         when (event) {
             ReadRssUiEvent.Load -> _state.update { it.copy(isLoading = true) }
             ReadRssUiEvent.LoadFinished -> _state.update { it.copy(isLoading = false) }
+            ReadRssUiEvent.BookSwitched -> _state.value = ReadRssUiState()
             is ReadRssUiEvent.TitleChanged -> _state.update { it.copy(pageTitle = event.title) }
             is ReadRssUiEvent.StarMenuUpdated -> _state.update {
                 it.copy(
@@ -57,18 +61,24 @@ class ReadRssScreenModel : ScreenModel {
             is ReadRssUiEvent.VideoFullScreenChanged -> _state.update {
                 it.copy(videoFullScreen = event.fullScreen)
             }
-            // 正文/地址就绪: 填 webConfig, 清 error
+            // 正文/地址就绪: 填 webConfig 与本次书源, 清 error; 文章归属本次请求 (无章时清空)
             is ReadRssUiEvent.WebContentReady -> _state.update {
                 it.copy(
                     webConfig = event.config,
+                    source = event.source,
                     error = null,
                     isLoading = false,
-                    currArticle = event.chapter ?: it.currArticle,
+                    currArticle = event.chapter,
                 )
             }
-            // 加载失败
+            // 加载失败: 清 webConfig 显示错误文本; 文章归属本次请求; 书源保留上次成功值
             is ReadRssUiEvent.LoadError -> _state.update {
-                it.copy(error = event.message, isLoading = false, currArticle = event.chapter)
+                it.copy(
+                    webConfig = null,
+                    error = event.message,
+                    isLoading = false,
+                    currArticle = event.chapter,
+                )
             }
         }
     }
@@ -77,6 +87,9 @@ class ReadRssScreenModel : ScreenModel {
 sealed interface ReadRssUiEvent {
     data object Load : ReadRssUiEvent
     data object LoadFinished : ReadRssUiEvent
+
+    /** 换书重置: 清上本书的正文/文章/书源/错误, 回到加载态 */
+    data object BookSwitched : ReadRssUiEvent
     data class TitleChanged(val title: String?) : ReadRssUiEvent
     data class StarMenuUpdated(
         val starVisible: Boolean,
@@ -91,6 +104,8 @@ sealed interface ReadRssUiEvent {
     data class WebContentReady(
         val config: WebViewConfig,
         val chapter: BookChapter?,
+        /** 本次成功结果实际用的书源 (webJs 注入/跳转拦截同份使用) */
+        val source: BookSource?,
     ) : ReadRssUiEvent
 
     /** 加载失败 */

@@ -8,9 +8,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.fleeksoft.ksoup.Ksoup
+import com.fleeksoft.ksoup.nodes.Entities
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
@@ -26,7 +28,6 @@ import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.showSourceLogin
 import io.legado.app.help.toast.Toasters
 import io.legado.app.help.tts.OneShotTts
-import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.chapter.resolveChapter
 import io.legado.app.model.rss.RssHelp
 import io.legado.app.model.script.runScriptWithContext
@@ -100,7 +101,7 @@ fun ReadRssRoute(
     val scope = rememberCoroutineScope()
     val shared = remember { ReadRssViewModelShared(scope) }
     val tts = remember { OneShotTts() }
-    // 当前书源: 登录项可见性 + 跳转拦截 JS 都要它
+    // 登录项/预载书源: 装载对账结果 (跳转拦截与 webJs 读 state.source)
     var source by remember { mutableStateOf<BookSource?>(null) }
     // 装载对账后的书 (搜索/发现直达的瘦身副本在这里并回库里那本) + 文章列表;
     // 正文/目录/进度/收藏一律用它对账, 不用路由快照。
@@ -117,23 +118,28 @@ fun ReadRssRoute(
     // 2026-08-07 桌面端 RSS 直开窗: 平台声明直开独立窗口时跳过页面外壳渲染,
     // 内容就绪后经 openRssReader 开窗, 收藏/朗读/分享/登录移入窗口工具栏
     val desktopDirect = PlatformCapabilityProviders.get().rssDirectWindow
-    // 窗口工具栏动作: 闭包引用可变 state (inShelf/state/source), 始终读到最新值
+    // 窗口工具栏动作容器: 按 entry.id 稳定 (同路由同窗口), 动作实现经 rememberUpdatedState 读最新回调
     lateinit var rssActions: RssToolbarActions
     // 页面外壳: 桌面端初始不渲染 (避免中转界面); 平台未处理时回退外壳
     var showShell by remember { mutableStateOf(!desktopDirect) }
     var rssWindowOpened by remember { mutableStateOf(false) }
 
     LaunchedEffect(book) {
+        // 换书时撤销在途加载与旧终态 (旧结果不写页面)
+        shared.cancelLoading()
+        screenModel.dispatch(ReadRssUiEvent.BookSwitched)
         screenModel.dispatch(ReadRssUiEvent.TitleChanged(book.name))
-        // 对照原版 upBook 里 curBookSource 赋值 (整个 initData 跑在 execute{} 里, 查库异常不外泄);
-        // 同文件 removeFromShelf/toggleStar 亦全部 runCatching, 此处对齐
-        val loaded = runCatching {
+        // 书源读取失败按无源继续 (对照原版 curBookSource 赋值); 取消异常原样抛出
+        val loaded = try {
             withContext(IoDispatcher) {
                 AppDbProviders.get().bookSourceDao.getBookSource(book.origin)
             }
-        }.onFailure {
-            AppLog.put("读取书源出错\n${it.message}", it)
-        }.getOrNull()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.put("读取书源出错\n${e.message}", e)
+            null
+        }
         source = loaded
         // 对照原版 upStarMenu: 有书才显示收藏钮; onMenuOpened 里按 hasLogin 决定登录项
         screenModel.dispatch(
@@ -149,42 +155,56 @@ fun ReadRssRoute(
                     SharedReadRssUiState.Loading ->
                         screenModel.dispatch(ReadRssUiEvent.Load)
 
-                    is SharedReadRssUiState.Content -> screenModel.dispatch(
-                        ReadRssUiEvent.WebContentReady(
-                            config = WebViewConfig(
-                                url = s.baseUrl,
-                                html = s.html,
-                                headerMap = s.userAgent
-                                    ?.let { mapOf(AppConst.UA_NAME to it) } ?: emptyMap(),
-                            ),
-                            chapter = s.chapter,
+                    is SharedReadRssUiState.Content -> {
+                        screenModel.dispatch(
+                            ReadRssUiEvent.WebContentReady(
+                                config = WebViewConfig(
+                                    url = s.baseUrl,
+                                    html = s.html,
+                                    headerMap = s.userAgent
+                                        ?.let { mapOf(AppConst.UA_NAME to it) } ?: emptyMap(),
+                                    loadId = s.loadId,
+                                ),
+                                chapter = s.chapter,
+                                source = s.source,
+                            )
                         )
-                    )
+                    }
 
-                    is SharedReadRssUiState.Url -> screenModel.dispatch(
-                        ReadRssUiEvent.WebContentReady(
-                            config = WebViewConfig(url = s.url, headerMap = s.headerMap),
-                            chapter = s.chapter,
+                    is SharedReadRssUiState.Url -> {
+                        screenModel.dispatch(
+                            ReadRssUiEvent.WebContentReady(
+                                config = WebViewConfig(url = s.url, headerMap = s.headerMap, loadId = s.loadId),
+                                chapter = s.chapter,
+                                source = s.source,
+                            )
                         )
-                    )
+                    }
 
                     is SharedReadRssUiState.Error ->
                         screenModel.dispatch(ReadRssUiEvent.LoadError(s.message, s.chapter))
                 }
             }
         }
-        // 装载对账 (对照 archive BaseReadViewModel.upBook): 在架且来自搜索/列表的书并回库里那本、
-        // 补书籍详情、装载文章列表; 缺这步会用瘦身副本按 0 篇取正文并把书架行整行覆盖。
-        val payload = runCatching {
+        // 装载对账 (对照 archive BaseReadViewModel.upBook): 并回库里那本、补详情、装载文章列表;
+        // 取消异常原样抛出
+        val payload = try {
             BookChapterLoader.upBook(book, isSearchBook = route.book is BookRef.Search)
-        }.onFailure {
-            AppLog.put("装载 RSS 书籍失败\n${it.message}", it)
-        }.getOrNull()
-        // 装载失败 (异常) 也不能拿路由快照当权威: 至少并回库里那本当身份
-        readingBook = payload?.book
-            ?: runCatching {
-                BookChapterLoader.resolveShelfBook(book, route.book is BookRef.Search)
-            }.getOrDefault(book)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.put("装载 RSS 书籍失败\n${e.message}", e)
+            null
+        }
+        // 装载失败时并回库里那本当身份
+        readingBook = payload?.book ?: try {
+            BookChapterLoader.resolveShelfBook(book, route.book is BookRef.Search)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.put("并回书架书籍失败\n${e.message}", e)
+            book
+        }
         chapters = payload?.chapterList.orEmpty()
         inShelf = !readingBook.isNotShelf
         source = payload?.source ?: source
@@ -195,7 +215,13 @@ fun ReadRssRoute(
                 hasLogin = source?.hasLogin() == true,
             )
         )
-        shared.loadContent(readingBook, readingBook.durChapterIndex)
+        // 首次装载按目录快照与当前进度确定目标文章
+        shared.loadContent(
+            book = readingBook,
+            chapter = resolveChapter(readingBook, readingBook.durChapterIndex, chapters),
+            chapters = chapters,
+            saveProgress = false,
+        )
     }
 
     // 朗读状态 → 菜单文案 (对照原版 upTtsMenu)
@@ -205,8 +231,9 @@ fun ReadRssRoute(
         }
     }
 
-    // WebView 回调接线: 标题跟随 / 全屏 / 跳转拦截
-    LaunchedEffect(source) {
+    // WebView 回调接线: 标题跟随 / 全屏 / 跳转拦截。
+    // 拦截与 onPageFinished 用本次结果同份书源; 菜单/登录预载用装载对账的 source。
+    LaunchedEffect(Unit) {
         callbacks.onReceivedTitle = { title ->
             // 原版: 网页 title 非空且不等于 url 时才用它, 否则回退书名
             if (!title.isNullOrBlank() && !title.startsWith("http")) {
@@ -216,12 +243,12 @@ fun ReadRssRoute(
         callbacks.onFullScreenChanged = { full ->
             screenModel.dispatch(ReadRssUiEvent.VideoFullScreenChanged(full))
         }
-        callbacks.shouldOverrideUrl = { url -> interceptUrl(url, source, scope) }
+        callbacks.shouldOverrideUrl = { url -> interceptUrl(url, state.source, scope) }
         // 对照 ReadRssActivity.onPageFinished: 每次网页加载完成后执行源注入脚本, 正文分支与
         // 直接加载网址分支都执行。正文分支内联的那次执行发生在正文 DOM 解析之前, 删广告/
         // 改样式/定尺寸这类依赖 DOM 的脚本要等这条通路才生效。
         callbacks.onPageFinished = {
-            val js = source?.contentRule?.webJs
+            val js = state.source?.contentRule?.webJs
             if (!js.isNullOrBlank()) {
                 callbacks.host?.evaluateJavascript(js) { }
             }
@@ -326,34 +353,66 @@ fun ReadRssRoute(
         }
     }
 
-    // 窗口工具栏动作 (2026-08-07): 收藏/朗读/分享/登录, 经 openRssReader 注入窗口。
-    // 目录不在此列 (2026-10-09 用户拍板): 弹层在主窗口, 会被 RSS 独立窗口遮挡;
-    // 目录入口只在移动端的页面外壳 (ReadRssScreen 的目录钮)。
-    // 窗口按钮在平台 UI 线程 (WebView2 loop/GTK 线程) 回调 → 统一 scope.launch 归队主线程
-    // 再碰 Compose 状态 (reviewer 2026-08-07); onReadAloud 已自行 launch, 无需再包。
-    rssActions = remember(book) {
-        RssToolbarActions(
-            starred = !book.isNotShelf,
-            onStarToggle = { scope.launch { toggleStar(confirmDelete = false) } },
-            onReadAloud = { htmlProvider ->
+    /**
+     * 刷新当前文章 (页面外壳刷新钮与桌面窗口工具栏刷新钮共用)。
+     *
+     * 加载失败/未就绪: 重新提交加载链; 简介与无正文规则: 真实刷新当前网页;
+     * 成功规则正文: 清当前篇正文缓存后重新获取解析。
+     */
+    fun refreshCurrent() {
+        val config = state.webConfig
+        // 请求身份由共享 VM 持有: 网页加载身份与当前已接受动作不一致 (选篇在途/失败/未就绪)
+        // 时提交当前选篇的新刷新动作; 不再用页面状态里的文章拼加载参数。
+        if (config == null || config.loadId != shared.acceptedLoadId) {
+            shared.refresh()
+            return
+        }
+        val article = state.currArticle
+        when {
+            (article == null || config.html == null) && desktopDirect -> rssActions.onWebViewReload?.invoke()
+            article == null || config.html == null -> callbacks.host?.reload()
+            else -> shared.refresh()
+        }
+    }
+
+    // 窗口动作实现集 (每重组重建): 稳定容器经它读当前回调与数据
+    val windowActionImpls = rememberUpdatedState(
+        RssWindowActionImpls(
+            refresh = { refreshCurrent() },
+            toggleStar = { toggleStar(confirmDelete = false) },
+            readAloud = { htmlProvider ->
                 scope.launch {
                     // 朗读中再点 = 停止 (对照原版 readAloud 分支)
                     if (tts.isSpeaking) {
                         tts.stop()
-                        return@launch
+                    } else {
+                        val html = htmlProvider()
+                        if (!html.isNullOrBlank()) {
+                            tts.speak(Ksoup.parse(html).textArray().joinToString("\n"))
+                        }
                     }
-                    val html = htmlProvider()
-                    if (html.isNullOrBlank()) return@launch
-                    tts.speak(Ksoup.parse(html).textArray().joinToString("\n"))
                 }
             },
-            onShare = {
-                scope.launch {
-                    val url = state.currArticle?.url ?: readingBook.tocUrl
-                    PlatformCapabilityProviders.get().shareText(url)
-                }
+            share = {
+                val url = state.currArticle?.url ?: readingBook.tocUrl
+                PlatformCapabilityProviders.get().shareText(url)
             },
-            onLogin = { scope.launch { showSourceLogin(readingBook.origin, source) } },
+            login = { showSourceLogin(readingBook.origin, source) },
+        )
+    )
+    // 窗口工具栏动作 (2026-08-07): 刷新/收藏/朗读/分享/登录, 经 openRssReader 注入窗口。
+    // 目录不在此列 (2026-10-09 用户拍板): 弹层在主窗口, 会被 RSS 独立窗口遮挡;
+    // 目录入口只在移动端的页面外壳。
+    // 动作容器按 entry.id 稳定 (同路由原窗口随 entry 存活); 平台 UI 线程回调经
+    // scope.launch 归队主线程再碰 Compose 状态, onReadAloud 已自行 launch。
+    rssActions = remember(entry.id) {
+        RssToolbarActions(
+            starred = !book.isNotShelf,
+            onStarToggle = { scope.launch { windowActionImpls.value.toggleStar() } },
+            onRefresh = { scope.launch { windowActionImpls.value.refresh() } },
+            onReadAloud = { htmlProvider -> windowActionImpls.value.readAloud(htmlProvider) },
+            onShare = { scope.launch { windowActionImpls.value.share() } },
+            onLogin = { scope.launch { windowActionImpls.value.login() } },
         )
     }
 
@@ -369,9 +428,10 @@ fun ReadRssRoute(
             navigator.pop()
         }
 
-        // 刷新: 对照原版 refresh — 有正文规则才重新拉, 否则让 WebView 自己 reload
+        // 刷新: intro 与无正文规则对照原版 menu_rss_refresh 的 finish() → webView.reload();
+        // 有正文规则按文本书当前章重载已有行为: 清当前篇正文缓存重新获取
         override fun onRefresh() {
-            shared.loadContent(readingBook, readingBook.durChapterIndex)
+            refreshCurrent()
         }
 
         // 目录: 弹文章列表 (弹窗内部共享阅读页 TocContent)
@@ -427,10 +487,13 @@ fun ReadRssRoute(
         }
     }
 
-    // 桌面端: 内容就绪后直开 RSS 窗口 (2026-08-07 用户拍板: 去外壳, 功能入窗口工具栏)
+    // 桌面端: 内容就绪后直开 RSS 窗口 (2026-08-07 用户拍板: 去外壳, 功能入窗口工具栏);
+    // 窗口已开时后续每次明确加载结果更新原窗口; webConfig 身份相同不重复加载。
     LaunchedEffect(state.webConfig) {
         val config = state.webConfig ?: return@LaunchedEffect
-        if (desktopDirect && !rssWindowOpened) {
+        if (!desktopDirect) return@LaunchedEffect
+        val js = state.source?.contentRule?.webJs
+        if (!rssWindowOpened) {
             val opened = PlatformCapabilityProviders.get().openRssReader(
                 book = readingBook,
                 chapter = state.currArticle,
@@ -438,7 +501,7 @@ fun ReadRssRoute(
                 html = config.html,
                 headerMap = config.headerMap,
                 actions = rssActions,
-                js = source?.contentRule?.webJs,
+                js = js,
             )
             if (opened) {
                 rssWindowOpened = true
@@ -446,12 +509,34 @@ fun ReadRssRoute(
                 // 平台未处理 (不应发生): 回退页面外壳
                 showShell = true
             }
+        } else {
+            PlatformCapabilityProviders.get().updateRssReader(
+                book = readingBook,
+                actions = rssActions,
+                url = config.url,
+                html = config.html,
+                headerMap = config.headerMap,
+                js = js,
+            )
         }
     }
 
-    // 桌面端无外壳: 加载失败直接 toast 提示 (移动端由外壳显示错误文本)
+    // 桌面端无外壳: 加载失败 toast, 并经窗口更新通路承载本次失败 (安全转义正文, 无源脚本);
+    // 移动端由外壳 ContentArea 显示错误文本。
     LaunchedEffect(state.error) {
-        state.error?.let { Toasters.get().toast(it) }
+        val error = state.error ?: return@LaunchedEffect
+        Toasters.get().toast(error)
+        if (desktopDirect && rssWindowOpened) {
+            val url = state.currArticle?.url ?: readingBook.tocUrl
+            PlatformCapabilityProviders.get().updateRssReader(
+                book = readingBook,
+                actions = rssActions,
+                url = url,
+                html = errorDocumentHtml(error),
+                headerMap = emptyMap(),
+                js = null,
+            )
+        }
     }
 
     // 路由出栈 → 关闭 RSS 窗口 (桌面端直开窗, onDetach 由平台实现挂接; 移动端为 no-op)。
@@ -474,23 +559,21 @@ fun ReadRssRoute(
         TocDialogHost(
             book = readingBook,
             navigator = navigator,
-            onOpenChapter = { index, _ ->
+            onOpenChapter = { chapter, chapterIndex, _, tocChapters ->
                 showTocDialog = false
-                scope.launch {
-                    // 选篇对齐原版 BookInfoActivity.tocActivityResult: 先落进度 (PATCH + 内存回写)
-                    // 再加载正文; 未入架书库里没有行, 不写 (对照 archive 的 inBookshelf 守卫)
-                    if (!readingBook.isNotShelf) {
-                        withContext(IoDispatcher) {
-                            ChapterProgressStore.save(
-                                book = readingBook,
-                                durChapterIndex = index,
-                                durChapterPos = 0,
-                                chapter = resolveChapter(readingBook, index, chapters),
-                            )
-                        }
-                    }
-                    shared.loadContent(readingBook, index)
-                }
+                // 真实 BookChapter 随弹窗回传 (反转/重排后的 index 不可直接使用); 章不在当前
+                // 目录时仍按 index 提交, 由加载链回退; 当次目录同时服务下一章地址
+                // 选篇即更新页面内存位置, 进度由本次请求副本落库; 章未知时标题不伪造
+                readingBook.durChapterIndex = chapter?.index ?: chapterIndex
+                readingBook.durChapterPos = 0
+                chapter?.let { readingBook.durChapterTitle = it.title }
+                chapters = tocChapters
+                shared.loadContent(
+                    book = readingBook,
+                    chapter = chapter,
+                    chapters = tocChapters,
+                    saveProgress = true,
+                )
             },
             onDismiss = {
                 showTocDialog = false
@@ -511,6 +594,34 @@ fun ReadRssRoute(
         )
     }
 }
+
+/**
+ * 失败终态的错误正文 (文本经 HTML 转义后拼入, 无脚本/无样式依赖; 窗口承载用)。
+ */
+private fun errorDocumentHtml(message: String): String {
+    val escaped = Entities.escape(message)
+    return """
+        <!DOCTYPE html>
+        <html>
+        <head><meta charset="utf-8"></head>
+        <body>
+            <p>$escaped</p>
+        </body>
+        </html>
+    """.trimIndent()
+}
+
+/**
+ * 窗口工具栏动作实现集 (每重组重建): 稳定的窗口动作容器 (按 entry.id remember 的
+ * RssToolbarActions) 经 rememberUpdatedState 持有本实现集, 调用时读到最新回调/数据。
+ */
+private class RssWindowActionImpls(
+    val refresh: () -> Unit,
+    val toggleStar: () -> Unit,
+    val readAloud: (suspend () -> String?) -> Unit,
+    val share: () -> Unit,
+    val login: () -> Unit,
+)
 
 /**
  * 书源 `contentRule.shouldOverrideUrlLoading` 跳转拦截 (对照原版 CustomWebViewClient.interceptUrl)。

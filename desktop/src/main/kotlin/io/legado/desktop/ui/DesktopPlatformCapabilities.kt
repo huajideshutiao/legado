@@ -13,6 +13,7 @@ import io.legado.app.exception.InvalidBooksDirException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.DirectLinkUploadRule
 import io.legado.app.help.RssToolbarActions
+import io.legado.app.help.getUserAgent
 import io.legado.app.help.book.bookLogDirOrNull
 import io.legado.app.help.book.bookshelfJson
 import io.legado.app.help.book.effectiveBookSaveDir
@@ -279,9 +280,10 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
     /**
      * RSS 阅读直开窗 (2026-08-07 用户拍板: RSS 阅读页去外壳, 功能移入浏览器窗口工具栏)。
      *
-     * 独立浏览器窗口带 RSS 按钮组 (收藏/朗读/分享/登录), 动作经 [RssToolbarActions]
-     * 回调回 shared; 窗口关闭 → RSS 路由出栈, 路由出栈 → 窗口关闭 (经 onDetach, 幂等);
-     * 引擎不可用/开窗失败降级系统浏览器并提示。返回 true (桌面端不再渲染页面外壳)。
+     * 独立浏览器窗口带 RSS 按钮组 (刷新/收藏/朗读/分享/登录), 动作经 [RssToolbarActions]
+     * 回调回 shared; 窗口句柄直接挂在传入的 [actions] 实例上 (每路由一个实例即窗口所有者,
+     * 关闭/更新只解绑自己的窗口); 窗口关闭 → RSS 路由出栈, 路由出栈 → 窗口关闭 (经 onDetach,
+     * 幂等); 引擎不可用/开窗失败降级系统浏览器并提示。返回 true (桌面端不再渲染页面外壳)。
      */
     override fun openRssReader(
         book: Book,
@@ -304,40 +306,54 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
         // 路由/窗口双向联动: 窗口关闭 → 路由出栈; 路由先出栈 (onDetach) → 关窗 (幂等)
         val detached = AtomicBoolean(false)
         var handle: WebViewWindowHandle? = null
+        // 当前窗口真实 reload (网页模式刷新分流); 绑定空表示窗口已真正关闭, 调用方不动作
+        val windowReload: () -> Unit = {
+            handle?.reload()
+        }
         actions.onDetach = {
             detached.set(true)
             handle?.close()
+            actions.windowHandle = null
+            if (actions.onWebViewReload === windowReload) actions.onWebViewReload = null
         }
-        handle = engine.openWindow(
-            WebViewWindowRequest(
-                url = url,
-                html = html,
-                title = book.name,
-                cookieTag = book.origin,
-                // RSS 窗口书源菜单: 默认 book 类型 (book/rss 同走 bookSourceDao,
-                // 禁用/删除行为与源类型无关); 确认弹窗显示书源名
-                sourceType = SourceType.book,
-                sourceName = book.originName,
-                rssActions = actions,
-                // 源注入脚本: 对照原版每次网页加载完成后执行 (正文分支与直接加载网址分支
-                // 都经这里执行), 窗口引擎在每次导航完成时回调本处, 经窗口句柄执行脚本
-                onNavigated = {
-                    val script = js
-                    if (!script.isNullOrBlank()) {
-                        scope.launch { handle?.evaluateJavascript(script) }
+        val jsHolder = arrayOfNulls<String?>(1)
+        jsHolder[0] = js
+        // 初始窗口请求完整快照: 内容/标题/书源/cookie 标签/源注入回调齐全
+        val windowRequest = WebViewWindowRequest(
+            url = url,
+            html = html,
+            // 完整源 header 随文档请求透传 (url 模式), UA 由 headerMap 里的 User-Agent
+            // 或回落 HTTP UA 设为引擎 UA (与 fetch/start 同口径)
+            headerMap = headerMap,
+            userAgent = headerMap.getUserAgent(),
+            title = book.name,
+            cookieTag = book.origin,
+            // RSS 窗口书源菜单: 默认 book 类型 (book/rss 同走 bookSourceDao,
+            // 禁用/删除行为与源类型无关); 确认弹窗显示书源名
+            sourceType = SourceType.book,
+            sourceName = book.originName,
+            rssActions = actions,
+            // 源注入脚本: 对照原版每次网页加载完成后执行 (正文分支与直接加载网址分支
+            // 都经这里执行), 窗口引擎在每次导航完成时回调本处, 经窗口句柄执行脚本
+            onNavigated = {
+                val script = jsHolder[0]
+                if (!script.isNullOrBlank()) {
+                    scope.launch { handle?.evaluateJavascript(script) }
+                }
+            },
+            onClosed = {
+                // 窗口被关闭 → RSS 路由出栈; 但路由先出栈 (onDetach → close) 触发
+                // 的 close 回调不能再 pop, 否则会误弹 RSS 之下的路由 (reviewer 2026-08-07)
+                actions.windowHandle = null
+                if (actions.onWebViewReload === windowReload) actions.onWebViewReload = null
+                if (!detached.get()) {
+                    scope.launch(Dispatchers.Main) {
+                        AppNavigatorProviders.get().pop()
                     }
-                },
-                onClosed = {
-                    // 窗口被关闭 → RSS 路由出栈; 但路由先出栈 (onDetach → close) 触发
-                    // 的 close 回调不能再 pop, 否则会误弹 RSS 之下的路由 (reviewer 2026-08-07)
-                    if (!detached.get()) {
-                        scope.launch(Dispatchers.Main) {
-                            AppNavigatorProviders.get().pop()
-                        }
-                    }
-                },
-            )
+                }
+            },
         )
+        handle = engine.openWindow(windowRequest)
         if (handle == null) {
             browseUrl(target)
             runCatching {
@@ -346,8 +362,46 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
         } else if (detached.get()) {
             // 路由已先出栈: 立即关闭刚打开的窗口
             handle.close()
+        } else {
+            actions.windowHandle = RssWindowAttachment(handle, jsHolder, windowRequest)
+            // 本窗口挂接网页模式刷新 (当前窗口真实 reload); 解绑只解除自己的该回调
+            actions.onWebViewReload = windowReload
         }
         return true
+    }
+
+    /** 挂在 [RssToolbarActions.windowHandle] 上的桌面附件: 窗口句柄 + 最新源注入脚本 + 当前窗口请求。 */
+    private class RssWindowAttachment(
+        val handle: WebViewWindowHandle,
+        /** 最新一次加载的源注入脚本 (窗口每次导航完成后执行, 对照原版 onPageFinished)。 */
+        val jsHolder: Array<String?>,
+        /** 当前窗口请求: 同窗每次加载覆盖随当前订阅变化的字段, 回调与窗口归属保持不变。 */
+        var request: WebViewWindowRequest,
+    )
+
+    /** 每次明确加载结果推给 [actions] 实例挂的窗口 (不新开窗口; 已关闭则无事发生)。 */
+    override fun updateRssReader(
+        book: Book,
+        actions: RssToolbarActions,
+        url: String,
+        html: String?,
+        headerMap: Map<String, String>,
+        js: String?,
+    ) {
+        val attachment = actions.windowHandle as? RssWindowAttachment ?: return
+        val next = attachment.request.copy(
+            url = url,
+            html = html,
+            headerMap = headerMap,
+            userAgent = headerMap.getUserAgent(),
+            title = book.name,
+            cookieTag = book.origin,
+            sourceType = SourceType.book,
+            sourceName = book.originName,
+        )
+        attachment.request = next
+        attachment.jsHolder[0] = js
+        attachment.handle.loadContent(next)
     }
 
     override fun shareText(text: String) {

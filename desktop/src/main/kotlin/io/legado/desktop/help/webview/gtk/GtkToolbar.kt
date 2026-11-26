@@ -33,8 +33,8 @@ internal class GtkToolbar(
     override var onAction: ((ToolbarAction) -> Unit)?,
     private val rssActions: RssToolbarActions? = null,
     private val showOk: Boolean = true,
-    /** 书源 key (cookieTag): 非空时溢出菜单显示 禁用源/删除源 (对照原版 web_view.xml, 2026-08-08)。 */
-    private val sourceKey: String? = null,
+    /** 当前书源 key (cookieTag): 非空时溢出菜单显示 禁用源/删除源 (对照原版 web_view.xml, 2026-08-08)。 */
+    private var sourceKey: String? = null,
 ) : BrowserToolbar {
 
     /** 工具栏行 (HBox)。 */
@@ -181,6 +181,11 @@ internal class GtkToolbar(
     override fun setCanNavigate(back: Boolean, forward: Boolean) {
         GtkLibs.gtk.gtk_widget_set_sensitive(backBtn, if (back) 1 else 0)
         GtkLibs.gtk.gtk_widget_set_sensitive(forwardBtn, if (forward) 1 else 0)
+    }
+
+    /** 更新书源菜单目标 (GTK 线程)。 */
+    fun updateSourceKey(value: String?) {
+        sourceKey = value
     }
 
     /** 加载状态: 进度条显示/隐藏 (对齐 RefreshProgressBar 100 隐藏)。 */

@@ -62,7 +62,7 @@ fun TocRoute(
         navigator = navigator,
         onBack = { navigator.pop() },
         isTopEntry = backStack.lastOrNull()?.id == entry.id,
-        onOpenChapter = { chapterIndex, chapterPos, chapterChanged ->
+        onOpenChapter = { _, chapterIndex, chapterPos, chapterChanged, _ ->
             if (resultKey != null) {
                 navigator.pop(
                     payload = RouteResultPayload.Toc(
@@ -84,12 +84,22 @@ fun TocRoute(
 /**
  * 目录弹窗形态 (重写版自创: 原版目录入口为全屏 TocActivity, 无半屏弹窗基准)。
  * 由阅读页"目录"按钮弹起, 选章节经 [onOpenChapter] 回传并关闭。
+ *
+ * @param onOpenChapter 选中章节 (chapter 为目录内真实 [BookChapter] 对象 —— 弹窗内反转/重排
+ *   后 index 会重新编号, 宿主不得只拿 index 去自己的旧快照里查章, 否则反转/更新后选错篇;
+ *   书签指向的章已不在当前目录时 chapter 为 null, 宿主按 index 自行回退解析; chapters 为
+ *   当次目录快照, 分页源取下一章地址等后续解析与目标解析必须用同一份)
  */
 @Composable
 fun TocDialogHost(
     book: Book,
     navigator: AppNavigator,
-    onOpenChapter: (chapterIndex: Int, chapterPos: Int) -> Unit,
+    onOpenChapter: (
+        chapter: BookChapter?,
+        chapterIndex: Int,
+        chapterPos: Int,
+        chapters: List<BookChapter>,
+    ) -> Unit,
     onTocRegexChanged: (book: Book, tocRegex: String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
 ) {
@@ -104,8 +114,10 @@ fun TocDialogHost(
                     book = book,
                     navigator = navigator,
                     onBack = onDismiss,
-                    onOpenChapter = { chapterIndex, chapterPos, _ ->
-                        onOpenChapter(chapterIndex, chapterPos)
+                    // TocContent 回调 5 参 (chapter/index/pos/changed/chapters): 只转发宿主
+                    // 所需的章/index/pos/当次快照, changed 策略由宿主自行保留
+                    onOpenChapter = { chapter, chapterIndex, chapterPos, _, chapters ->
+                        onOpenChapter(chapter, chapterIndex, chapterPos, chapters)
                     },
                     onTocRegexChanged = onTocRegexChanged,
                 )
@@ -123,7 +135,10 @@ fun TocDialogHost(
  * @param book 当前书籍
  * @param navigator 导航器 (TXT 目录规则对话框的新增/导入/帮助 Overlay 用)
  * @param onBack 返回 (路由=pop, 弹窗=dismiss)
- * @param onOpenChapter 选中章节 (chapterIndex, chapterPos, chapterChanged)
+ * @param onOpenChapter 选中章节 (chapter 为目录内真实 [BookChapter] 对象 —— 弹窗内反转/重排
+ *   后 index 会重新编号, 宿主不得只拿 index 去自己的旧快照里查章, 否则反转/更新后选错篇;
+ *   书签指向的章已不在当前目录时 chapter 为 null, 宿主按 index 自行回退解析; chapters 为
+ *   当次目录快照, 分页源取下一章地址等后续解析与目标解析必须用同一份)
  * @param onTocRegexChanged 目录正则规则应用后的宿主通知 (book 已写入 tocUrl, 宿主可额外重载)
  */
 @Composable
@@ -131,7 +146,13 @@ fun TocContent(
     book: Book,
     navigator: AppNavigator,
     onBack: () -> Unit,
-    onOpenChapter: (chapterIndex: Int, chapterPos: Int, chapterChanged: Boolean) -> Unit,
+    onOpenChapter: (
+        chapter: BookChapter?,
+        chapterIndex: Int,
+        chapterPos: Int,
+        chapterChanged: Boolean,
+        chapters: List<BookChapter>,
+    ) -> Unit,
     onTocRegexChanged: (book: Book, tocRegex: String) -> Unit = { _, _ -> },
     // 目录页是否栈顶: 非栈顶时搜索返回拦截失效 (防不可见目录页吞掉压栈页面的返回键)
     isTopEntry: Boolean = true,
@@ -184,11 +205,13 @@ fun TocContent(
                 onBack()
             }
 
-            // 章节点击: 回传定位 (弹窗关闭由宿主 onOpenChapter 处理)
+            // 章节点击: 回传真实章对象 + 定位 + 当次目录快照 (弹窗关闭由宿主 onOpenChapter 处理)
             override fun openChapter(chapter: BookChapter) {
                 onOpenChapter(
+                    chapter,
                     chapter.index, 0,
                     chapter.index != screenModel.state.value.durChapterIndex,
+                    screenModel.state.value.chapters,
                 )
             }
 
@@ -274,11 +297,14 @@ fun TocContent(
                 showLogDialog = true
             }
 
-            // 书签点击: 回传定位 (对照 openChapter)
+            // 书签点击: 按书签章 index 从当前目录取真实章对象回传 (原 index/pos 语义不变;
+            // 章已不在当前目录时传 null, 宿主按 index 自行回退解析, 与原 index 直传行为一致)
             override fun openBookmark(bookmark: Bookmark) {
                 onOpenChapter(
+                    screenModel.state.value.chapters.firstOrNull { it.index == bookmark.chapterIndex },
                     bookmark.chapterIndex, bookmark.chapterPos,
                     false,
+                    screenModel.state.value.chapters,
                 )
             }
 

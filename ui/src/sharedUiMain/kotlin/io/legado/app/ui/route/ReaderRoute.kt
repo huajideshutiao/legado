@@ -1162,7 +1162,7 @@ fun ReaderRoute(
                 TocDialogHost(
                     book = book,
                     navigator = navigator,
-                    onOpenChapter = { index, pos ->
+                    onOpenChapter = { _, index, pos, _ ->
                         closeDialog()
                         screenModel.openChapter(index, pos)
                     },

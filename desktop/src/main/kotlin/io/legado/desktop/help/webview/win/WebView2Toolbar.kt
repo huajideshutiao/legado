@@ -45,8 +45,8 @@ internal class WebView2Toolbar(
     isLogin: Boolean,
     saveResult: Boolean,
     private val rssActions: RssToolbarActions? = null,
-    /** 书源 key (cookieTag): 非空时溢出菜单显示 禁用源/删除源 (对照原版 web_view.xml, 2026-08-08)。 */
-    private val sourceKey: String? = null,
+    /** 当前书源 key (cookieTag): 非空时溢出菜单显示 禁用源/删除源 (对照原版 web_view.xml, 2026-08-08)。 */
+    private var sourceKey: String? = null,
 ) : BrowserToolbar {
 
     override var onAction: ((ToolbarAction) -> Unit)? = null
@@ -283,6 +283,11 @@ internal class WebView2Toolbar(
     /** 页面标题: 仅同步 OS 窗口标题栏 (工具栏不绘制标题)。 */
     fun updateTitle(value: String) {
         menuUser32.SetWindowTextW(hwnd, value)
+    }
+
+    /** 更新书源菜单目标 (loop 线程)。 */
+    fun updateSourceKey(value: String?) {
+        sourceKey = value
     }
 
     // -------------------- 工具 --------------------

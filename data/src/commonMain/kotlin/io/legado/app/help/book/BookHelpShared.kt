@@ -5,6 +5,7 @@ import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.BookSource
 import io.legado.app.help.FileUtilsCommon
 import io.legado.app.help.RuleBigDataProviders
 import io.legado.app.help.config.AppConfigProviders
@@ -13,6 +14,7 @@ import io.legado.app.help.coroutine.runBlockingInScope
 import io.legado.app.help.deleteOrphanAtomicWriteTempFiles
 import io.legado.app.model.ActiveReadBookRegistry
 import io.legado.app.model.fileBook.FileBook
+import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.StringUtils
 import io.legado.app.utils.concurrent.newConcurrentMap
@@ -282,6 +284,44 @@ object BookHelpShared {
             return string
         }
         return null
+    }
+
+    /**
+     * 读取章节正文的共享数据层 suspend 入口 (普通/刷新共用): IO 由本层切换, 页面/业务层
+     * 不自行读文件。既有同步 [getContent] 与非 RSS 调用方读策略不变。
+     *
+     * - 普通 ([refresh] = false): 先走既有 [getContent] 缓存读取链, 命中直接返回;
+     * - 未命中/刷新: 走既有 [WebBook.getContentAwait] 规则解析与落盘链 (needSave = true);
+     *   分页正文解析需要下一章地址, 由调用方经 [nextUrlProvider] 提供 (当次目录快照取
+     *   当前章 index+1 的原始地址, 末章返回 null 为真业务边界); 本地目录缺失时提供函数
+     *   自行按既有目录链回源, 只在缓存未命中/强刷时才会被调用, 缓存命中不触网。
+     *
+     * 刷新 ([refresh] = true): 调用方传入的 [book] 应为本请求隔离副本; 本入口用既有单章删除
+     * 能力清当前篇正文缓存后重新获取 (目录响应复用的清理由调用方在副本上先行处理)。
+     * 获取失败照常抛出 (调用方既有错误通道)。
+     */
+    suspend fun getContentAwait(
+        bookSource: BookSource,
+        book: Book,
+        chapter: BookChapter,
+        refresh: Boolean = false,
+        nextUrlProvider: suspend () -> String? = { null },
+    ): String {
+        return withContext(IoDispatcher) {
+            if (refresh) {
+                // 刷新: 先清当前篇正文缓存 (既有单章删除能力), 重新获取解析
+                BookStorageProviders.get().delContent(book, chapter)
+            } else {
+                val cached = getContent(book, chapter)
+                if (cached != null) return@withContext cached
+            }
+            WebBook.getContentAwait(
+                bookSource = bookSource,
+                book = book,
+                bookChapter = chapter,
+                nextChapterUrl = nextUrlProvider(),
+            )
+        }
     }
 
     /**

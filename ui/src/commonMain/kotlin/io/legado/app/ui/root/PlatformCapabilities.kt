@@ -144,6 +144,21 @@ interface PlatformCapabilities {
     ): Boolean = false
 
     /**
+     * 更新已打开的 RSS 直开窗内容 (每次明确加载结果推给原窗口, 不新开窗口)。
+     *
+     * 按 [actions] 定位窗口 (与 [openRssReader] 传同一个 actions 实例); 窗口标题/书源
+     * 菜单目标/cookie 标签随 [book] (当前订阅) 更新。默认 no-op: 移动端无 RSS 直开窗。
+     */
+    fun updateRssReader(
+        book: Book,
+        actions: RssToolbarActions,
+        url: String,
+        html: String?,
+        headerMap: Map<String, String>,
+        js: String?,
+    ) = Unit
+
+    /**
      * RSS 阅读是否直开独立窗口 (2026-08-07): true 时 ReadRssRoute 跳过页面外壳渲染
      * (内容加载期间无占位界面, 就绪后经 [openRssReader] 开窗); 移动端 false 保持内嵌页面。
      */

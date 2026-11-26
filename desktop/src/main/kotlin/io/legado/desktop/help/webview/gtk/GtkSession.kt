@@ -323,9 +323,12 @@ internal class GtkSession private constructor(
         runCatching { GtkLibs.webkit.webkit_settings_set_auto_load_images(settings, 0) }
     }
 
-    /** 对应 app 端 load(): 先对齐 UA (按 UA 绑定的 cookie 换到 HTTP 侧才有效), html 优先, 否则加载 url。 */
-    fun start(request: WebViewFetchRequest) {
-        setUserAgent(request.headerMap.getUserAgent())
+    /** 对应 app 端 load(): html 优先, 否则加载 url (带 headerMap); UA 用 [userAgent]。 */
+    fun start(
+        request: WebViewFetchRequest,
+        userAgent: String = request.headerMap.getUserAgent(),
+    ) {
+        setUserAgent(userAgent)
         val html = request.html
         when {
             !html.isNullOrEmpty() -> loadHtml(html, request.url)

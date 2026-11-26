@@ -6,6 +6,7 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.getUserAgent
 import io.legado.app.help.toast.Toasters
 import io.legado.app.utils.browseUrl
+import io.legado.app.utils.randomUUIDString
 import io.legado.desktop.help.webview.DesktopWebViewEngineBase
 import io.legado.desktop.help.webview.DesktopWebViewWindowHandleBase
 import io.legado.desktop.help.webview.NavigationState
@@ -191,7 +192,7 @@ private const val PLATFORM_LABEL = "WebView2"
  * - 返回/前进用手动历史栈 (WebView2 历史 API 需 ICoreWebView2_9, 运行时版本门槛高;
  *   手动栈在导航完成时维护, 前进后退时置 historyNavPending 避免重复入栈);
  * - 页面标题经 executeScript("document.title") 读取 (避免新增未验证的 vtable 序号),
- *   非空且非 http 前缀才更新 (对齐 onReceivedTitle)。
+ *   非空且非 http 前缀才更新 (对齐 onReceivedTitle); 仅非 RSS 窗口, RSS 窗口标题是当前订阅名。
  */
 private class WebView2WindowHandle(
     request: WebViewWindowRequest,
@@ -201,6 +202,15 @@ private class WebView2WindowHandle(
 
     @Volatile
     private var instance: WebView2Instance? = null
+
+    /** 应用一次窗口请求 (仅在本引擎 WebView2Loop 上直接执行): 标题、源菜单目标、UA 与内容均取自本份请求。 */
+    private fun applyWindowRequest(created: WebView2Instance, load: WebViewWindowRequest) {
+        acceptRequest(load)
+        created.toolbar?.updateTitle(load.title)
+        created.toolbar?.updateSourceKey(load.cookieTag)
+        created.setUserAgent(load.effectiveUserAgent)
+        loadWindowContent(created, load)
+    }
 
     /** 导航超时任务: 页面挂起 (网络黑洞/连接重置) 时 NavigationCompleted 永不触发,
      * loading 指示一直转 (= 卡死感)。超时后停止 loading 并提示。 */
@@ -276,29 +286,62 @@ private class WebView2WindowHandle(
                 } else if (toolbar != null) {
                     onNavigationForHistory(url)
                     toolbar.setCanNavigate(canGoBackInHistory(), canGoForwardInHistory())
-                    // 动态标题 (对齐 WebViewRoute.onReceivedTitle): 非空且非 http 前缀才更新
-                    scope.launch {
-                        val docTitle = runCatching {
-                            unwrapScriptResult(
-                                created.executeScript(
-                                    "document.title",
-                                    AppConst.timeLimit
+                    if (request.rssActions == null) {
+                        // 非 RSS 窗口动态标题 (对齐 WebViewRoute.onReceivedTitle): 非空且非 http 前缀才更新;
+                        // RSS 窗口标题是当前订阅名, 不被网页标题覆盖
+                        scope.launch {
+                            val docTitle = runCatching {
+                                unwrapScriptResult(
+                                    created.executeScript(
+                                        "document.title",
+                                        AppConst.timeLimit
+                                    )
                                 )
-                            )
-                        }.getOrNull()
-                        if (!docTitle.isNullOrBlank() && !docTitle.startsWith("http")) {
-                            toolbar.updateTitle(docTitle)
+                            }.getOrNull()
+                            if (!docTitle.isNullOrBlank() && !docTitle.startsWith("http")) {
+                                toolbar.updateTitle(docTitle)
+                            }
                         }
                     }
                 }
             }
         }
         created.onWindowClose = { close() }
-        val html = request.html
-        if (!html.isNullOrEmpty()) {
-            created.navigateToString(html)
-        } else {
-            created.navigate(request.url)
+        // 初始加载: 在 loop 内直接应用当前窗口请求 (初始 UA 为请求的 effectiveUserAgent)
+        WebView2Loop.post {
+            instance?.let { created -> applyWindowRequest(created, request) }
+        }
+    }
+
+    /**
+     * 窗口内容加载契约 (任意线程, 内部经 WebView2Loop 投递): 仅 RSS 窗口 (load.rssActions
+     * 非空) 的 [WebViewWindowRequest.html] 承载走 RSS 虚拟主文档 ([WebView2Instance.serveContent]
+     * + 本次加载专属标记头的 [WebView2Instance.navigateWithHeaders] 形态, 页面相对资源按
+     * [WebViewWindowRequest.url] 原点解析); 非 RSS 窗口 (登录/验证/浏览器) 维持原
+     * NavigateToString 承载。无 html 时清掉旧标记应答后携带 headerMap 导航
+     * (对照 app 端 `loadUrl(url, headerMap)`)。UA 由调用方 ([applyWindowRequest]) 随请求设置。
+     */
+    private fun loadWindowContent(
+        created: WebView2Instance,
+        load: WebViewWindowRequest,
+    ) {
+        val body = load.html
+        when {
+            !body.isNullOrEmpty() && load.rssActions != null -> {
+                // 本次加载专属标记: 仅随这一颗导航请求下发, serveContent 只应答带同标记的文档
+                // 请求 (子资源/iframe 无标记不套正文); 标记不写入 headerMap 持久数据
+                val marker = randomUUIDString()
+                created.serveContent(body.encodeToByteArray(), marker)
+                created.navigateWithHeaders(load.url, load.headerMap, marker)
+            }
+
+            !body.isNullOrEmpty() -> created.navigateToString(body)
+
+            else -> {
+                // URL 模式: 清旧 contentResponse (旧地址的标记应答不应命中本次导航)
+                created.clearServeContent()
+                created.navigateWithHeaders(load.url, load.headerMap)
+            }
         }
     }
 
@@ -313,8 +356,15 @@ private class WebView2WindowHandle(
             ToolbarAction.FORWARD -> navigateHistory(back = false)
 
             ToolbarAction.REFRESH -> {
-                created.toolbar?.setLoading(true)
-                created.reload()
+                // RSS 窗口刷新钮: shared 侧发起一次明确加载 (结果经 loadContent 更新本窗口);
+                // 非 RSS 窗口保持引擎 reload (对照原版 menu_refresh → webView.reload())
+                val rss = request.rssActions
+                if (rss != null) {
+                    rss.onRefresh()
+                } else {
+                    created.toolbar?.setLoading(true)
+                    created.reload()
+                }
             }
 
             // 溢出菜单展开/收起 (工具栏动态高度, 刷新 WebView2 bounds)
@@ -398,6 +448,13 @@ private class WebView2WindowHandle(
 
     override fun reload() {
         instance?.reload()
+    }
+
+    override fun loadContent(request: WebViewWindowRequest) {
+        // 在本引擎 loop 内取当前实例并应用; 窗口已关或实例未建出时不加载
+        WebView2Loop.post {
+            instance?.let { created -> applyWindowRequest(created, request) }
+        }
     }
 
     override fun destroySession() {

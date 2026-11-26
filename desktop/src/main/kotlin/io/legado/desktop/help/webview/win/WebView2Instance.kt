@@ -16,6 +16,14 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
+/**
+ * RSS 虚拟主文档标记头名 (仅本地应答路径用): 每次明确加载的导航请求携带随机 token,
+ * serveContent 只应答带同 token 的文档请求, 子资源/iframe (无标记) 不套正文。
+ * 标记不写入 BookSource/headerMap 持久数据, 不下发到子资源 (子资源请求是页面自己发的,
+ * 不经过本导航请求对象)。
+ */
+const val RSS_DOCUMENT_MARKER_HEADER = "X-Legado-Rss-Document"
+
 /** ICoreWebView2_2: CookieManager 所在接口 (SDK 1.0.705 起, 是第一个扩展接口)。 */
 private val IID_ICORE_WEBVIEW2_2 = Guid.GUID("9E8F0CF8-E670-4B5E-B2BC-73E061E3184C")
 
@@ -154,25 +162,6 @@ internal object WebView2Environment {
             // runtime 已 AddRef 过 options (若有); 归还创建方那一份
             options?.disown()
             handler.disown()
-            // 兜底: 自定义 options 同步失败时退回原先的 null options 路径, 保证
-            // "至少能建环境" (只是拿不到 mixed content/autoplay 放行)。
-            // 用全新 handler: 失败路径上 runtime 可能已释放旧 handler, 不能重用。
-            if (hr != S_OK && options != null) {
-                AppLog.put(
-                    "WebView2 带浏览器参数的环境创建失败 (HRESULT=${hex(hr)}), 退回默认参数重试"
-                )
-                val retry = newHandler()
-                hr = runtime.createEnvironment.invokeInt(
-                    arrayOf(
-                        1,
-                        WebView2Runtime.RUNTIME_TYPE_INSTALLED,
-                        wide(userDataDir),
-                        null,
-                        retry.pointer,
-                    )
-                )
-                retry.disown()
-            }
             if (hr != S_OK) {
                 AppLog.put("WebView2 环境创建调用失败 (HRESULT=${hex(hr)})")
                 deferred.complete(null)
@@ -261,12 +250,17 @@ internal class WebView2Instance private constructor(
     /**
      * 携带全量 [headers] 导航 (对照 app 端 `WebView.loadUrl(url, headers)`):
      * 经 ICoreWebView2Environment2::CreateWebResourceRequest + ICoreWebView2_2::
-     * NavigateWithWebResourceRequest 把 headerMap 全部写进导航请求。
-     * 任一接口缺失 (runtime 过旧) 或构造失败时退回普通 [navigate], 不静默丢失导航。
+     * NavigateWithWebResourceRequest 把 headerMap 全部写进导航请求;
+     * [marker] 非空时追加本次加载专属标记头 ([RSS_DOCUMENT_MARKER_HEADER], 源给定头不覆盖,
+     * 只追加), [serveContent] 据此判定应答归属。
+     *
+     * 接口缺失/构造失败/导航失败不导航 (带标记请求退网会把标记发给目标服务器;
+     * 丢 header 重试没有收益), 记真实失败即止, 窗口保留当前内容。
      */
-    fun navigateWithHeaders(url: String, headers: Map<String, String>?) = WebView2Loop.post {
+    fun navigateWithHeaders(url: String, headers: Map<String, String>?, marker: String? = null) = WebView2Loop.post {
         if (closed) return@post
-        if (headers.isNullOrEmpty()) {
+        // 无头可透传且无标记: 直接普通导航 (不走 CreateWebResourceRequest)
+        if (headers.isNullOrEmpty() && marker == null) {
             vtbl(webview, Wv2.WV_NAVIGATE, wide(url))
             return@post
         }
@@ -275,29 +269,22 @@ internal class WebView2Instance private constructor(
         if (webview2 == null || environment2 == null) {
             webview2?.let { comRelease(it) }
             environment2?.let { comRelease(it) }
-            vtbl(webview, Wv2.WV_NAVIGATE, wide(url))
+            AppLog.put("WebView2 携头导航失败: WebResourceRequest 接口缺失: $url")
             return@post
         }
         try {
-            // headers 参数是 CRLF 分隔的原始请求头串 (官方 IDL CreateWebResourceRequest 语义);
-            // 头名/头值里的 CRLF 会让 raw 越出边界注入任意导航请求头 (配置来源不可信)
-            val raw = headers.entries
-                .filter { (key, value) -> !key.hasCrLf() && !value.hasCrLf() }
-                .joinToString("\r\n") { "${it.key}: ${it.value}" }
-            val created = PointerByReference()
-            val hr = vtbl(
-                environment2, Wv2.ENV2_CREATE_WEB_RESOURCE_REQUEST,
-                wide(url), wide("GET"), Pointer.NULL, wide(raw), created,
-            )
-            val request = created.value
-            if (hr == S_OK && request != null) {
-                try {
-                    vtbl(webview2, Wv2.WV2_NAVIGATE_WITH_WEB_RESOURCE_REQUEST, request)
-                } finally {
-                    comRelease(request)
+            val request = createResourceRequest(environment2, url, rawHeaderString(headers, marker))
+            if (request == null) {
+                AppLog.put("WebView2 携头导航失败: CreateWebResourceRequest 构造失败: $url")
+                return@post
+            }
+            try {
+                val hr = vtbl(webview2, Wv2.WV2_NAVIGATE_WITH_WEB_RESOURCE_REQUEST, request)
+                if (hr != S_OK) {
+                    AppLog.put("WebView2 携头导航失败 (HRESULT=${hex(hr)}): $url")
                 }
-            } else {
-                vtbl(webview, Wv2.WV_NAVIGATE, wide(url))
+            } finally {
+                comRelease(request)
             }
         } finally {
             comRelease(environment2)
@@ -305,8 +292,138 @@ internal class WebView2Instance private constructor(
         }
     }
 
+    /**
+     * 构造 GET WebResourceRequest (GET/无 POST 数据; headers 为 CRLF 分隔原始请求头串,
+     * 官方 IDL CreateWebResourceRequest 语义)。失败返回 null。
+     */
+    private fun createResourceRequest(environment2: Pointer, url: String, raw: String): Pointer? {
+        val created = PointerByReference()
+        val hr = vtbl(
+            environment2, Wv2.ENV2_CREATE_WEB_RESOURCE_REQUEST,
+            wide(url), wide("GET"), Pointer.NULL, wide(raw), created,
+        )
+        return if (hr == S_OK) created.value else null
+    }
+
+    /**
+     * [headers] 转 CRLF 原始请求头串; 头名/头值里的 CRLF 会让 raw 越出边界注入任意
+     * 导航请求头 (配置来源不可信), 剔除。[marker] 非空时追加本次加载专属标记头。
+     */
+    private fun rawHeaderString(headers: Map<String, String>?, marker: String? = null): String {
+        val base = headers?.entries
+            ?.filter { (key, value) -> !key.hasCrLf() && !value.hasCrLf() }
+            ?.joinToString("\r\n") { "${it.key}: ${it.value}" }
+            ?: ""
+        if (marker == null) return base
+        val markerLine = "$RSS_DOCUMENT_MARKER_HEADER: $marker"
+        return if (base.isEmpty()) markerLine else "$base\r\n$markerLine"
+    }
+
     fun navigateToString(html: String) = WebView2Loop.post {
         if (!closed) vtbl(webview, Wv2.WV_NAVIGATE_TO_STRING, wide(html))
+    }
+
+    /**
+     * 注册 RSS 虚拟主文档承载: [navigateWithHeaders](marker 非空) 下发的导航请求携带本次
+     * 专属标记 [marker] ([RSS_DOCUMENT_MARKER_HEADER] 头), 该请求 (ResourceContext = DOCUMENT)
+     * 由本地内容应答 (内存流, 200 + text/html), 页面相对资源按导航地址原点解析 ——
+     * 与原版 `loadDataWithBaseURL(url, html, ...)` 同点, 不用 NavigateToString/只加 base
+     * 标签冒充原点。子资源/iframe (无标记) 照常联网, 不劫持。
+     * 重复调用以最新内容/标记为准 (清旧); URL 模式/窗口关闭时清旧 ([clearServeContent])。
+     */
+    fun serveContent(content: ByteArray, marker: String) = WebView2Loop.post {
+        if (closed) return@post
+        contentResponse = ContentResponse(content, marker)
+        if (contentFilterBound) return@post
+        contentFilterBound = true
+        val eventToken = Memory(8)
+        // 只放行文档上下文进入事件处理; 嗅探那条 "*" + ALL 过滤不动 (既有行为)
+        vtbl(webview, Wv2.WV_ADD_WEB_RESOURCE_REQUESTED_FILTER, wide("*"), Wv2.RESOURCE_CONTEXT_DOCUMENT)
+        val handler = ComHandler(object : ComInvokeEventCb {
+            override fun callback(self: Pointer, sender: Pointer?, args: Pointer?): Int {
+                args ?: return S_OK
+                val pending = contentResponse ?: return S_OK
+                val request = PointerByReference()
+                    .takeIf { vtbl(args, Wv2.RES_ARGS_GET_REQUEST, it) == S_OK }?.value
+                    ?: return S_OK
+                try {
+                    // 归属以标记为准: 只服务携带本次标记的根导航请求, 其余请求照常联网
+                    if (readRequestHeader(request, RSS_DOCUMENT_MARKER_HEADER) == pending.marker) {
+                        serveDocumentResponse(args, pending.bytes)
+                    }
+                } finally {
+                    comRelease(request)
+                }
+                return S_OK
+            }
+        })
+        vtbl(webview, Wv2.WV_ADD_WEB_RESOURCE_REQUESTED, handler.pointer, eventToken)
+        handler.disown()
+    }
+
+    /** 清掉已注册的文档响应替换 (URL 模式/窗口关闭时调, 旧标记不应命中新导航)。 */
+    fun clearServeContent() = WebView2Loop.post {
+        contentResponse = null
+    }
+
+    /** 读请求单个头 (GetHeader; 缺失/失败返回 null)。 */
+    private fun readRequestHeader(request: Pointer, name: String): String? {
+        val headersRef = PointerByReference()
+        if (vtbl(request, Wv2.REQUEST_GET_HEADERS, headersRef) != S_OK) return null
+        val headers = headersRef.value ?: return null
+        try {
+            val valueRef = PointerByReference()
+            if (vtbl(headers, Wv2.HEADERS_GET_HEADER, wide(name), valueRef) != S_OK) return null
+            return takeWideString(valueRef)
+        } finally {
+            comRelease(headers)
+        }
+    }
+
+    /** 已注册的文档响应替换 (loop 线程读写; marker 为本次加载专属标记)。 */
+    private class ContentResponse(val bytes: ByteArray, val marker: String)
+
+    @Volatile
+    private var contentResponse: ContentResponse? = null
+
+    @Volatile
+    private var contentFilterBound = false
+
+    /**
+     * 用内存流应答当前标记命中的文档请求: SHCreateMemStream + Environment::CreateWebResourceResponse
+     * (200, text/html) 后 args::put_Response。流/响应的引用计数归 COM 管
+     * (CreateWebResourceResponse/put_Response 各自持有引用, 本侧引用用完即还)。
+     * 按正常 SDK 调用契约工作; 真实失败记日志即止, 不发假数据、不做恢复分支。
+     */
+    private fun serveDocumentResponse(args: Pointer, bytes: ByteArray) {
+        val stream = shlwapi.SHCreateMemStream(bytes, bytes.size) ?: run {
+            AppLog.put("WebView2 文档响应内存流创建失败")
+            return
+        }
+        try {
+            val response = PointerByReference()
+            val hr = vtbl(
+                environment, Wv2.ENV_CREATE_WEB_RESOURCE_RESPONSE,
+                stream, 200, wide("OK"),
+                wide("Content-Type: text/html; charset=utf-8"),
+                response,
+            )
+            val created = response.value
+            if (hr == S_OK && created != null) {
+                try {
+                    val put = vtbl(args, Wv2.RES_ARGS_PUT_RESPONSE, created)
+                    if (put != S_OK) {
+                        AppLog.put("WebView2 文档响应下发失败 (HRESULT=${hex(put)})")
+                    }
+                } finally {
+                    comRelease(created)
+                }
+            } else {
+                AppLog.put("WebView2 文档响应构造失败 (HRESULT=${hex(hr)})")
+            }
+        } finally {
+            comRelease(stream)
+        }
     }
 
     fun reload() = WebView2Loop.post {
@@ -454,6 +571,8 @@ internal class WebView2Instance private constructor(
     fun close() {
         if (closed) return
         closed = true
+        // 清掉文档响应替换 (释放时清旧; 之后不再有请求经此实例应答)
+        contentResponse = null
         // 关闭后 WebView2 回调仍可能触发 (CTRL_CLOSE 异步), 先断开工具栏引用,
         // 让 onNavigationCompleted 等回调里的 setLoading/setCanNavigate 直接跳过
         val tb = toolbar
@@ -852,6 +971,18 @@ private interface WebView2User32Ex : StdCallLibrary {
     fun IsZoomed(hWnd: WinDef.HWND): Boolean
     fun ShowWindow(hWnd: WinDef.HWND, nCmdShow: Int): Boolean
     fun MessageBoxW(hWnd: WinDef.HWND, lpText: String?, lpCaption: String?, uType: Int): Int
+}
+
+/**
+ * SHCreateMemStream (shlwapi.dll, Vista+): 由内存字节建 IStream (文档响应替换的内容源)。
+ * JNA 调用期间 byte[] 映射为原生内存, 流内部自行复制; 返回的流引用归调用方, 用完需 Release。
+ */
+private interface Shlwapi : StdCallLibrary {
+    fun SHCreateMemStream(pInit: ByteArray?, cbInit: Int): Pointer?
+}
+
+private val shlwapi: Shlwapi by lazy {
+    com.sun.jna.Native.load("shlwapi", Shlwapi::class.java)
 }
 
 private val user32Ex: WebView2User32Ex by lazy {

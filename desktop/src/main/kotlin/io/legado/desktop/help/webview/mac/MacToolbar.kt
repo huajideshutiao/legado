@@ -32,8 +32,8 @@ internal class MacToolbar(
     override var onAction: ((ToolbarAction) -> Unit)?,
     private val rssActions: RssToolbarActions? = null,
     private val showOk: Boolean = true,
-    /** 书源 key (cookieTag): 非空时溢出菜单显示 禁用源/删除源 (对照原版 web_view.xml, 2026-08-08)。 */
-    private val sourceKey: String? = null,
+    /** 当前书源 key (cookieTag): 非空时溢出菜单显示 禁用源/删除源 (对照原版 web_view.xml, 2026-08-08)。 */
+    private var sourceKey: String? = null,
 ) : BrowserToolbar {
 
     /** 顶层容器 NSView。 */
@@ -261,6 +261,11 @@ internal class MacToolbar(
     override fun setCanNavigate(back: Boolean, forward: Boolean) {
         void(backBtn, "setEnabled:", if (back) 1L else 0L)
         void(forwardBtn, "setEnabled:", if (forward) 1L else 0L)
+    }
+
+    /** 更新书源菜单目标 (主线程)。 */
+    fun updateSourceKey(value: String?) {
+        sourceKey = value
     }
 
     /** 加载状态: 进度条显示/隐藏。 */

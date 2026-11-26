@@ -215,6 +215,17 @@ private class GtkWindowHandle(
     @Volatile
     private var session: GtkSession? = null
 
+    /** 应用一次窗口请求 (仅在本引擎 GtkLoop 上直接执行): 标题、源菜单目标、UA 与内容均取自本份请求。 */
+    private fun applyWindowRequest(created: GtkSession, load: WebViewWindowRequest) {
+        acceptRequest(load)
+        created.setWindowTitle(load.title)
+        created.toolbar?.updateSourceKey(load.cookieTag)
+        created.start(
+            WebViewFetchRequest(url = load.url, html = load.html, headerMap = load.headerMap),
+            userAgent = load.effectiveUserAgent,
+        )
+    }
+
     suspend fun open() {
         val created = GtkLoop.await {
             GtkSession.create(
@@ -280,12 +291,15 @@ private class GtkWindowHandle(
                             } else if (toolbar != null && event == WEBKIT_LOAD_FINISHED) {
                                 onNavigationForHistory(url)
                                 toolbar.setCanNavigate(canGoBackInHistory(), canGoForwardInHistory())
-                                // 动态标题 (对齐 onReceivedTitle): 非空且非 http 前缀才更新
-                                val docTitle = runCatching {
-                                    created.executeScript("document.title")
-                                }.getOrNull()
-                                if (!docTitle.isNullOrBlank() && !docTitle.startsWith("http")) {
-                                    created.setWindowTitle(docTitle)
+                                if (request.rssActions == null) {
+                                    // 非 RSS 窗口动态标题 (对齐 onReceivedTitle): 非空且非 http 前缀才更新;
+                                    // RSS 窗口标题是当前订阅名, 不被网页标题覆盖
+                                    val docTitle = runCatching {
+                                        created.executeScript("document.title")
+                                    }.getOrNull()
+                                    if (!docTitle.isNullOrBlank() && !docTitle.startsWith("http")) {
+                                        created.setWindowTitle(docTitle)
+                                    }
                                 }
                             }
                         }
@@ -296,12 +310,8 @@ private class GtkWindowHandle(
             // 页面元素全屏状态 → 窗口请求回调 (DesktopWebViewSlot 桥接回 WebViewScreen:
             // 顶栏隐藏 + 返回键优先退出全屏)
             created.onFullscreenChanged = { full -> request.onFullScreenChanged(full) }
-            val html = request.html
-            if (!html.isNullOrEmpty()) {
-                created.loadHtml(html, request.url)
-            } else {
-                created.loadUri(request.url)
-            }
+            // 初始加载: 本收尾已在 GtkLoop 上, 直接应用当前窗口请求 (初始 UA 为请求的 effectiveUserAgent)
+            applyWindowRequest(created, request)
         }
     }
 
@@ -317,8 +327,15 @@ private class GtkWindowHandle(
             ToolbarAction.FORWARD -> navigateHistory(back = false)
 
             ToolbarAction.REFRESH -> {
-                target.toolbar?.setLoading(true)
-                target.reload()
+                // RSS 窗口刷新钮: shared 侧发起一次明确加载 (结果经 loadContent 更新本窗口);
+                // 非 RSS 窗口保持引擎 reload (对照原版 menu_refresh → webView.reload(), 同 Windows)
+                val rss = request.rssActions
+                if (rss != null) {
+                    rss.onRefresh()
+                } else {
+                    target.toolbar?.setLoading(true)
+                    target.reload()
+                }
             }
 
             // 复制当前页 URL (对照原版 menu_copy_url, 与 Windows 引擎行为一致)
@@ -394,6 +411,13 @@ private class GtkWindowHandle(
     override fun reload() {
         val target = session ?: return
         GtkLoop.post { target.reload() }
+    }
+
+    override fun loadContent(request: WebViewWindowRequest) {
+        // 在本引擎 loop 内取当前会话并应用; 窗口已关或会话未建出时不加载
+        GtkLoop.post {
+            session?.let { created -> applyWindowRequest(created, request) }
+        }
     }
 
     override fun destroySession() {

@@ -440,9 +440,12 @@ internal class MacSession private constructor(
         void(webView, "setCustomUserAgent:", ns(userAgent))
     }
 
-    /** 对应 app 端 load(): html 优先, 否则加载 url (带 headerMap)。主线程。 */
-    fun start(request: WebViewFetchRequest) {
-        setUserAgent(request.headerMap.getUserAgent())
+    /** 对应 app 端 load(): html 优先, 否则加载 url (带 headerMap); UA 用 [userAgent]。主线程。 */
+    fun start(
+        request: WebViewFetchRequest,
+        userAgent: String = request.headerMap.getUserAgent(),
+    ) {
+        setUserAgent(userAgent)
         val html = request.html
         when {
             !html.isNullOrEmpty() -> {
@@ -620,6 +623,17 @@ private class MacWindowHandle(
     @Volatile
     private var session: MacSession? = null
 
+    /** 应用一次窗口请求 (仅在本引擎 CocoaLoop 上直接执行): 标题、源菜单目标、UA 与内容均取自本份请求。 */
+    private fun applyWindowRequest(created: MacSession, load: WebViewWindowRequest) {
+        acceptRequest(load)
+        created.setWindowTitle(load.title)
+        created.toolbar?.updateSourceKey(load.cookieTag)
+        created.start(
+            WebViewFetchRequest(url = load.url, html = load.html, headerMap = load.headerMap),
+            userAgent = load.effectiveUserAgent,
+        )
+    }
+
     suspend fun open() {
         val created = CocoaLoop.await {
             MacSession.create(
@@ -675,15 +689,18 @@ private class MacWindowHandle(
                 } else if (toolbar != null) {
                     onNavigationForHistory(url)
                     toolbar.setCanNavigate(canGoBackInHistory(), canGoForwardInHistory())
-                    val docTitle = created.propertyString("title")
-                    // 2026-08-06 去工具栏标题 (用户反馈多余): 仅同步 OS 窗口标题
-                    if (!docTitle.isNullOrBlank() && !docTitle.startsWith("http")) {
-                        created.setWindowTitle(docTitle)
+                    if (request.rssActions == null) {
+                        val docTitle = created.propertyString("title")
+                        // 非 RSS 窗口仅同步 OS 窗口标题; RSS 窗口标题是当前订阅名, 不被网页标题覆盖
+                        if (!docTitle.isNullOrBlank() && !docTitle.startsWith("http")) {
+                            created.setWindowTitle(docTitle)
+                        }
                     }
                 }
             }
             created.onClosed = { close() }
-            created.start(WebViewFetchRequest(url = request.url, html = request.html))
+            // 初始加载: 本收尾已在 CocoaLoop 上, 直接应用当前窗口请求 (初始 UA 为请求的 effectiveUserAgent)
+            applyWindowRequest(created, request)
         }
     }
 
@@ -698,7 +715,16 @@ private class MacWindowHandle(
 
             ToolbarAction.FORWARD -> navigateHistory(back = false)
 
-            ToolbarAction.REFRESH -> target.reload()
+            ToolbarAction.REFRESH -> {
+                // RSS 窗口刷新钮: shared 侧发起一次明确加载 (结果经 loadContent 更新本窗口);
+                // 非 RSS 窗口保持引擎 reload (对照原版 menu_refresh → webView.reload(), 同 Windows/GTK)
+                val rss = request.rssActions
+                if (rss != null) {
+                    rss.onRefresh()
+                } else {
+                    target.reload()
+                }
+            }
 
             // 复制当前页 URL (对照原版 menu_copy_url, 与 Windows 引擎行为一致)
             ToolbarAction.COPY_URL -> {
@@ -784,6 +810,13 @@ private class MacWindowHandle(
     override fun reload() {
         val target = session ?: return
         CocoaLoop.post { target.reload() }
+    }
+
+    override fun loadContent(request: WebViewWindowRequest) {
+        // 在本引擎 loop 内取当前会话并应用; 窗口已关或会话未建出时不加载
+        CocoaLoop.post {
+            session?.let { created -> applyWindowRequest(created, request) }
+        }
     }
 
     override fun destroySession() {

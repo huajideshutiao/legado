@@ -16,8 +16,18 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 平台差异 (会话类型 / 确认弹窗 / 导航调用) 留给子类钩子。
  */
 internal abstract class DesktopWebViewWindowHandleBase(
-    protected val request: WebViewWindowRequest,
+    initialRequest: WebViewWindowRequest,
 ) : WebViewWindowHandle {
+
+    /** 当前窗口请求: cookie 回收、源操作与导航回调都以它为准。 */
+    @Volatile
+    protected var request: WebViewWindowRequest = initialRequest
+        private set
+
+    /** 接纳本次实际应用的窗口请求 (由各端在自身 UI loop 应用新加载前调用)。 */
+    protected fun acceptRequest(load: WebViewWindowRequest) {
+        request = load
+    }
 
     /** 日志里的平台名 (cookie 回写失败信息前缀)。 */
     protected abstract val platformLabel: String
@@ -123,9 +133,10 @@ internal abstract class DesktopWebViewWindowHandleBase(
 
     /** 禁用源: 直接执行 (对照原版无确认), 成功后关窗。 */
     protected fun onDisableSource() {
-        val key = request.cookieTag ?: return
+        val current = request
+        val key = current.cookieTag ?: return
         scope.launch {
-            runCatching { SourceHelp.enableSource(key, request.sourceType, false) }
+            runCatching { SourceHelp.enableSource(key, current.sourceType, false) }
                 .onSuccess { close() }
                 .onFailure { AppLog.put("禁用书源失败: $key", it) }
         }
@@ -133,11 +144,12 @@ internal abstract class DesktopWebViewWindowHandleBase(
 
     /** 删除源: 先弹确认 (sure_del + 源名, 对照原版 alert), 确认后执行, 成功后关窗。 */
     protected fun onDeleteSource(confirm: (message: String) -> Boolean) {
-        val key = request.cookieTag ?: return
-        val name = request.sourceName.ifBlank { key }
+        val current = request
+        val key = current.cookieTag ?: return
+        val name = current.sourceName.ifBlank { key }
         if (!confirm("是否确认删除？\n$name")) return
         scope.launch {
-            runCatching { SourceHelp.deleteSource(key, request.sourceType) }
+            runCatching { SourceHelp.deleteSource(key, current.sourceType) }
                 .onSuccess { close() }
                 .onFailure { AppLog.put("删除书源失败: $key", it) }
         }

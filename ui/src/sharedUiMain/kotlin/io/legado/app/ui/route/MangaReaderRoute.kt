@@ -383,7 +383,7 @@ fun MangaReaderRoute(
             // 旧 url 的行已被删, 目录按旧 url 查库只会空白; 进度类字段也停在进入时的值
             book = screenModel.currentBook ?: book,
             navigator = navigator,
-            onOpenChapter = { index, pos ->
+            onOpenChapter = { _, index, pos, _ ->
                 showTocDialog = false
                 screenModel.dispatch(MangaReaderUiEvent.OpenChapter(index, pos))
             },

@@ -508,7 +508,7 @@ fun AudioPlayRoute(
                     book = AudioPlayShared.book ?: book,
                     navigator = navigator,
                     onBack = { panelKind = null },
-                    onOpenChapter = { index, _, _ ->
+                    onOpenChapter = { _, index, _, _, _ ->
                         // 对照 RouteResults.TOC 回传三态分支 (目录面板 pos 恒 0):
                         // 章节变 → skipTo(index, 0); 同章 → skipTo 重开
                         // 越界 (如模拟追读锁定章节) 时保持面板打开允许重选
@@ -607,7 +607,7 @@ fun AudioPlayRoute(
             // 同上: 播放器现行书籍优先, 不用进页时的 route 快照
             book = AudioPlayShared.book ?: book,
             navigator = navigator,
-            onOpenChapter = { index, pos ->
+            onOpenChapter = { _, index, pos, _ ->
                 showTocDialog = false
                 when {
                     index != AudioPlayShared.durChapterIndex ->
