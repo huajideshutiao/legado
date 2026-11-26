@@ -24,7 +24,6 @@ import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.add_to_bookshelf
 import legado.ui.generated.resources.empty_msg_import_book
 import legado.ui.generated.resources.ic_baseline_sort_24
-import legado.ui.generated.resources.ic_folder_open
 import legado.ui.generated.resources.ic_import
 import legado.ui.generated.resources.import_file_name
 import legado.ui.generated.resources.import_media_dir
@@ -44,7 +43,6 @@ import org.jetbrains.compose.resources.stringResource
  * 下沉所需资源 key 清单 (供 ResourceProvider 各平台 actual 补全)
  *
  * Painter key (drawable):
- *   - ic_folder_open          (选择目录按钮)
  *   - ic_import               (选择文件按钮)
  *   - ic_baseline_sort_24     (排序按钮)
  *
@@ -186,20 +184,13 @@ fun <T : ImportFileItem> ImportBookScreen(
     }
 }
 
-/** 对照 import_book 菜单：选择目录/选择文件/排序(名称|大小|时间单选)/扫描目录/文件名导入 js */
+/** 顶部: 选择文件/排序; 溢出菜单: 选择文件夹/扫描目录/导入媒体目录/文件名导入 js */
 @Composable
 private fun <T : ImportFileItem> ImportBookActions(
     state: ImportBookUiState<T>,
     actions: ImportBookUiActions<T>,
 ) {
     val colors = AppTheme.colors
-    IconButton(onClick = { actions.onPickFolder() }) {
-        Icon(
-            painter = painterResource(Res.drawable.ic_folder_open),
-            contentDescription = stringResource(Res.string.select_folder),
-            tint = colors.primaryText,
-        )
-    }
     IconButton(onClick = { actions.onPickFiles() }) {
         Icon(
             painter = painterResource(Res.drawable.ic_import),
@@ -229,6 +220,9 @@ private fun <T : ImportFileItem> ImportBookActions(
         }
     }
     OverflowMenu { dismiss ->
+        ImportMenuItem(stringResource(Res.string.select_folder)) {
+            dismiss(); actions.onPickFolder()
+        }
         ImportMenuItem(stringResource(Res.string.scan_folder)) {
             dismiss(); actions.onScanFolder()
         }
