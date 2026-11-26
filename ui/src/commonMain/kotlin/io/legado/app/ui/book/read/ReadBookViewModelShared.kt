@@ -535,7 +535,8 @@ class ReadBookViewModelShared(
         },
         // 失败计数同步自 CacheBookShared.errorDownloadMap（原版经 CacheBook 回调写 ReadBook.downloadFailChapters）
         syncFailCount = { chapter -> CacheBookShared.errorDownloadMap[chapter.primaryStr()] },
-        download = { chapter, semaphore -> downloadForPreload(chapter, semaphore) },
+        // 租约只属于漫画侧 (本构造 guard=null); 文字下载的并发去重由 CacheBookShared 负责
+        download = { chapter, semaphore, _ -> downloadForPreload(chapter, semaphore) },
     )
 
     private var preDownloader = newPreDownloader()

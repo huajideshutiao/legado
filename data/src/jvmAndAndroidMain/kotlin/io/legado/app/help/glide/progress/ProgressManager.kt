@@ -97,6 +97,10 @@ object ProgressManager : ImageProgressListener {
     }
 
     override fun getUrlNoOption(url: String): String {
+        // 书内页身份 (bookUrl + NUL + 条目名) 是内部键, 不是 HTTP URL: 原样返回。
+        // 条目名里可能自带 ",{...}" 片段, 按查询参数裁剪会把身份后半截截掉, 导致
+        // CbzFile 上报的进度与监听方注册的键对不上。
+        if (url.indexOf('\u0000') >= 0) return url
         // Pattern.matcher → Regex.find: match.range.first 对应 matcher.start()
         val urlMatch = AnalyzeUrlCore.paramPattern.find(url)
         return if (urlMatch != null) {

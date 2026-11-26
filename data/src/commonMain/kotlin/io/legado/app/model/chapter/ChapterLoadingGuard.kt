@@ -49,6 +49,9 @@ class ChapterLoadingGuard(
 ) {
     private val lock = SynchronizedObject()
     private val loadingChapters = mutableSetOf<Int>()
+
+    /** 每章标记的持有者令牌: 与 [loadingChapters] 同步维护, 供租约释放做唯一所有权校验。 */
+    private val markTokens = mutableMapOf<Int, Any>()
     private val jobs = mutableMapOf<Int, Job>()
 
     /**
@@ -63,12 +66,49 @@ class ChapterLoadingGuard(
     }
 
     /**
+     * 装载权租约: 只有它能把标记还回去。
+     *
+     * 换代清退 ([clear] / [cancelOutside]) 会一并作废令牌, 之后旧任务的 [release] 不再生效 ——
+     * 晚到的旧回调因此清不掉新代同章的标记。
+     */
+    class LoadLease internal constructor(
+        private val guard: ChapterLoadingGuard,
+        val index: Int,
+        internal val token: Any = Any(),
+    ) {
+        /** 归还本租约的标记; 已被清退或被别人取代时什么都不做。 */
+        fun release() = guard.releaseLease(this)
+
+    }
+
+    private fun releaseLease(lease: LoadLease) {
+        synchronized(lock) {
+            if (markTokens[lease.index] !== lease.token) return
+            markTokens.remove(lease.index)
+            loadingChapters.remove(lease.index)
+        }
+    }
+
+    /**
      * 抢占该章的装载权; 已在装载中返回 false (原版 `addLoading`)。
      */
     fun tryAdd(index: Int): Boolean = synchronized(lock) {
         if (loadingChapters.contains(index)) return false
         loadingChapters.add(index)
         true
+    }
+
+    /**
+     * 同 [tryAdd], 但把装载权租约一并交出: 标记与令牌在同一临界区内写入。
+     *
+     * 标记只能由交出的租约归还; 换代清退后租约失效, 晚到的旧任务清不掉新代同章的标记。
+     */
+    fun tryAddLeased(index: Int): LoadLease? = synchronized(lock) {
+        if (loadingChapters.contains(index)) return@synchronized null
+        val lease = LoadLease(this, index)
+        loadingChapters.add(index)
+        markTokens[index] = lease.token
+        lease
     }
 
     /**
@@ -116,12 +156,16 @@ class ChapterLoadingGuard(
                 if (owner != null && job != null && owner !== job) return@synchronized
             }
             loadingChapters.remove(index)
+            markTokens.remove(index)
         }
     }
 
     /** 无协程上下文时的强制释放 (非 suspend 调用点, 如失败早退分支)。 */
     fun releaseNow(index: Int) {
-        synchronized(lock) { loadingChapters.remove(index) }
+        synchronized(lock) {
+            loadingChapters.remove(index)
+            markTokens.remove(index)
+        }
     }
 
     /**
@@ -212,6 +256,38 @@ class ChapterLoadingGuard(
     }
 
     /**
+     * 同 [launchIfIdle], 但把装载权租约交给任务: 标记只能由该租约归还。
+     *
+     * 换代清退后旧租约自动失效, 晚到的旧任务不会清掉新代同章的标记。
+     */
+    fun launchIfIdleLeased(index: Int, block: suspend CoroutineScope.(LoadLease) -> Unit): Job? {
+        lateinit var lease: LoadLease
+        val job = scope.launch(GuardedChapter(index), CoroutineStart.LAZY) { block(lease) }
+        val acquired = synchronized(lock) {
+            if (loadingChapters.contains(index)) {
+                false
+            } else {
+                lease = LoadLease(this, index)
+                loadingChapters.add(index)
+                markTokens[index] = lease.token
+                jobs[index] = job
+                true
+            }
+        }
+        if (!acquired) {
+            // LAZY 任务未 start, cancel 只是丢弃壳子, block 不会执行
+            job.cancel()
+            return null
+        }
+        // 只摘任务表, 不动标记 (标记比本任务活得长, 由租约归还)
+        job.invokeOnCompletion {
+            synchronized(lock) { if (jobs[index] === job) jobs.remove(index) }
+        }
+        job.start()
+        return job
+    }
+
+    /**
      * 取消 [center] 三章窗口外的在途任务; [clearAll] = true 时全部取消 (切书 / 销毁)。
      *
      * 一并清掉这些章的装载标记: 任务已死, 标记留着会永久堵住该章的重新装载。
@@ -228,9 +304,13 @@ class ChapterLoadingGuard(
                     expiredIndices.add(index)
                     iterator.remove()
                     loadingChapters.remove(index)
+                    markTokens.remove(index)
                 }
             }
-            if (clearAll) loadingChapters.clear()
+            if (clearAll) {
+                loadingChapters.clear()
+                markTokens.clear()
+            }
         }
         for (i in expiredJobs.indices) expiredJobs[i].cancel()
         onExpired?.invoke(expiredIndices, clearAll)

@@ -118,10 +118,17 @@ fun MangaRenderLayer(
         launch {
             snapshotFlow {
                 val info = state.listState.layoutInfo.visibleItemsInfo
-                (info.firstOrNull()?.index ?: -1) to (info.lastOrNull()?.index ?: -1)
+                // 批次归属/代际一并进 key: 换书/换源后首尾 index 可能完全没变, 只按区间去重
+                // 会让同坐标页对新书源的预载被永久跳过
+                Triple(
+                    info.firstOrNull()?.index ?: -1,
+                    info.lastOrNull()?.index ?: -1,
+                    state.contentBookUrl to state.contentGeneration,
+                )
             }
                 .distinctUntilChanged()
-                .collect { (first, last) -> state.onVisibleRangeChanged(first, last) }
+                // 批次身份只用于去重, 方法内部读同一份字段作归属判定
+                .collect { (first, last, _) -> state.onVisibleRangeChanged(first, last) }
         }
     }
 

@@ -27,7 +27,7 @@ suspend fun preloadMangaImageAndroid(
     if (!url.startsWith("http://") && !url.startsWith("https://")) return
     val request = ImageRequest.Builder(context)
         .data(MangaModel(url, book, source))
-        .memoryCacheKey(mangaPageCacheKey(url, source))
+        .memoryCacheKey(mangaPageCacheKey(book, url, source))
         .memoryCachePolicy(CachePolicy.WRITE_ONLY)
         .diskCachePolicy(CachePolicy.DISABLED)
         .size(Size.ORIGINAL)

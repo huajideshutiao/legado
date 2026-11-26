@@ -188,13 +188,19 @@ fun MangaReaderRoute(
     // 点击区域配置 (对照 app 端 showDialogFragment<ClickActionConfigDialog>)
     var showClickRegionDialog by remember { mutableStateOf(false) }
 
+    // 本批内容固定的书/书源: 取图/预载/长按保存都用它。state 在异步 lambda 内读到的是活值,
+    // 必须先取进局部再捕获 —— 换源后 currentBook/currentSource 已是新书源, 旧批图片不能拿它
+    // 去取图/写缓存/保存 (I2 同源错误)
+    val contentBook = state.contentBook
+    val contentSource = state.contentSource
+
     MangaReaderScreenContent(
         bookName = state.bookName,
         chapterTitle = state.chapterTitle,
         items = state.items,
         curFinish = state.curFinish,
-        book = screenModel.currentBook,
-        bookSource = screenModel.currentSource,
+        book = contentBook,
+        bookSource = contentSource,
         curChapterIndex = state.curChapterIndex,
         chapterSize = state.chapterSize,
         horizontal = state.horizontal,
@@ -230,7 +236,9 @@ fun MangaReaderRoute(
         },
         onPrevChapter = { screenModel.dispatch(MangaReaderUiEvent.PrevChapter) },
         onNextChapter = { screenModel.dispatch(MangaReaderUiEvent.NextChapter) },
-        onCenterItemChanged = { item, reanchored -> screenModel.onCenterItemChanged(item, reanchored) },
+        onCenterItemChanged = { item, reanchored, batchBookUrl, batchSourceUrl, batchGeneration ->
+            screenModel.onCenterItemChanged(item, reanchored, batchBookUrl, batchSourceUrl, batchGeneration)
+        },
         onPositionRequestConsumed = { request -> screenModel.onPositionRequestConsumed(request) },
         onSeekToPage = { screenModel.seekToPage(it) },
         onRetry = { screenModel.dispatch(MangaReaderUiEvent.Retry) },
@@ -244,7 +252,7 @@ fun MangaReaderRoute(
             scope.launch {
                 runCatching {
                     when (screenModel.platformRenderer?.saveImage(
-                        url, screenModel.currentBook, screenModel.currentSource
+                        url, contentBook, contentSource
                     )) {
                         true -> Toasters.get().toast("保存成功")
                         false -> Toasters.get().toast("保存失败")
@@ -276,8 +284,8 @@ fun MangaReaderRoute(
                 url = url,
                 modifier = modifier,
                 horizontal = horizontal,
-                book = screenModel.currentBook,
-                source = screenModel.currentSource,
+                book = contentBook,
+                source = contentSource,
                 colorFilterConfig = colorFilterConfig,
                 grayEnabled = grayEnabled,
                 onLoadState = onLoadState,

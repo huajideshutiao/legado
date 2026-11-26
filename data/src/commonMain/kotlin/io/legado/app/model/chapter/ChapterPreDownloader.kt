@@ -48,7 +48,8 @@ private const val PRE_DOWNLOAD_DELAY_MS = 1000L
  * @param resolveChapter index → 章节实体 (内存优先库兜底, 见 [resolveChapter])
  * @param hasContent 本地缓存是否已有该章正文
  * @param syncFailCount 从下载底层回填失败次数 (文字: CacheBookShared.errorDownloadMap)
- * @param download 实际下载 (带 [semaphore] 限流)
+ * @param download 实际下载 (带 [semaphore] 限流); 非空 [ChapterLoadingGuard.LoadLease] 由本类
+ *   原子取得, 取得方负责在结果处理完后归还
  */
 class ChapterPreDownloader(
     private val scope: CoroutineScope,
@@ -62,7 +63,7 @@ class ChapterPreDownloader(
     private val resolveChapter: suspend (index: Int) -> BookChapter?,
     private val hasContent: suspend (chapter: BookChapter) -> Boolean,
     private val syncFailCount: ((chapter: BookChapter) -> Int?)? = null,
-    private val download: suspend (chapter: BookChapter, semaphore: Semaphore) -> Unit,
+    private val download: suspend (chapter: BookChapter, semaphore: Semaphore, lease: ChapterLoadingGuard.LoadLease?) -> Unit,
 ) {
     private val semaphore = Semaphore(PRE_DOWNLOAD_CONCURRENCY)
     private var task: Job? = null
@@ -174,8 +175,8 @@ class ChapterPreDownloader(
         syncFailCount?.invoke(chapter)?.let { failChapters[index] = it }
         if ((failChapters[index] ?: 0) >= PRE_DOWNLOAD_MAX_FAIL) return
         delay(PRE_DOWNLOAD_DELAY_MS)
-        if (guard == null || guard.tryAdd(index)) {
-            download(chapter, semaphore)
-        }
+        // 装载标记与租约同一临界区取得; 没有守卫 (文字模式) 时租约为空, 由底层自带去重
+        val lease = if (guard == null) null else guard.tryAddLeased(index) ?: return
+        download(chapter, semaphore, lease)
     }
 }

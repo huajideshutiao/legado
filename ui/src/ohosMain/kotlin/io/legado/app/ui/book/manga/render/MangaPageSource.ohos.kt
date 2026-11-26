@@ -17,8 +17,15 @@ import kotlinx.coroutines.withContext
  *
  * fork 生态补齐 coil3 的 ohosArm64 变体后, 本文件可删, 直接复用 jvm/iOS 的 Coil3 actual。
  */
-internal actual fun peekMangaPage(url: String, source: BookSource?): DecodedImageResult? =
-    DecodedBitmapCache.get(mangaCacheKey(url, source))?.let { DecodedImageResult.Static(it) }
+internal actual fun peekMangaPage(
+    url: String,
+    book: Book?,
+    source: BookSource?,
+): DecodedImageResult? = book?.let {
+    DecodedBitmapCache.get(mangaCacheKey(it, url, source))?.let { bitmap ->
+        DecodedImageResult.Static(bitmap)
+    }
+}
 
 internal actual suspend fun loadMangaPage(
     url: String,
@@ -26,7 +33,7 @@ internal actual suspend fun loadMangaPage(
     source: BookSource?,
     skipMemoryCache: Boolean,
 ): DecodedImageResult? {
-    val key = mangaCacheKey(url, source)
+    val key = mangaCacheKey(book, url, source)
     if (!skipMemoryCache) {
         DecodedBitmapCache.get(key)?.let { return DecodedImageResult.Static(it) }
     }

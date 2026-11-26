@@ -39,6 +39,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.glide.progress.ProgressManager
 import io.legado.app.help.image.mangaPageCacheKey
+import io.legado.app.help.image.mangaPageProgressKey
 import io.legado.app.model.manga.MangaModel
 import io.legado.app.ui.book.manga.LocalMangaGifSlot
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
@@ -233,7 +234,6 @@ fun MangaCoilImage(
     retryTick: Int,
     onProgress: (String) -> Unit,
 ) {
-    val sourceKey = source?.bookSourceUrl
     val colorFilter = remember(colorFilterConfig, grayEnabled) {
         mangaColorFilter(colorFilterConfig, grayEnabled)
     }
@@ -245,25 +245,29 @@ fun MangaCoilImage(
     // 下载进度订阅（对照原 MangaPageImageView.doLoad 的 ProgressManager.addListener）
     // 重试时重新注册: 注册会把该地址的累计已读量清零, 否则上次失败前的已读量会把
     // 本次的进度全部压下去 (只在超过旧值时才更新)
-    DisposableEffect(url, sourceKey, retryTick) {
-        val removeListener = ProgressManager.addListener(url) { _, _, bytesRead, totalBytes ->
+    // 键按进度来源取: 网络页由 HTTP 层按真实地址上报, 包内页由归档读取按书内页身份上报
+    val progressKey = mangaPageProgressKey(book, url)
+    DisposableEffect(progressKey, retryTick) {
+        val removeListener = ProgressManager.addListener(progressKey) { _, _, bytesRead, totalBytes ->
             currentOnProgress(mangaProgressText(bytesRead, totalBytes))
         }
         onDispose { removeListener() }
     }
 
     // 预载命中：同步窥视内存缓存，组合首帧直接出图（重试时跳过缓存读）
-    val peeked = remember(url, retryTick, sourceKey) {
-        if (retryTick > 0) {
+    // 缓存键带书内页身份, 换书后同名页不得拿到上一本书的图
+    val pageKey = book?.let { mangaPageCacheKey(it, url, source) }
+    val peeked = remember(pageKey, retryTick) {
+        if (retryTick > 0 || pageKey == null) {
             null
         } else {
             imageLoader.memoryCache
-                ?.get(MemoryCache.Key(mangaPageCacheKey(url, source)))
+                ?.get(MemoryCache.Key(pageKey))
                 ?.image
                 ?.asDrawable(context.resources)
         }
     }
-    var state by remember(url, retryTick, sourceKey) {
+    var state by remember(pageKey, retryTick) {
         mutableStateOf<MangaCoilState>(
             if (peeked != null) MangaCoilState.Success(peeked) else MangaCoilState.Loading
         )
@@ -271,7 +275,7 @@ fun MangaCoilImage(
 
     // 未命中才发起请求（peek 命中时不发请求，省一次 Engine 调度）
     if (peeked == null) {
-        LaunchedEffect(url, retryTick, book, sourceKey) {
+        LaunchedEffect(pageKey, retryTick) {
             if (book == null) {
                 state = MangaCoilState.Error
                 return@LaunchedEffect
@@ -279,7 +283,7 @@ fun MangaCoilImage(
             state = MangaCoilState.Loading
             val request = ImageRequest.Builder(context)
                 .data(MangaModel(url, book, source))
-                .memoryCacheKey(mangaPageCacheKey(url, source))
+                .memoryCacheKey(mangaPageCacheKey(book, url, source))
                 // 磁盘缓存禁用 (loadManga 已自管 BookHelp 磁盘缓存)；重试跳过内存缓存读但仍写回
                 .memoryCachePolicy(if (retryTick > 0) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.DISABLED)
@@ -299,7 +303,7 @@ fun MangaCoilImage(
         }
     }
 
-    val player = remember(url, sourceKey) {
+    val player = remember(pageKey) {
         MangaDrawableGifPlayer { (state as? MangaCoilState.Success)?.drawable }
     }
 

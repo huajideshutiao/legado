@@ -9,8 +9,11 @@ import io.legado.app.help.image.loadMangaPage
 import io.legado.app.help.image.peekMangaPage
 import io.legado.app.help.image.preloadMangaPage
 
-internal actual fun peekMangaPage(url: String, source: BookSource?): DecodedImageResult? =
-    jvmBookImageLoader.peekMangaPage(url, source)
+internal actual fun peekMangaPage(
+    url: String,
+    book: Book?,
+    source: BookSource?,
+): DecodedImageResult? = book?.let { jvmBookImageLoader.peekMangaPage(url, it, source) }
 
 internal actual suspend fun loadMangaPage(
     url: String,

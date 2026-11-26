@@ -9,6 +9,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.http.DownloadProgressRegistry
+import io.legado.app.help.image.mangaPageProgressKey
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
 import io.legado.app.ui.book.manga.entities.MangaCellState
 import io.legado.app.ui.book.manga.render.MangaSkiaImage
@@ -40,8 +41,11 @@ object IosMangaReaderPlatform : MangaReaderScreenModel.Platform {
         onProgress: (String) -> Unit,
     ) {
         val currentOnProgress by rememberUpdatedState(onProgress)
-        DisposableEffect(url) {
-            val remove = DownloadProgressRegistry.addListener(url) { bytes, total ->
+        // 进度键与上报方同口径: 普通网络页就是地址本身, 远程压缩包内页是"书 + 条目"身份
+        // (CbzFile 上报的就是后者, 只按 url 订阅收不到)。重试时重新注册, 与 Android 一致。
+        val progressKey = mangaPageProgressKey(book, url)
+        DisposableEffect(progressKey, retryTick) {
+            val remove = DownloadProgressRegistry.addListener(progressKey) { bytes, total ->
                 currentOnProgress(mangaProgressText(bytes, total ?: 0L))
             }
             onDispose { remove() }

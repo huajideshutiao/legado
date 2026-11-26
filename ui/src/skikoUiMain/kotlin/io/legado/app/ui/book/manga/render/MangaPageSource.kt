@@ -22,7 +22,11 @@ internal expect suspend fun loadMangaPage(
 ): DecodedImageResult?
 
 /** 同步窥视已缓存的一页: 命中则组合首帧直接出图, 不闪 Loading 态。 */
-internal expect fun peekMangaPage(url: String, source: BookSource?): DecodedImageResult?
+internal expect fun peekMangaPage(
+    url: String,
+    book: Book?,
+    source: BookSource?,
+): DecodedImageResult?
 
 /** 预载一页漫画: 结果只写缓存不返回, 翻到该页时 [loadMangaPage] 直接命中。 */
 internal expect suspend fun preloadMangaPage(

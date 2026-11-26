@@ -24,10 +24,14 @@ import io.legado.app.help.image.DecodedBitmapCache
 import io.legado.app.help.image.DecodedImageResult
 import io.legado.app.help.image.ImageBitmapLoader
 import io.legado.app.help.image.decodeImageAuto
+import io.legado.app.help.image.pageImageCacheKey
+import io.legado.app.help.image.pageImageKey
+import io.legado.app.model.fileBook.FileBook
 import io.legado.app.ui.book.manga.LocalMangaGifSlot
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
 import io.legado.app.ui.book.manga.entities.MangaCellState
 import io.legado.app.ui.book.manga.mangaColorFilter
+import io.legado.app.utils.readAllAndClose
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -41,9 +45,13 @@ private sealed interface MangaSkiaImageState {
     data object Error : MangaSkiaImageState
 }
 
-/** 漫画页缓存 key (仅本地书内嵌图用; 网络页的 key 由平台图片加载器维护)。 */
-internal fun mangaCacheKey(url: String, source: BookSource?): String =
-    DecodedBitmapCache.cacheKey(url, source?.bookSourceUrl, isCover = false)
+/**
+ * 漫画页解码缓存 key (仅本地书内嵌图用; 网络页的 key 由平台图片加载器维护)。
+ *
+ * 键带书内页身份 (书 + 页地址): 包内页地址是条目名 (001.jpg), 两本书的同名页不得互串。
+ */
+internal fun mangaCacheKey(book: Book, url: String, source: BookSource?): String =
+    DecodedBitmapCache.cacheKey(pageImageCacheKey(book.bookUrl, url), source?.bookSourceUrl, isCover = false)
 
 private fun DecodedImageResult.toState(): MangaSkiaImageState = when (this) {
     is DecodedImageResult.Static -> MangaSkiaImageState.Static(bitmap)
@@ -51,18 +59,45 @@ private fun DecodedImageResult.toState(): MangaSkiaImageState = when (this) {
 }
 
 /**
- * 本地书内嵌图 (cbz:// / file:// / 绝对路径): 网络加载器的 fetcher 只认网络页, 故直接
- * 取字节解码, 结果进 [DecodedBitmapCache]。
+ * 带协议或绝对路径的页地址: 由平台加载器按各自形态直读。
+ *
+ * 绝对路径含 Unix 的 `/...`、Windows 的 `C:\...`/`C:/...` 与 UNC 的 `\\srv\share\...`
+ * —— 桌面端加载器对无协议的地址按文件系统路径读取, 盘符与 UNC 路径属于同一类,
+ * 不能当成书内条目。
+ *
+ * 压缩包内的页地址是条目名 (`001.jpg`、`images/001.jpg`), 既无协议也不是绝对路径,
+ * 平台加载器会把它当独立文件而读不到, 必须从书文件里取。
+ */
+private fun String.isExplicitLocalResource(): Boolean =
+    contains("://") || startsWith("data:") || startsWith("/") ||
+        startsWith("\\\\") || isDriveLetterPath()
+
+/** Windows 盘符绝对路径 (`C:\...` / `C:/...`): 桌面端可存在的独立文件地址形态。 */
+private fun String.isDriveLetterPath(): Boolean =
+    length >= 3 && (this[0] in 'A'..'Z' || this[0] in 'a'..'z') && this[1] == ':' &&
+        (this[2] == '\\' || this[2] == '/')
+
+/**
+ * 本地书内嵌图: 网络加载器的 fetcher 只认网络页, 故直接取字节解码, 结果进 [DecodedBitmapCache]。
+ *
+ * 包内条目直接从书文件取图, 不经图片磁盘缓存也不走下载链; 结果只进解码缓存。
  */
 private suspend fun loadLocalMangaPage(
     url: String,
     book: Book,
     source: BookSource?,
 ): DecodedImageResult? {
-    val key = mangaCacheKey(url, source)
+    val key = mangaCacheKey(book, url, source)
     DecodedBitmapCache.get(key)?.let { return DecodedImageResult.Static(it) }
     val bytes = withContext(IoDispatcher) {
-        runCatching { ImageBitmapLoader().loadBytes(url, book, source) }.getOrNull()
+        runCatching {
+            if (url.isExplicitLocalResource()) {
+                ImageBitmapLoader().loadBytes(url, book, source)
+            } else {
+                // 包内条目名: 直接从书文件取图 (远程包按区间读并自报进度)
+                FileBook.getImage(book, url)?.readAllAndClose()
+            }
+        }.getOrNull()
     }
     if (bytes == null || bytes.isEmpty()) return null
     val decoded = withContext(Dispatchers.Default) { decodeImageAuto(bytes) } ?: return null
@@ -158,7 +193,8 @@ fun MangaSkiaImage(
         mangaColorFilter(colorFilterConfig, grayEnabled)
     }
     val gifSlot = LocalMangaGifSlot.current
-    val renderer = remember(url) { MangaAnimatedImageRenderer() }
+    val pageKey = book?.let { pageImageKey(it.bookUrl, url) }
+    val renderer = remember(pageKey) { MangaAnimatedImageRenderer() }
     val rendererGetter: () -> MangaRenderState.MangaPageRenderer? = remember(renderer) {
         { renderer }
     }
@@ -175,13 +211,13 @@ fun MangaSkiaImage(
 
     val imageState by produceState<MangaSkiaImageState>(
         // 同步窥视缓存: 预载过的页在组合首帧就出图, 不闪一帧转圈
-        initialValue = peekMangaPage(url, source)?.toState() ?: MangaSkiaImageState.Loading,
-        url,
+        initialValue = peekMangaPage(url, book, source)?.toState() ?: MangaSkiaImageState.Loading,
+        pageKey,
         retryTick,
     ) {
         val skipCache = retryTick > 0
         if (!skipCache) {
-            peekMangaPage(url, source)?.let {
+            peekMangaPage(url, book, source)?.let {
                 value = it.toState()
                 return@produceState
             }

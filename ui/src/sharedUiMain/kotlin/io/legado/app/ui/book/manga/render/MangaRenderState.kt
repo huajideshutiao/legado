@@ -412,6 +412,13 @@ class MangaRenderState {
     // 鸿蒙回填磁盘缓存)
 
     var preloadCount = 0
+    /**
+     * 已预载批次的归属 (contentBookUrl to contentGeneration); null = 尚未为任何批次预载。
+     *
+     * 只用于预载簿记: 换书/换源后首尾可见 index 可能一模一样, 但同坐标页属于新书源,
+     * 必须重新提交预载, 故批次身份一变就作废 [preloadedRange]。
+     */
+    private var preloadedOwner: Pair<String, Int>? = null
     private var lastVisibleFirst = -1
     private var lastVisibleLast = -1
     private var preloadedRange = IntRange.EMPTY
@@ -419,6 +426,16 @@ class MangaRenderState {
 
     fun onVisibleRangeChanged(first: Int, last: Int) {
         if (first < 0 || preloadCount <= 0) return
+        // 换批 (换书/换源): 同坐标页也要按新书源重新预载 —— 只按整数区间去重会漏掉它们。
+        // 判定只用批次归属/代际, 不用 contentEpoch (同代每页进度发布会反复重置)。
+        // 空批 (换源后正文未就绪, first 不合法) 在上一行已早退, 不会消耗这次重置。
+        val owner = contentBookUrl to contentGeneration
+        if (owner != preloadedOwner) {
+            preloadedOwner = owner
+            // 旧预载任务已按旧 owner/source 捕获, 无须取消; 这里只作废区间簿记
+            preloadedRange = IntRange.EMPTY
+            lastVisibleFirst = -1
+        }
         val forward = first >= lastVisibleFirst
         lastVisibleFirst = first
         lastVisibleLast = last
@@ -429,6 +446,9 @@ class MangaRenderState {
         }
         val snapshot = items
         val book = book ?: return
+        // 书源与 book/items 同批冻结: 换源后 bookSource 是活字段, 在 IO lambda 内晚读会把
+        // 旧批次图片交给新书源去取图/写缓存
+        val source = bookSource
         val exec = preloadExecutor ?: return
         for (pos in range) {
             if (pos in preloadedRange) continue
@@ -436,7 +456,7 @@ class MangaRenderState {
             // 必须切 IO: [scope] 来自 rememberCoroutineScope, 上下文是 UI 调度器, 而预载执行体
             // 里是阻塞的整体读盘/socket 读取/解密 JS/写盘 (desktop/iOS/鸿蒙都直连字节链路),
             // 留在 UI 线程上跑 = 预载几张图就卡几张图的时间
-            val job = scope?.launch(IoDispatcher) { exec(item.mImageUrl, book, bookSource) }
+            val job = scope?.launch(IoDispatcher) { exec(item.mImageUrl, book, source) }
                 ?: return
             preloadTargets.addLast(job)
             // 队列长度对齐 maxPreload: 滑出窗口的旧预载请求取消

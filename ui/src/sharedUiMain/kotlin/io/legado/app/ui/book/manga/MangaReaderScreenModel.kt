@@ -244,6 +244,9 @@ class MangaReaderScreenModel : ScreenModel {
                     contentEpoch = contentEpoch,
                     contentBookUrl = mangaContent?.bookUrl.orEmpty(),
                     contentGeneration = mangaContent?.generation ?: 0,
+                    // 批次归属与 items 同一次 update 发布: 取图/保存用它们, 不读换源后的活字段
+                    contentBook = mangaContent?.book,
+                    contentSource = mangaContent?.source,
                 )
             }
             merge
@@ -294,7 +297,19 @@ class MangaReaderScreenModel : ScreenModel {
      * 居中页变化 (对照 app 端 ReadMangaActivity.initRenderLayer 的 onCenterItemChanged):
      * 跨到相邻章即切章, 同章则同步章内页码并触发预下载。
      */
-    fun onCenterItemChanged(item: BaseMangaPage, reanchored: Boolean = false) {
+    fun onCenterItemChanged(
+        item: BaseMangaPage,
+        reanchored: Boolean = false,
+        batchBookUrl: String = "",
+        batchSourceUrl: String? = null,
+        batchGeneration: Int = 0,
+    ) {
+        // 与同步 owner 核验: 换源时 shared.book/bookSource 已切到新源, 而旧正文仍在显示,
+        // 异步合并状态 (_state) 仍代表旧批 —— 只比对它会放过旧视口的迟到回调去改新源状态。
+        // 判定与写入相邻且无挂起点, 同一提交段内完成; 过期回调不写任何状态。
+        if (batchBookUrl != shared.book.value?.bookUrl) return
+        if (batchSourceUrl != shared.bookSource.value?.bookSourceUrl) return
+        if (batchGeneration != shared.generation) return
         val durIndex = shared.durChapterIndex.value
         // reanchored = items 重建后 LazyList 按 key 把视口锚回同一张图, 不是用户滚动:
         // 据此跨章会把刚切到的章立刻拽回去 (章节点了不跳的病根)。但页码有效且必须同步 ——
@@ -342,8 +357,14 @@ class MangaReaderScreenModel : ScreenModel {
      * 守卫用 `!isNotShelf` (原版 inBookshelf 口径), 少了落库会出现书架重复书 + 进度丢失。
      */
     fun changeTo(source: BookSource, newBook: Book, toc: List<BookChapter>) {
+        // 入口同步撤销旧目录更新器的发布资格: 退休在下面的协程里才执行, 调用返回前旧源的
+        // 目录成功/失败回调必须已经无法写入 (已发布正文与加载态不动)
+        shared.revokeTocPublish()
         scope.launch {
             runCatching {
+                // 先退休旧任务子树并等它真正结束, 再改库: 旧源目录/正文结果到此已无发布资格,
+                // 迁移期间与之后都写不进新源状态 (之后装载复用退休后新建的子树)
+                shared.retireContentTasksForSourceChange()
                 currentBook?.changeSourceTo(newBook, toc)
                 withContext(mainDispatcher) {
                     ensureActive()
@@ -762,6 +783,10 @@ data class MangaReaderUiState(
     val contentBookUrl: String = "",
     /** items 所属内容批次的装载代际 (同一快照): 请求只消费不早于自身代际的批次 */
     val contentGeneration: Int = 0,
+    /** items 所属内容批次的书籍 (同一快照): 取图/预载/保存都用它; 空批为 null */
+    val contentBook: Book? = null,
+    /** 与 [contentBook] 同批固定的书源 (同一快照); 空批为 null */
+    val contentSource: BookSource? = null,
     /** 内容重建身份号 (shared 每次发布新内容自增); 内容层用它判断"新内容到了, 该消费请求了" */
     val contentEpoch: Int = 0,
     val currentPage: Int = 0,

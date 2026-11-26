@@ -9,6 +9,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.glide.progress.ProgressManager
+import io.legado.app.help.image.mangaPageProgressKey
 import io.legado.app.ui.book.manga.MangaReaderScreenModel
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
 import io.legado.app.ui.book.manga.entities.MangaCellState
@@ -55,8 +56,9 @@ object DesktopMangaReaderPlatform : MangaReaderScreenModel.Platform {
         val currentOnProgress by rememberUpdatedState(onProgress)
         // 重试时重新注册: 注册会把该地址的累计已读量清零, 否则上次失败前的已读量会把
         // 本次的进度全部压下去 (只在超过旧值时才更新)
-        DisposableEffect(url, retryTick) {
-            val remove = ProgressManager.addListener(url) { _, _, bytesRead, totalBytes ->
+        val progressKey = mangaPageProgressKey(book, url)
+        DisposableEffect(progressKey, retryTick) {
+            val remove = ProgressManager.addListener(progressKey) { _, _, bytesRead, totalBytes ->
                 currentOnProgress(mangaProgressText(bytesRead, totalBytes))
             }
             onDispose { remove() }
