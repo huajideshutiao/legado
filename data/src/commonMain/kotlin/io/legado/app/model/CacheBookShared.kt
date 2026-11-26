@@ -8,18 +8,26 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.ConcurrentException
+import io.legado.app.help.FileUtilsCommon
 import io.legado.app.help.book.BookHelpProviders
+import io.legado.app.help.book.BookHelpShared
 import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isVideo
 import io.legado.app.help.casUpdate
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.CompositeCoroutine
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.file.FileDownloaders
+import io.legado.app.help.writeTextAtomically
 import io.legado.app.model.CacheBookCallbacks.get
 import io.legado.app.model.CacheBookShared.cacheBookMap
 import io.legado.app.model.CacheBookShared.close
 import io.legado.app.model.CacheBookShared.processScope
 import io.legado.app.model.CacheBookShared.startProcessJob
+import io.legado.app.model.analyzeRule.AnalyzeRuleFactories
+import io.legado.app.model.analyzeRule.AnalyzeUrlFactories
+import io.legado.app.model.video.VideoMediaParser
 import io.legado.app.model.webBook.WebBook.getContentAwait
 import io.legado.app.model.webBook.WebBook.getBookInfoAwait
 import io.legado.app.model.webBook.WebBook.getChapterListAwait
@@ -40,6 +48,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
@@ -652,7 +661,34 @@ object CacheBookShared {
                     return
                 }
                 val bookHelp = BookHelpProviders.get()
-                if (BookStorageProviders.get().hasContent(book, chapter)) {
+                if (BookHelpShared.isChapterMediaBook(book)) {
+                    // 线上音视频书: 手动缓存的正文就是要播的媒体本体, 不走正文缓存链
+                    Coroutine.async(
+                        scope,
+                        context,
+                        start = CoroutineStart.LAZY,
+                        executeContext = context
+                    ) {
+                        cacheMediaChapter(chapter)
+                    }.onSuccess {
+                        onSuccess(chapter)
+                    }.onError {
+                        onPreError(chapter, it)
+                        //出现错误等待一秒后重新加入待下载列表
+                        try {
+                            delay(1000)
+                            onPostError(chapter, it)
+                        } finally {
+                            onRetryFinished()
+                        }
+                    }.onCancel {
+                        onCancel(chapterIndex)
+                    }.onFinally {
+                        onFinally()
+                    }.also {
+                        tasks.add(it)
+                    }
+                } else if (BookStorageProviders.get().hasContent(book, chapter)) {
                     Coroutine.async(
                         scope,
                         context,
@@ -720,6 +756,70 @@ object CacheBookShared {
             }
             // 锁外启动; 若 stop() 在窗口内 tasks.clear() 已取消该 LAZY 任务, start() 为 no-op
             task.start()
+        }
+
+        /**
+         * 线上音视频书的手动章节缓存: 把播放侧解析出的单体媒体写入章节缓存目录。
+         *
+         * 只有手动缓存队列会走到这里, 播放链路不调用。媒体地址与请求头沿用播放侧解析结果
+         * (视频走 [VideoMediaParser], 音频走 [AnalyzeUrlFactories] + [io.legado.app.model.analyzeRule.AnalyzeUrlCore.resolveMedia]),
+         * 只缓存白名单单体媒体: m3u8 清单与取不到后缀的地址不缓存, 直接算本次完成。
+         * 已缓存 (正文白名单媒体存在) 不再重下; 歌词按书源 subContent 规则另存同基名 `.lrc`,
+         * 取不到不影响媒体缓存结果。
+         */
+        private suspend fun cacheMediaChapter(chapter: BookChapter) {
+            val storage = BookStorageProviders.get()
+            if (storage.hasContent(book, chapter)) return
+            val content = getContentAwait(bookSource, book, chapter, needSave = false)
+            val (mediaUrl, headers) = resolveMediaRequest(content) ?: return
+            val urlPath = mediaUrl.substringBefore('?').substringBefore('#')
+            val suffix = BookHelpShared.mediaCacheSuffix(urlPath.substringAfterLast('.', "")) ?: return
+            val downloaded = FileDownloaders.get().download(
+                mediaUrl,
+                storage.getCacheDirectory(book),
+                chapter.getFileName(suffix),
+                headers
+            )
+            if (!downloaded) error("媒体缓存下载失败: ${book.name}-${chapter.title}")
+            // 媒体已就位: 取消不得再继续拉歌词
+            currentCoroutineContext().ensureActive()
+            cacheLyrics(chapter)
+        }
+
+        /** 播放侧同一套媒体解析: 视频复用共享解析器, 音频复用书源地址规则。 */
+        private suspend fun resolveMediaRequest(content: String): Pair<String, Map<String, String>>? {
+            if (content.isBlank()) return null
+            if (book.isVideo) {
+                return VideoMediaParser.parse(content, bookSource).mediaRequest()
+            }
+            return AnalyzeUrlFactories.create(
+                rawUrl = content,
+                source = bookSource,
+                ruleData = book,
+                chapter = chapter,
+                coroutineContext = currentCoroutineContext(),
+            ).resolveMedia()
+        }
+
+        /** 手动缓存时同基名补一份书源歌词 (subContent 规则, 与播放侧同一份规则)。 */
+        private suspend fun cacheLyrics(chapter: BookChapter) {
+            val subContent = bookSource.contentRule.subContent
+            if (subContent.isNullOrBlank()) return
+            val rule = AnalyzeRuleFactories.create(book, bookSource).apply {
+                coroutineContext = currentCoroutineContext()
+                setBaseUrl(chapter.url)
+                this.chapter = chapter
+            }
+            val raw = rule.evalJS(subContent) as? List<*> ?: return
+            val lrcText = LrcParser.parse(raw).raw ?: return
+            currentCoroutineContext().ensureActive()
+            val path = FileUtilsCommon.getPath(
+                BookStorageProviders.get().getCacheDirectory(book),
+                chapter.getFileName("lrc")
+            )
+            if (!writeTextAtomically(path, lrcText)) {
+                AppLog.put("歌词缓存写入失败: ${book.name}-${chapter.title}\n$path")
+            }
         }
 
         /**

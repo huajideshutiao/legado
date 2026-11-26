@@ -3,7 +3,10 @@ package io.legado.app.help.file
 import io.legado.app.help.copyToFileAtomically
 import io.legado.app.help.deleteOrphanAtomicWriteTempFilesInDir
 import io.legado.app.help.http.OkHttpClientProviders
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,30 +29,49 @@ import java.nio.file.Paths
  * - 下载目录是用户可见目录, 没有目录清点方, 故写入方自清: 每次下载前回收下载目录本层里已成孤儿
  *   的临时件 ([deleteOrphanAtomicWriteTempFilesInDir]: 只认共享契约的临时件名且超过可回收时限,
  *   正在写的那份不会被判成孤儿; 下载的目标与临时件都在本层, 不扫子目录)
- * - 失败返回 false, 不抛异常 (与 native 实现一致)
+ * - 取消原样传播 (非普通失败): OkHttp call 随本协程取消中止, 流式写入每块前核资格, 取消直接
+ *   抛 [kotlinx.coroutines.CancellationException] 并由整份写入契约删掉临时件; 其余失败返回 false
  */
 class DesktopFileDownloader : FileDownloader {
 
-    override suspend fun download(url: String, destPath: String, fileName: String): Boolean =
+    override suspend fun download(
+        url: String,
+        destPath: String,
+        fileName: String,
+        headers: Map<String, String>,
+    ): Boolean =
         withContext(Dispatchers.IO) {
-            kotlin.runCatching {
-                deleteOrphanAtomicWriteTempFilesInDir(destPath)
-                val request = Request.Builder().url(url).build()
-                // 目标目录不存在时由整份写入契约建立 (临时件与目标同目录)
-                val targetPath = Paths.get(destPath, fileName).toString()
-
-                getOkHttpClient().newCall(request).execute().use { response ->
+            deleteOrphanAtomicWriteTempFilesInDir(destPath)
+            val request = Request.Builder().url(url).apply {
+                headers.forEach { (name, value) -> header(name, value) }
+            }.build()
+            // 目标目录不存在时由整份写入契约建立 (临时件与目标同目录)
+            val targetPath = Paths.get(destPath, fileName).toString()
+            val call = getOkHttpClient().newCall(request)
+            // 等响应头/读块都是阻塞调用, 撤销时中止 call 才能让 execute 及时退回
+            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) call.cancel()
+            }
+            try {
+                call.execute().use { response ->
                     if (!response.isSuccessful) {
                         throw IOException("Unexpected code ${response.code}")
                     }
                     response.body.byteStream().use { input ->
-                        copyToFileAtomically(targetPath, input)
+                        // 本请求 Job 作父门: 每块前核资格, 取消由契约删临时件并原样抛
+                        copyToFileAtomically(targetPath, input, coroutineContext[Job])
                     }
                 }
                 true
-            }.getOrElse {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // 中止 call 引发的 IO 异常属于取消而不是下载失败, 不得进入失败重试
+                coroutineContext.ensureActive()
                 // 写失败时临时件已由契约清掉, 目标保持原有完整内容 (或不存在)
                 false
+            } finally {
+                cancelHandle?.dispose()
             }
         }
 

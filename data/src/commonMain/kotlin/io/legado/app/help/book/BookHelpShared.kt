@@ -58,6 +58,35 @@ object BookHelpShared {
     /** 漫画图片缓存总大小上限 512MB (对照 app 端 `BookHelp.clearInvalidCache`)。 */
     const val MANGA_CACHE_MAX_SIZE: Long = 512L * 1024 * 1024
 
+    /** 歌词缓存后缀 (同一章节媒体旁以同基名存放)。 */
+    private const val lyricSuffix = "lrc"
+
+    /**
+     * 章节媒体本体缓存后缀白名单: 音频 + 对外申报的视频格式 (m3u8 是清单, 不缓存)。
+     *
+     * 线上音视频书手动下载只缓存白名单内的单体媒体; 地址取不到后缀或不在此列都不缓存,
+     * 后缀按实际地址后缀归一为小写 (缓存文件名与判定共用同一份小写口径)。
+     */
+    val chapterMediaSuffixes: List<String> =
+        listOf("mp3", "m4a", "aac", "flac", "wav") +
+            AppPattern.videoFileTypes.map { it.first }.filter { it != "m3u8" }
+
+    /** 章节媒体/歌词缓存适用的书: 线上音视频书 (本地媒体引用源文件, 不缓存)。 */
+    fun isChapterMediaBook(book: Book): Boolean =
+        !book.isLocal && (book.isAudio || book.isVideo)
+
+    /**
+     * 媒体地址后缀命中白名单时返回归一为小写的缓存后缀; 其余 (含 m3u8 清单) 返回 null。
+     *
+     * 缓存文件名的后缀只能是这个小写值: 存在判定与单章删除都按它算文件名。
+     */
+    fun mediaCacheSuffix(suffix: String): String? =
+        suffix.removePrefix(".").lowercase().takeIf { chapterMediaSuffixes.contains(it) }
+
+    /** 章节媒体本体缓存文件名; 后缀不在白名单时返回 null (不缓存)。 */
+    fun chapterMediaFileName(chapter: BookChapter, mediaSuffix: String): String? =
+        mediaCacheSuffix(mediaSuffix)?.let { chapter.getFileName(it) }
+
     /**
      * 清除指定书籍的章节/图片缓存 (对照原版 `BookInfoViewModel.clearCache`)。
      *
@@ -344,9 +373,29 @@ object BookHelpShared {
         book.isLocalTxt ||
             (bookChapter.isVolume && bookChapter.url.startsWith(bookChapter.title))
 
-    /** getChapterFiles 前置分支: 本地 txt / 视频 / 音频书无章节缓存文件 (对照 app 端 BookHelp.getChapterFiles)。 */
+    /** getChapterFiles 前置分支: 本地 txt / 本地视频 / 本地音频书无章节缓存文件 (对照 app 端 BookHelp.getChapterFiles)。 */
     fun shouldSkipChapterFiles(book: Book): Boolean =
-        book.isLocalTxt || book.isVideo || book.isAudio
+        book.isLocalTxt || (book.isLocal && (book.isVideo || book.isAudio))
+
+    /**
+     * 章节媒体本体已缓存 (白名单后缀 + 同章节 base name); 歌词单独不算已缓存。
+     *
+     * 只对线上音视频书生效, 其他书恒为 false (正文缓存判定不受影响)。
+     */
+    fun hasChapterMediaCache(book: Book, chapter: BookChapter): Boolean {
+        if (!isChapterMediaBook(book)) return false
+        val storage = BookStorageProviders.get()
+        return chapterMediaSuffixes.any { storage.hasCacheFile(book, chapter.getFileName(it)) }
+    }
+
+    /** 删除单章缓存: 正文 + (线上音视频书) 媒体本体与歌词; 源文件/封面不在此列。 */
+    fun delChapterCache(book: Book, chapter: BookChapter) {
+        val storage = BookStorageProviders.get()
+        storage.deleteCacheFile(book, chapter.getFileName())
+        if (!isChapterMediaBook(book)) return
+        chapterMediaSuffixes.forEach { storage.deleteCacheFile(book, chapter.getFileName(it)) }
+        storage.deleteCacheFile(book, chapter.getFileName(lyricSuffix))
+    }
 
     /** updateCacheFolder 前置比较: getFolderNameNoCache 相同则无需重命名 (对照 app 端 BookHelp.updateCacheFolder)。 */
     fun shouldUpdateCacheFolder(oldBook: Book, newBook: Book): Boolean =

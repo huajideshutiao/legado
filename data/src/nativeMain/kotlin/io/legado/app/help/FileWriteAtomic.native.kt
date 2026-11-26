@@ -45,6 +45,9 @@ suspend fun copyToFileAtomically(path: String, channel: ByteReadChannel) {
             }
         }
         parent?.ensureActive()
+        // 同上: 通道关闭即返回 -1, 读异常要从关闭原因取; 必须在动正式件之前抛出,
+        // 半截内容留在临时件并由下面的 catch 清掉
+        channel.closedCause?.let { throw it }
         check(FileUtilsCommon.replaceFileAtomically(tempPath, path)) {
             "整份写入失败, 目标保持原内容: $path"
         }

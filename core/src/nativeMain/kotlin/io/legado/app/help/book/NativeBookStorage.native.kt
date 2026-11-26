@@ -53,6 +53,20 @@ class NativeBookStorage(
         return files.filter { it.isFile }.map { it.name }
     }
 
+    override fun getCacheDirectory(book: Book): String = resolveBookDir(book)
+
+    override fun getCacheFileUri(book: Book, fileName: String): String =
+        "file://${resolveCacheFile(book, fileName)}"
+
+    override fun renameCacheFile(book: Book, oldFileName: String, newFileName: String): Boolean {
+        val oldFile = File(resolveCacheFile(book, oldFileName))
+        if (!oldFile.isFile) return false
+        val newFile = File(resolveCacheFile(book, newFileName))
+        // 目标已存在不得覆盖 (okio atomicMove 是 POSIX rename, 会替换目标)
+        if (newFile.exists()) return false
+        return oldFile.renameTo(newFile)
+    }
+
     override fun hasCacheFile(book: Book, fileName: String): Boolean {
         return File(resolveCacheFile(book, fileName)).exists()
     }
@@ -104,15 +118,13 @@ class NativeBookStorage(
     }
 
     override fun delContent(book: Book, chapter: BookChapter) {
-        // 删除单个章节缓存文件, 路径: {rootPath}/{bookFolderName}/{chapterFileName}
-        val file = File(resolveChapterFile(book, chapter))
-        if (file.exists()) {
-            file.delete()
-        }
+        // 删除单个章节缓存 (正文 + 线上音视频书的媒体本体与歌词)
+        BookHelpShared.delChapterCache(book, chapter)
     }
 
     override fun hasContent(book: Book, chapter: BookChapter): Boolean {
-        return File(resolveChapterFile(book, chapter)).exists()
+        return File(resolveChapterFile(book, chapter)).exists() ||
+            BookHelpShared.hasChapterMediaCache(book, chapter)
     }
 
     override fun clearCache() {

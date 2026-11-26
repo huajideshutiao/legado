@@ -1,6 +1,7 @@
 package io.legado.app.help.book
 
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import io.legado.app.App
@@ -234,6 +235,23 @@ object BookHelp {
         return fileNames
     }
 
+    /** 书籍章节缓存目录 (正文/媒体本体/歌词同目录)。 */
+    fun getCacheDirectory(book: Book): String =
+        downloadDir.getFile(cacheFolderName, book.getFolderName()).absolutePath
+
+    /** 缓存文件的播放器可用引用 (`file://` 绝对路径, 不要求已存在)。 */
+    fun getCacheFileUri(book: Book, fileName: String): String =
+        Uri.fromFile(getCacheFile(book, fileName)).toString()
+
+    /** 同目录重命名缓存文件; 源不存在、目标已存在或改名失败返回 false。 */
+    fun renameCacheFile(book: Book, oldFileName: String, newFileName: String): Boolean {
+        val oldFile = getCacheFile(book, oldFileName)
+        if (!oldFile.isFile) return false
+        val newFile = getCacheFile(book, newFileName)
+        if (newFile.exists()) return false
+        return oldFile.renameTo(newFile)
+    }
+
     /**
      * 书籍缓存目录下按文件名取文件 (`.nr` 标记等), 供 [AndroidBookStorage] 的 cache-file 原语委托。
      */
@@ -255,15 +273,14 @@ object BookHelp {
      * 检测该章节是否下载
      */
     fun hasContent(book: Book, bookChapter: BookChapter): Boolean {
-        return if (BookHelpShared.shouldSkipHasContent(book, bookChapter)) {
-            true
-        } else {
-            downloadDir.exists(
-                cacheFolderName,
-                book.getFolderName(),
-                bookChapter.getFileName()
-            )
+        if (BookHelpShared.shouldSkipHasContent(book, bookChapter)) {
+            return true
         }
+        return downloadDir.exists(
+            cacheFolderName,
+            book.getFolderName(),
+            bookChapter.getFileName()
+        ) || BookHelpShared.hasChapterMediaCache(book, bookChapter)
     }
 
     internal fun checkImage(bytes: ByteArray): Boolean {
@@ -285,15 +302,11 @@ object BookHelp {
     }
 
     /**
-     * 删除章节内容
+     * 删除章节内容 (正文 + 线上音视频书的媒体本体与歌词), 逻辑下沉
+     * [BookHelpShared.delChapterCache]。
      */
     fun delContent(book: Book, bookChapter: BookChapter) {
-        FileUtils.createFileIfNotExist(
-            downloadDir,
-            cacheFolderName,
-            book.getFolderName(),
-            bookChapter.getFileName()
-        ).delete()
+        BookHelpShared.delChapterCache(book, bookChapter)
     }
 
     /**

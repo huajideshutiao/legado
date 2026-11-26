@@ -7,7 +7,9 @@ import kotlin.concurrent.Volatile
  *
  * # 背景
  * 安卓端 `DownloadService` 走系统 `android.app.DownloadManager`, 依赖 Android Context,
- * 不注册本契约 (下载落盘由系统下载器管理)。
+ * 与本契约无关 (系统下载器落盘的是服务可见的下载件, 不是书籍缓存)。
+ * 书籍缓存的媒体本体下载在安卓端同样走本契约 (androidMain 的 AndroidFileDownloader,
+ * 启动时注册), 复用共享 OkHttpClientProviders 网络栈。
  * 桌面 JVM 端用 OkHttp 同步下载到 `java.nio.file.Path`; iOS/鸿蒙共用 nativeMain 实现
  * (Ktor Client 按目标选择引擎 + [io.legado.app.utils.File] 的 okio 文件面)。
  *
@@ -32,9 +34,15 @@ interface FileDownloader {
      * @param url 下载地址
      * @param destPath 目标目录路径 (不带文件名)
      * @param fileName 目标文件名
+     * @param headers 随请求发送的请求头 (书源 Referer/UA/Cookie 等, 空 = 无附加头)
      * @return true 表示下载成功, false 表示失败
      */
-    suspend fun download(url: String, destPath: String, fileName: String): Boolean
+    suspend fun download(
+        url: String,
+        destPath: String,
+        fileName: String,
+        headers: Map<String, String> = emptyMap(),
+    ): Boolean
 }
 
 /**
@@ -43,7 +51,7 @@ interface FileDownloader {
  * 宿主启动早期注册一次 (desktop main / iOS・鸿蒙宿主入口), shared 内通过 [get] 获取。
  * 未注册时调用 [get] 抛 [IllegalStateException]。
  *
- * 安卓端不注册 (下载走系统 `DownloadManager`, 见 app 端 `DownloadService`),
+ * 安卓端调用 `registerAndroidFileDownloader()` (见 androidMain),
  * 桌面端调用 `registerDesktopFileDownloader()` (见 jvmMain),
  * iOS/鸿蒙调用 `registerNativeFileDownloader()` (见 nativeMain)。
  */
@@ -59,5 +67,5 @@ object FileDownloaders {
 
     /** 获取已注册实现, 未注册抛出 IllegalStateException。 */
     fun get(): FileDownloader =
-        impl ?: error("FileDownloaders not registered; call registerDesktopFileDownloader() or registerNativeFileDownloader() first")
+        impl ?: error("FileDownloaders not registered; call registerAndroidFileDownloader()/registerDesktopFileDownloader()/registerNativeFileDownloader() first")
 }

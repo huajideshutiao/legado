@@ -2,13 +2,16 @@ package io.legado.app.help.file
 
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.isSuccess
 import io.legado.app.help.copyToFileAtomically
 import io.legado.app.help.deleteOrphanAtomicWriteTempFilesInDir
 import io.legado.app.utils.canonicalizeUri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -26,7 +29,8 @@ import kotlinx.coroutines.withContext
  * - 下载目录是用户可见目录, 没有目录清点方, 故写入方自清: 每次下载前回收下载目录本层里已成孤儿
  *   的临时件 ([deleteOrphanAtomicWriteTempFilesInDir]: 只认共享契约的临时件名且超过可回收时限,
  *   正在写的那份不会被判成孤儿; 下载的目标与临时件都在本层, 不扫子目录)
- * - 失败返回 false, 不抛异常 (与 [DesktopFileDownloader] 一致)
+ * - 取消原样传播 (非普通失败): Ktor 请求与写盘都是可撤销挂起点, 取消抛
+ *   [kotlinx.coroutines.CancellationException] 并由整份写入契约删掉临时件; 其余失败返回 false
  *
  * # 设计要点
  * - suspend 内部整体切到 [Dispatchers.IO]: 落盘是阻塞式文件 IO, 而注册方的默认作用域是 `Dispatchers.Default`
@@ -36,25 +40,39 @@ import kotlinx.coroutines.withContext
  */
 class NativeFileDownloader : FileDownloader {
 
-    override suspend fun download(url: String, destPath: String, fileName: String): Boolean {
+    override suspend fun download(
+        url: String,
+        destPath: String,
+        fileName: String,
+        headers: Map<String, String>,
+    ): Boolean {
         return withContext(Dispatchers.IO) {
-            runCatching {
-                deleteOrphanAtomicWriteTempFilesInDir(destPath)
-                val client = HttpClient()
-                try {
-                    val response = client.get(url.canonicalizeUri())
-                    if (!response.status.isSuccess()) {
-                        false
-                    } else {
-                        val targetPath =
-                            if (destPath.endsWith("/")) "$destPath$fileName" else "$destPath/$fileName"
-                        copyToFileAtomically(targetPath, response.bodyAsChannel())
-                        true
-                    }
-                } finally {
-                    client.close()
+            deleteOrphanAtomicWriteTempFilesInDir(destPath)
+            // 先取成局部变量: get{} 块内 this 是 HttpRequestBuilder, 同名成员 headers 会遮住入参
+            val requestHeaders = headers
+            val client = HttpClient()
+            try {
+                val response = client.get(url.canonicalizeUri()) {
+                    requestHeaders.forEach { (name, value) -> header(name, value) }
                 }
-            }.getOrElse { false }
+                if (!response.status.isSuccess()) {
+                    false
+                } else {
+                    val targetPath =
+                        if (destPath.endsWith("/")) "$destPath$fileName" else "$destPath/$fileName"
+                    // 写盘按本请求 Job 每块前核资格: 取消由契约删临时件并原样抛
+                    copyToFileAtomically(targetPath, response.bodyAsChannel())
+                    true
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // 取消引起的通道关闭异常属于取消而不是下载失败, 不得进入失败重试
+                coroutineContext.ensureActive()
+                false
+            } finally {
+                client.close()
+            }
         }
     }
 }

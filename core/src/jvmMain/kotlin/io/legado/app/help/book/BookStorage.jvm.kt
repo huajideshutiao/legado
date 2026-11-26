@@ -47,6 +47,26 @@ class JvmBookStorage(
         }
     }
 
+    override fun getCacheDirectory(book: Book): String =
+        rootDir.resolve(getFolderName(book)).toString()
+
+    override fun getCacheFileUri(book: Book, fileName: String): String =
+        resolveCacheFile(book, fileName).toUri().toString()
+
+    override fun renameCacheFile(book: Book, oldFileName: String, newFileName: String): Boolean {
+        val oldFile = resolveCacheFile(book, oldFileName)
+        if (!Files.isRegularFile(oldFile)) return false
+        val newFile = resolveCacheFile(book, newFileName)
+        // 目标已存在不得覆盖 (调用方会在迁移里先明确处理目标)
+        if (Files.exists(newFile)) return false
+        return try {
+            Files.move(oldFile, newFile)
+            true
+        } catch (_: IOException) {
+            false
+        }
+    }
+
     override fun hasCacheFile(book: Book, fileName: String): Boolean {
         return Files.isRegularFile(resolveCacheFile(book, fileName))
     }
@@ -96,13 +116,14 @@ class JvmBookStorage(
     }
 
     override fun delContent(book: Book, chapter: BookChapter) {
-        // 删除单个章节缓存文件 (与 Android BookHelp.delContent 行为对齐)
-        // 路径: {rootPath}/{bookFolderName}/{chapterFileName}
-        Files.deleteIfExists(resolveChapterFile(book, chapter))
+        // 删除单个章节缓存 (正文 + 线上音视频书的媒体本体与歌词), 与 Android BookHelp.delContent
+        // 行为对齐
+        BookHelpShared.delChapterCache(book, chapter)
     }
 
     override fun hasContent(book: Book, chapter: BookChapter): Boolean {
-        return Files.isRegularFile(resolveChapterFile(book, chapter))
+        return Files.isRegularFile(resolveChapterFile(book, chapter)) ||
+            BookHelpShared.hasChapterMediaCache(book, chapter)
     }
 
     override fun clearCache() {

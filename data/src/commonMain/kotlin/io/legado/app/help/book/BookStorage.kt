@@ -44,8 +44,30 @@ interface BookStorage {
      * 列出书籍缓存文件夹下所有章节文件名 (不含路径)。
      *
      * 对应 Android 端 [io.legado.app.help.book.BookHelp.getChapterFiles]。
+     * 线上音视频书的媒体本体与 `.lrc` 歌词同在缓存目录顶层, 按实际文件名原样列出;
+     * 章节是否已缓存 (歌词单独不算) 由 [hasContent] 判定。
      */
     fun getChapterFiles(book: Book): List<String>
+
+    /**
+     * 该书章节缓存目录的真实平台路径 (章节正文/媒体本体/歌词同目录)。
+     *
+     * 供下载器作落盘目录; 目录不要求已存在 (写入方按整份写入契约建父目录)。
+     * 与 [getCacheFileUri] 同为媒体缓存路径的唯一来源, 调用方不得另算目录。
+     */
+    fun getCacheDirectory(book: Book): String
+
+    /**
+     * 缓存文件的播放器可用引用 (各端 `file://` 本端形态), 不要求文件已存在。
+     */
+    fun getCacheFileUri(book: Book, fileName: String): String
+
+    /**
+     * 同目录重命名缓存文件。
+     *
+     * 源不存在、目标已存在 (不得覆盖已有数据) 或改名失败时返回 false。
+     */
+    fun renameCacheFile(book: Book, oldFileName: String, newFileName: String): Boolean
 
     /**
      * 判断书籍缓存目录下某个文件是否存在 (按文件名, 不含路径)。
@@ -100,6 +122,7 @@ interface BookStorage {
      * 检测指定章节是否已缓存。
      *
      * 对应 Android 端 [io.legado.app.help.book.BookHelp.hasContent]。
+     * 线上音视频书命中白名单媒体本体即已缓存, 仅 `.lrc` 歌词不算。
      */
     fun hasContent(book: Book, chapter: BookChapter): Boolean
 
