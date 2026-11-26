@@ -1,6 +1,7 @@
 package io.legado.app.model.fileBook
 
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
@@ -183,22 +184,17 @@ object FileBookAccessorImpl : FileBookAccessor {
         }
     }
 
-    /** SAF 树 URI 的显示名取文档 id 末段 (`primary:Books/Comics` → `Comics`)。 */
-    override fun dirDisplayName(dirRef: String): String? {
-        val uri = dirRef.toUri()
-        if (!uri.isContentScheme()) return File(uri.path ?: return null).name
-        // 目录选择返回的是树 URI, getDocumentId 只接受 document URI; 先按文档取, 失败再按树取根文档 id
-        val docId = runCatching { DocumentsContract.getDocumentId(uri) }
-            .recoverCatching { DocumentsContract.getTreeDocumentId(uri) }
-            .getOrNull() ?: return null
-        return docId.trimEnd('/').substringAfterLast('/').takeIf { it.isNotBlank() }
-    }
+    /** 目录显示名取目录自身的 display name (document id 对客户端不透明, 不得拆段作目录名)。 */
+    override fun dirDisplayName(dirRef: String): String? =
+        dirDoc(dirRef)?.name?.takeIf { it.isNotBlank() }
 
     override fun openLocalFileRef(ref: String): InputStream? =
         FileDoc.fromUri(ref.toUri(), false).openInputStream().getOrNull()
 
     /**
-     * 同目录侧车 (如 .lrc): SAF 侧按文档 id 推父文档再列同级; 普通路径直接拼同级文件名。
+     * 同目录侧车 (如 .lrc): SAF 侧按官方文档路径取父目录再列同级; 普通路径直接拼同级文件名。
+     *
+     * 单文档选出的引用不在任何树内, 官方路径接口给不出父目录, 返回 null (不拆 document id 伪造父 URI)。
      */
     override fun findSidecarRef(mediaRef: String, suffix: String): String? {
         val uri = mediaRef.toUri()
@@ -210,11 +206,18 @@ object FileBookAccessorImpl : FileBookAccessor {
             )
             return sibling.takeIf { it.isFile }?.let { Uri.fromFile(it).toString() }
         }
-        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
-        val parentId = docId.substringBeforeLast('/', "")
-        if (parentId.isEmpty()) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val pathIds = try {
+            DocumentsContract.findDocumentPath(App.instance.contentResolver, uri)?.path
+        } catch (_: FileNotFoundException) {
+            return null
+        } ?: return null
+        if (pathIds.size < 2) return null
+        val parentId = pathIds[pathIds.size - 2]
         val parentUri = DocumentsContract.buildDocumentUriUsingTree(uri, parentId)
-        val targetName = "${docId.substringAfterLast('/').substringBeforeLast('.')}.$suffix"
+        // 目标名取 display name (COLUMN_DISPLAY_NAME); document id 只用于构建文档 URI
+        val mediaName = FileDoc.fromUri(uri, false).name.takeIf { it.isNotBlank() } ?: return null
+        val targetName = "${mediaName.substringBeforeLast('.')}.$suffix"
         val siblings = runCatching {
             dirDoc(parentUri.toString())?.list()
         }.getOrNull() ?: return null

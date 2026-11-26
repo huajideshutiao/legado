@@ -7,6 +7,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isImage
+import io.legado.app.model.audio.AUDIO_LRC_SIDECAR_VARIABLE
 import io.legado.app.utils.AlphanumComparator
 import kotlinx.coroutines.CancellationException
 
@@ -17,7 +18,8 @@ import kotlinx.coroutines.CancellationException
  * - 音视频书: 一级子目录=卷 ([BookChapter.isVolume] 分组章, 无正文), 其下媒体文件 (递归)=章节;
  *   根目录散放的媒体文件同样各算一章;
  * - 漫画书: 一级子目录=章节, 其内图片 (递归)=页; 根目录散图合为以目录本身为一章;
- * - 相邻 `.lrc`/非白名单后缀不参与章节遍历 (歌词由播放侧按媒体文件名推导);
+ * - 相邻 `.lrc` 按同基名匹配, 命中时把同级真实引用写进章节变量 (目录扫描已持有同级列表,
+ *   不按 document id 拆父目录); 未命中的不参与章节遍历;
  * - 章节目录/媒体文件清单每次现场列举, 目录被增删改后由重扫取最新结果。
  *
  * 目录访问只经 [FileBookAccessor] 的目录引用入口 ([FileBookAccessor.listDirChildren] /
@@ -84,7 +86,7 @@ object MediaDirFileBook : BaseFileBook {
         for (entry in sorted(root)) {
             if (entry.name.startsWith(".")) continue
             if (entry.isDir) {
-                val files = ArrayList<Pair<String, DirEntry>>()
+                val files = ArrayList<Triple<String, DirEntry, String?>>()
                 collectMedia(entry.ref, mediaRegex, "", files)
                 if (files.isEmpty()) continue
                 // 卷章只有分组语义: 正文不会被读, 地址用卷目录引用保持旧→新映射可配对
@@ -96,13 +98,15 @@ object MediaDirFileBook : BaseFileBook {
                         bookUrl = book.bookUrl,
                     )
                 )
-                for ((relativePath, file) in files) {
+                for ((relativePath, file, lrcRef) in files) {
                     chapters.add(
                         BookChapter(
                             url = file.ref,
                             title = relativePath.substringBeforeLast('.'),
                             bookUrl = book.bookUrl,
-                        )
+                        ).apply {
+                            if (audio) lrcRef?.let { putVariable(AUDIO_LRC_SIDECAR_VARIABLE, it) }
+                        }
                     )
                 }
             } else if (mediaRegex.matches(entry.name)) {
@@ -111,29 +115,40 @@ object MediaDirFileBook : BaseFileBook {
                         url = entry.ref,
                         title = entry.name.substringBeforeLast('.'),
                         bookUrl = book.bookUrl,
-                    )
+                    ).apply {
+                        if (audio) sidecarRef(root, entry.name)?.let {
+                            putVariable(AUDIO_LRC_SIDECAR_VARIABLE, it)
+                        }
+                    }
                 )
             }
         }
         return chapters
     }
 
-    /** 递归收集卷内媒体文件 (相对卷目录的路径 → 目录项), 保持名称序遍历顺序。 */
+    /** 递归收集卷内媒体文件 (相对卷目录的路径 → 目录项 → 同级同基名 `.lrc` 引用), 保持名称序遍历顺序。 */
     private fun collectMedia(
         dirRef: String,
         mediaRegex: Regex,
         prefix: String,
-        out: MutableList<Pair<String, DirEntry>>,
+        out: MutableList<Triple<String, DirEntry, String?>>,
     ) {
-        for (entry in sorted(children(dirRef, required = false) ?: return)) {
+        val entries = sorted(children(dirRef, required = false) ?: return)
+        for (entry in entries) {
             if (entry.name.startsWith(".")) continue
             val relativePath = if (prefix.isEmpty()) entry.name else "$prefix/${entry.name}"
             if (entry.isDir) {
                 collectMedia(entry.ref, mediaRegex, relativePath, out)
             } else if (mediaRegex.matches(entry.name)) {
-                out.add(relativePath to entry)
+                out.add(Triple(relativePath, entry, sidecarRef(entries, entry.name)))
             }
         }
+    }
+
+    /** 同级列表里与媒体同基名的 `.lrc` 引用; 目录扫描已持有同级项, 不按 document id 拆父目录。 */
+    private fun sidecarRef(siblings: List<DirEntry>, mediaName: String): String? {
+        val expected = "${mediaName.substringBeforeLast('.')}.lrc"
+        return siblings.firstOrNull { !it.isDir && it.name.equals(expected, ignoreCase = true) }?.ref
     }
 
     /** 递归收集章节目录内的图片页 (只列图片, 不分章节)。 */
