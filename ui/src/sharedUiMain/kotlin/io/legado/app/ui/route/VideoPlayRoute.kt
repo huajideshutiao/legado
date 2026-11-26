@@ -27,7 +27,6 @@ import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.bookmark.BookmarkDialog
 import io.legado.app.ui.book.video.VideoPlayScreenModel
-import io.legado.app.ui.book.video.VideoPlayUiEvent
 import io.legado.app.ui.book.video.VideoPlayerHostContainer
 import io.legado.app.ui.book.video.VideoPlayerScreenContent
 import io.legado.app.ui.compose.component.AlertButton
@@ -186,9 +185,8 @@ fun VideoPlayRoute(
                     if (result.payload is RouteResultPayload.Deleted) {
                         navigator.pop(RouteResultPayload.Deleted)
                     } else {
-                        screenModel.shared.curBook?.let { b ->
-                            screenModel.dispatch(VideoPlayUiEvent.UpdateInShelf(!b.isNotShelf))
-                        }
+                        // 只同步新书名与在架状态: 重装源/切章/重置进度会把正在播的内容丢掉
+                        screenModel.onBookInfoReturned()
                     }
                 }
             }

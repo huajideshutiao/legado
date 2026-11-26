@@ -97,7 +97,8 @@ class VideoPlayViewModelShared(
     private val progressSyncScope = screenModelScope("视频进度同步", IoDispatcher)
 
     /** 当前内容代次: 挂起结束后的发布前对账 (取消是协作式的, 光靠 cancel 拦不住已跑完的同步段) */
-    private var contentEpoch = 0
+    var contentEpoch = 0
+        private set
 
     /** 本代内容已发布的媒体输入所属代次 (-1 = 本代尚未发布输入)。 */
     private var mediaInputEpoch = -1

@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.import.remote
 
 import io.legado.app.lib.webdav.Authorization
+import io.legado.app.lib.webdav.WebDavAuthProvider
 import io.legado.app.lib.webdav.WebDavFile
 import io.legado.app.model.remote.RemoteBook
 import io.legado.app.ui.root.ImportConfirmAction
@@ -19,10 +20,12 @@ class RemoteBookViewModelSharedTest {
             override suspend fun listFiles(
                 path: String,
                 authorization: Authorization,
+                authProvider: WebDavAuthProvider?,
             ): List<WebDavFile> = emptyList()
 
             override suspend fun importRemoteBook(
                 authorization: Authorization,
+                authProvider: WebDavAuthProvider?,
                 serverID: Long?,
                 remoteBook: RemoteBook,
             ) = Unit

@@ -1,25 +1,27 @@
 package io.legado.app.ui.book.import.remote
 
+import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern.archiveFileRegex
 import io.legado.app.constant.AppPattern.bookFileRegex
 import io.legado.app.constant.AppPattern.videoFileRegex
 import io.legado.app.constant.BookType
-import io.legado.app.constant.PreferKey
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.exception.InvalidBooksDirException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDavShared
+import io.legado.app.help.FileUtilsCommon
 import io.legado.app.help.book.isImage
 import io.legado.app.help.config.AppConfigProviders
-import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.toast.Toasters
 import io.legado.app.lib.webdav.Authorization
 import io.legado.app.lib.webdav.WebDav
+import io.legado.app.lib.webdav.WebDavAuthProvider
 import io.legado.app.lib.webdav.WebDavFile
+import io.legado.app.lib.webdav.serverAuthProvider
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.fileBook.FileBookRemoteImportShared
 import io.legado.app.model.remote.RemoteBook
@@ -64,7 +66,7 @@ import org.jetbrains.compose.resources.getString
  */
 class RemoteBookViewModelShared(
     private val scope: CoroutineScope,
-    private val onStartRead: (Book) -> Unit = {},
+    private val onStartRead: (Book, sourcePath: String) -> Unit = { _, _ -> },
     private val connectionProvider: RemoteBookConnectionProvider = DefaultRemoteBookConnectionProvider(),
     private val operations: RemoteBookOperations = DefaultRemoteBookOperations(),
     private val onPermissionDenied: suspend () -> Boolean = { false },
@@ -107,28 +109,60 @@ class RemoteBookViewModelShared(
     private var authorization: Authorization? = null
     private var rootBookUrl: String? = null
     private var serverID: Long? = null
+    private var authProvider: WebDavAuthProvider? = null
 
     /** 最近一次 loadPath 的实际 URL (供 [refresh] 使用)。 */
     private var lastLoadedPath: String? = null
 
     /**
+     * 当前目录列表代次: 换目录/刷新/换服务器都递增, 只允许本代请求发布列表/错误/加载结束。
+     *
+     * 代次与列表的读写都在主线程串行域内完成 (见 [loadPath]/[recheckShelfStatus]): IO 只持有
+     * 本次请求的不可变快照, 因此"校验代次 + 发布"是同一个无挂起段。
+     */
+    private var listGeneration = 0L
+
+    /** 批量导入成功标记的写入序号 (每次标记递增), 用于判定标记是否晚于某次重核的快照。 */
+    private var shelfMarkSeq = 0L
+
+    /** 本目录内由批量导入成功标记的条目: 路径 → 标记时的序号。 */
+    private val batchShelfMarks = HashMap<String, Long>()
+
+    /** 服务器初始化请求序号: 迟到的旧解析结果不得覆盖后选的服务器。 */
+    private var initRequestSeq = 0L
+
+    /**
      * 初始化 WebDav 配置 (对照 app VM initData)。
      *
-     * - remoteServerId 对应 Server 存在且 config 非空: 走自定义服务器
-     * - 否则: 走默认 webdav (坚果云), 调 [AppWebDavShared.upConfig] 完成认证,
-     *   手工拼接 rootBookUrl = rootWebDavUrl + "books/" (对照 app AppWebDav.defaultBookWebDav)
+     * - 未选自定义服务器 (偏好为 [AppConst.DEFAULT_WEBDAV_ID] 或默认值 0): 走默认 webdav (坚果云),
+     *   调 [AppWebDavShared.upConfig] 完成认证, 拼接 rootBookUrl = rootWebDavUrl + "books/"
+     *   (对照 app AppWebDav.defaultBookWebDav)
+     * - 选中了自定义服务器: 必须取到该记录与其 WebDav 配置; 记录被删或配置损坏直接失败,
+     *   不回退默认配置 (否则默认账号会被发到别人的服务器上)
      *
      * @param onSuccess 初始化成功回调 (调用方通常 [upPath] 拉取根目录列表)
      */
     fun initData(onSuccess: () -> Unit) {
+        val requestSeq = ++initRequestSeq
         scope.launch(IoDispatcher) {
             try {
                 val connection = connectionProvider.resolve()
-                isDefaultWebdav = connection.isDefaultWebdav
-                authorization = connection.authorization
-                rootBookUrl = connection.rootBookUrl
-                serverID = connection.serverID
-                withContext(mainDispatcher) { onSuccess() }
+                withContext(mainDispatcher) {
+                    // 迟到的旧解析不得覆盖后选的服务器
+                    if (requestSeq != initRequestSeq) return@withContext
+                    isDefaultWebdav = connection.isDefaultWebdav
+                    authorization = connection.authorization
+                    rootBookUrl = connection.rootBookUrl
+                    serverID = connection.serverID
+                    // 默认配置绑定: 实际发送一律由动态 provider 覆盖 (即便调用方没带 provider),
+                    // 避免用连接里那份固定 Authorization 直接发送
+                    authProvider = connection.authProvider
+                        ?: AppWebDavShared.authProvider.takeIf { connection.isDefaultWebdav }
+                    // 换了服务器即换掉本目录: 旧代次的在途请求不得再发布
+                    ++listGeneration
+                    batchShelfMarks.clear()
+                    onSuccess()
+                }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 AppLog.put("初始化webDav出错\n${e.message}", e)
@@ -145,37 +179,56 @@ class RemoteBookViewModelShared(
      * @param path 远程路径, null 时用 [rootBookUrl]
      */
     fun loadPath(path: String?) {
-        val auth = authorization
-        val rootUrl = rootBookUrl
-        if (auth == null || rootUrl == null) {
-            Toasters.get().toast("没有配置webDav")
-            return
-        }
-        val targetPath = path ?: rootUrl
-        lastLoadedPath = targetPath
-        scope.launch(IoDispatcher) {
-            try {
-                _isLoading.value = true
-                _error.value = null
-                sourceItems = emptyList()
+        scope.launch(mainDispatcher) {
+            // 串行域: 连接身份/目标/代次在同一段内取定, 换掉本目录状态
+            val auth = authorization
+            val rootUrl = rootBookUrl
+            if (auth == null || rootUrl == null) {
+                Toasters.get().toast("没有配置webDav")
+                return@launch
+            }
+            val provider = authProvider
+            val sid = serverID
+            val targetPath = path ?: rootUrl
+            val generation = ++listGeneration
+            lastLoadedPath = targetPath
+            batchShelfMarks.clear()
+            _isLoading.value = true
+            _error.value = null
+            sourceItems = emptyList()
+            publishItems()
+            // IO: 只持有本次请求的不可变参数, 做网络与 DAO
+            val result = runCatching {
+                withContext(IoDispatcher) {
+                    operations.listFiles(targetPath, auth, provider)
+                        .filter { file ->
+                            file.isDir
+                                || bookFileRegex.matches(file.displayName)
+                                || archiveFileRegex.matches(file.displayName)
+                                || videoFileRegex.matches(file.displayName)
+                        }
+                        .map { file ->
+                            val remoteBook = RemoteBook(file)
+                            if (!file.isDir) {
+                                remoteBook.isOnBookShelf = findShelfBook(remoteBook, sid) != null
+                            }
+                            remoteBook
+                        }
+                }
+            }
+            // 回到主线程: 代次未变才发布 (列表/错误/加载结束都属于本代)
+            if (generation != listGeneration) return@launch
+            _isLoading.value = false
+            result.onSuccess { remoteBooks ->
+                // 同目录刷新时本代批量导入可能已确认入库而这次查询还没看到: 用本代标记补上
+                // (代次切换时已清空上一代标记, 故此处无需水位)
+                sourceItems = mergeBatchShelfMarks(remoteBooks, 0L)
                 publishItems()
-                val remoteBooks = operations.listFiles(targetPath, auth)
-                    .filter { file ->
-                        file.isDir
-                            || bookFileRegex.matches(file.displayName)
-                            || archiveFileRegex.matches(file.displayName)
-                            || videoFileRegex.matches(file.displayName)
-                    }
-                    .map { RemoteBook.create(it) }
-                sourceItems = remoteBooks
-                publishItems()
-            } catch (e: Throwable) {
+            }.onFailure { e ->
                 if (e is CancellationException) throw e
                 AppLog.put("获取webDav书籍出错\n${e.message}", e)
                 Toasters.get().toast("获取webDav书籍出错\n${e.message}")
                 _error.value = e.message
-            } finally {
-                _isLoading.value = false
             }
         }
     }
@@ -198,19 +251,30 @@ class RemoteBookViewModelShared(
      * 加入书架 (对照 app VM.addToBookshelf + FileBook.importRemoteBook)。
      *
      * @param selection 选中的远程书籍集合
-     * @param finally 完成回调 (无论成功失败均调用, 调用方清空 selection / 刷新列表)
+     * @param finally 完成回调 (无论成功失败均调用); 参数是应当从当前选择里移除的路径:
+     *   - 同代: 本次提交的集合 (原定规则)
+     *   - 换过代次但仍是同一来源同一目录 (同目录刷新): 只含确已入库且已为本目录标记过的路径
+     *   - 换了来源或目录: 空集 (新目录的勾选不得被旧批次动到)
      */
     fun addSelectionToBookshelf(
         selection: Set<RemoteBook>,
-        finally: () -> Unit,
+        finally: (removePaths: Set<String>) -> Unit,
     ) {
-        val auth = authorization
-        if (auth == null) {
-            Toasters.get().toast("没有配置webDav")
-            finally()
-            return
-        }
-        scope.launch(IoDispatcher) {
+        scope.launch(mainDispatcher) {
+            // 串行域: 冻结本批次的连接身份与目标目录 (IO 期间这些字段可能被改)
+            val auth = authorization
+            // 本次提交的路径: 同代按原定规则整片交还
+            val submitted = selection.map { it.path }.toSet()
+            if (auth == null) {
+                Toasters.get().toast("没有配置webDav")
+                finally(submitted)
+                return@launch
+            }
+            val provider = authProvider
+            val sid = serverID
+            val rootUrl = rootBookUrl
+            val batchPath = lastLoadedPath
+            val batchGeneration = listGeneration
             _isLoading.value = true
             // 已完成的 path: 不读列表也不依赖列表对象, 列表在导入期间被刷新也不影响判定
             val done = mutableSetOf<String>()
@@ -218,11 +282,19 @@ class RemoteBookViewModelShared(
                 targets.forEach { remoteBook ->
                     operations.importRemoteBook(
                         authorization = auth,
-                        serverID = serverID,
+                        authProvider = provider,
+                        serverID = sid,
                         remoteBook = remoteBook,
                     )
                     done.add(remoteBook.path)
-                    sourceItems.firstOrNull { it.path == remoteBook.path }?.isOnBookShelf = true
+                    // 标记写入属列表状态: 进主线程串行域做 copy-on-write 并记录水位,
+                    // 既不原地改快照, 也让并发的重核能判定"这次入架晚于我的快照"。
+                    // 只标记仍属本批次连接与目录的列表: 换了连接后同 path 是另一本书
+                    withContext(mainDispatcher) {
+                        if (serverID == sid && rootBookUrl == rootUrl && lastLoadedPath == batchPath) {
+                            markShelved(remoteBook.path)
+                        }
+                    }
                 }
                 null
             } catch (e: Throwable) {
@@ -230,15 +302,18 @@ class RemoteBookViewModelShared(
                 e
             }
             try {
-                var error = importAll(selection)
+                // 导入本身走 IO; 成功标记在 importAll 内切回主线程串行域
+                var error = withContext(IoDispatcher) { importAll(selection) }
                 var pickedDir = false
                 if (error != null && (error.isSecurityException() || error is InvalidBooksDirException)) {
-                    // 选完保存位置后只重做没上成的那些一次
+                    // 选完保存位置后只重做没上成的那些一次 (选择器在主线程弹)
                     pickedDir = onPermissionDenied()
-                    if (pickedDir) error = importAll(selection.filterNot { it.path in done })
+                    if (pickedDir) {
+                        error = withContext(IoDispatcher) { importAll(selection.filterNot { it.path in done }) }
+                    }
                 }
                 if (error != null) {
-                    val reason = error.localizedMessage ?: error.toString()
+                    val reason = error.message ?: error.toString()
                     AppLog.put("导入出错\n$reason", error)
                     // 用户放弃选目录不再报一次; 其余失败如实提示一次
                     if (pickedDir || !(error.isSecurityException() || error is InvalidBooksDirException)) {
@@ -247,10 +322,24 @@ class RemoteBookViewModelShared(
                 }
             } finally {
                 // 中途失败时前面已入库的条目同样要切成已上架, 故发布放在任何退出路径上都走
-                publishItems()
-                // 对照 app 端 callback 内 loading=false
-                _isLoading.value = false
-                withContext(mainDispatcher) { finally() }
+                // (与标记写入同处主线程串行域)
+                withContext(mainDispatcher) {
+                    publishItems()
+                    // 只有本批次仍是原列表代次时才由它清加载态; 换目录后新请求的加载态
+                    // 不能被旧批次提前清掉 (选择改由回调交还的路径收口)
+                    val sameGeneration = listGeneration == batchGeneration
+                    if (sameGeneration) _isLoading.value = false
+                    // 交还应当移除的路径: 换代但仍是同一来源同一目录 (同目录刷新) 时,
+                    // 只移除确已入库且已为本目录标记的那些; 换了来源/目录则一个都不动
+                    val removePaths = when {
+                        sameGeneration -> submitted
+                        serverID == sid && rootBookUrl == rootUrl && lastLoadedPath == batchPath ->
+                            done.filter { it in batchShelfMarks }.toSet()
+                        else -> emptySet()
+                    }
+                    // 完成回调无条件交付 (调用方据此关闭自己的弹窗), 移除范围由上面的判定收口
+                    finally(removePaths)
+                }
             }
         }
     }
@@ -261,12 +350,27 @@ class RemoteBookViewModelShared(
      * 临时书不落库: 播放/目录全走既有未入架书链路 (章节不落库), 退出时由既有
      * “未入架书退出确认” 弹框决定是否入架。
      */
-    fun playVideo(remoteBook: RemoteBook, onBook: (Book) -> Unit) {
+    fun playVideo(remoteBook: RemoteBook, onBook: (Book, sourcePath: String) -> Unit) {
         scope.launch(IoDispatcher) {
-            val book = appDb.bookDao.getBookByFileName(remoteBook.filename)
-                ?: videoTempBook(remoteBook)
-            withContext(mainDispatcher) { onBook(book) }
+            val book = findShelfBook(remoteBook) ?: videoTempBook(remoteBook)
+            withContext(mainDispatcher) { onBook(book, remoteBook.path) }
         }
+    }
+
+    /**
+     * 远程条目对应的书架书 (标记/单击/长按共用同一判据)。
+     *
+     * 视频按来源串取: 它就是视频书的主键, 未命中即未上架 —— 不按文件名回退, 否则同名但
+     * 不同目录/不同服务器的另一个文件会被认成这本。
+     * 其余条目 (已下载副本、压缩包内书) 主键是本地文件, 先按来源串再按文件名尾名取。
+     */
+    private suspend fun findShelfBook(
+        remoteBook: RemoteBook,
+        serverID: Long? = this.serverID,
+    ): Book? {
+        val origin = FileBookRemoteImportShared.remoteOrigin(remoteBook.path, serverID)
+        if (videoFileRegex.matches(remoteBook.filename)) return appDb.bookDao.getBook(origin)
+        return appDb.bookDao.getBook(origin) ?: appDb.bookDao.getBookByFile(remoteBook.filename)
     }
 
     /** 未入架视频书 (不落库): 来源串与入架时的完全一致, 入架后不会变成另一本书。 */
@@ -298,39 +402,43 @@ class RemoteBookViewModelShared(
     fun startRead(remoteBook: RemoteBook) {
         val filename = remoteBook.filename
         scope.launch(IoDispatcher) {
-            val book = appDb.bookDao.getBookByFile(filename)
+            val book = findShelfBook(remoteBook)
             // 图片书: 包内图按区间读, 不必解析包内条目
             if (book != null && book.isImage) {
-                onStartRead(book)
+                onStartRead(book, remoteBook.path)
                 return@launch
             }
             if (book != null && !archiveFileRegex.matches(filename)) {
-                onStartRead(book)
+                onStartRead(book, remoteBook.path)
                 return@launch
             }
             if (book == null) return@launch
             // 列清单失败与“包里确实没有书文件”是两件事: 前者如实报错, 不伪装成纯图片包
-            val names = try {
+            val files = try {
                 FileBook.listArchiveBookFiles(book, remoteBook.size)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 AppLog.put("读取压缩包条目失败\n${e.message}", e, true)
-                onStartRead(book)
+                reportUnreadableArchive()
                 return@launch
             }
             // null = 包打不开 (定位不到/容器不支持): 如实报错, 不当作“包里没有书文件”
-            if (names == null) {
+            if (files == null) {
                 AppLog.put("无法读取压缩包\n${remoteBook.filename}", null, true)
-                onStartRead(book)
+                reportUnreadableArchive()
                 return@launch
             }
             when {
-                names.isEmpty() -> onStartRead(book)
-                names.size == 1 -> openArchiveEntry(book, names.first(), remoteBook.size)
+                files.isEmpty() -> onStartRead(book, remoteBook.path)
+                files.size == 1 ->
+                    openArchiveEntry(book, files.first(), remoteBook.size, remoteBook.path)
                 else -> {
-                    val index = stages.choose(getString(Res.string.start_read), names)
-                        ?: return@launch
-                    names.getOrNull(index)?.let { openArchiveEntry(book, it, remoteBook.size) }
+                    // 选择项显示解码后的条目名, 选中的仍是该条目的原始定位键
+                    val index = stages.choose(
+                        getString(Res.string.start_read), files.map { it.displayName }
+                    ) ?: return@launch
+                    files.getOrNull(index)
+                        ?.let { openArchiveEntry(book, it, remoteBook.size, remoteBook.path) }
                 }
             }
         }
@@ -339,21 +447,38 @@ class RemoteBookViewModelShared(
     /**
      * 打开包内某本书: 库里已有就直读, 否则导入该条目后读。
      *
-     * 条目名即导入时落库的文件名, 按它取书与上架时的查库口径一致。
+     * 查库按解码后条目名的末段 (与保存时的落盘名同一口径), 定位用原始条目名。
      * 写入被拒或未设保存位置时, 先让用户选定目录再导入一次; 用户取消或再次失败则收手。
      */
-    private suspend fun openArchiveEntry(shelfBook: Book, entryName: String, archiveSize: Long) {
-        // 包内条目在全系统以条目名作唯一标识 (落盘名、查库键都是它): 不同压缩包含同名条目时,
-        // 这里会命中另一包的那本书。
-        appDb.bookDao.getBookByFileName(entryName)?.let {
-            onStartRead(it)
+    private suspend fun openArchiveEntry(
+        shelfBook: Book,
+        file: FileBookRemoteImportShared.ArchiveBookFile,
+        archiveSize: Long,
+        sourcePath: String,
+    ) {
+        // 落盘名与查库键都是解码后条目名的末段 (与保存时同一口径), 定位仍用原始条目名;
+        // 不同压缩包含同名条目时会命中另一包的那本书 (既有查库口径不变)
+        val saveName = FileUtilsCommon.getName(file.displayName)
+        appDb.bookDao.getBookByFileName(saveName)?.let {
+            onStartRead(it, sourcePath)
             return
         }
-        // 先直接导入; 仅保存位置类失败时让用户选定目录后再导入一次
+        // 一次请求只物化一次: 取出条目字节后容器与句柄已关闭, 之后不再读包/重解压
+        val materialized = try {
+            FileBook.materializeArchiveEntry(shelfBook, file.entryName, archiveSize)
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            AppLog.put("导入压缩包书籍失败\n${e.message ?: e}", e, true)
+            return
+        } ?: run {
+            Toasters.get().toast(getString(Res.string.unsupport_archivefile_entry))
+            return
+        }
+        // 先直接保存; 仅保存位置类失败时让用户选定目录后再保存一次 (不再读包)
         var needSaveDir = false
         var book: Book? = null
         try {
-            book = FileBook.importArchiveEntry(shelfBook, entryName, archiveSize)
+            book = FileBook.saveArchiveEntry(materialized)
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
             needSaveDir = e.isSecurityException() || e is InvalidBooksDirException
@@ -366,7 +491,7 @@ class RemoteBookViewModelShared(
         val picked = needSaveDir && onPermissionDenied()
         if (picked) {
             try {
-                book = FileBook.importArchiveEntry(shelfBook, entryName, archiveSize)
+                book = FileBook.saveArchiveEntry(materialized)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 AppLog.put("导入压缩包书籍失败\n${e.message ?: e}", e, true)
@@ -374,10 +499,47 @@ class RemoteBookViewModelShared(
             }
         }
         when {
-            book != null -> onStartRead(book)
+            book != null -> onStartRead(book, sourcePath)
             // 用户放弃了选目录: 不必再报一次
             needSaveDir && !picked -> Unit
             else -> Toasters.get().toast(getString(Res.string.unsupport_archivefile_entry))
+        }
+    }
+
+    /**
+     * 返场只重核刚打开的那一项的上架状态: 只看库, 不联网刷新列表。
+     *
+     * 供从播放器/阅读页返回时用 —— 那边可能刚上架或下架过。其余条目与其选中状态不动。
+     *
+     * @param path 刚打开/操作的远程条目路径 (来自该次导航本身, 不是全局最近值)
+     * @param onDone 该项最新上架状态; 页面据此只调整这一条的勾选
+     */
+    suspend fun recheckShelfStatus(path: String, onDone: ((isOnBookShelf: Boolean) -> Unit)? = null) {
+        // 主线程无挂起段: 列表/服务器/代次/水位一次取定 (调用方在页面 effect 内)
+        val generation = listGeneration
+        val sid = serverID
+        val startSeq = shelfMarkSeq
+        val target = sourceItems.firstOrNull { !it.isDir && it.path == path } ?: return
+        // IO: 只查这一条, 结果以数据库为准 (含"已下架"的 false)
+        val onShelf = withContext(IoDispatcher) { findShelfBook(target, sid) != null }
+        // 回到主线程的同一段: 代次/服务器都对上才发布 (调用方 effect 取消即放弃本次结果)
+        if (generation != listGeneration || serverID != sid) return
+        // 本次快照之后由批量导入确认入库的条目不回退 (数据库此刻可能还看不到该行)
+        val marked = batchShelfMarks[path]?.let { it > startSeq } == true
+        val effective = onShelf || marked
+        if (target.isOnBookShelf != effective) {
+            sourceItems = sourceItems.map {
+                if (!it.isDir && it.path == path) it.copy(isOnBookShelf = effective) else it
+            }
+            publishItems()
+        }
+        onDone?.invoke(effective)
+    }
+
+    /** 压缩包读不出条目 (打不开/容器不支持): 只提示, 不导航 —— 没有可读的目录可进。 */
+    private suspend fun reportUnreadableArchive() {
+        withContext(mainDispatcher) {
+            Toasters.get().toast(getString(Res.string.unsupport_archivefile_entry))
         }
     }
 
@@ -414,6 +576,37 @@ class RemoteBookViewModelShared(
         publishItems()
     }
 
+    /**
+     * 把本代已由批量导入确认入库的条目合并进列表快照。
+     *
+     * 数据库此刻可能还查不到刚入库的行, 而 [batchShelfMarks] 已记下"确已入库并属本目录"。
+     * 调用方必须在主线程串行域内调用 (标记只在该域写入)。
+     *
+     * @param afterSeq 只认序号大于它的标记: 返场重核用本次快照的水位, 本代列表首次加载传 0
+     */
+    private fun mergeBatchShelfMarks(items: List<RemoteBook>, afterSeq: Long): List<RemoteBook> {
+        val marked = batchShelfMarks.filterValues { it > afterSeq }.keys
+        if (marked.isEmpty()) return items
+        return items.map { item ->
+            if (!item.isOnBookShelf && item.path in marked) item.copy(isOnBookShelf = true) else item
+        }
+    }
+
+    /**
+     * 批量导入成功后标记本目录条目为已上架 (copy-on-write)。
+     *
+     * 只在主线程串行域调用: 替换列表元素而非原地改快照, 并记录写入水位, 供并发重核判断
+     * 该次入架是否发生在其快照之后。
+     */
+    private fun markShelved(path: String) {
+        batchShelfMarks[path] = ++shelfMarkSeq
+        val index = sourceItems.indexOfFirst { it.path == path }
+        if (index < 0) return
+        val current = sourceItems[index]
+        if (current.isOnBookShelf) return
+        sourceItems = sourceItems.toMutableList().also { it[index] = current.copy(isOnBookShelf = true) }
+    }
+
     private fun publishItems() {
         val filtered = filterKey?.let { key ->
             sourceItems.filter { it.filename.contains(key) }
@@ -437,6 +630,13 @@ data class RemoteBookConnection(
     val rootBookUrl: String,
     val serverID: Long?,
     val isDefaultWebdav: Boolean,
+    /**
+     * 每次真实发送时取凭据的动态认证来源。
+     *
+     * 默认配置绑定的会话按全局配置快照取; 自定义服务器的会话按该服务器 ID 每次查库取当前
+     * 记录 (记录被删/改后随之变化, 取不到即失败, 不回退默认配置)。
+     */
+    val authProvider: WebDavAuthProvider? = null,
 )
 
 interface RemoteBookConnectionProvider {
@@ -446,41 +646,48 @@ interface RemoteBookConnectionProvider {
 private class DefaultRemoteBookConnectionProvider : RemoteBookConnectionProvider {
     override suspend fun resolve(): RemoteBookConnection {
         val serverId = AppConfigProviders.get().remoteServerId
-        val server = AppDbProviders.get().serverDao.get(serverId)
-        val config = server?.getWebDavConfig()
-        if (config != null) {
+        // 0 = 偏好从未写入 (四端默认值), -1 = 用户显式切回默认; 两者都不是自定义服务器
+        if (serverId != AppConst.DEFAULT_WEBDAV_ID && serverId != 0L) {
+            // 选中了自定义服务器: 记录缺失或配置损坏必须拒绝, 不能回退默认配置
+            val server = AppDbProviders.get().serverDao.get(serverId)
+                ?: throw NoStackTraceException("webDav服务器不存在: $serverId")
+            val config = server.getWebDavConfig()
+                ?: throw NoStackTraceException("webDav服务器配置损坏: $serverId")
             return RemoteBookConnection(
                 authorization = Authorization(config),
                 rootBookUrl = config.url,
                 serverID = server.id,
                 isDefaultWebdav = false,
+                // 自定义服务器也按库当前记录取凭据: 记录被删/改后, 每次真实发送取到的是当时那份,
+                // 不会用会话建立时的旧凭据继续请求 (取不到即失败, 不回退默认配置)
+                authProvider = serverAuthProvider(server.id),
             )
         }
 
         AppWebDavShared.upConfig()
         val authorization = AppWebDavShared.authorization
             ?: throw NoStackTraceException("webDav没有配置")
-        val configUrl = AppConfigProviders.get().webDavUrl
-        var rootUrl = if (configUrl.isEmpty()) "https://dav.jianguoyun.com/dav/" else configUrl
-        if (!rootUrl.endsWith("/")) rootUrl = "$rootUrl/"
-        PreferenceProviders.get().getString(PreferKey.webDavDir, "legado")
-            .trim()
-            .takeIf { it.isNotEmpty() }
-            ?.let { rootUrl = "$rootUrl$it/" }
+        // 根地址取共享层同一份快照 (含子目录), 不在本处再拼一次
         return RemoteBookConnection(
             authorization = authorization,
-            rootBookUrl = "${rootUrl}books/",
+            rootBookUrl = "${AppWebDavShared.rootWebDavUrl}books/",
             serverID = null,
             isDefaultWebdav = true,
+            authProvider = AppWebDavShared.authProvider,
         )
     }
 }
 
 interface RemoteBookOperations {
-    suspend fun listFiles(path: String, authorization: Authorization): List<WebDavFile>
+    suspend fun listFiles(
+        path: String,
+        authorization: Authorization,
+        authProvider: WebDavAuthProvider? = null,
+    ): List<WebDavFile>
 
     suspend fun importRemoteBook(
         authorization: Authorization,
+        authProvider: WebDavAuthProvider? = null,
         serverID: Long?,
         remoteBook: RemoteBook,
     )
@@ -490,15 +697,17 @@ private class DefaultRemoteBookOperations : RemoteBookOperations {
     override suspend fun listFiles(
         path: String,
         authorization: Authorization,
-    ): List<WebDavFile> = WebDav(path, authorization).listFiles()
+        authProvider: WebDavAuthProvider?,
+    ): List<WebDavFile> = WebDav(path, authorization, authProvider).listFiles()
 
     override suspend fun importRemoteBook(
         authorization: Authorization,
+        authProvider: WebDavAuthProvider?,
         serverID: Long?,
         remoteBook: RemoteBook,
     ) {
         FileBook.importRemoteBook(
-            webDav = WebDav(remoteBook.path, authorization),
+            webDav = WebDav(remoteBook.path, authorization, authProvider),
             serverID = serverID,
             name = remoteBook.filename,
             path = remoteBook.path,

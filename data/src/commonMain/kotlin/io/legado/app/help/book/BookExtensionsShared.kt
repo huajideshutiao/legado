@@ -245,8 +245,11 @@ suspend fun Book.toggleBookshelfCore(
         appDb.bookDao.delete(this)
         null
     } else {
+        // 冲突判定必须早于任何状态/进度/写库副作用 (对齐原版 addToBookshelf 的顺序, 无事务)
+        requireNoConflictingShelfBook()
         if (order == 0) order = appDb.bookDao.minOrder() - 1
-        appDb.bookDao.getBook(name, author)?.let {
+        // 仅当 (name, author) 命中不同 bookUrl 时合并其进度, 避免同一资源自我复制
+        appDb.bookDao.getBook(name, author)?.takeIf { it.bookUrl != bookUrl }?.let {
             durChapterIndex = it.durChapterIndex
             durChapterPos = it.durChapterPos
             durChapterTitle = it.durChapterTitle
@@ -260,6 +263,27 @@ suspend fun Book.toggleBookshelfCore(
         }
         true
     }
+}
+
+/**
+ * 远程 WebDav 文件视频入架前的唯一性检查: 同名同作者已属于另一个来源时拒绝入架。
+ *
+ * books 表对 (name, author) 唯一, 写入会顶掉另一来源的同名行; 视频没有作者,
+ * 两个不同来源的同名视频因此会互相覆盖, 这里如实拒绝而不是替换。
+ *
+ * 只限这类视频: 网络视频沿用原版的同名合并进度/替换行为。
+ */
+@Throws(
+    io.legado.app.exception.NoStackTraceException::class,
+    CancellationException::class,
+)
+suspend fun Book.requireNoConflictingShelfBook() {
+    if (!isRemoteVideo) return
+    val existing = AppDbProviders.get().bookDao.getBook(name, author) ?: return
+    if (existing.bookUrl == bookUrl) return
+    throw io.legado.app.exception.NoStackTraceException(
+        "书架已有同名同作者的另一来源视频, 不能同时上架"
+    )
 }
 
 /**

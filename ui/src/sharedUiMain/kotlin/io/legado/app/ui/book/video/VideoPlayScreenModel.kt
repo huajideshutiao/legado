@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.Bookmark
@@ -1067,6 +1068,26 @@ class VideoPlayScreenModel : ScreenModel {
             chapterName = shared.curChapterTitle.value,
         ) ?: return
         _state.update { it.copy(pendingBookmark = bookmark) }
+    }
+
+    /**
+     * 从书籍详情返回: 只同步新书名与在架状态。
+     *
+     * 不重装书源、不切章、不重置进度 —— 那会把正在播的内容与位置一起丢掉。
+     */
+    fun onBookInfoReturned() {
+        val book = shared.curBook ?: return
+        val epoch = shared.contentEpoch
+        scope.launch {
+            val dbBook = AppDbProviders.get().bookDao.getBook(book.bookUrl)
+            // 查库期间可能已换目标或退出: 旧结果不得改新页面
+            if (shared.contentEpoch != epoch || shared.curBook !== book) return@launch
+            if (dbBook != null) {
+                book.name = dbBook.name
+                book.type = dbBook.type
+            }
+            _state.update { it.copy(bookName = book.name, inShelf = dbBook != null) }
+        }
     }
 
     /** 清除待编辑书签 (Route 端 BookmarkDialog 关闭后调用) */

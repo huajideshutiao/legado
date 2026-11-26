@@ -171,18 +171,30 @@ object FileBook : BaseFileBook {
      *   文件头找 EOCD, 远程包必然找不到
      * @return null = 包打不开 (定位不到/容器不支持/读取失败), 空列表 = 包能开但没有书文件
      */
-    suspend fun listArchiveBookFiles(book: Book, archiveSize: Long): List<String>? =
+    suspend fun listArchiveBookFiles(
+        book: Book,
+        archiveSize: Long,
+    ): List<FileBookRemoteImportShared.ArchiveBookFile>? =
         FileBookRemoteImportShared.listArchiveBookFiles(book, archiveSize)
 
     /**
-     * 导入书架书对应的压缩包里的指定条目 (按区间只取该条目字节)。
+     * 取出书架书对应的压缩包里的指定条目字节 (按区间只取该条目), 返回前容器已关闭。
      *
      * 供“点开压缩包选读包内另一本”使用; 取不到包或条目时返回 null。
      *
      * @param archiveSize 包字节数 (取目录列表已带的大小)
      */
-    suspend fun importArchiveEntry(book: Book, entryName: String, archiveSize: Long): Book? =
-        FileBookRemoteImportShared.importArchiveEntry(book, entryName, archiveSize)
+    suspend fun materializeArchiveEntry(
+        book: Book,
+        entryName: String,
+        archiveSize: Long,
+    ): FileBookRemoteImportShared.MaterializedEntry? =
+        FileBookRemoteImportShared.materializeArchiveEntry(book, entryName, archiveSize)
+
+    /** 把已物化的包内条目落盘并导入落库 (保存位置类失败时调用方可只重做这一步)。 */
+    suspend fun saveArchiveEntry(
+        entry: FileBookRemoteImportShared.MaterializedEntry,
+    ): Book = FileBookRemoteImportShared.saveArchiveEntry(entry)
 
     fun getCoverPath(bookUrl: String): String = accessor.getCoverPath(bookUrl)
 

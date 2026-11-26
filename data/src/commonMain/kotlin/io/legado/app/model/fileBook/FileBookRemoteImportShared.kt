@@ -5,11 +5,16 @@ import io.legado.app.constant.BookType
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.AppWebDavShared
+import io.legado.app.help.FileUtilsCommon
 import io.legado.app.help.book.addType
+import io.legado.app.help.book.requireNoConflictingShelfBook
 import io.legado.app.help.book.archiveName
-import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.book.isArchive
+import io.legado.app.help.book.isRemoteVideo
 import io.legado.app.help.book.LocalBookLocators
+import io.legado.app.utils.readAllAndClose
+import io.legado.app.utils.toInputStream
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.fileBook.FileBook.isBookFile
@@ -75,7 +80,7 @@ object FileBookRemoteImportShared {
 
         suspend fun importAsImage(): Book {
             val bookUrl = if (downloadFile && size <= 30 * 1024 * 1024) {
-                accessor.saveBookFile(origin, name)
+                accessor.saveBookFileFromWebDav(webDav, name)
             } else origin
             return importBook(
                 Book(
@@ -95,7 +100,7 @@ object FileBookRemoteImportShared {
         // 远程EPUB处理：大于30MB不下载，使用动态加载
         suspend fun importAsEpub(): Book {
             val bookUrl = if (downloadFile && size <= 30 * 1024 * 1024) {
-                accessor.saveBookFile(origin, name)
+                accessor.saveBookFileFromWebDav(webDav, name)
             } else origin
             return importBook(
                 Book(
@@ -123,17 +128,23 @@ object FileBookRemoteImportShared {
                     name, size
                 )
                 val entries = remoteZip.entries().toList()
-                val hasBookFile = entries.any { !it.isDirectory && isBookFile(it.name) }
-                val hasImageFile =
-                    entries.any { !it.isDirectory && AppPattern.imgFileRegex.matches(it.name) }
+                // 名字判定与落盘名走同一份解码结果 (定位仍用原始条目名)
+                val displayNames = entries.associateWith { remoteZip.displayNameOrKey(it) }
+                val hasBookFile = entries.any {
+                    !it.isDirectory && isBookFile(displayNames.getValue(it))
+                }
+                val hasImageFile = entries.any {
+                    !it.isDirectory && AppPattern.imgFileRegex.matches(displayNames.getValue(it))
+                }
                 if (hasImageFile) {
                     importAsImage()
                 } else if (hasBookFile) {
                     try {
                         val entry = remoteZip.entries().asSequence()
-                            .first { !it.isDirectory && isBookFile(it.name) }
+                            .first { !it.isDirectory && isBookFile(displayNames.getValue(it)) }
                         val uriStr = accessor.saveBookFile(
-                            remoteZip.getInputStream(entry), entry.name,
+                            remoteZip.getInputStream(entry),
+                            FileUtilsCommon.getName(displayNames.getValue(entry)),
                             requestJob,
                         )
                         accessor.importLocalFile(uriStr, requestJob).apply {
@@ -147,7 +158,9 @@ object FileBookRemoteImportShared {
                 } else throw NoStackTraceException("不支持的压缩包格式")
             }
 
-            else -> accessor.importLocalFile(accessor.saveBookFile(origin, name), requestJob).apply {
+            else -> accessor.importLocalFile(
+                accessor.saveBookFileFromWebDav(webDav, name), requestJob
+            ).apply {
                 this.origin = origin
                 save()
             }
@@ -160,13 +173,14 @@ object FileBookRemoteImportShared {
      * @param archiveSize 包字节数 (目录列表已带, 不再单独问服务器)
      * @return null = 包打不开 (定位不到/容器不支持/读取失败), 空列表 = 包能开但没有书文件
      */
-    suspend fun listArchiveBookFiles(book: Book, archiveSize: Long): List<String>? {
+    suspend fun listArchiveBookFiles(book: Book, archiveSize: Long): List<ArchiveBookFile>? {
         val archive = archiveBook(book, archiveSize) ?: return null
         val result = ZipFileWrapperFactoryProviders.get().create(archive) ?: return null
         return try {
             result.wrapper.entries()
-                .filter { !it.isDirectory && isBookFile(it.name) }
-                .map { it.name }
+                .map { it to result.wrapper.displayNameOrKey(it) }
+                .filter { (entry, name) -> !entry.isDirectory && isBookFile(name) }
+                .map { (entry, name) -> ArchiveBookFile(entry.name, name) }
         } finally {
             result.wrapper.close()
             runCatching { result.closeable?.close() }
@@ -174,27 +188,76 @@ object FileBookRemoteImportShared {
     }
 
     /**
-     * 导入压缩包里的指定条目 (只取该条目字节, 不下载整包)。
+     * 包内书文件: 容器内定位键 (原始条目名) + 展示/保存名 (按包内代码页解码)。
      *
-     * 产物落“书籍保存位置”并挂当前请求: 调用方取消即停。
+     * 定位只用 [entryName]; 展示与落盘/查库只用 [displayName] 的路径末段。
      */
-    suspend fun importArchiveEntry(book: Book, entryName: String, archiveSize: Long): Book? {
+    class ArchiveBookFile(
+        val entryName: String,
+        val displayName: String,
+    )
+
+    /** 条目的展示/保存名: 容器库已给出平台解码名时用它, 否则回退原始名字键。 */
+    private fun ZipFileWrapper.displayNameOrKey(entry: ZipEntry): String =
+        displayName(entry) ?: entry.name
+
+    /**
+     * 包内条目的一次物化产物: 容器与句柄已关闭, 只剩条目身份与字节。
+     *
+     * 保存位置不可用时用户要先去选目录, 等待期间不能占着容器; 重试只重做保存, 不再读包解压。
+     */
+    class MaterializedEntry(
+        /** 条目所在压缩包的来源 (导入后的书籍来源)。 */
+        val origin: String,
+        /** 解码后的完整条目名 (落盘名取它的末段)。 */
+        val displayName: String,
+        val bytes: ByteArray,
+    )
+
+    /**
+     * 取出压缩包里指定条目的字节 (只取该条目, 不下载整包)。
+     *
+     * 返回前容器与附加句柄一律关闭: 后续保存/重试都不再触碰压缩包。
+     * 取不到包或条目时返回 null。
+     */
+    suspend fun materializeArchiveEntry(
+        book: Book,
+        entryName: String,
+        archiveSize: Long,
+    ): MaterializedEntry? {
         val archive = archiveBook(book, archiveSize) ?: return null
         val result = ZipFileWrapperFactoryProviders.get().create(archive) ?: return null
-        val accessor = FileBookProviders.get()
         try {
             val entry = result.wrapper.getEntry(entryName) ?: return null
             val inputStream = result.wrapper.getInputStream(entry) ?: return null
-            val parent = currentCoroutineContext()[Job]
-            val uriStr = accessor.saveBookFile(inputStream, entry.name, parent)
-            return accessor.importLocalFile(uriStr, parent).apply {
-                origin = archive.origin
-                addType(BookType.archive)
-                save()
-            }
+            val bytes = inputStream.readAllAndClose()
+            return MaterializedEntry(
+                origin = archive.origin,
+                displayName = result.wrapper.displayNameOrKey(entry),
+                bytes = bytes,
+            )
         } finally {
             result.wrapper.close()
             runCatching { result.closeable?.close() }
+        }
+    }
+
+    /**
+     * 把已物化的包内条目落“书籍保存位置”并导入落库。
+     *
+     * 产物落盘与入库都挂当前请求: 调用方取消即停。落盘目标只取条目名末段
+     * (完整条目名是容器内定位键, 不能当本地路径)。
+     */
+    suspend fun saveArchiveEntry(entry: MaterializedEntry): Book {
+        val accessor = FileBookProviders.get()
+        val parent = currentCoroutineContext()[Job]
+        val uriStr = accessor.saveBookFile(
+            entry.bytes.toInputStream(), FileUtilsCommon.getName(entry.displayName), parent,
+        )
+        return accessor.importLocalFile(uriStr, parent).apply {
+            origin = entry.origin
+            addType(BookType.archive)
+            save()
         }
     }
 
@@ -230,25 +293,53 @@ object FileBookRemoteImportShared {
     suspend fun importBook(book: Book): Book {
         val accessor = FileBookProviders.get()
         val bookDao = AppDbProviders.get().bookDao
+        if (!book.isRemoteVideo) {
+            // 上架前的唯一性检查必须在任何写库动作之前 (含合进度/清未入架标记/替换)
+            book.requireNoConflictingShelfBook()
+            val dbBook = bookDao.getBook(book.bookUrl)
+            return if (dbBook == null) {
+                book.apply {
+                    FileBook.upBookInfo(this)
+                    bookDao.insert(this@apply)
+                }
+            } else {
+                accessor.deleteBook(dbBook, false)
+                dbBook.apply {
+                    this.name = book.name
+                    this.author = book.author
+                    this.originName = book.originName
+                    this.origin = book.origin
+                    // 文本书籍更新重置时间以触发重新解析，图片书直接使用文件时间
+                    this.latestChapterTime = 0
+                    FileBook.upBookInfo(this)
+                    bookDao.update(this@apply)
+                }
+            }
+        }
+        book.requireNoConflictingShelfBook()
+        var staleCacheBook: Book? = null
         val dbBook = bookDao.getBook(book.bookUrl)
-        return if (dbBook == null) {
+        val saved = if (dbBook == null) {
             book.apply {
                 FileBook.upBookInfo(this)
                 bookDao.insert(this@apply)
             }
         } else {
-            accessor.deleteBook(dbBook, false)
+            // 先留旧书快照再原地改写: 缓存目录名由书名 + 书址算出, 拿已改名对象去清会清错目录
+            staleCacheBook = dbBook.copy()
             dbBook.apply {
                 this.name = book.name
                 this.author = book.author
                 this.originName = book.originName
                 this.origin = book.origin
-                // 文本书籍更新重置时间以触发重新解析，图片书直接使用文件时间
                 this.latestChapterTime = 0
                 FileBook.upBookInfo(this)
                 bookDao.update(this@apply)
             }
         }
+        // 旧书缓存/封面在写入之后清
+        staleCacheBook?.let { accessor.deleteBook(it, false) }
+        return saved
     }
 
     /**
@@ -271,10 +362,16 @@ object FileBookRemoteImportShared {
      */
     suspend fun downloadRemoteBook(book: Book): Boolean {
         val accessor = FileBookProviders.get()
-        val webDavUrl = book.getRemoteUrl()
-        if (webDavUrl.isNullOrBlank()) throw NoStackTraceException("Book file is not webDav File")
+        // 取书籍记录里的真实 WebDav 引用 (含服务器身份), 不用去掉包装后的裸地址:
+        // 裸地址既丢了 serverID, 也让下载绕过按实际 URL 取凭据的动态认证
+        val origin = book.origin
+        if (!origin.startsWith(BookType.webDavTag)) {
+            throw NoStackTraceException("Book file is not webDav File")
+        }
+        val webDav = AppWebDavShared.webDavForPath(origin.substring(BookType.webDavTag.length))
+            ?: throw NoStackTraceException("webDav没有配置")
         val fileName = if (book.isArchive) book.archiveName else book.originName
-        val fileUriStr = accessor.saveBookFile(webDavUrl, fileName)
+        val fileUriStr = accessor.saveBookFileFromWebDav(webDav, fileName)
         if (book.isArchive) {
             // 解包导入挂本请求: 取消即停 (原不带父, 与调用方的取消无关)
             val newBook = accessor.importFromArchive(

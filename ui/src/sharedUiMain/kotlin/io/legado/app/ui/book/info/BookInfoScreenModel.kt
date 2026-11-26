@@ -398,7 +398,8 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
         if (book.isLocal) {
             val tmp = book.copy()
             FileBook.upBookInfo(book)
-            return if (tmp.tocUrl != book.tocUrl || book.totalChapterNum == 0) {
+            // 未入架临时书在库里没有目录行: 走库读只会得到空目录, 必须解析书文件本身
+            return if (book.isNotShelf || tmp.tocUrl != book.tocUrl || book.totalChapterNum == 0) {
                 loadChapterList(book, bookSource, runPreUpdateJs)
             } else {
                 appDb.bookChapterDao.getChapterList(book.bookUrl)

@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -35,13 +36,12 @@ import io.legado.app.ui.compose.component.AlertButton
 import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.platform.AppBackHandler
 import io.legado.app.ui.root.AppNavigator
-import io.legado.app.ui.root.AppRoute
 import io.legado.app.ui.root.ImportStageDialog
 import io.legado.app.ui.root.RouteResults
 import io.legado.app.ui.root.rememberRouteVisibleState
 import io.legado.app.ui.root.RouteEntry
+import io.legado.app.ui.root.RouteEntryId
 import io.legado.app.ui.root.ScreenModelStore
-import io.legado.app.ui.root.toRouteRef
 import io.legado.app.ui.widget.dialog.HelpDialog
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.no
@@ -73,10 +73,12 @@ fun RemoteBookRoute(
     // 被别的页盖住/退后台只保留结果 (不抢当前页), 回到本页再交付; 真退出时模型 onCleared 清空。
     val pendingNavs by screenModel.pendingNavigation.collectAsState()
     val pageVisible by rememberRouteVisibleState()
+    // 本次导航压入的条目身份 → 它的源路径: 返回时按条目是否还在栈上来判定, 与导航本身同一身份
+    val pushedSourcePaths = remember { mutableStateMapOf<RouteEntryId, String>() }
     LaunchedEffect(pendingNavs, pageVisible) {
         if (!pageVisible) return@LaunchedEffect
-        pendingNavs.forEach { (navId, navRoute) ->
-            navigator.push(navRoute, RouteResults.READER)
+        pendingNavs.forEach { (navId, nav) ->
+            pushedSourcePaths[navigator.push(nav.route, RouteResults.READER)] = nav.sourcePath
             screenModel.consumeNavigation(navId)
         }
     }
@@ -119,6 +121,26 @@ fun RemoteBookRoute(
         )
         if (!isLastHelp) showWebDavHelp = true
         shared.initData { shared.upPath() }
+    }
+
+    // 返场 (从播放器/阅读页回来) 只重核刚打开的那一项: 不联网刷新列表, 也不常驻观察库
+    var everVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(pageVisible) {
+        if (!pageVisible) return@LaunchedEffect
+        if (!everVisible) {
+            everVisible = true
+            return@LaunchedEffect
+        }
+        // 已出栈的导航即已返回: 取它自己的源路径重核, 多条待导航各按各的条目归还
+        val liveIds = navigator.backStack.value.mapTo(HashSet()) { it.id }
+        val returnedPaths = pushedSourcePaths.filterKeys { it !in liveIds }.values.toList()
+        pushedSourcePaths.keys.retainAll(liveIds)
+        returnedPaths.forEach { sourcePath ->
+            shared.recheckShelfStatus(sourcePath) { isOnShelf ->
+                // 只调整这一条: 已入架即摘掉它的勾选, 未入架保持原样, 其余条目与勾选都不动
+                if (isOnShelf) selected = selected.filterNot { it.path == sourcePath }.toSet()
+            }
+        }
     }
 
     val emptyMsgVisible = items.isEmpty() && !loading
@@ -177,10 +199,14 @@ fun RemoteBookRoute(
             selected = items.filter { isCheckable(it) }.toSet() - selected
         }
 
-        // 对照 app addSelectionToBookshelf: 导入完成后清空选中
+        // 对照 app addSelectionToBookshelf: 导入完成后摘掉 VM 交还的选中项
         override fun onAddSelectionToBookshelf() {
-            shared.addSelectionToBookshelf(selected) {
-                selected = emptySet()
+            shared.addSelectionToBookshelf(selected) { removePaths ->
+                // 只移除 VM 交还的路径 (它已按代次/来源/目录收敛), 不整片清空:
+                // 同目录期间新勾的别的条目、以及新目录的勾选都不会被旧批次清掉
+                if (removePaths.isNotEmpty()) {
+                    selected = selected.filterNot { it.path in removePaths }.toSet()
+                }
             }
         }
 
@@ -213,13 +239,13 @@ fun RemoteBookRoute(
         override fun onItemLongClick(item: RemoteBook) {
             if (item.isUpDir || item.isDir) return
             if (item.filename.matches(videoFileRegex)) {
-                shared.playVideo(item) { book ->
-                    navigator.push(AppRoute.VideoPlay(book.toRouteRef()))
-                }
+                // 导航交本页待交机制, 不在此捕获 navigator
+                shared.playVideo(item) { book, sourcePath -> screenModel.openVideo(book, sourcePath) }
                 return
             }
             if (item.isOnBookShelf) {
-                reAddTarget = item
+                // 用副本作弹窗实例身份: 同一路径再次打开是新实例, 旧批次的回调关不掉它
+                reAddTarget = item.copy()
             }
         }
     }
@@ -330,8 +356,10 @@ fun RemoteBookRoute(
             okButton = AlertButton(
                 text = stringResource(Res.string.yes),
                 onClick = {
-                    shared.addSelectionToBookshelf(setOf(target)) {
-                        reAddTarget = null
+                    shared.addSelectionToBookshelf(setOf(target)) { _ ->
+                        // 只关闭本次发起的那一个弹窗实例 (=== 比身份, 不比内容):
+                        // 同路径重新打开的是新实例, 不会被这个旧回调关掉
+                        if (reAddTarget === target) reAddTarget = null
                     }
                 },
             ),
