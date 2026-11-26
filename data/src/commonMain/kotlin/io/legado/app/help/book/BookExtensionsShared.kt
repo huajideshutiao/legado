@@ -417,6 +417,29 @@ fun Book.updateTo(newBook: Book): Book {
     return newBook
 }
 
+/** 用另一份书籍实体的最新进度覆盖当前进度字段, 供整行写入前合并 DB 当前值。 */
+fun Book.copyProgressFrom(other: Book) {
+    durChapterIndex = other.durChapterIndex
+    durChapterPos = other.durChapterPos
+    durChapterTitle = other.durChapterTitle
+    durChapterTime = other.durChapterTime
+    lastCheckCount = other.lastCheckCount
+}
+
+/**
+ * 目录事务提交后发布已提交的 index/title; 若共享 Book 的章内位置在事务期间已前进,
+ * 保留它自己的较新 pos/time, 不用事务开始时的 candidate 覆盖。
+ */
+fun Book.copyTocProgressFrom(other: Book, preservePosition: Boolean) {
+    durChapterIndex = other.durChapterIndex
+    durChapterTitle = other.durChapterTitle
+    lastCheckCount = other.lastCheckCount
+    if (!preservePosition) {
+        durChapterPos = other.durChapterPos
+        durChapterTime = other.durChapterTime
+    }
+}
+
 /**
  * 导出文件名 (整本, js 表达式来自 AppConfigProviders.bookExportFileName)。
  * 原 app 端 BookExtensions.kt, AppConfig → AppConfigProviders, 其余依赖均在 commonMain。

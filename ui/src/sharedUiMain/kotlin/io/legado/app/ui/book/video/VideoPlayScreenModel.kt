@@ -714,19 +714,30 @@ class VideoPlayScreenModel : ScreenModel {
      * 无书 (直投) 不保存; 媒体已卸载且位置为 0 时也不保存 (避免把看了一半的位置抹成 0)。
      */
     private fun captureOutgoingProgress(): ChapterProgressSnapshot? {
-        val book = shared.curBook ?: return null
         val c = controller ?: return null
         val pos = c.positionMs
         val dur = c.durationMs
         if (pos <= 0L && c.playback.value.idle) return null
         val atEnd = dur > 0 && pos > dur - 1000L
-        val index = shared.curChapterIndex.value
-        return ChapterProgressSnapshot(
-            book = book,
-            durChapterIndex = index,
-            durChapterPos = (if (atEnd) -1L else pos).toInt(),
-            chapter = shared.chapterAt(index),
-        )
+        return shared.progressSnapshot(bypassSelection = true) { ticket ->
+            if (shared.isProgressDetached) return@progressSnapshot null
+            val book = shared.curBook ?: return@progressSnapshot null
+            val chapterUrl = shared.activeChapterUrl ?: return@progressSnapshot null
+            val index = shared.curChapterIndex.value
+            val chapter = shared.chapters.firstOrNull { it.url == chapterUrl }
+                ?: return@progressSnapshot null
+            if (chapter.index != index) return@progressSnapshot null
+            if (shared.videoUrl.value == null) return@progressSnapshot null
+            ChapterProgressSnapshot(
+                book = book,
+                durChapterIndex = index,
+                durChapterPos = (if (atEnd) -1L else pos).toInt(),
+                chapter = chapter,
+                chapterUrl = chapterUrl,
+                stillCurrent = { !shared.isProgressDetached },
+                writeTicket = ticket,
+            )
+        }
     }
 
     fun dispatch(event: VideoPlayUiEvent) {

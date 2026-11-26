@@ -63,6 +63,12 @@ interface AudioPlayController {
     /** 停止播放并清空状态 (但不释放资源)。 */
     fun stop()
 
+    /**
+     * 按旧 attempt 停止: 平台若需区分“哪个装源”时可覆盖; 默认保持原 [stop] 语义。
+     * 会话在 retire 后使用本入口, 避免无 attempt 的 stop 作用于继任装源。
+     */
+    fun stopForAttempt(attemptId: Long) = stop()
+
     /** 跳转到指定位置 (毫秒)。 */
     fun seekTo(position: Long)
 
@@ -79,6 +85,12 @@ interface AudioPlayController {
 
     /** 释放底层资源。 */
     fun release()
+
+    /**
+     * 按旧 attempt 释放: 平台若持有对应装源身份, 只释放该 attempt 的桥资源;
+     * 默认保持原 [release] 语义。
+     */
+    fun releaseForAttempt(attemptId: Long) = release()
 
     companion object {
         /** 对应 Media3 `Player.STATE_IDLE`。 */
@@ -99,14 +111,25 @@ interface AudioPlayController {
  * 音频播放状态回调 (KMP 版, 对标 Media3 `Player.Listener`)。
  *
  * 各平台实现把平台 listener 适配为本接口回调。
- * app 端 [ExoPlayerAudioPlayController] 实现 `Player.Listener`,
- * 在 `onPlaybackStateChanged` / `onPlayerError` 中转发到本接口。
+ * app 端 [ExoPlayerAudioPlayController] 实现 `AnalyticsListener`,
+ * 在状态/错误回调中带上事件来源 attempt 转发到本接口。
  */
 interface AudioPlayControllerListener {
 
-    /** 播放状态变化, [state] 取值见 [AudioPlayController] 的状态常量。 */
+    /** 播放状态变化, [state] 取值见 [AudioPlayController] 的状态常量 (平台通用状态回显)。 */
     fun onPlaybackStateChanged(state: Int) {}
 
-    /** 播放或网络出错, [error] 为平台原始异常 (Media3 `PlaybackException` 等)。 */
-    fun onPlayerError(error: Throwable) {}
+    /**
+     * 当前真实媒体已发出 STATE_READY, 且该 media attempt 仍是平台当前装源.
+     *
+     * 业务接纳/解除 detach/进度副作用只走本回调; [onPlaybackStateChanged] 的 READY
+     * 不能被用来认领当前全局书/章。
+     */
+    fun onPlaybackReady(attemptId: Long) {}
+
+    /** 实际媒体自然结束; 只有来源 attempt 仍是会话当前请求时才推进下一章。 */
+    fun onPlaybackEnded(attemptId: Long) {}
+
+    /** 实际媒体出错; 只有来源 attempt 仍是会话当前请求时才重试/报错。 */
+    fun onPlaybackError(attemptId: Long, error: Throwable) {}
 }

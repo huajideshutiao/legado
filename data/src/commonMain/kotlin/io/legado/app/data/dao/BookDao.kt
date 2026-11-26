@@ -191,6 +191,28 @@ interface BookDao {
     )
 
     /**
+     * 按已接纳章节地址 PATCH 进度: 章节行仍存在才更新, 序号直接取章节表的当前值.
+     * 不存在时不写任何字段, 调用方不得再按内存里的旧序号回退.
+     */
+    @Query(
+        """update books set
+            durChapterIndex = (select `index` from chapters where bookUrl = :bookUrl and url = :chapterUrl),
+            durChapterPos = :durChapterPos,
+            durChapterTime = :durChapterTime,
+            durChapterTitle = :durChapterTitle,
+            lastCheckCount = 0
+            where bookUrl = :bookUrl
+            and exists(select 1 from chapters where bookUrl = :bookUrl and url = :chapterUrl)"""
+    )
+    suspend fun updateProgressByChapterUrl(
+        bookUrl: String,
+        chapterUrl: String,
+        durChapterPos: Int,
+        durChapterTime: Long,
+        durChapterTitle: String?
+    ): Int
+
+    /**
      * WebDAV 上传进度成功后只落 syncTime
      */
     @Query("update books set syncTime = :syncTime where bookUrl = :bookUrl")

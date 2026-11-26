@@ -103,7 +103,7 @@ class ReadRssViewModelShared(
                     withContext(NonCancellable) {
                         if (selection.progressPending) {
                             withContext(IoDispatcher) {
-                                ChapterProgressStore.save(book, chapter.index, 0, chapter)
+                                ChapterProgressStore.saveWithoutOwnerGate(book, 0, chapter)
                             }
                             // 只在真正落库成功后清掉事实; 失败/取消保持待保存
                             selection.progressPending = false

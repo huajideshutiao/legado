@@ -727,6 +727,29 @@ function handlePause(id: string, owner?: number, seq?: number): void {
 // ===== stop =====
 function handleStop(id: string, owner?: number, seq?: number): void {
   const slot = slotOf(id, owner, seq);
+  // 只有音频书的旧 attempt 走退休; 视频/TTS/其它 playerId 保留原来的 stop 契约:
+  // 视频 stop 只停播放器、保留槽, 现有 reload 等流程依赖该生命周期。
+  if (id === PLAYER_ID_AUDIO_BOOK && seq != undefined) {
+    if (slot == null) {
+      console.warn('[MediaBridge] stop: slot is null, id=' + id + ' owner=' + String(owner) + ' seq=' + String(seq));
+      return;
+    }
+    if (slot.seq !== seq) {
+      console.warn('[MediaBridge] stop: stale seq, id=' + id + ' slotSeq=' + slot.seq + ' seq=' + seq);
+      return;
+    }
+    // 退休 Promise 立即登记到槽上: 后续 setSource(B) 仍能在 Map 里拿到同一槽并等它的
+    // release; Map 等 release 完成后才 identity-guard 删除, 不会截断前驱链。
+    const retirement = retireAudioSlot(id, slot);
+    retirement.then(() => {
+      if (players.get(id) === slot) {
+        players.delete(id);
+      }
+    }).catch((err: Error) => {
+      console.error('[MediaBridge] stop retire slot cleanup error: ' + (err.message ?? String(err)));
+    });
+    return;
+  }
   if (slot == null || slot.player == null) {
     console.warn('[MediaBridge] stop: slot is null, id=' + id + ' owner=' + String(owner) + ' seq=' + String(seq));
     return;
@@ -789,6 +812,26 @@ function mapSpeed(rate: number): media.PlaybackSpeed {
 
 // ===== release =====
 function handleRelease(id: string, owner?: number, seq?: number): void {
+  // 音频 release: 保留同一退休 Promise 在 Map 中给后继 setSource 当前驱,
+  // release 完成才 identity-guard 摘 Map; 带 seq 时不一致绝不碰继任槽, 无 seq 也不提前截断。
+  if (id === PLAYER_ID_AUDIO_BOOK) {
+    const slot = players.get(id);
+    if (slot == null) {
+      return;
+    }
+    if (seq != undefined && slot.seq !== seq) {
+      return;
+    }
+    const retirement = retireSlot(slot);
+    retirement.then(() => {
+      if (players.get(id) === slot) {
+        players.delete(id);
+      }
+    }).catch((err: Error) => {
+      console.error('[MediaBridge] release retire slot error: ' + (err.message ?? String(err)));
+    });
+    return;
+  }
   if (id === PLAYER_ID_VIDEO && owner != undefined) {
     // 旧 owner release 只停自己/本 owner 小窗, 不清新 owner 的槽与缩放
     stopVideoPipOfOwner(owner);
@@ -1337,7 +1380,8 @@ function beginLoad(id: string, owner: number, seq: number): PlayerSlot {
 
 /** 槽仍是该 id 的当前槽 (被同一 id 的下一次装源/释放取代后为 false)。 */
 function isCurrentSlot(id: string, slot: PlayerSlot): boolean {
-  return players.get(id) === slot;
+  // 已发起退休的槽即使还留在 Map 里等 release, 也不再是当前槽: 旧 setup 不得继续 prepare。
+  return players.get(id) === slot && slot.retired == null;
 }
 
 /**
@@ -1346,7 +1390,7 @@ function isCurrentSlot(id: string, slot: PlayerSlot): boolean {
  */
 function slotOf(id: string, owner?: number, seq?: number): PlayerSlot | null {
   const slot = players.get(id);
-  if (slot == null) {
+  if (slot == null || slot.retired != null) {
     return null;
   }
   if (owner == undefined) {
@@ -1404,8 +1448,47 @@ function retireSlot(slot: PlayerSlot): Promise<void> {
   return retired;
 }
 
+/**
+ * 音频 stop 的退休: 同一份 Promise 先等 setup 落定、按原状态白名单 stop, 再走
+ * [retireSlotBody] release/fd。登记到 slot.retired 后, 紧随的 beginLoad 仍能用
+ * [retireSlot] 拿到同一份前驱退休 Promise。
+ */
+function retireAudioSlot(id: string, slot: PlayerSlot): Promise<void> {
+  if (slot.retired != null) return slot.retired;
+  const retired = retireAudioSlotBody(id, slot);
+  slot.retired = retired;
+  return retired;
+}
+
+async function retireAudioSlotBody(id: string, slot: PlayerSlot): Promise<void> {
+  await slot.setupSettled;
+  const player = slot.player;
+  const state = player == null ? '' : player.state;
+  if (player != null &&
+    (state === 'prepared' || state === 'playing' || state === 'paused' || state === 'completed')) {
+    try {
+      await player.stop();
+    } catch (err) {
+      emitSlotEvent(id, slot, {
+        event: 'onError',
+        message: 'stop failed: ' + ((err as Error).message ?? String(err)),
+      });
+    }
+  }
+  await retireSlotBody(slot);
+}
+
 /** 当前槽失败: 先摘掉 Map 指针 (仅当仍指向它), 再退休本槽。 */
 async function failSlot(id: string, slot: PlayerSlot): Promise<void> {
+  if (slot.retired != null) {
+    // 音频 stop 已把同一份退休 Promise 留在 Map 中给后继 setSource 当前驱;
+    // 失败链必须先等它 release, 再 identity-check 摘 Map, 不能提前截断前驱链。
+    await retireSlot(slot);
+    if (players.get(id) === slot) {
+      players.delete(id);
+    }
+    return;
+  }
   if (players.get(id) === slot) {
     players.delete(id);
   }

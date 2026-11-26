@@ -30,6 +30,8 @@ import io.legado.app.utils.KS_JSON
 import io.legado.app.utils.canonicalizeUri
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.CoroutineContext
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -81,6 +83,15 @@ class OhosAudioPlayCommander : NowPlayingSessionHost() {
     /** 当前是否处于流播尝试中 (onReady 前出错或超时则回退预下载) */
     @Volatile private var streaming = false
 
+    /** 当前流播源对应的逻辑 attempt; 回退预下载复用同一 attempt, 但桥侧 sourceSeq 换代。 */
+    @Volatile private var streamAttemptId = 0L
+
+    /**
+     * 逻辑 attempt 的登记/退休锁: 在 URL 解析前登记, 退休后任何桥侧安装都必须被拒绝。
+     * 只保护 attempt 归属与流播槽, 不覆盖 URL 解析、下载或 prepare。
+     */
+    private val attemptLock = SynchronizedObject()
+
     /** 本章节是否已回退过预下载 (只退一次, 避免死循环) */
     @Volatile private var streamingFellBack = false
 
@@ -98,18 +109,23 @@ class OhosAudioPlayCommander : NowPlayingSessionHost() {
     private val downloadJob = SingleJobSlot(scope)
 
     /** 直链解析 → 优先流播, 桥侧无响应/出错时回退整段预下载 (见 [fallbackToDownload])。 */
-    override suspend fun startPlayback(url: String, positionMs: Int) {
-        clearStreamingState()
-        startPosMs = positionMs.toLong()
+    override suspend fun startPlayback(request: AudioPlayRequest) {
+        // 逻辑 attempt 必须在 URL 解析前登记: 解析期间 stop/替换也必须先使本次安装失效。
+        synchronized(attemptLock) {
+            clearStreamingState()
+            streamAttemptId = request.id
+            avController.beginAttempt(request.id)
+        }
+        startPosMs = request.positionMs.toLong()
         // 桥未就绪就抛, 交会话的起播异常收尾统一处理 (落 STOP + 提示), 不假播放
         if (!OhosNativeBridge.isMediaBridgeReady()) {
             throw IllegalStateException("napi media 桥未就绪, 无法播放音频")
         }
         val (mediaUrl, headers) = AnalyzeUrlFactories.create(
-            rawUrl = url,
-            source = AudioPlayShared.bookSource,
-            ruleData = AudioPlayShared.book,
-            chapter = AudioPlayShared.durChapter,
+            rawUrl = request.url,
+            source = request.bookSource,
+            ruleData = request.book,
+            chapter = request.chapter,
             coroutineContext = currentCoroutineContext(),
         ).resolveMedia()
         resolvedUrl = mediaUrl
@@ -122,19 +138,39 @@ class OhosAudioPlayCommander : NowPlayingSessionHost() {
                 mediaUrl
             }
             val authorizedPath = OhosDirAuthorizations.ensureActivatedFor(path, DirUsage.BookTree)
-            streaming = false
-            avController.setSource(authorizedPath, startPosMs)
+            val installed = synchronized(attemptLock) {
+                if (streamAttemptId != request.id) {
+                    false
+                } else {
+                    streaming = false
+                    avController.setSource(authorizedPath, startPosMs, request.id)
+                }
+            }
+            if (!installed) return
             avController.prepare()
             return
         }
-        startStreaming(mediaUrl, headers)
+        startStreaming(mediaUrl, headers, request.id)
     }
 
-    /** 流播阶段出错先退回预下载, 不惊动会话的重试/报错链路。 */
-    override fun onPlayerErrorIntercept(error: Throwable): Boolean {
-        if (!streaming) return false
-        fallbackToDownload(error.message ?: "流播失败")
+    /** 流播阶段出错先退回预下载; 只接受当前流播 attempt, 旧 attempt 不得动新回退。 */
+    override fun onPlayerErrorIntercept(error: Throwable, attemptId: Long): Boolean {
+        val canIntercept = synchronized(attemptLock) {
+            streaming && attemptId == streamAttemptId
+        }
+        if (!canIntercept) return false
+        fallbackToDownload(error.message ?: "流播失败", attemptId)
         return true
+    }
+
+    override fun onRetirePlayback(attemptId: Long) {
+        if (attemptId == 0L) return
+        synchronized(attemptLock) {
+            val wasCurrent = streamAttemptId == attemptId
+            // 先让旧 source seq/attempt 失效, 再取消回退资源; 迟到完成无法先看到旧槽。
+            avController.retire(attemptId)
+            if (wasCurrent) clearStreamingState()
+        }
     }
 
     /** 流播已就绪, 撤看门狗。 */
@@ -151,20 +187,34 @@ class OhosAudioPlayCommander : NowPlayingSessionHost() {
      * 挂起直到装载落定 —— 与桌面端同语义: 装载的所有权在调用方 (会话的起播 job) 上,
      * 会话终结/换章取消 job 时 await 随之作废, 不会留下"没人认领但仍会出声"的装载。
      */
-    private suspend fun startStreaming(mediaUrl: String, headers: Map<String, String>) {
-        streaming = true
-        avController.setStreamSource(mediaUrl, headers, startPosMs)
-        // 旧版桥不认识 setSourceUrl 时既无 onReady 也无 onError, 靠超时回退
-        streamWatchdog.restart {
-            delay(STREAM_PREPARE_TIMEOUT_MS)
-            if (streaming) fallbackToDownload("流播准备超时")
+    private suspend fun startStreaming(
+        mediaUrl: String,
+        headers: Map<String, String>,
+        attemptId: Long,
+    ) {
+        val installed = synchronized(attemptLock) {
+            if (streamAttemptId != attemptId) {
+                false
+            } else if (!avController.setStreamSource(mediaUrl, headers, startPosMs, attemptId)) {
+                false
+            } else {
+                streaming = true
+                // 旧版桥不认识 setSourceUrl 时既无 onReady 也无 onError, 靠超时回退
+                streamWatchdog.restart {
+                    delay(STREAM_PREPARE_TIMEOUT_MS)
+                    if (streaming) fallbackToDownload("流播准备超时", attemptId)
+                }
+                true
+            }
         }
+        if (!installed) return
         avController.prepare()
     }
 
     /** 清理流播相关状态 (换章/销毁时调用) */
     private fun clearStreamingState() {
         streaming = false
+        streamAttemptId = 0L
         streamingFellBack = false
         streamWatchdog.cancel()
         downloadJob.cancel()
@@ -172,38 +222,57 @@ class OhosAudioPlayCommander : NowPlayingSessionHost() {
         resolvedHeaders = emptyMap()
     }
 
-    /** 回退整段预下载后本地起播 (对应旧实现的唯一路径) */
-    private fun fallbackToDownload(reason: String) {
-        if (streamingFellBack) return
-        val mediaUrl = resolvedUrl ?: return
-        streamingFellBack = true
-        streaming = false
-        streamWatchdog.cancel()
-        AppLog.put("音频流播回退预下载: $reason")
-        downloadJob.restart {
-            try {
-                avController.stop()
-                val file = downloadToCache(mediaUrl, resolvedHeaders)
-                swapCacheFile(file)
-                // 缓冲期按过暂停则回退后不自动起播
-                avController.playWhenReady = !session.isPaused
-                avController.setSource(file.path, startPosMs)
-                avController.prepare()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AppLog.put("播放出错\n${e.message}", e)
-                toast("$mediaUrl ${e.message}")
-                session.abortPlayback()
+    /** 回退整段预下载后本地起播 (对应旧实现的唯一路径)。 */
+    private fun fallbackToDownload(reason: String, attemptId: Long) {
+        synchronized(attemptLock) {
+            if (attemptId != streamAttemptId || !streaming || streamingFellBack) return
+            val mediaUrl = resolvedUrl ?: return
+            streamingFellBack = true
+            streaming = false
+            streamWatchdog.cancel()
+            // 流播 source 立即失效: 旧 seq 的迟到事件不能落到回退 source 的槽上
+            avController.invalidateSource(attemptId)
+            AppLog.put("音频流播回退预下载: $reason")
+            val headers = resolvedHeaders
+            downloadJob.restart {
+                try {
+                    if (!avController.ownsAttempt(attemptId)) return@restart
+                    // 旧流源 stop 已由 invalidateSource 在同一 sourceLock 内按旧 seq 下发;
+                    // 这里不再走无 attempt 的 stop, 避免之间装入 B 时误停 B。
+                    val file = downloadToCache(mediaUrl, headers)
+                    if (!avController.ownsAttempt(attemptId)) return@restart
+                    swapCacheFile(file)
+                    if (!avController.ownsAttempt(attemptId)) return@restart
+                    // 缓冲期按过暂停则回退后不自动起播
+                    avController.playWhenReady = !session.isPaused
+                    if (!avController.setSource(file.path, startPosMs, attemptId)) return@restart
+                    if (!avController.ownsAttempt(attemptId)) return@restart
+                    avController.prepare()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.put("播放出错\n${e.message}", e)
+                    toast("$mediaUrl ${e.message}")
+                    session.abortPlayback()
+                }
             }
         }
     }
 
     // ===== 会话收尾 =====
 
-    override fun onSessionEnd() {
+    override fun onSessionEnd() = endSessionResources(null)
+
+    override fun onSessionEndForAttempt(attemptId: Long) = endSessionResources(attemptId)
+
+    /** 旧无 attempt 路径保留 [OhosAvAudioPlayController.release]; 新路径只按已退休 attempt 捕获的旧 seq。 */
+    private fun endSessionResources(retiredAttemptId: Long?) {
         downloadJob.cancel()
-        avController.release()
+        if (retiredAttemptId == null) {
+            avController.release()
+        } else {
+            avController.releaseForAttempt(retiredAttemptId)
+        }
         deleteCacheFile()
         clearStreamingState()
         SystemMediaControl.releaseAudio()
@@ -333,6 +402,35 @@ private class OhosAvAudioPlayController : AudioPlayController, OhosNativeBridge.
     /** prepare 就绪后再应用的起播位置 (对应 app 端 setMediaItem 后的 seekTo(position)) */
     @Volatile private var pendingSeekMs = 0L
 
+    /**
+     * 安装/退休原子锁: 源字段、sourceSeq、逻辑 attempt 与事件身份同一时刻发布。
+     * 事件只读取这一份 [SourceIdentity] 快照, 不在 seq 校验后再读可变 attempt。
+     */
+    private val sourceLock = SynchronizedObject()
+
+    /** 当前桥侧装源的实际 sourceSeq; 每次换源(含流播回退)递增, 事件只认当前 seq。 */
+    @Volatile private var sourceSeq = 0L
+
+    /** 当前桥侧逻辑 attempt; 安装前登记, retire 后新安装一律拒绝。 */
+    @Volatile private var activeAttemptId = 0L
+
+    /** 当前 sourceSeq 所属的逻辑媒体 attempt; 流播/回退两个 source 共用同一 attempt。 */
+    @Volatile private var sourceIdentity: SourceIdentity? = null
+
+    private data class SourceIdentity(val seq: Long, val attemptId: Long)
+
+    /** retire/invalidateSource 时冻结的 release 身份; releaseForAttempt 只认这个旧 attempt, 不读当前源。 */
+    private data class RetiredRelease(val attemptId: Long, val seq: Long)
+
+    @Volatile private var retiredRelease: RetiredRelease? = null
+
+    private data class PreparedSource(
+        val identity: SourceIdentity,
+        val url: String?,
+        val path: String?,
+        val headers: Map<String, String>,
+    )
+
     /** 待 prepare 的本地缓存文件路径 (与 [sourceUrl] 互斥) */
     @Volatile private var sourcePath: String? = null
 
@@ -376,22 +474,101 @@ private class OhosAvAudioPlayController : AudioPlayController, OhosNativeBridge.
 
     override val playbackState: Int get() = state
 
-    /** 设置本地缓存源, startPosMs 就绪后生效 */
-    fun setSource(localPath: String, startPosMs: Long) {
-        ensureListener()
-        sourcePath = localPath
-        sourceUrl = null
-        sourceHeaders = emptyMap()
-        resetPlaybackCache(startPosMs)
+    /**
+     * 在 URL 解析前登记逻辑 attempt: 旧 source 立即失效, 退休后本 attempt 的任何安装被拒绝。
+     */
+    fun beginAttempt(attemptId: Long) {
+        synchronized(sourceLock) {
+            activeAttemptId = attemptId
+            sourceSeq++
+            sourceIdentity = null
+        }
     }
 
-    /** 设置网络流播源 (直链 + 请求头), startPosMs 就绪后生效 */
-    fun setStreamSource(url: String, headers: Map<String, String>, startPosMs: Long) {
+    /** 设置本地缓存源, startPosMs/attemptId 就绪后生效; attempt 已退休时返回 false。 */
+    fun setSource(localPath: String, startPosMs: Long, attemptId: Long): Boolean {
         ensureListener()
-        sourceUrl = url
-        sourceHeaders = headers
-        sourcePath = null
-        resetPlaybackCache(startPosMs)
+        synchronized(sourceLock) {
+            if (activeAttemptId != attemptId) return false
+            sourcePath = localPath
+            sourceUrl = null
+            sourceHeaders = emptyMap()
+            sourceSeq++
+            sourceIdentity = SourceIdentity(sourceSeq, attemptId)
+            resetPlaybackCache(startPosMs)
+            return true
+        }
+    }
+
+    fun ownsAttempt(attemptId: Long): Boolean = synchronized(sourceLock) {
+        activeAttemptId == attemptId
+    }
+
+    /** 流播回退下载: 只让当前源 seq 失效, 保留逻辑 attempt 供回退 setSource 再安装。 */
+    fun invalidateSource(attemptId: Long) {
+        synchronized(sourceLock) {
+            if (activeAttemptId != attemptId) return
+            sourceIdentity?.let {
+                // 同一 sourceLock 内捕获并下发旧 seq stop, 先于后续文件源新 seq;
+                // 同时冻结 release 身份, 回退未装文件源就结束会话时仍按该旧 seq 释放。
+                sendCommand(MediaCommand(action = "stop", seq = it.seq))
+                retiredRelease = RetiredRelease(attemptId, it.seq)
+            }
+            sourceSeq++
+            sourceIdentity = null
+            sourcePath = null
+            sourceUrl = null
+            sourceHeaders = emptyMap()
+            pendingSeekMs = 0L
+            playing = false
+            state = AudioPlayController.STATE_IDLE
+        }
+    }
+
+    /** stop/替换/终结: 让旧来源 seq/attempt 失效, 迟到回退/事件不能再写当前槽。 */
+    fun retire(attemptId: Long) {
+        var signal: CompletableDeferred<Unit>? = null
+        synchronized(sourceLock) {
+            if (activeAttemptId != attemptId) return
+            sourceIdentity?.let {
+                // retire 与按本 attempt 捕获的旧 seq stop 在同一锁内完成; 调用方随后
+                // stopForAttempt/releaseForAttempt 不再读取可能已换成 B 的当前 sourceIdentity。
+                sendCommand(MediaCommand(action = "stop", seq = it.seq))
+                retiredRelease = RetiredRelease(attemptId, it.seq)
+            }
+            activeAttemptId = 0L
+            sourceSeq++
+            sourceIdentity = null
+            signal = readySignal
+            readySignal = null
+            sourcePath = null
+            sourceUrl = null
+            sourceHeaders = emptyMap()
+            pendingSeekMs = 0L
+            playing = false
+            state = AudioPlayController.STATE_IDLE
+        }
+        signal?.complete(Unit)
+    }
+
+    /** 设置网络流播源 (直链 + 请求头), startPosMs/attemptId 就绪后生效; 已退休时返回 false。 */
+    fun setStreamSource(
+        url: String,
+        headers: Map<String, String>,
+        startPosMs: Long,
+        attemptId: Long,
+    ): Boolean {
+        ensureListener()
+        synchronized(sourceLock) {
+            if (activeAttemptId != attemptId) return false
+            sourceUrl = url
+            sourceHeaders = headers
+            sourcePath = null
+            sourceSeq++
+            sourceIdentity = SourceIdentity(sourceSeq, attemptId)
+            resetPlaybackCache(startPosMs)
+            return true
+        }
     }
 
     private fun ensureListener() {
@@ -419,24 +596,43 @@ private class OhosAvAudioPlayController : AudioPlayController, OhosNativeBridge.
      * 就绪信号带超时兑底: 桥既不回 onReady 也不回 onError 时不能永久挂住会话 job。
      */
     override suspend fun prepare() {
-        // ets 侧 setSource/setSourceUrl 内部完成 设源 + 创建 AVPlayer + prepare, 就绪回推 onReady
-        val url = sourceUrl
-        val path = sourcePath
-        if (url == null && path == null) return
-        state = AudioPlayController.STATE_BUFFERING
+        // ets 侧 setSource/setSourceUrl 内部完成 设源 + 创建 AVPlayer + prepare, 就绪回推 onReady。
+        // 身份与命令在同一 sourceLock 内发布: 退休要么发生在命令之前 (此处返回),
+        // 要么发生在命令之后 (退休会紧接 stop, 旧 seq 事件被身份校验丢弃)。
         val signal = CompletableDeferred<Unit>()
-        readySignal = signal
-        try {
-            if (url != null) {
-                sendCommand(
-                    MediaCommand(
-                        action = "setSourceUrl",
-                        url = url.canonicalizeUri(),
-                        headers = sourceHeaders.takeIf { it.isNotEmpty() },
-                    )
-                )
+        val source = synchronized(sourceLock) {
+            val identity = sourceIdentity
+            val url = sourceUrl
+            val path = sourcePath
+            if (identity != null && (url != null || path != null)) {
+                state = AudioPlayController.STATE_BUFFERING
+                readySignal = signal
+                PreparedSource(identity, url, path, sourceHeaders)
             } else {
-                sendCommand(MediaCommand(action = "setSource", path = path!!))
+                null
+            }
+        } ?: return
+        try {
+            synchronized(sourceLock) {
+                if (sourceIdentity !== source.identity) return
+                if (source.url != null) {
+                    sendCommand(
+                        MediaCommand(
+                            action = "setSourceUrl",
+                            url = source.url.canonicalizeUri(),
+                            headers = source.headers.takeIf { it.isNotEmpty() },
+                            seq = source.identity.seq,
+                        )
+                    )
+                } else {
+                    sendCommand(
+                        MediaCommand(
+                            action = "setSource",
+                            path = source.path!!,
+                            seq = source.identity.seq,
+                        )
+                    )
+                }
             }
             // 超时后照旧返回: 就绪与否由事件驱动 (与未挂起前一致), 只是不再永久占住会话 job
             withTimeoutOrNull(PREPARE_TIMEOUT_MS) { signal.await() }
@@ -456,9 +652,33 @@ private class OhosAvAudioPlayController : AudioPlayController, OhosNativeBridge.
     }
 
     override fun stop() {
-        sendCommand(MediaCommand(action = "stop"))
+        val stopSeq = synchronized(sourceLock) { sourceIdentity?.seq }
+        if (stopSeq != null) {
+            sendCommand(MediaCommand(action = "stop", seq = stopSeq))
+        }
         playing = false
         state = AudioPlayController.STATE_IDLE
+    }
+
+    /**
+     * retire 已在同一 sourceLock 内按旧 attempt 的 seq 下发 stop; 这里不能再从
+     * “当前” sourceIdentity 取 seq, 否则 retire 与 stop 之间装入 B 会误停 B。
+     */
+    override fun stopForAttempt(attemptId: Long) = Unit
+
+    override fun releaseForAttempt(attemptId: Long) {
+        val releaseSeq = synchronized(sourceLock) {
+            val retired = retiredRelease
+            if (retired != null && retired.attemptId == attemptId) {
+                retiredRelease = null
+                retired.seq
+            } else {
+                null
+            }
+        }
+        if (releaseSeq != null) {
+            sendCommand(MediaCommand(action = "release", seq = releaseSeq))
+        }
     }
 
     override fun seekTo(position: Long) {
@@ -484,9 +704,14 @@ private class OhosAvAudioPlayController : AudioPlayController, OhosNativeBridge.
             OhosNativeBridge.setMediaEventListener(OhosNativeBridge.PLAYER_ID_AUDIO_BOOK, null)
             listenerRegistered = false
         }
-        sourcePath = null
-        sourceUrl = null
-        sourceHeaders = emptyMap()
+        synchronized(sourceLock) {
+            activeAttemptId = 0L
+            sourceSeq++
+            sourceIdentity = null
+            sourcePath = null
+            sourceUrl = null
+            sourceHeaders = emptyMap()
+        }
         pendingSeekMs = 0L
         playing = false
         cachedDuration = 0L
@@ -505,6 +730,21 @@ private class OhosAvAudioPlayController : AudioPlayController, OhosNativeBridge.
         val event = runCatching {
             KS_JSON.decodeFromString(MediaEvent.serializer(), eventJson)
         }.getOrNull() ?: return
+        // ETS 槽事件都回带实际装源 slot 的 seq; 旧源(尤其流播失败回退后的旧流)事件
+        // 不得再唤醒当前 prepare / 冒充回退成功。仅 onAmplitude 是全局电平事件, 不带 seq。
+        // 事件与 attempt 取自同一份 SourceIdentity 快照, 不在 seq 校验后读可变 attempt。
+        val identity = synchronized(sourceLock) {
+            val current = sourceIdentity
+            if (event.event == "onAmplitude" || current == null ||
+                event.seq == null || event.seq != current.seq
+            ) {
+                null
+            } else {
+                current
+            }
+        }
+        if (event.event != "onAmplitude" && identity == null) return
+        val eventAttempt = identity?.attemptId ?: 0L
 
         when (event.event) {
             "onReady" -> {
@@ -517,19 +757,24 @@ private class OhosAvAudioPlayController : AudioPlayController, OhosNativeBridge.
                 if (playWhenReady) play()
                 readySignal?.complete(Unit)
                 listener?.onPlaybackStateChanged(AudioPlayController.STATE_READY)
+                listener?.onPlaybackReady(eventAttempt)
             }
 
             "onEndOfMedia" -> {
                 playing = false
                 state = AudioPlayController.STATE_ENDED
                 listener?.onPlaybackStateChanged(AudioPlayController.STATE_ENDED)
+                listener?.onPlaybackEnded(eventAttempt)
             }
 
             "onError" -> {
                 playing = false
                 // 唤醒装载 await (正常完成: 错误照旧经 listener 上报, 不走异常路径以免改变重试/回退语义)
                 readySignal?.complete(Unit)
-                listener?.onPlayerError(RuntimeException(event.message ?: "AVPlayer error"))
+                listener?.onPlaybackError(
+                    eventAttempt,
+                    RuntimeException(event.message ?: "AVPlayer error"),
+                )
             }
 
             "onDuration" -> event.duration?.let { cachedDuration = it }
@@ -572,6 +817,7 @@ private class OhosAvAudioPlayController : AudioPlayController, OhosNativeBridge.
         val headers: Map<String, String>? = null,
         val position: Long? = null,
         val speed: Float? = null,
+        val seq: Long? = null,
     )
 
     /** media 事件 (ArkTS → Kotlin, 与 MediaBridgeHandler.ets 协议对齐) */
@@ -583,6 +829,8 @@ private class OhosAvAudioPlayController : AudioPlayController, OhosNativeBridge.
         val duration: Long? = null,
         val cachedDuration: Long? = null,
         val position: Long? = null,
+        /** 装源 slot 的 seq; 旧源事件据此丢弃。 */
+        val seq: Long? = null,
         /** 仅 onAmplitude: AVPlayer 上报的各声道最大电平值 */
         val amplitude: List<Double>? = null,
     )

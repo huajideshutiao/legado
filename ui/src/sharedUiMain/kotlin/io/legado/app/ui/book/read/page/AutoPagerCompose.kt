@@ -221,7 +221,7 @@ class AutoPagerCompose(
         val cur = viewModel.curTextChapter.value
         if (cur == null || cur.chapterIndex != viewModel.durChapterIndex.value) return true
         if (viewModel.nextPage()) return true
-        if (viewModel.moveToNextChapter()) return true
+        if (viewModel.moveToNextChapter(userAction = false)) return true
         // 全书末尾：复位状态再通知宿主（对照原版 fillPage 返回 false → autoPager.stop()）
         stop()
         onEnd?.invoke()

@@ -23,6 +23,9 @@ interface BookChapterDao {
     @Query("select * from chapters where bookUrl = :bookUrl and `index` = :index")
     suspend fun getChapter(bookUrl: String, index: Int): BookChapter?
 
+    @Query("select * from chapters where bookUrl = :bookUrl and url = :url")
+    suspend fun getChapterByUrl(bookUrl: String, url: String): BookChapter?
+
     @Query("select * from chapters where bookUrl = :bookUrl and `index` = :index")
     fun flowChapter(bookUrl: String, index: Int): Flow<BookChapter?>
 

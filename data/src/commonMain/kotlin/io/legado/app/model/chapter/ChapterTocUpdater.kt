@@ -7,16 +7,23 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.ChapterTocSync
+import io.legado.app.help.book.TocActiveProgress
+import io.legado.app.help.book.copyProgressFrom
+import io.legado.app.help.book.copyTocProgressFrom
+import io.legado.app.help.book.sameCommitState
 import io.legado.app.help.book.isNotShelf
+import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.systemCurrentTimeMillis
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 目录自动检查节流窗口 (原版 `ReadBook.upToc` / `ReadMangaViewModel.upToc` 同值 600000ms)。 */
 private const val UP_TOC_THROTTLE_MS = 600_000L
@@ -56,6 +63,9 @@ class ChapterTocUpdater(
      * 检查目录是否有新章。
      *
      * @param force 跳过 canUpdate / 剩余章数 / 节流三重守卫 (「目录里查不到这一章」时用)
+     * @param activeProgress 目录提交边界读取的活动目标/代次; 不读联网前快照
+     * @param requestOwner 本次目录请求所属内容会话的不可变归属; 与活动章归属分开。
+     *   false 时不得提交旧书目录, 也不得发布结果。
      */
     fun upToc(
         book: Book,
@@ -63,6 +73,9 @@ class ChapterTocUpdater(
         chapterSize: Int,
         durChapterIndex: Int,
         force: Boolean = false,
+        activeProgress: (() -> TocActiveProgress?)? = null,
+        requestOwner: (() -> Boolean)? = null,
+        activeGate: (() -> ChapterProgressWriteGate?)? = null,
     ) {
         bookSource ?: return
         // 单飞标志的「判定-置位」与节流的「读-改」同在一把锁内; 协程在锁外启动。
@@ -82,42 +95,155 @@ class ChapterTocUpdater(
         scope.launch {
             try {
                 runCatching {
+                    currentCoroutineContext().ensureActive()
+                    if (requestOwner?.invoke() == false) return@runCatching
                     val chapters = WebBook.getChapterListAwait(bookSource, book).getOrThrow()
                     currentCoroutineContext().ensureActive()
                     if (chapters.size <= chapterSize) return@runCatching
-                    // 目录替换前: 按章节地址旧→新映射回填进度, 在线音视频同步迁移章节缓存/清孤儿
-                    ChapterTocSync.applyTocChange(book, oldBook, chapters)
-                    val indexMoved = book.durChapterIndex != oldBook.durChapterIndex
-                    val bookDao = AppDbProviders.get().bookDao
-                    if (oldBook.bookUrl == book.bookUrl) {
-                        // 只 PATCH 目录相关列: book 是联网前拍的快照, 整行 update 会把期间
-                        // 阅读/播放界面 PATCH 进去的进度字段冲回旧值 (旧 ReadBookShared.upToc 同口径)
-                        bookDao.updateTocInfo(
-                            book.bookUrl,
-                            book.totalChapterNum,
-                            book.lastCheckTime,
-                            book.lastCheckCount,
-                            book.latestChapterTitle,
-                            book.latestChapterTime,
-                            book.durChapterTitle,
+                    if (requestOwner?.invoke() == false) return@runCatching
+                    // 迁移开始前保留取消检查; 一旦进入文件迁移, 迁移+目录/进度提交必须在
+                    // 同一不可取消段内完成, 避免 prompt cancellation 把两者拆开。
+                    val plan = ChapterTocSync.prepareTocChange(oldBook, chapters)
+                    currentCoroutineContext().ensureActive()
+                    if (requestOwner?.invoke() == false) return@runCatching
+                    if (oldBook.isNotShelf) {
+                        withContext(NonCancellable + IoDispatcher) {
+                            if (requestOwner?.invoke() == false) {
+                                throw CancellationException("toc request owner changed")
+                            }
+                            if (oldBook.bookUrl != book.bookUrl) {
+                                BookStorageProviders.get().updateCacheFolder(oldBook, book)
+                            }
+                            ChapterTocSync.migrateTocCache(book, oldBook, plan, chapters)
+                            val gate = activeGate?.invoke()
+                            suspend fun publish() {
+                                val candidate = book.copy()
+                                val active = activeProgress?.invoke()
+                                val currentDbChapter = AppDbProviders.get().bookChapterDao
+                                    .getChapter(oldBook.bookUrl, candidate.durChapterIndex)
+                                val progressChanged = ChapterTocSync.applyTocProgress(
+                                    candidate, plan, chapters, active, currentDbChapter
+                                )
+                                val activeNow = activeProgress?.invoke()
+                                if (requestOwner?.invoke() != false &&
+                                    active?.sameCommitState(activeNow) == true &&
+                                    (active is TocActiveProgress.Active || progressChanged)
+                                ) {
+                                    val preservePosition = active is TocActiveProgress.Active &&
+                                        activeNow is TocActiveProgress.Active &&
+                                        activeNow.chapterPos != active.chapterPos
+                                    book.copyTocProgressFrom(candidate, preservePosition)
+                                }
+                                if (requestOwner?.invoke() == false) return
+                                gate?.markStateChangedLocked()
+                                onUpdated(book, chapters)
+                            }
+                            if (gate != null) gate.withLock { publish() } else publish()
+                        }
+                        return@runCatching
+                    }
+                    val gate = activeGate?.invoke()
+                    val appDb = AppDbProviders.get()
+                    // 事务局部 candidate: 失败时共享 book 未提前改进度, 不再有 writer 释放后的回滚。
+                    // onCommitted 在 END 成功后、writer 仍占用时只发布这一小组进度字段。
+                    var publishProgress: Book? = null
+                    var publishActive: TocActiveProgress? = null
+                    withContext(NonCancellable + IoDispatcher) {
+                        if (requestOwner?.invoke() == false) {
+                            throw CancellationException("toc request owner changed")
+                        }
+                        if (oldBook.bookUrl != book.bookUrl) {
+                            BookStorageProviders.get().updateCacheFolder(oldBook, book)
+                        }
+                        ChapterTocSync.migrateTocCache(book, oldBook, plan, chapters)
+                        suspend fun commitAndPublish() {
+                        appDb.runInTransactionSuspending(
+                            onCommitted = onCommitted@{
+                                if (requestOwner?.invoke() == false) return@onCommitted
+                                gate?.markStateChangedLocked()
+                                val activeNow = activeProgress?.invoke()
+                                val committedActive = publishActive
+                                val committedBook = publishProgress
+                                if (committedActive?.sameCommitState(activeNow) == true) {
+                                    val preservePosition =
+                                        committedActive is TocActiveProgress.Active &&
+                                            activeNow is TocActiveProgress.Active &&
+                                            activeNow.chapterPos != committedActive.chapterPos
+                                    committedBook?.let {
+                                        book.copyTocProgressFrom(it, preservePosition)
+                                    }
+                                }
+                            },
+                            block = {
+                                val latest = if (oldBook.bookUrl == book.bookUrl) {
+                                    appDb.bookDao.getBook(book.bookUrl)
+                                } else {
+                                    null
+                                }
+                                val planBook = latest ?: oldBook
+                                val candidate = book.copy()
+                                // 先读活动 URL/位置, 再在 candidate 上合并 DB 最新进度;
+                                // 共享 book 直到提交前都不改进度。
+                                val active = activeProgress?.invoke()
+                                latest?.let { candidate.copyProgressFrom(it) }
+                                val currentDbChapter = appDb.bookChapterDao
+                                    .getChapter(oldBook.bookUrl, candidate.durChapterIndex)
+                                val progressChanged = ChapterTocSync.applyTocProgress(
+                                    candidate, plan, chapters, active, currentDbChapter
+                                )
+                                val indexMoved =
+                                    candidate.durChapterIndex != planBook.durChapterIndex
+                                val positionMoved =
+                                    candidate.durChapterPos != planBook.durChapterPos
+                                val bookDao = appDb.bookDao
+                                if (oldBook.bookUrl == book.bookUrl) {
+                                    // 只 PATCH 目录相关列: 整行 update 会把期间阅读/播放界面
+                                    // PATCH 进去的进度字段冲回旧值 (旧 ReadBookShared.upToc 同口径)
+                                    bookDao.updateTocInfo(
+                                        candidate.bookUrl,
+                                        candidate.totalChapterNum,
+                                        candidate.lastCheckTime,
+                                        candidate.lastCheckCount,
+                                        candidate.latestChapterTitle,
+                                        candidate.latestChapterTime,
+                                        candidate.durChapterTitle,
+                                    )
+                                    // 重置到第一可播放章, 或映射后序号/章内位置变化: 两者一并 PATCH
+                                    if (progressChanged || indexMoved || positionMoved) {
+                                        bookDao.upDurChapter(
+                                            candidate.bookUrl,
+                                            candidate.durChapterIndex,
+                                            candidate.durChapterPos,
+                                        )
+                                    }
+                                } else {
+                                    bookDao.replace(oldBook, candidate)
+                                }
+                                // 未入架书目录不落库 (对齐原版漫画; 原版文字无此守卫, 会给未入架书写下孤儿章节行)
+                                if (!oldBook.isNotShelf) {
+                                    val chapterDao = appDb.bookChapterDao
+                                    chapterDao.delByBook(oldBook.bookUrl)
+                                    chapterDao.insert(*chapters.toTypedArray())
+                                }
+                                if (active is TocActiveProgress.Active ||
+                                    (active is TocActiveProgress.Reset && progressChanged)
+                                ) {
+                                    publishProgress = candidate
+                                    publishActive = active
+                                }
+                            },
                         )
-                        // 映射真的换了当前章序号才 PATCH 序号: 未变化时不动进度列, 避免
-                        // 冲掉联网期间阅读/播放界面写入的进度
-                        if (indexMoved) bookDao.upDurChapterIndex(book.bookUrl, book.durChapterIndex)
-                    } else {
-                        bookDao.replace(oldBook, book)
-                        BookStorageProviders.get().updateCacheFolder(oldBook, book)
+                        if (requestOwner?.invoke() != false) onUpdated(book, chapters)
+                        }
+                        if (gate != null) gate.withLock { commitAndPublish() }
+                        else commitAndPublish()
                     }
-                    // 未入架书目录不落库 (对齐原版漫画; 原版文字无此守卫, 会给未入架书写下孤儿章节行)
-                    if (!oldBook.isNotShelf) {
-                        val chapterDao = AppDbProviders.get().bookChapterDao
-                        chapterDao.delByBook(oldBook.bookUrl)
-                        chapterDao.insert(*chapters.toTypedArray())
-                    }
-                    onUpdated(book, chapters)
+                    currentCoroutineContext().ensureActive()
+                    if (requestOwner?.invoke() == false) return@runCatching
                 }.onFailure {
                     if (it is CancellationException) throw it
                     currentCoroutineContext().ensureActive()
+                    if (requestOwner?.invoke() == false) return@onFailure
                     AppLog.put("目录更新失败\n${it.message}", it)
                     onError?.invoke(it)
                 }

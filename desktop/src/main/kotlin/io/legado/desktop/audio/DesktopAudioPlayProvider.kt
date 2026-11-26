@@ -3,9 +3,9 @@ package io.legado.desktop.audio
 import io.legado.app.help.media.NowPlayingLyricSink
 import io.legado.app.help.media.SystemMediaControl
 import io.legado.app.model.AudioPlayCommanders
-import io.legado.app.model.AudioPlayShared
 import io.legado.app.model.analyzeRule.AnalyzeUrlFactories
 import io.legado.app.model.audio.AudioPlayAnalyzeRuleFactory
+import io.legado.app.model.audio.AudioPlayRequest
 import io.legado.app.model.audio.AudioPlaySession
 import io.legado.app.model.audio.LyricPublisher
 import io.legado.app.model.audio.NowPlayingSessionHost
@@ -50,18 +50,18 @@ class DesktopAudioPlayProvider : NowPlayingSessionHost() {
      * 裸喂 mpv 会 MPV_ERROR_LOADING_FAILED(-13)。经工厂创建以获得 desktop 平台子类
      * (DesktopAnalyzeUrl) 的完整 JS 扩展面, url 内 `<js>` 才能调 java.createSymmetricCrypto 等。
      */
-    override suspend fun startPlayback(url: String, positionMs: Int) {
+    override suspend fun startPlayback(request: AudioPlayRequest) {
         val (mediaUrl, headers) = AnalyzeUrlFactories.create(
-            rawUrl = url,
-            source = AudioPlayShared.bookSource,
-            ruleData = AudioPlayShared.book,
-            chapter = AudioPlayShared.durChapter,
+            rawUrl = request.url,
+            source = request.bookSource,
+            ruleData = request.book,
+            chapter = request.chapter,
             coroutineContext = currentCoroutineContext(),
         ).resolveMedia()
         // 解析直链要走书源 JS 与网络, 期间可能已被取消 (退出播放页/切章): 取消后不该再动引擎,
         // 否则会白建一个引擎实例 (未装媒体组件时还会弹出下载确认)
         currentCoroutineContext().ensureActive()
-        controller.setSource(mediaUrl, headers, positionMs.toLong())
+        controller.setSource(mediaUrl, headers, request.positionMs.toLong(), request.id)
         controller.prepare()
     }
 

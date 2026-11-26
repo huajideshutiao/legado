@@ -26,6 +26,7 @@ import org.openani.mediamp.PlayerState
 import org.openani.mediamp.errorOrNull
 import org.openani.mediamp.features.PlaybackSpeed
 import org.openani.mediamp.mpv.MPVHandle
+import org.openani.mediamp.source.MediaData
 import org.openani.mediamp.source.UriMediaData
 import kotlin.concurrent.Volatile
 
@@ -62,14 +63,17 @@ class DesktopAudioPlayer {
 
     /** 播放事件回调, 由 [DesktopAudioPlayProvider] 注册接收 */
     interface Listener {
-        /** 装载完成, 可以开始 play; [durationMs] 为总时长, -1 表示未知 (流式可能后到) */
-        fun onReady(durationMs: Long) {}
+        /**
+         * 装载完成, 可以开始 play; [durationMs] 为总时长, -1 表示未知 (流式可能后到)。
+         * [loadGeneration]/[attemptId] 是本次真实装载的捕获身份, 不由回调点读取当前 round。
+         */
+        fun onReady(durationMs: Long, loadGeneration: Long, attemptId: Long) {}
 
-        /** 流自然播放完毕 (对应 ExoPlayer STATE_ENDED / mpv eof-reached) */
-        fun onEndOfMedia() {}
+        /** 流自然播放完毕 (对应 ExoPlayer STATE_ENDED / mpv eof-reached); [attemptId] 为真实来源。 */
+        fun onEndOfMedia(attemptId: Long) {}
 
-        /** 播放出错 */
-        fun onError(message: String?) {}
+        /** 播放出错; [attemptId] 为真实来源装载的身份。 */
+        fun onError(message: String?, attemptId: Long) {}
     }
 
     // ===== 状态字段 (volatile 供跨线程读) =====
@@ -77,6 +81,11 @@ class DesktopAudioPlayer {
     @Volatile private var url: String? = null
     @Volatile private var headers: Map<String, String> = emptyMap()
     @Volatile private var listenerField: Listener? = null
+
+    /** 当前真实装载的媒体对象与逻辑 attempt 同一份发布, 终止事件据此定位来源。 */
+    @Volatile private var sourceIdentity: SourceIdentity? = null
+
+    private data class SourceIdentity(val data: MediaData, val attemptId: Long)
 
     @Volatile private var released: Boolean = false
 
@@ -219,14 +228,20 @@ class DesktopAudioPlayer {
      * [playWhenReady] 与 [startPositionMs] 一并交给 mediamp 的开源契约, 由它在 loadfile
      * 时原生应用 (mediamp spec §3: 起播位置属于"打开"本身, 不是一次 seek); 本类不另存待应用位置。
      */
-    suspend fun prepare(playWhenReady: Boolean, startPositionMs: Long) {
+    suspend fun prepare(
+        playWhenReady: Boolean,
+        startPositionMs: Long,
+        loadGeneration: Long,
+        attemptId: Long,
+    ) {
         if (released) return
         val theUrl = url ?: run {
-            listener?.onError("no url set")
+            listener?.onError("no url set", attemptId)
             return
         }
+        val data = UriMediaData(theUrl, headers)
         val engine = ensureEngine() ?: run {
-            listener?.onError(engineError)
+            listener?.onError(engineError, attemptId)
             return
         }
         lastCommandJob?.join()
@@ -234,7 +249,7 @@ class DesktopAudioPlayer {
         clearEnergyFilter(engine)
         try {
             engine.setMediaData(
-                data = UriMediaData(theUrl, headers),
+                data = data,
                 playWhenReady = playWhenReady,
                 startPositionMillis = startPositionMs.coerceAtLeast(0),
             )
@@ -242,13 +257,17 @@ class DesktopAudioPlayer {
             // 装载被取消 (换章/停播/会话终结): 由新流程或终结路径接管, 不报错
             throw e
         } catch (e: Throwable) {
-            if (!released) listener?.onError("prepare failed: ${e.message}")
+            if (!released) listener?.onError("prepare failed: ${e.message}", attemptId)
             return
         }
-        currentCoroutineContext().ensureActive()
         if (released) return
+        // 装载成功后才发布新身份: 装载在途时 A 的迟到 Error 仍归 A (mediamp 已使被顶掉的
+        // session 失效, 不会产生新的 A Error 状态); B 的打开失败走上面的异常回调, 不冒充 A。
+        sourceIdentity = SourceIdentity(data, attemptId)
+        currentCoroutineContext().ensureActive()
         attachEnergyMeter(engine)
-        listener?.onReady(durationMs)
+        // 带回本轮 capture; 旧一轮即使晚到 onReady 也不能冒认新 round。
+        listener?.onReady(durationMs, loadGeneration, attemptId)
     }
 
     /**
@@ -321,6 +340,7 @@ class DesktopAudioPlayer {
 
     /** 释放所有资源 (mediamp close 必须 UI 线程, 经 closeScope 派发)。幂等。 */
     fun release() {
+        sourceIdentity = null
         released = true
         engine?.let { e ->
             closeScope.launch { runCatching { e.close() } }
@@ -386,7 +406,10 @@ class DesktopAudioPlayer {
         controlScope.launch {
             engine.events.collect { event ->
                 if (event is PlaybackEvent.MediaEnded && !released) {
-                    listener?.onEndOfMedia()
+                    val current = sourceIdentity
+                    if (current != null && current.data === event.mediaData) {
+                        listener?.onEndOfMedia(current.attemptId)
+                    }
                 }
             }
         }
@@ -400,7 +423,12 @@ class DesktopAudioPlayer {
      */
     private fun onStateChanged(state: PlayerState) {
         if (state.mediaStatus is MediaStatus.Error && !released) {
-            listener?.onError(state.errorOrNull?.message ?: "play error")
+            // mediamp 的 Error 状态来自当前已成功安装的 session (被 setMediaData 顶掉的旧
+            // session 已失效, 其 Fact.Error 不会再提交 Error 状态)。sourceIdentity 只在
+            // 装载成功后才换成新的, 所以 A 在 B opening 期间的迟到 Error 仍归 A, 由 controller
+            // 的 round 身份丢弃; B 自己的打开失败走 prepare 的异常回调。
+            val attemptId = sourceIdentity?.attemptId ?: return
+            listener?.onError(state.errorOrNull?.message ?: "play error", attemptId)
         }
     }
 

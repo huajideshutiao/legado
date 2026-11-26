@@ -361,13 +361,14 @@ class UpdateBookShared(
                     val oldBookUrl = book.bookUrl
                     WebBook.getBookInfoAwait(source, book)
                     val toc = WebBook.getChapterListAwait(source, book).getOrThrow()
-                    syncBookProgress(book, oldBookUrl)
                     book.removeType(BookType.updateError)
                     val bookUrlChanged = book.bookUrl != bookUrl
                     // 合并 DB 写入: 用 suspend 事务 (KMP 安全, 无 runBlocking 死锁风险)。
                     // 三端一致: Room KMP 真事务 (BEGIN IMMEDIATE, 抛异常自动回滚),
                     // 下沉实现见 AppDatabase.runInImmediateTransaction
                     appDb.runInTransactionSuspending {
+                        // 进度读取与整行写入同事务, 避免联网期间另一条目录事务重置后被旧快照冲掉
+                        syncBookProgress(book, oldBookUrl)
                         if (bookUrlChanged) appDb.bookDao.replace(oldBook, book)
                         else appDb.bookDao.update(book)
                         appDb.bookChapterDao.delByBook(bookUrl)
@@ -608,12 +609,13 @@ class UpdateBookShared(
             }
 
             val toc = tocResult.getOrThrow()
-            syncBookProgress(book, oldBookUrl)
             book.removeType(BookType.updateError)
             val bookUrlChanged = book.bookUrl != bookUrl
             // KMP: 用 suspend 事务 (runInTransactionSuspending), 禁用 runBlocking (Native 端死锁)
             // updateToc 本身是 suspend, 可直接调 suspend 版本事务, block 内 DAO 也是 suspend
             appDb.runInTransactionSuspending {
+                // 进度读取与整行写入同事务, 避免联网期间另一条目录事务重置后被旧快照冲掉
+                syncBookProgress(book, oldBookUrl)
                 if (bookUrlChanged) appDb.bookDao.replace(oldBook, book)
                 else appDb.bookDao.update(book)
                 appDb.bookChapterDao.delByBook(bookUrl)

@@ -14,6 +14,7 @@ import io.legado.app.model.analyzeRule.AnalyzeUrlFactories
 import io.legado.app.model.audio.AudioPlayAnalyzeRuleFactory
 import io.legado.app.model.audio.AudioPlayController
 import io.legado.app.model.audio.AudioPlayControllerListener
+import io.legado.app.model.audio.AudioPlayRequest
 import io.legado.app.model.audio.AudioPlaySession
 import io.legado.app.model.audio.LyricPublisher
 import io.legado.app.model.audio.NowPlayingSessionHost
@@ -23,6 +24,7 @@ import io.legado.app.utils.IosSecurityScopeLease
 import io.legado.app.utils.IosSecurityScopedStorage
 import io.legado.app.utils.canonicalizeUri
 import kotlin.coroutines.CoroutineContext
+import kotlinx.cinterop.objcPtr
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,15 +72,15 @@ class IosAudioPlayCommander : NowPlayingSessionHost() {
     override var pendingTimerMinute: Int = 0
 
     /** 直链解析 → AVURLAsset (headers 经 options 注入) → prepare。 */
-    override suspend fun startPlayback(url: String, positionMs: Int) {
+    override suspend fun startPlayback(request: AudioPlayRequest) {
         val (mediaUrl, headers) = AnalyzeUrlFactories.create(
-            rawUrl = url,
-            source = AudioPlayShared.bookSource,
-            ruleData = AudioPlayShared.book,
-            chapter = AudioPlayShared.durChapter,
+            rawUrl = request.url,
+            source = request.bookSource,
+            ruleData = request.book,
+            chapter = request.chapter,
             coroutineContext = currentCoroutineContext(),
         ).resolveMedia()
-        avController.setSource(mediaUrl, headers, positionMs.toLong())
+        avController.setSource(mediaUrl, headers, request.positionMs.toLong(), request.id)
         avController.prepare()
     }
 
@@ -124,6 +126,9 @@ private class IosAvAudioPlayController : AudioPlayController {
 
     private var state = AudioPlayController.STATE_IDLE
 
+    /** 当前 AVPlayerItem 对应的媒体 attempt; 旧 item 的 observer 即使触发也只回传自己的身份。 */
+    private var itemAttempt = 0L
+
     /** prepare 就绪后再应用的起播位置 (对应 app 端 setMediaItem 后的 seekTo(position)) */
     private var pendingSeekMs = 0L
 
@@ -161,11 +166,12 @@ private class IosAvAudioPlayController : AudioPlayController {
     override val playbackState: Int get() = state
 
     /** 设置播放源 (headers 经 AVURLAssetHTTPHeaderFieldsKey 注入), startPosMs 就绪后生效 */
-    fun setSource(url: String, headers: Map<String, String>, startPosMs: Long) {
+    fun setSource(url: String, headers: Map<String, String>, startPosMs: Long, attemptId: Long) {
         releaseCurrent()
+        itemAttempt = attemptId
         pendingSeekMs = startPosMs
         val nsUrl = NSURL.URLWithString(url.canonicalizeUri()) ?: run {
-            listener?.onPlayerError(IllegalArgumentException("非法 URL: $url"))
+            listener?.onPlaybackError(attemptId, IllegalArgumentException("非法 URL: $url"))
             return
         }
         // 本地音频在容器外: AVPlayer 读文件需要 security scope; 播放期间持有租约
@@ -175,7 +181,7 @@ private class IosAvAudioPlayController : AudioPlayController {
                 sourceLease = runCatching {
                     IosSecurityScopedStorage.acquireLease(path, DirUsage.BookTree)
                 }.getOrElse {
-                    listener?.onPlayerError(it)
+                    listener?.onPlaybackError(attemptId, it)
                     return
                 }
             }
@@ -202,6 +208,7 @@ private class IosAvAudioPlayController : AudioPlayController {
      */
     override suspend fun prepare() {
         val watchedItem = item ?: return
+        val watchedAttempt = itemAttempt
         state = AudioPlayController.STATE_BUFFERING
         statusObserver?.dispose()
         val signal = CompletableDeferred<Unit>()
@@ -209,16 +216,22 @@ private class IosAvAudioPlayController : AudioPlayController {
         val observer = AvPlayerItemStatusObserver(
             item = watchedItem,
             onReady = {
-                statusObserver = null
-                onItemReady()
-                signal.complete(Unit)
+                // observer 自身已按 item 地址过滤; 这里再核仍是当前 item/attempt, 旧 item 迟到不认领。
+                if (item?.objcPtr() == watchedItem.objcPtr() && itemAttempt == watchedAttempt) {
+                    statusObserver = null
+                    onItemReady(watchedAttempt)
+                    signal.complete(Unit)
+                }
             },
             onFailed = { message ->
-                statusObserver = null
-                state = AudioPlayController.STATE_IDLE
-                // 唤醒装载 await (正常完成: 错误照旧经 listener 上报)
-                signal.complete(Unit)
-                listener?.onPlayerError(RuntimeException(message))
+                // 旧 item 的失败不能冒认当前 attempt; 当前 item 失败仍走原有错误路径。
+                if (item?.objcPtr() == watchedItem.objcPtr() && itemAttempt == watchedAttempt) {
+                    statusObserver = null
+                    state = AudioPlayController.STATE_IDLE
+                    // 唤醒装载 await (正常完成: 错误照旧经 listener 上报)
+                    signal.complete(Unit)
+                    listener?.onPlaybackError(watchedAttempt, RuntimeException(message))
+                }
             },
         )
         statusObserver = observer
@@ -231,8 +244,8 @@ private class IosAvAudioPlayController : AudioPlayController {
         }
     }
 
-    /** 就绪: 先 seek 起播位置, playWhenReady 则起播, 再回调 STATE_READY */
-    private fun onItemReady() {
+    /** 就绪: 先 seek 起播位置, playWhenReady 则起播, 再回调 STATE_READY/tagged attempt */
+    private fun onItemReady(attemptId: Long) {
         item?.let { IosAudioEnergyTap.attach(it) }
         if (pendingSeekMs > 0) {
             player?.seekToTime(CMTimeMake(pendingSeekMs, 1000))
@@ -241,6 +254,7 @@ private class IosAvAudioPlayController : AudioPlayController {
         state = AudioPlayController.STATE_READY
         if (playWhenReady) play()
         listener?.onPlaybackStateChanged(AudioPlayController.STATE_READY)
+        listener?.onPlaybackReady(attemptId)
     }
 
     override fun play() {
@@ -282,23 +296,31 @@ private class IosAvAudioPlayController : AudioPlayController {
 
     /** 监听播放结束/播放失败通知 (对应 ExoPlayer STATE_ENDED / onPlayerError) */
     private fun registerItemObservers(target: AVPlayerItem) {
+        val targetAttempt = itemAttempt
         val center = NSNotificationCenter.defaultCenter
         endObserver = center.addObserverForName(
             AVPlayerItemDidPlayToEndTimeNotification,
             `object` = target,
             queue = NSOperationQueue.mainQueue,
         ) { _ ->
-            state = AudioPlayController.STATE_ENDED
-            listener?.onPlaybackStateChanged(AudioPlayController.STATE_ENDED)
+            // 通知对象是真实来源 item; 已换源/已释放后旧 item 的结束不得触发自动下一章。
+            if (item?.objcPtr() == target.objcPtr() && itemAttempt == targetAttempt) {
+                state = AudioPlayController.STATE_ENDED
+                listener?.onPlaybackStateChanged(AudioPlayController.STATE_ENDED)
+                listener?.onPlaybackEnded(targetAttempt)
+            }
         }
         failObserver = center.addObserverForName(
             AVPlayerItemFailedToPlayToEndTimeNotification,
             `object` = target,
             queue = NSOperationQueue.mainQueue,
         ) { _ ->
-            listener?.onPlayerError(
-                RuntimeException(target.error?.localizedDescription ?: "AVPlayerItem play failed")
-            )
+            if (item?.objcPtr() == target.objcPtr() && itemAttempt == targetAttempt) {
+                listener?.onPlaybackError(
+                    targetAttempt,
+                    RuntimeException(target.error?.localizedDescription ?: "AVPlayerItem play failed")
+                )
+            }
         }
     }
 
@@ -317,6 +339,7 @@ private class IosAvAudioPlayController : AudioPlayController {
         }
         player = null
         item = null
+        itemAttempt = 0L
         pendingSeekMs = 0
         sourceLease?.close()
         sourceLease = null

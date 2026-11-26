@@ -102,7 +102,9 @@ class AudioPlayManager(
     private val tocUpdater = ChapterTocUpdater(
         scope = scope,
         onUpdated = { _, chapters ->
-            AudioPlayShared.updateChapterList(chapters)
+            // 发布资格由 upToc 创建时的不可变内容会话 owner 核验; 这里不读每次切章/暂停
+            // 都会变化的 contentGeneration。
+            AudioPlayShared.updateChapterListLocked(chapters)
             AudioPlayShared.syncActiveChapterIndex()
         },
     )
@@ -526,12 +528,28 @@ class AudioPlayManager(
      */
     fun upToc(force: Boolean = false) {
         val book = AudioPlayShared.book ?: return
+        val requestSession = AudioPlayShared.contentSessionEpoch
         tocUpdater.upToc(
             book = book,
             bookSource = AudioPlayShared.bookSource,
             chapterSize = AudioPlayShared.chapterSize,
             durChapterIndex = AudioPlayShared.durChapterIndex,
             force = force,
+            activeProgress = {
+                // 在提交边界现读活动目标: 同内容会话内切章后也按最新 READY 定位。
+                AudioPlayShared.tocProgress().takeIf {
+                    val current = AudioPlayShared.book
+                    current != null && current.bookUrl == book.bookUrl &&
+                        current.origin == book.origin
+                }
+            },
+            requestOwner = {
+                val current = AudioPlayShared.book
+                AudioPlayShared.contentSessionEpoch == requestSession &&
+                    current != null && current.bookUrl == book.bookUrl &&
+                    current.origin == book.origin
+            },
+            activeGate = { AudioPlayShared.progressGate() },
         )
     }
 

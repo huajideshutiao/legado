@@ -335,10 +335,12 @@ class AudioPlayScreenModel : ScreenModel {
             return
         }
         directUrl = route.url
-        // 与书籍目标交接同一顺序: 旧初始化退休 → 旧书最后进度落库 → 接纳直投 → 起播
+        // 与书籍目标交接同一顺序: 先捕获旧书最后进度 → 旧初始化退休 → 落库 → 接纳直投 → 起播
+        val handoffSnapshot = AudioPlayShared.progressSnapshot(forHandoff = true)
         val previousInit = initJob
+        // 直投替换在退休前先关闭旧书普通写权; 交接票据仍完成最后保存。
+        AudioPlayShared.invalidateProgressWrite()
         previousInit?.cancel()
-        val handoffSnapshot = AudioPlayShared.progressSnapshot()
         initJob = scope.launch {
             previousInit?.join()
             if (handoffSnapshot != null) {
@@ -386,23 +388,43 @@ class AudioPlayScreenModel : ScreenModel {
                 // 已有单例内容属于同一冻结键时不重置媒体; 失败目录/新目标走完整换内容
                 val replaceContent = event.replaceContent &&
                     AudioPlayShared.acceptedIdentity != requestKey
-                // 交接归属取自旧『实际已就绪身份』
+                // 交接归属取自旧『实际已就绪身份』; 章只按冻结 URL 回当前目录定位
                 val readyIdentity = AudioPlayShared.readyIdentity
+                val readyAttempt = AudioPlayShared.readyAttemptIdentity
+                val readyUrl = AudioPlayShared.readyChapterUrlIdentity
                 val handoffSnapshot = if (replaceContent && readyIdentity != null &&
-                    readyIdentity != requestKey
+                    readyIdentity != requestKey && readyUrl != null && readyAttempt != null
                 ) {
-                    AudioPlayShared.book?.takeIf { readyIdentity.bookUrl == it.bookUrl }?.let { previous ->
-                        ChapterProgressSnapshot(
-                            book = previous,
-                            durChapterIndex = AudioPlayShared.durChapterIndex,
-                            durChapterPos = AudioPlayShared.durChapterPos,
-                            chapter = AudioPlayShared.durChapter,
-                        )
+                    val readyChapterUrl = readyUrl
+                    AudioPlayShared.progressSnapshotState(bypassSelection = true) { ticket ->
+                        if (AudioPlayShared.progressDetached) return@progressSnapshotState null
+                        AudioPlayShared.book
+                            ?.takeIf { readyIdentity.bookUrl == it.bookUrl }
+                            ?.let { previous ->
+                                val chapter = AudioPlayShared.chapterList
+                                    ?.firstOrNull { it.url == readyChapterUrl }
+                                if (chapter == null ||
+                                    chapter.index != AudioPlayShared.durChapterIndex ||
+                                    AudioPlayShared.activeChapterUrl != readyChapterUrl
+                                ) {
+                                    null
+                                } else ChapterProgressSnapshot(
+                                    book = previous,
+                                    durChapterIndex = chapter.index,
+                                    durChapterPos = AudioPlayShared.durChapterPos,
+                                    chapter = chapter,
+                                    chapterUrl = readyChapterUrl,
+                                    stillCurrent = { !AudioPlayShared.progressDetached },
+                                    writeTicket = ticket,
+                                )
+                            }
                     }
                 } else {
                     null
                 }
                 val previousInitJob = initJob
+                // 换内容时先关闭旧普通写权; 交接票据仍完成旧内容最后保存。
+                if (replaceContent) AudioPlayShared.invalidateProgressWrite()
                 previousInitJob?.cancel()
                 initJob = scope.launch {
                     // 1) 旧初始化真正退休 (含其在飞装载/挂起云拉取)
@@ -489,16 +511,17 @@ class AudioPlayScreenModel : ScreenModel {
                         AudioPlayShared.acceptContent(requestKey)
                         AudioPlayShared.bookSource = loadedSource
                         AudioPlayShared.inBookshelf = !book.isNotShelf
-                        AudioPlayShared.chapterList = list
                         if (replaceContent) {
-                            AudioPlayShared.updateChapterList(list)
-                            AudioPlayShared.resetData(book, loadedSource)
+                            // 目录与书籍身份一起在 resetData 的 owner 门禁内发布
+                            AudioPlayShared.resetData(book, loadedSource, loadedChapterList = list)
                             // 新书立即以书籍默认封面占位, 覆盖 sticky 旧书封面残留; 就绪后 musicCover 再覆盖
                             book.audioCoverFallback()?.let {
                                 postEvent(EventBus.AUDIO_COVER, it)
                             }
                         } else {
-                            // 同内容重入: 计数不提前重算, upData 判定时 chapterSize/durChapter 仍是旧事实;
+                            // 同内容重入: 目录更新走同一 owner 门禁; 计数不提前重算,
+                            // upData 判定时 chapterSize/durChapter 仍是旧事实;
+                            AudioPlayShared.applyLoadedChapterList(list)
                             // 显式定位先成为有效目标进判定, 无定位/越界保持实时位置, 末尾仍由 pendingLocate 施加
                             val locateLimit = if (book.readSimulating()) {
                                 book.simulatedTotalChapterNum()
@@ -633,7 +656,7 @@ class AudioPlayScreenModel : ScreenModel {
                 )
             }.getOrDefault(emptyList())
         }.orEmpty()
-        AudioPlayShared.chapterList = list.ifEmpty { null }
+        AudioPlayShared.applyLoadedChapterList(list.ifEmpty { null })
         if (list.isNotEmpty()) AudioPlayShared.updateChapterList(list)
         return list
     }

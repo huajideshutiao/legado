@@ -49,11 +49,14 @@ class DesktopAudioPlayController(private val player: DesktopAudioPlayer) :
     private data class LoadRound(
         val generation: Long,
         val startPositionMs: Long,
+        val attemptId: Long,
         val prepared: Boolean,
         val errorReported: Boolean,
     )
 
-    private val load = AtomicReference(LoadRound(0L, 0L, prepared = false, errorReported = false))
+    private val load = AtomicReference(
+        LoadRound(0L, 0L, 0L, prepared = false, errorReported = false)
+    )
 
     /**
      * 播放/暂停意图 (Media3 `playWhenReady` 语义)。
@@ -108,10 +111,12 @@ class DesktopAudioPlayController(private val player: DesktopAudioPlayer) :
         get() = player.playbackState
 
     /** 设置播放源 (直链 + 请求头), 起播位置随装载一并生效。 */
-    fun setSource(url: String, headers: Map<String, String>, startPosMs: Long) {
+    fun setSource(url: String, headers: Map<String, String>, startPosMs: Long, attemptId: Long) {
         // 推进代次: 上一轮的迟到回调 (onReady / onEndOfMedia / onError) 据此丢弃,
-        // 不会把已停下的播放写成 READY/PLAY, 也不会误触发自动换章
-        publishLoadRound { LoadRound(it.generation + 1, startPosMs, prepared = false, errorReported = false) }
+        // 不会把已停下的播放写成 READY/PLAY, 也不会误触发自动换章; attempt 与 round 同源。
+        publishLoadRound {
+            LoadRound(it.generation + 1, startPosMs, attemptId, prepared = false, errorReported = false)
+        }
         player.setUrl(url, headers)
     }
 
@@ -121,10 +126,17 @@ class DesktopAudioPlayController(private val player: DesktopAudioPlayer) :
             it.copy(generation = it.generation + 1, prepared = true, errorReported = false)
         }
         try {
-            withTimeout(PREPARE_TIMEOUT_MS) { player.prepare(playWhenReady, round.startPositionMs) }
+            withTimeout(PREPARE_TIMEOUT_MS) {
+                player.prepare(
+                    playWhenReady,
+                    round.startPositionMs,
+                    round.generation,
+                    round.attemptId,
+                )
+            }
         } catch (e: TimeoutCancellationException) {
             // setMediaData 挂起即收掉加载态, 避免 LOADING 永久残留 (外层取消不是本异常, 会照常上抛)
-            onError("prepare timeout")
+            onError("prepare timeout", round.attemptId)
         }
     }
 
@@ -146,10 +158,14 @@ class DesktopAudioPlayController(private val player: DesktopAudioPlayer) :
 
     // region DesktopAudioPlayer.Listener -> AudioPlayControllerListener 适配
 
-    override fun onReady(durationMs: Long) {
-        // 本轮装载已被 stop()/新装载顶掉则不上报 (引擎已在跑新的一轮)
+    override fun onReady(durationMs: Long, loadGeneration: Long, attemptId: Long) {
+        // 本轮装载已被 stop()/新装载顶掉则不上报; 必须核对回调携带的 round 身份,
+        // 不能在这里读当前 LoadRound 给旧回调补资格。
         val current = load.get()
-        if (!current.prepared) return
+        if (!current.prepared ||
+            current.generation != loadGeneration ||
+            current.attemptId != attemptId
+        ) return
         // 就绪即复位去重标志: 每播成功一次给下一次失败一次机会
         if (current.errorReported) {
             publishLoadRound {
@@ -157,22 +173,26 @@ class DesktopAudioPlayController(private val player: DesktopAudioPlayer) :
             }
         }
         listener?.onPlaybackStateChanged(AudioPlayController.STATE_READY)
+        listener?.onPlaybackReady(current.attemptId)
     }
 
-    override fun onEndOfMedia() {
+    override fun onEndOfMedia(attemptId: Long) {
         // 本轮装载已被 stop()/新装载顶掉则不上报 (迟到 eof 不得误触发自动换章)
-        if (!load.get().prepared) return
+        val current = load.get()
+        if (!current.prepared || current.attemptId != attemptId) return
         listener?.onPlaybackStateChanged(AudioPlayController.STATE_ENDED)
+        listener?.onPlaybackEnded(attemptId)
     }
 
-    override fun onError(message: String?) {
+    override fun onError(message: String?, attemptId: Long) {
         // 同一轮只上报一次; 已被新一载顶掉的轮次 (或未进装载的轮次) 不算本轮的错
         while (true) {
             val current = load.get()
-            if (!current.prepared || current.errorReported) return
+            if (!current.prepared || current.attemptId != attemptId) return
+            if (current.errorReported) return
             if (load.compareAndSet(current, current.copy(errorReported = true))) break
         }
-        listener?.onPlayerError(RuntimeException(message ?: "play error"))
+        listener?.onPlaybackError(attemptId, RuntimeException(message ?: "play error"))
     }
 
     // endregion

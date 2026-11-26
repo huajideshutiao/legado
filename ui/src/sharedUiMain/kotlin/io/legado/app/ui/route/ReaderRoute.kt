@@ -36,6 +36,7 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.help.book.BookStorageProviders
+import io.legado.app.help.book.copyProgressFrom
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isRemoteVideo
 import io.legado.app.help.book.isNotShelf
@@ -1230,7 +1231,7 @@ fun ReaderRoute(
                     onApply = {
                         closeDialog()
                         scope.launch {
-                            runCatching { AppDbProviders.get().bookDao.update(book) }
+                            runCatching { updateBookPreservingProgress(book) }
                             // 对照 app 端 book.save() + viewModel.initData: 落库后重装使模拟章节总数生效
                             screenModel.initBook(book, book.durChapterIndex)
                         }
@@ -1252,7 +1253,7 @@ fun ReaderRoute(
                         closeDialog()
                         book.config.imageStyle = imageStyle
                         scope.launch {
-                            runCatching { AppDbProviders.get().bookDao.update(book) }
+                            runCatching { updateBookPreservingProgress(book) }
                             // 图片样式影响 `ReadBook.pageAnim()` 的滚动→覆盖降级：切入 SINGLE 会降级，
                             // 从 SINGLE 切出会恢复滚动，两个方向都得重建翻页委托。原版只在
                             // `imageStyle == SINGLE` 时调 upPageAnim，切出时委托会停在覆盖不回滚动，此处不对齐。
@@ -1488,4 +1489,13 @@ private fun buildLayoutConfig(
         // 度量侧字体与 ReaderDrawStyle 的 loadReaderFontFamily 同一路径，避免度量/绘制不同字体
         textFontPath = config.textFont,
     )
+}
+
+/** 整行保存阅读器内的书籍配置时, 用同事务读到的最新进度覆盖内存快照的进度字段。 */
+private suspend fun updateBookPreservingProgress(book: Book) {
+    val appDb = AppDbProviders.get()
+    appDb.runInTransactionSuspending {
+        appDb.bookDao.getBook(book.bookUrl)?.let { book.copyProgressFrom(it) }
+        appDb.bookDao.update(book)
+    }
 }

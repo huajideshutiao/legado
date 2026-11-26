@@ -39,6 +39,7 @@ import io.legado.app.model.analyzeRule.AnalyzeUrl.Companion.getMediaItem
 import io.legado.app.model.audio.AudioPlayAnalyzeRuleFactory
 import io.legado.app.model.audio.AudioPlayAnalyzeRuleFactoryImpl
 import io.legado.app.model.audio.AudioPlayController
+import io.legado.app.model.audio.AudioPlayRequest
 import io.legado.app.model.audio.AudioPlaySession
 import io.legado.app.model.audio.AudioPlaySessionHost
 import io.legado.app.model.audio.AudioLyricOverlay
@@ -323,16 +324,20 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
      * 必须经 [AnalyzeUrl] 才能拆掉 legado 的 `url,{options}` 后缀并拿到 UA/Referer/Cookie
      * (见 [getMediaItem]); playWhenReady 已由会话置好。
      */
-    override suspend fun startPlayback(url: String, positionMs: Int) {
+    override suspend fun startPlayback(request: AudioPlayRequest) {
         val analyzeUrl = AnalyzeUrl(
-            url,
-            source = AudioPlay.bookSource,
-            ruleData = AudioPlay.book,
-            chapter = AudioPlay.durChapter,
+            request.url,
+            source = request.bookSource,
+            ruleData = request.book,
+            chapter = request.chapter,
             coroutineContext = currentCoroutineContext()
         )
-        exoPlayer.setMediaItem(analyzeUrl.getMediaItem())
-        exoPlayer.seekTo(positionMs.toLong())
+        // MediaItem.mediaId 是本轮真实装源身份; READY 适配器按当前 item 的 id 回传 tagged readiness。
+        val mediaItem = analyzeUrl.getMediaItem().buildUpon()
+            .setMediaId(request.id.toString())
+            .build()
+        exoPlayer.setMediaItem(mediaItem)
+        exoPlayer.seekTo(request.positionMs.toLong())
         exoPlayer.prepare()
     }
 
