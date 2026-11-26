@@ -2,6 +2,7 @@ package io.legado.app.ui.main.home
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.CircularProgressIndicator
@@ -41,9 +43,14 @@ import io.legado.app.data.entities.SearchBook
 import io.legado.app.model.webBook.ExploreOptionUiState
 import io.legado.app.ui.compose.component.AppScrollTabRow
 import io.legado.app.ui.compose.component.FastScrollLazyVerticalGrid
+import io.legado.app.ui.compose.component.PagerGestureRange
 import io.legado.app.ui.compose.component.PullToRefreshDefaults
+import io.legado.app.ui.compose.component.pagerGestureRange
 import io.legado.app.ui.compose.component.pagerPageFocus
 import io.legado.app.ui.compose.component.pullToRefresh
+import io.legado.app.ui.compose.component.rememberPagerHandoffFlingBehavior
+import io.legado.app.ui.compose.component.rememberPagerHandoffNestedScrollConnection
+import io.legado.app.ui.compose.component.rememberPagerHandoffSettledState
 import io.legado.app.ui.compose.component.rememberPullToRefreshState
 import io.legado.app.ui.compose.component.rememberResponsiveColumns
 import io.legado.app.ui.compose.platform.LocalThemeStoreProvider
@@ -218,12 +225,30 @@ fun HomeScreen(
             initialPage = state.currentPage.coerceAtLeast(0),
             pageCount = { tabs.size },
         )
+        val gestureRange = remember(pagerState) { PagerGestureRange() }
+        val settledState = rememberPagerHandoffSettledState(pagerState, gestureRange)
+        // eInk 关闭分组横翻时保持库默认连接/吸附（同轴尾量由默认连接消费），不把抬手速度
+        // 交给主界面，避免新增 eInk 下的跨页手势。
+        val flingBehavior = if (eInk) {
+            PagerDefaults.flingBehavior(state = pagerState)
+        } else {
+            rememberPagerHandoffFlingBehavior(pagerState, gestureRange)
+        }
+        val nestedScrollConnection = if (eInk) {
+            PagerDefaults.pageNestedScrollConnection(pagerState, Orientation.Horizontal)
+        } else {
+            rememberPagerHandoffNestedScrollConnection(
+                pagerState,
+                gestureRange,
+                settledState,
+            )
+        }
         // 页停稳 → 记录当前页; 仅当本 tab 为主界面当前页(active)才触发该分组加载 (网络请求)。
         // 对照原版 HomeTabFragment.onResume→initTab: 相邻分组 fragment 预创建但不 RESUMED,
-        // 只有真正翻到才 initTab。用 settledPage: 拖拽回弹/滑动动画中不变, "翻到那里"才加载;
+        // 只有真正翻到才 initTab。停稳门控保证 raw 交接与接替滚动收尾前不发布目标分组;
         // initTab 内部有 initialized 标记, 翻来翻去不重复发请求。
-        LaunchedEffect(pagerState, tabs, active) {
-            snapshotFlow { pagerState.settledPage }.collect { page ->
+        LaunchedEffect(pagerState, tabs, active, settledState) {
+            snapshotFlow { settledState.settledPage }.collect { page ->
                 actions.onPageChanged(page)
                 if (active) {
                     tabs.getOrNull(page)?.let { actions.onPageVisible(it.title) }
@@ -239,10 +264,12 @@ fun HomeScreen(
         if (tabs.isNotEmpty()) {
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().pagerGestureRange(pagerState, gestureRange),
                 beyondViewportPageCount = 1, // 对照 offscreenPageLimit
                 key = { tabs.getOrNull(it)?.title ?: it.toString() },
                 userScrollEnabled = !eInk,
+                flingBehavior = flingBehavior,
+                pageNestedScrollConnection = nestedScrollConnection,
             ) { page ->
                 tabs.getOrNull(page)?.let { tab ->
                     Box(Modifier.fillMaxSize().pagerPageFocus(pagerState, page)) {

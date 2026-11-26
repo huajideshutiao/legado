@@ -60,7 +60,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import io.legado.app.constant.BottomNavTag
+import io.legado.app.ui.compose.component.PagerGestureRange
+import io.legado.app.ui.compose.component.pagerGestureRange
 import io.legado.app.ui.compose.component.pagerPageFocus
+import io.legado.app.ui.compose.component.rememberPagerHandoffFlingBehavior
+import io.legado.app.ui.compose.component.rememberPagerHandoffNestedScrollConnection
+import io.legado.app.ui.compose.component.rememberPagerHandoffSettledState
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
@@ -106,6 +111,17 @@ fun MainScreen(
     bottomBarLabelMode: Int,
 ) {
     val pagerState = rememberPagerState(initialPage = initialPage) { visibleTags.size }
+    val mainGestureRange = remember(pagerState) { PagerGestureRange() }
+    val mainSettledState = rememberPagerHandoffSettledState(pagerState, mainGestureRange)
+    val mainFlingBehavior = rememberPagerHandoffFlingBehavior(
+        pagerState,
+        mainGestureRange,
+    )
+    val mainNestedScrollConnection = rememberPagerHandoffNestedScrollConnection(
+        pagerState,
+        mainGestureRange,
+        mainSettledState,
+    )
 
     // visibleTags 随底栏配置变更, 常驻 collector 用 rememberUpdatedState 读最新值
     // (避免 LaunchedEffect(Unit) 捕获首帧旧 visibleTags, 越界守卫失效)
@@ -129,9 +145,9 @@ fun MainScreen(
     }
     // 停稳页回写: 对照原版 FragmentStatePagerAdapter(BEHAVIOR_RESUME_ONLY_CURRENT_FRAGMENT) +
     // offscreenPageLimit=3 全预创建——tab 预组合但仅真正翻到的页才加载。settledPage 在拖拽回弹/
-    // 滑动动画中不变, 宿主据此门控各 tab 的网络加载, 不会"露一半又滑回"就误触发。
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }.collect { settledPageSink(it) }
+    // 滑动动画中不变; raw 交接由 mainSettledState 保持上一停稳页, 滚动会话回到页锚点后才发布。
+    LaunchedEffect(pagerState, mainSettledState) {
+        snapshotFlow { mainSettledState.settledPage }.collect { settledPageSink(it) }
     }
 
     // 状态栏回避由各 Tab 顶栏自行处理 (HomeTopBar/BookshelfTopBar/ExploreTitleBar/MyTabTitleBar
@@ -158,7 +174,9 @@ fun MainScreen(
             state = pagerState,
             beyondViewportPageCount = 3,
             key = { i -> visibleTags[i] },
-            modifier = modifier,
+            modifier = modifier.pagerGestureRange(pagerState, mainGestureRange),
+            flingBehavior = mainFlingBehavior,
+            pageNestedScrollConnection = mainNestedScrollConnection,
         ) { page ->
             Box(Modifier.fillMaxSize().pagerPageFocus(pagerState, page)) {
                 when (visibleTags[page]) {

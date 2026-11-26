@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
@@ -51,6 +52,8 @@ import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.model.BookCoverShared.CoverRatio
 import io.legado.app.ui.compose.component.AppScrollTabRow
 import io.legado.app.ui.compose.component.pagerPageFocus
+import io.legado.app.ui.compose.component.rememberPagerEdgeFlingBehavior
+import io.legado.app.ui.compose.component.rememberPagerHandoffNestedScrollConnection
 import io.legado.app.ui.compose.platform.platformStatusBarPadding
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.root.OnRouteLifecycle
@@ -237,6 +240,11 @@ fun BookshelfScreen(
         } else 0,
         pageCount = { groups.size },
     )
+    val groupFlingBehavior = rememberPagerEdgeFlingBehavior(
+        state = pagerState,
+        delegate = PagerDefaults.flingBehavior(state = pagerState),
+    )
+    val groupNestedScrollConnection = rememberPagerHandoffNestedScrollConnection(pagerState)
     // pager 滑动结束 (settledPage) → 同步 currentGroupId。
     // 不用 currentPage，避免手势过程中频繁改写全局选择状态。
     // 同时持久化 tab 位置 (对照 BookshelfFragment1.onTabSelected: AppConfig.saveTabPosition = position)
@@ -332,6 +340,8 @@ fun BookshelfScreen(
                 // (2026-09-15 实测过对照: 改成 0 对启动那 470ms 首绘无帮（429~468ms vs 448~470ms）,
                 //  反而会让滑到相邻分组时才开始组合 → 保留 1)。
                 key = { index -> groups[index].groupId },
+                flingBehavior = groupFlingBehavior,
+                pageNestedScrollConnection = groupNestedScrollConnection,
             ) { page ->
                 val group = groups.getOrNull(page) ?: return@HorizontalPager
                 Box(Modifier.fillMaxSize().pagerPageFocus(pagerState, page)) {

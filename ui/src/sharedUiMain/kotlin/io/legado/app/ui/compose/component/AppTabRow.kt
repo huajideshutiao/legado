@@ -8,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,7 +51,10 @@ internal fun wheelScrollPixels(delta: Float, viewportWidthPx: Float): Float =
  */
 @Composable
 fun Modifier.horizontalMouseWheel(scrollState: ScrollState): Modifier =
-    verticalWheelToHorizontalScroll(scrollState) { scrollState.viewportSize.toFloat() }
+    verticalWheelToHorizontalScroll(
+        state = scrollState,
+        viewportWidth = { scrollState.viewportSize.toFloat() },
+    )
 
 /**
  * [horizontalMouseWheel] 的 LazyRow 版: 倍率与"到头不吞事件"语义与 ScrollState 版一致。
@@ -58,10 +62,24 @@ fun Modifier.horizontalMouseWheel(scrollState: ScrollState): Modifier =
  */
 @Composable
 fun Modifier.horizontalMouseWheel(listState: LazyListState): Modifier =
-    verticalWheelToHorizontalScroll(listState) { listState.layoutInfo.viewportSize.width.toFloat() }
+    verticalWheelToHorizontalScroll(
+        state = listState,
+        viewportWidth = { listState.layoutInfo.viewportSize.width.toFloat() },
+    )
 
 /**
- * 竖向滚轮转横向滚动 (ScrollState 与 LazyListState 共用这一份手势与滚动调度)。
+ * Pager 版竖向滚轮转横向滚动: 保留 [horizontalMouseWheel] 的方向、倍率和边界放行;
+ * 逐批位移直接累积到 Pager 当前偏移, 不做页级吸附。
+ */
+@Composable
+internal fun Modifier.horizontalPagerMouseWheel(state: PagerState): Modifier =
+    verticalWheelToHorizontalScroll(
+        state = state,
+        viewportWidth = { state.layoutInfo.viewportSize.width.toFloat() },
+    )
+
+/**
+ * 竖向滚轮转横向滚动 (ScrollState / LazyListState / Pager 共用这一份手势与滚动调度)。
  *
  * 只转未消费的竖向分量: 框架自己的滚轮处理按角度判轴, 横向可滚动组件收到纯竖向滚轮位移时
  * 判定结果是 0 (Scrollable.toSingleAxisDeltaFromAngle), 不会消费; 横向分量与框架能消费的
