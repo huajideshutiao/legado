@@ -320,7 +320,7 @@ private fun buildGlowRing(w: Float, h: Float, top: Float): GlowRing {
  * - 位置一律按**周长**度量 (一圈均分 12 段频段): 四边长短不同不影响每边能看到几段,
  *   也不随窗口比例搬家。
  * - 整圈底亮度再叠一层慢平滑 (段落渐强), 时间常数比歌词辉光的快层慢一个数量级。
- * - 颜色按四路封面主色沿圆周插值, 相位随时间推进 → 整圈颜色缓慢流动 (约 16 秒一周)。
+ * - 颜色按 1~4 路封面主色沿圆周插值, 相位随时间推进 → 整圈颜色缓慢流动 (约 16 秒一周)。
  * - 整圈是一条顶点色三角网 (外沿贴屏、内沿为波浪), 逐行向内收到透明; 角落只覆盖一次。
  * - 淡出只压亮度、不改形状: 暂停时形状保留最后一帧, 由淡出曲线慢慢压下去。
  * - 绘制期只读运行态: 按 Compose 阶段约定, 绘制期读快照状态只失效重绘, 不触发重组。
@@ -332,8 +332,7 @@ private fun buildGlowRing(w: Float, h: Float, top: Float): GlowRing {
  * 只有整体电平、拿不到频谱的端 (桌面/鸿蒙) 会把 12 段填成同一个值, 此时整圈一起起伏 ——
  * 这是如实退化, 不是本函数的缺陷 (修它要给播放引擎补真实 PCM 取数)。
  *
- * @param colors 四路封面主色 (契约: 至少四路, 由 [rememberAudioCoverPalette] 或
- *   [rememberFallbackGlowColors] 给出)
+ * @param colors 封面主色 1~4 路 (封面尖峰色; 无封面回退配色恒四路)
  */
 @Composable
 internal fun AudioPlayEdgeGlow(
@@ -491,7 +490,7 @@ private fun DrawScope.drawEdgeGlow(
     val bandCount = bands.size
 
     fun colorAt(arc: Float): Color {
-        // 沿周长插值四路色, 相位让颜色持续流动
+        // 沿周长插值各路色, 相位让颜色持续流动
         val t = ((arc + phase) % 1f) * colors.size
         val index = t.toInt()
         return lerpColor(colors[index], colors[(index + 1) % colors.size], t - index)

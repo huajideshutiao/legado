@@ -29,23 +29,40 @@ internal fun rememberFallbackGlowColors(): List<Color> {
     return remember(accent) { glowColorsOf(emptyList(), accent) }
 }
 
-// ==================== 封面取色 (复刻原版 getRepresentativeColor + updateLrcColor) ====================
+// ==================== 封面取色 (代表色/歌词色复刻原版; 辉光色为尖峰检测, 原版无辉光) ====================
 
-/** 色相分桶数 (每桶 22.5°): 关键色按色相聚簇, 再按像素占比取前几路 */
-private const val KEY_COLOR_BUCKETS = 16
+/** 色相分桶数 (每桶 15°): 尖峰取色按 色相×亮度 二维直方图找局部极大值 */
+private const val KEY_COLOR_HUE_BUCKETS = 24
 
-/** 光效最多取几路封面关键色 (四边各一路) */
+/** 亮度分桶数: 覆盖有效亮度区间 [0.1, 0.9] */
+private const val KEY_COLOR_LUM_BUCKETS = 5
+
+/** 亮度分布直方图桶数: 取 P15/P85 分位供相对亮度重映射 */
+private const val LUM_DIST_BUCKETS = 32
+
+/** 色团 (峰格及其 3×3 邻域) 至少占总有效像素的比例, 低于此视为噪点 */
+private const val KEY_COLOR_MIN_SHARE = 0.02f
+
+/** 封面亮度分布窄于此值时, 相对亮度重映射退化为普通钳制 */
+private const val LUM_SPREAD_MIN = 0.1f
+
+/** 辉光亮度区间: 尖峰色亮度重映射的目标范围 */
+private const val GLOW_LUM_MIN = 0.50f
+private const val GLOW_LUM_MAX = 0.82f
+
+/** 封面来源辉光色的饱和度窗口 */
+private const val GLOW_SAT_MIN = 0.15f
+private const val GLOW_SAT_MAX = 0.95f
+
+/** 光效最多取几路封面尖峰色 (四边各一路) */
 private const val MAX_KEY_COLORS = 4
-
-/** 色簇至少占总有效像素的比例, 低于此视为噪点 */
-private const val KEY_COLOR_MIN_SHARE = 0.04f
 
 /**
  * 边缘光效配色与歌词配色 (同源, 一次采样算齐)。
  *
  * @param lrcPrimary 歌词主色 (已唱/高亮), 同时是 SeekBar 已播层颜色
  * @param lrcSecondary 歌词次色 (未唱)
- * @param glowColors 边缘光效四路颜色 (左/上/右/下)
+ * @param glowColors 边缘光效颜色 (封面尖峰色 1~4 路, 路数随封面色彩数变化)
  */
 internal class AudioCoverPalette(
     val lrcPrimary: Color,
@@ -53,14 +70,15 @@ internal class AudioCoverPalette(
     val glowColors: List<Color>,
 )
 
-/** 封面取色统计: 平均代表色 + 主要色簇 */
+/** 封面取色统计: 平均代表色 + 尖峰色 (已按封面完成亮度/饱和度处理) */
 private class CoverColorStats(val mean: Color, val keyColors: List<Color>)
 
 /**
- * 封面取色 (复刻原版 `Bitmap.getRepresentativeColor`, BitmapUtils.kt):
+ * 封面取色:
  * - 缩放到 64px 最长边 (加载时已按 64px 请求, 这里的采样步长兜住更大的图)
  * - 过滤: alpha < 128 跳过; HSL 饱和度 <0.1 或 亮度 <0.1 或 >0.9 跳过
- * - 平均 RGB 作代表色; 同时按色相分桶累计, 取占比最大的几桶作关键色
+ * - 平均 RGB 作代表色 (复刻原版 `Bitmap.getRepresentativeColor`, 供歌词配色)
+ * - 关键色用尖峰检测: 色相×亮度二维直方图取局部极大值, 只收封面里真实成团的颜色
  *
  * 一次性整块读回 (逐行 readPixels 在安卓端对 HARDWARE 位图每次都要整图拷贝), 通道走位运算,
  * HSL 复用同一个 FloatArray —— 与原版逐行等价且采样过程零分配。
@@ -74,10 +92,12 @@ private fun ImageBitmap.coverColorStats(): CoverColorStats {
     var gSum = 0L
     var bSum = 0L
     var count = 0
-    val bucketR = LongArray(KEY_COLOR_BUCKETS)
-    val bucketG = LongArray(KEY_COLOR_BUCKETS)
-    val bucketB = LongArray(KEY_COLOR_BUCKETS)
-    val bucketCount = IntArray(KEY_COLOR_BUCKETS)
+    val cellCount = KEY_COLOR_HUE_BUCKETS * KEY_COLOR_LUM_BUCKETS
+    val cellR = LongArray(cellCount)
+    val cellG = LongArray(cellCount)
+    val cellB = LongArray(cellCount)
+    val cellN = IntArray(cellCount)
+    val lumDist = IntArray(LUM_DIST_BUCKETS)
     var y = 0
     while (y < height) {
         val rowStart = y * width
@@ -94,41 +114,133 @@ private fun ImageBitmap.coverColorStats(): CoverColorStats {
                     gSum += g
                     bSum += b
                     count++
-                    val bucket = (hsl[0] * KEY_COLOR_BUCKETS / 360f).toInt()
-                        .coerceIn(0, KEY_COLOR_BUCKETS - 1)
-                    bucketR[bucket] += r
-                    bucketG[bucket] += g
-                    bucketB[bucket] += b
-                    bucketCount[bucket]++
+                    val hueIdx = (hsl[0] * KEY_COLOR_HUE_BUCKETS / 360f).toInt()
+                        .coerceIn(0, KEY_COLOR_HUE_BUCKETS - 1)
+                    val lumIdx = ((hsl[2] - 0.1f) / (0.8f / KEY_COLOR_LUM_BUCKETS))
+                        .toInt().coerceIn(0, KEY_COLOR_LUM_BUCKETS - 1)
+                    val cell = hueIdx * KEY_COLOR_LUM_BUCKETS + lumIdx
+                    cellR[cell] += r
+                    cellG[cell] += g
+                    cellB[cell] += b
+                    cellN[cell]++
+                    lumDist[(hsl[2] * LUM_DIST_BUCKETS).toInt().coerceIn(0, LUM_DIST_BUCKETS - 1)]++
                 }
             }
             x += step
         }
         y += step
     }
-    // 全是黑白/透明时取中心像素 (复刻原版 pixels[size / 2])
+    // 全是黑白/透明时取中心像素 (复刻原版 pixels[size / 2]); 无分布可依, 亮度只做辉光区间钳制
     if (count == 0) {
         val center = Color(pixels[pixels.size / 2])
-        return CoverColorStats(center, listOf(center))
+        ColorUtils.colorToHSL(center.toArgb(), hsl)
+        hsl[1] = hsl[1].coerceIn(GLOW_SAT_MIN, GLOW_SAT_MAX)
+        hsl[2] = hsl[2].coerceIn(GLOW_LUM_MIN, GLOW_LUM_MAX)
+        return CoverColorStats(center, listOf(Color(ColorUtils.HSLToColor(hsl))))
     }
     val mean = Color(
         ColorUtils.argb((rSum / count).toInt(), (gSum / count).toInt(), (bSum / count).toInt())
     )
-    val minShare = count * KEY_COLOR_MIN_SHARE
-    val keyColors = (0 until KEY_COLOR_BUCKETS)
-        .filter { bucketCount[it] >= minShare }
-        .sortedByDescending { bucketCount[it] }
-        .take(MAX_KEY_COLORS)
-        .map { i ->
-            Color(
-                ColorUtils.argb(
-                    (bucketR[i] / bucketCount[i]).toInt(),
-                    (bucketG[i] / bucketCount[i]).toInt(),
-                    (bucketB[i] / bucketCount[i]).toInt(),
-                )
-            )
-        }
+    val keyColors = peakKeyColors(cellR, cellG, cellB, cellN, lumDist, count)
     return CoverColorStats(mean, keyColors)
+}
+
+/** 累计亮度直方图取分位 (桶中点近似) */
+private fun lumPercentile(dist: IntArray, total: Int, quantile: Float): Float {
+    val target = (total * quantile).toInt().coerceAtLeast(1)
+    var acc = 0
+    for (i in dist.indices) {
+        acc += dist[i]
+        if (acc >= target) return (i + 0.5f) / dist.size
+    }
+    return 1f
+}
+
+/**
+ * 尖峰取色: 封面像素按 色相×亮度 二维直方图聚格, 峰色 = 峰格内平均色, 只收封面里真实成团的颜色。
+ * - 峰: 有像素的格中, 自身像素数不被任一有像素邻格超过者 (色相环形、亮度不环绕; 等值取索引最小者)
+ * - 门槛: 峰格 3×3 邻域 (色相环形、亮度截取, 每像素只计一次) 计数 ≥ 总有效像素 × [KEY_COLOR_MIN_SHARE]
+ * - 排序: 格自身像素数 × (0.5 + 0.5×饱和度); 峰间色相距 ≥ [GLOW_SAME_HUE_DEGREES] 去重
+ * - 亮度: 按封面亮度分布 P15/P85 → [GLOW_LUM_MIN, GLOW_LUM_MAX] 线性重映射,
+ *   分布过窄 (< [LUM_SPREAD_MIN]) 时退化为普通钳制; 饱和度只设温和下限 0.15
+ */
+private fun peakKeyColors(
+    cellR: LongArray,
+    cellG: LongArray,
+    cellB: LongArray,
+    cellN: IntArray,
+    lumDist: IntArray,
+    validCount: Int,
+): List<Color> {
+    val cells = KEY_COLOR_HUE_BUCKETS * KEY_COLOR_LUM_BUCKETS
+    val smooth = IntArray(cells)
+    for (i in 0 until cells) {
+        val h = i / KEY_COLOR_LUM_BUCKETS
+        val l = i % KEY_COLOR_LUM_BUCKETS
+        var sum = 0
+        for (dh in -1..1) {
+            val hh = (h + dh + KEY_COLOR_HUE_BUCKETS) % KEY_COLOR_HUE_BUCKETS
+            for (dl in maxOf(0, l - 1)..minOf(KEY_COLOR_LUM_BUCKETS - 1, l + 1)) {
+                sum += cellN[hh * KEY_COLOR_LUM_BUCKETS + dl]
+            }
+        }
+        smooth[i] = sum
+    }
+    val p15 = lumPercentile(lumDist, validCount, 0.15f)
+    val p85 = lumPercentile(lumDist, validCount, 0.85f)
+    val spread = p85 - p15
+    val hsl = FloatArray(3)
+    fun toned(avg: Color): Color {
+        ColorUtils.colorToHSL(avg.toArgb(), hsl)
+        hsl[1] = hsl[1].coerceIn(GLOW_SAT_MIN, GLOW_SAT_MAX)
+        hsl[2] = if (spread >= LUM_SPREAD_MIN) {
+            (GLOW_LUM_MIN + (hsl[2] - p15) / spread * (GLOW_LUM_MAX - GLOW_LUM_MIN))
+                .coerceIn(GLOW_LUM_MIN, GLOW_LUM_MAX)
+        } else {
+            hsl[2].coerceIn(GLOW_LUM_MIN, GLOW_LUM_MAX)
+        }
+        return Color(ColorUtils.HSLToColor(hsl))
+    }
+
+    class Peak(val weight: Float, val color: Color)
+    val peaks = ArrayList<Peak>()
+    for (idx in 0 until cells) {
+        if (cellN[idx] == 0 || smooth[idx] < validCount * KEY_COLOR_MIN_SHARE) continue
+        val h = idx / KEY_COLOR_LUM_BUCKETS
+        val l = idx % KEY_COLOR_LUM_BUCKETS
+        var isPeak = true
+        outer@ for (dh in -1..1) {
+            val hh = (h + dh + KEY_COLOR_HUE_BUCKETS) % KEY_COLOR_HUE_BUCKETS
+            for (dl in maxOf(0, l - 1)..minOf(KEY_COLOR_LUM_BUCKETS - 1, l + 1)) {
+                val other = hh * KEY_COLOR_LUM_BUCKETS + dl
+                // 峰竞争只比较格自身像素数, 空格不参与; 等值取索引最小者保证确定性
+                if (other != idx && cellN[other] > 0 &&
+                    (cellN[other] > cellN[idx] ||
+                        (cellN[other] == cellN[idx] && other < idx))
+                ) {
+                    isPeak = false
+                    break@outer
+                }
+            }
+        }
+        if (!isPeak) continue
+        val avg = Color(
+            ColorUtils.argb(
+                (cellR[idx] / cellN[idx]).toInt(),
+                (cellG[idx] / cellN[idx]).toInt(),
+                (cellB[idx] / cellN[idx]).toInt(),
+            )
+        )
+        ColorUtils.colorToHSL(avg.toArgb(), hsl)
+        peaks += Peak(cellN[idx] * (0.5f + 0.5f * hsl[1]), avg)
+    }
+    val picked = ArrayList<Color>(MAX_KEY_COLORS)
+    for (peak in peaks.sortedByDescending { it.weight }) {
+        if (picked.size >= MAX_KEY_COLORS) break
+        val tone = toned(peak.color)
+        if (picked.none { it.hueDistance(tone) < GLOW_SAME_HUE_DEGREES }) picked += tone
+    }
+    return picked
 }
 
 /**
@@ -157,8 +269,9 @@ private fun adjustLrcColors(meanColor: Color): Pair<Color, Color> {
 private fun Color.glowTone(): Color {
     val hsl = FloatArray(3)
     ColorUtils.colorToHSL(toArgb(), hsl)
-    hsl[1] = hsl[1].coerceIn(0.35f, 0.95f)
-    hsl[2] = hsl[2].coerceIn(0.50f, 0.82f)
+    // 下限 0.35 为回退路径既有行为, 与封面路径的 GLOW_SAT_MIN 有意不同
+    hsl[1] = hsl[1].coerceIn(0.35f, GLOW_SAT_MAX)
+    hsl[2] = hsl[2].coerceIn(GLOW_LUM_MIN, GLOW_LUM_MAX)
     return Color(ColorUtils.HSLToColor(hsl))
 }
 
@@ -181,24 +294,20 @@ private fun Color.hueDistance(other: Color): Float {
 }
 
 /**
- * 四路光效配色: 优先取封面关键色 (按像素占比排序); 不足四路时由主歌词色沿色相环
- * 依次延伸补齐, 单色封面也能让整圈转起来时看得出变化。
+ * 光效配色: 封面尖峰色直接透传 (取色侧已完成去重与限额);
+ * 无任何封面色 (无封面/加载失败/有封面但全为噪点无尖峰/回退) 时由主歌词色沿色相环延伸补齐四路, 机制保留不变。
  */
 private fun glowColorsOf(keyColors: List<Color>, primary: Color): List<Color> {
-    val tones = ArrayList<Color>(MAX_KEY_COLORS)
-    fun add(color: Color) {
-        if (tones.size >= MAX_KEY_COLORS) return
-        val tone = color.glowTone()
-        if (tones.none { it.hueDistance(tone) < GLOW_SAME_HUE_DEGREES }) tones += tone
+    if (keyColors.isEmpty()) {
+        val tones = ArrayList<Color>(MAX_KEY_COLORS)
+        var shift = 30f
+        while (tones.size < MAX_KEY_COLORS) {
+            tones += primary.hueShifted(shift).glowTone()
+            shift += 30f
+        }
+        return tones
     }
-    keyColors.forEach(::add)
-    // 不足四路时由主歌词色沿色相环等距补足 (不再去重: 本就是从同一主色延伸出的相邻色)
-    var shift = 30f
-    while (tones.size < MAX_KEY_COLORS) {
-        tones += primary.hueShifted(shift).glowTone()
-        shift += 30f
-    }
-    return tones
+    return keyColors
 }
 
 /**
