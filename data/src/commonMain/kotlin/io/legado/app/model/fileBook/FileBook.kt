@@ -9,6 +9,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.TocEmptyException
 import io.legado.app.help.book.ContentProcessorProviders
+import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isType
 import io.legado.app.help.book.isVideo
@@ -76,9 +77,9 @@ object FileBook : BaseFileBook {
     // 注: Kotlin/Native 要求 override 与父声明的 @Throws 过滤器一致,
     // BaseFileBook.getChapterList 无 @Throws, 故此处不能单独标注 (仍会抛 TocEmptyException)。
     override fun getChapterList(book: Book): ArrayList<BookChapter> {
-        // 视频书的一集就是它自己的文件: 没有可解析的文本/压缩包结构, 不得交文件解析器
+        // 音视频书的一集就是它自己的文件: 没有可解析的文本/压缩包结构, 不得交文件解析器
         // (目录书按目录引用列举章节, 不落单文件特例)
-        val chapters = if (book.isLocal && book.isVideo && !book.isMediaDir()) {
+        val chapters = if (book.isLocal && (book.isVideo || book.isAudio) && !book.isMediaDir()) {
             arrayListOf(BookChapter(url = book.bookUrl, title = book.name, bookUrl = book.bookUrl))
         } else {
             book.getHandler().getChapterList(book)
@@ -105,8 +106,8 @@ object FileBook : BaseFileBook {
     }
 
     override fun getContent(book: Book, chapter: BookChapter): String? {
-        // 视频书的章节地址即播放地址 (解析由播放侧归一; 目录书走目录解析, 卷章无正文)
-        if (book.isLocal && book.isVideo && !book.isMediaDir()) return chapter.url
+        // 音视频书的章节地址即播放地址 (解析由播放侧归一; 目录书走目录解析, 卷章无正文)
+        if (book.isLocal && (book.isVideo || book.isAudio) && !book.isMediaDir()) return chapter.url
         return try {
             book.getHandler().getContent(book, chapter)
         } catch (e: Exception) {

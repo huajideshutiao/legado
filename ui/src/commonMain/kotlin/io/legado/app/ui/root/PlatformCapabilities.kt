@@ -277,31 +277,37 @@ interface PlatformCapabilities {
     /**
      * 选择目录并导入为本地媒体/漫画目录书。
      *
-     * 目录经既有“书籍目录”选择器 ([pickBookTreeUri]) 选定, 该入口同时登记目录授权
-     * (Android SAF 持久树权限 / iOS、鸿蒙 BookTree 授权 / 桌面绝对路径), 重启后可直接访问;
-     * 目录本身只被引用, 不复制其中任何媒体文件。
+     * 目录引用来自导入页列表里的目录条目 ([dirRef]), 或经既有“书籍目录”选择器
+     * ([pickBookTreeUri]) 让用户选; 两个来源的目录授权均已登记 (Android SAF 持久树权限 /
+     * iOS、鸿蒙 BookTree 授权 / 桌面绝对路径), 重启后可直接访问; 目录本身只被引用,
+     * 不复制其中任何媒体文件。
      *
      * @param type 用户选定的目录内容类型 (视频/音频/漫画)
      * @param scope 发起本次导入的页面请求作用域, 目录选择与导入随它取消
+     * @param dirRef 已选定的目录引用 (导入页里的目录条目给出, 免再弹选择器);
+     *   null = 经 [pickBookTreeUri] 让用户选
      */
     fun importLocalMediaDir(
         type: LocalMediaDirType,
         scope: CoroutineScope,
+        dirRef: String? = null,
     ) {
         scope.launch {
             val parent = currentCoroutineContext()[Job]
-            val dirRef = try {
-                awaitBookTreeUriSelection(parent)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                AppLog.put("选择目录失败\n${e.message}", e)
-                Toasters.get().toast("选择目录失败")
-                return@launch
+            val selected = dirRef ?: run {
+                try {
+                    awaitBookTreeUriSelection(parent)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("选择目录失败\n${e.message}", e)
+                    Toasters.get().toast("选择目录失败")
+                    null
+                }
             } ?: return@launch
             try {
                 val book = withContext(IoDispatcher) {
-                    FileBook.importLocalMediaDir(dirRef, type)
+                    FileBook.importLocalMediaDir(selected, type)
                 }
                 Toasters.get().toast("已导入目录书：${book.name}")
             } catch (e: CancellationException) {

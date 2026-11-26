@@ -1,8 +1,7 @@
 package io.legado.app.ui.book.import.local
 
 import io.legado.app.constant.AppLog
-import io.legado.app.constant.AppPattern.archiveFileRegex
-import io.legado.app.constant.AppPattern.bookFileRegex
+import io.legado.app.constant.AppPattern.bookImportFileRegex
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.book.IMPORT_BOOK_PATH_KEY
 import io.legado.app.help.config.PreferenceProviders
@@ -40,7 +39,7 @@ import kotlinx.coroutines.launch
  *
  * 语义对照原版 `ImportBookActivity` + `ImportBookViewModel`:
  * - 目录栈逐级进入/返回, 面包屑 = 根名/各级子目录名/;
- * - 列表 = 目录列举 → 隐藏项/书籍/压缩包过滤 → 目录优先 + sort + 字母数字混合序兜底;
+ * - 列表 = 目录列举 → 隐藏项/可导入文件过滤 → 目录优先 + sort + 字母数字混合序兜底;
  * - 平铺扫描 = Channel 逐层递归并发 16, 清空后增量发布;
  * - 读当前目录失败保留根目录与当前层级, 只提示; 根目录解析失败才回空态终态。
  */
@@ -154,6 +153,15 @@ object ImportBookShared {
         return true
     }
 
+    /**
+     * 列表里的目录条目 → 目录引用标识 (直接以该目录上架目录书)。
+     *
+     * 标识就是本页持久化用的那个 (Android=SAF 子目录文档 URI / 其它端=绝对路径): 目录书按它
+     * 列举章节, 与"书籍目录"选择器给出的引用同形。非目录/他端条目返回 null。
+     */
+    fun dirRefKeyOf(item: ImportFileItem): String? =
+        dirHost?.dirRefOf(item)?.takeIf { it.isDirectory }?.pathKey
+
     /** 更新搜索过滤关键字: 只重排当前列表, 不重读目录 (对照原版 updateCallBackFlow)。 */
     fun updateImportBookFilter(key: String) {
         filterKey = key
@@ -170,7 +178,7 @@ object ImportBookShared {
     }
 
     /**
-     * 平铺扫描当前目录及子目录下的书籍文件 (对照原版 ImportBookViewModel.scanDoc:
+     * 平铺扫描当前目录及子目录下的可导入文件 (对照原版 ImportBookViewModel.scanDoc:
      * Channel 逐层递归 + 并发 16 + 清空后增量发布)。
      *
      * @param maxDepth 递归层数上限; -1 = 不限 (原版语义)。桌面/native 注入 8, 防误选
@@ -200,9 +208,7 @@ object ImportBookShared {
                                     pending++
                                     channel.trySend(ScanNode(child, node.depth + 1))
                                 }
-                            } else if (child.displayName.matches(bookFileRegex) ||
-                                child.displayName.matches(archiveFileRegex)
-                            ) {
+                            } else if (child.displayName.matches(bookImportFileRegex)) {
                                 found.add(child)
                             }
                         }
@@ -297,12 +303,13 @@ object ImportBookShared {
 
     /**
      * 目录列举的展示过滤 (对照原版 loadDoc 的 list 谓词): 隐藏项不列; 目录照列;
-     * 其余只列书籍文件与压缩包 (txt/封面/db 等非书文件不进列表, 也就不可能被勾选上架)。
+     * 其余只列可导入的文件 (书文件/压缩包/音频/视频); 封面/db 等文件不进列表,
+     * 也就不可能被勾选上架。
      */
     private fun ImportDirRef.isListed(): Boolean = when {
         displayName.startsWith(".") -> false
         isDirectory -> true
-        else -> displayName.matches(bookFileRegex) || displayName.matches(archiveFileRegex)
+        else -> displayName.matches(bookImportFileRegex)
     }
 
     /** 扫描增量: 追加子项引用并重发布 (对照原版 dataCallback.addItems)。 */

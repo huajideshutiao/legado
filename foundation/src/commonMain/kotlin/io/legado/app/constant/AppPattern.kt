@@ -49,8 +49,14 @@ object AppPattern {
     //书源调试信息中的各种符号
     val debugMessageSymbolRegex = Regex("[⇒◇┌└≡]")
 
-    //本地书籍支持类型
-    val bookFileRegex = Regex(".*\\.(txt|epub|pdf|cbz)", RegexOption.IGNORE_CASE)
+    /** 本地书籍支持类型 (扩展名唯一清单, [bookFileRegex] 由它派生)。 */
+    val bookFileExtensions = listOf("txt", "epub", "pdf", "cbz")
+
+    /** 本地书籍文件正则 (由 [bookFileExtensions] 派生)。 */
+    val bookFileRegex = Regex(
+        ".*\\.(${bookFileExtensions.joinToString("|")})$",
+        RegexOption.IGNORE_CASE,
+    )
 
     /**
      * 可直接交给播放器播放的视频文件后缀 (外部“打开方式 / 分享 / 文件关联”投递)。
@@ -119,18 +125,28 @@ object AppPattern {
             ".*\\.(${audioFileTypes.joinToString("|") { it.first }})$",
             RegexOption.IGNORE_CASE,
         )
-    //压缩文件支持类型 (tgz 是 tar.gz 的短后缀)
-    val archiveFileRegex = Regex(".*\\.(zip|rar|7z|tar|gz|tgz|bz2|xz|lzma)$", RegexOption.IGNORE_CASE)
+    /** 压缩文件支持类型 (tgz 是 tar.gz 的短后缀; [archiveFileRegex] 由它派生)。 */
+    val archiveFileExtensions = listOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "lzma")
+
+    /** 压缩包正则 (由 [archiveFileExtensions] 派生)。 */
+    val archiveFileRegex = Regex(
+        ".*\\.(${archiveFileExtensions.joinToString("|")})$",
+        RegexOption.IGNORE_CASE,
+    )
 
     /**
-     * 本地书导入 (选目录与选文件两条入口) 的选择面板过滤扩展名: 书文件 ∪ 压缩包。
+     * 本地书导入 (选目录与选文件两条入口) 的选择面板过滤扩展名: 书文件 ∪ 压缩包 ∪ 音频 ∪ 视频。
      *
-     * 只喂选择面板的过滤与对话框后缀; 认不认由 [bookFileRegex] / [archiveFileRegex] 判定 ——
-     * 各端提供方报的类型并不可靠, 面板过滤只是收敛可选范围。
+     * 面板过滤与导入页的可见/可导入判定同源于本清单 ([bookImportFileRegex]) —— 只喂面板会出现
+     * "面板里选得到、列表里看不见"; 各端提供方报的类型并不可靠, 面板过滤只是收敛可选范围。
      */
-    val bookImportFileExtensions = listOf(
-        "txt", "epub", "pdf", "cbz",
-        "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "lzma",
+    val bookImportFileExtensions = bookFileExtensions + archiveFileExtensions +
+        audioFileTypes.map { it.first } + videoFileTypes.map { it.first }
+
+    /** 导入页可见/可导入的文件 (由 [bookImportFileExtensions] 派生, 与面板过滤同一份清单)。 */
+    val bookImportFileRegex: Regex = Regex(
+        ".*\\.(${bookImportFileExtensions.joinToString("|")})$",
+        RegexOption.IGNORE_CASE,
     )
 
     /** 字体文件扩展名 (字体选择面板的过滤项; 认不认由 [fontFileRegex] 判定)。 */

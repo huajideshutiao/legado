@@ -685,7 +685,7 @@ object AudioPlayShared {
         book?.durChapterIndex = mapped
     }
 
-    /** 媒体目录书 (本地音频/视频): 目录里的一级子目录是卷, 不是可播章。 */
+    /** 本地音视频书 (含媒体目录书): 目录书的一级子目录是卷, 不是可播章。 */
     private fun isMediaChapterBook(): Boolean = book?.let {
         it.isLocal && (it.isAudio || it.isVideo)
     } == true

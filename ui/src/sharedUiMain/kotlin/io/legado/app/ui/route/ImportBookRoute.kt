@@ -13,12 +13,14 @@ import io.legado.app.model.fileBook.LocalMediaDirType
 import io.legado.app.ui.book.import.ImportFileItem
 import io.legado.app.ui.book.import.local.ImportBookScreen
 import io.legado.app.ui.book.import.local.ImportBookScreenModel
+import io.legado.app.ui.book.import.local.ImportBookShared
 import io.legado.app.ui.book.import.local.ImportBookUiActions
 import io.legado.app.ui.book.import.local.ImportBookUiEvent
 import io.legado.app.ui.compose.platform.AppBackHandler
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.FileFilter
 import io.legado.app.ui.root.ImportStageDialog
+import io.legado.app.ui.root.ImportStageHost
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.PlatformServiceProviders
 import io.legado.app.ui.root.RouteEntry
@@ -101,18 +103,7 @@ fun ImportBookRoute(
         // 目录书: 先定内容类型 (视频/音频/漫画), 再经既有“书籍目录”选择器选定目录并直接引用导入
         override fun onImportMediaDir() {
             scope.launch {
-                val title = getString(Res.string.import_media_dir)
-                val kinds = listOf(
-                    getString(Res.string.explore_style_video),
-                    getString(Res.string.audio),
-                    getString(Res.string.book_type_comic),
-                )
-                val selected = screenModel.importStages.choose(title, kinds) ?: return@launch
-                val type = when (selected) {
-                    0 -> LocalMediaDirType.video
-                    1 -> LocalMediaDirType.audio
-                    else -> LocalMediaDirType.comic
-                }
+                val type = chooseMediaDirType(screenModel.importStages) ?: return@launch
                 platform.importLocalMediaDir(type, scope)
             }
         }
@@ -126,8 +117,7 @@ fun ImportBookRoute(
                 }
                 if (picked.isEmpty()) return@launch
                 val (supported, unsupported) = picked.partition {
-                    it.name.matches(AppPattern.bookFileRegex) ||
-                        it.name.matches(AppPattern.archiveFileRegex)
+                    it.name.matches(AppPattern.bookImportFileRegex)
                 }
                 unsupported.forEach { Toasters.get().toast("不支持的文件: ${it.name}") }
                 if (supported.isEmpty()) return@launch
@@ -199,10 +189,19 @@ fun ImportBookRoute(
             }
         }
 
-        // 对照 onItemLongClick: 可勾选条目长按打开阅读页
+        // 对照 onItemLongClick: 可勾选条目长按打开阅读页; 目录长按直接把该目录上架为目录书
+        // (内容类型仍先选, 省掉"先选类型再弹目录选择器"两步; 目录只被引用, 不复制其中文件)
         override fun onItemLongClick(item: ImportFileItem) {
-            if (!item.isUpDir && !item.isDir && !item.isOnBookShelf) {
-                platform.openImportedBookReader(item, scope, screenModel.importStages)
+            when {
+                item.isUpDir -> Unit
+                item.isDir -> scope.launch {
+                    val type = chooseMediaDirType(screenModel.importStages) ?: return@launch
+                    val dirRef = ImportBookShared.dirRefKeyOf(item) ?: return@launch
+                    platform.importLocalMediaDir(type, scope, dirRef)
+                }
+
+                !item.isOnBookShelf ->
+                    platform.openImportedBookReader(item, scope, screenModel.importStages)
             }
         }
     }
@@ -218,4 +217,25 @@ fun ImportBookRoute(
     }
 
     ImportBookScreen(state = state, actions = actions)
+}
+
+/**
+ * 目录书内容类型三选一 (溢出菜单“导入媒体目录”与目录长按两个入口共用)。
+ *
+ * @return 选定的类型; 用户取消返回 null
+ */
+private suspend fun chooseMediaDirType(stages: ImportStageHost): LocalMediaDirType? {
+    val selected = stages.choose(
+        getString(Res.string.import_media_dir),
+        listOf(
+            getString(Res.string.explore_style_video),
+            getString(Res.string.audio),
+            getString(Res.string.book_type_comic),
+        ),
+    ) ?: return null
+    return when (selected) {
+        0 -> LocalMediaDirType.video
+        1 -> LocalMediaDirType.audio
+        else -> LocalMediaDirType.comic
+    }
 }

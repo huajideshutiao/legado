@@ -502,7 +502,7 @@ data class FileFilter(
         )
 
         /**
-         * 本地书导入 (书文件与压缩包)。
+         * 本地书导入 (书文件、压缩包、音频与视频)。
          *
          * 不给 [FileFilter.mimeTypes]: 安卓 SAF 面板按 MIME 过滤时, 提供方常把书文件报成
          * `application/octet-stream` 而整类置灰, 过滤交给面板的后缀/类型映射与调用方的扩展名复核。

@@ -27,8 +27,10 @@ enum class LocalMediaDirType {
 /**
  * 本地文件导入的判型 → 构造 Book → 落库 (四端唯一一份, 对应原 `FileBook.importLocalFile(FileDoc)`).
  *
- * 判型 (与各端逐字一致的那三条):
+ * 判型 (与各端逐字一致的那几条):
  * - `.cbz` → 图片书;
+ * - 视频 ([AppPattern.videoFileRegex]) / 音频 ([AppPattern.audioFileRegex]) → 视频书 / 音频书
+ *   (一集就是文件本身, 章址=书址, 见 [FileBook.getChapterList]);
  * - 压缩包 (zip/rar/7z/...) 内含书籍文件 → 交 [FileBookAccessor.importFromArchive] 解包导入该书
  *   (压缩包分支内不再自己查条目名, 判据由注入的 [archiveHasBookFile] 回答);
  * - 其余 (含压缩包但内无书籍文件) → 按普通文件导入。
@@ -104,6 +106,8 @@ object FileBookLocalImportShared {
         var type = BookType.text or BookType.local
         when {
             fileName.endsWith(".cbz", true) -> type = BookType.image or BookType.local
+            AppPattern.videoFileRegex.matches(fileName) -> type = BookType.video or BookType.local
+            AppPattern.audioFileRegex.matches(fileName) -> type = BookType.audio or BookType.local
             AppPattern.archiveFileRegex.matches(fileName) -> {
                 if (archiveHasBookFile(ref)) {
                     return accessor.importFromArchive(ref, null, parent) {
