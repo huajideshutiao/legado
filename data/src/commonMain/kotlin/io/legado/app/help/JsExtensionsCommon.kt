@@ -683,16 +683,18 @@ interface JsExtensionsCommon {
      */
     fun copy(text: Any?) {
         jsContext.ensureActive()
-        val navigator = AppNavigatorProviders.getOrNull() ?: return
+        AppNavigatorProviders.getOrNull() ?: return
         val textStr = text?.toString() ?: ""
         // 复用 IntentData 临时大数据容器 (one-shot, 对话框取走即删)
-        IntentData.put(COPY_CONFIRM_KEY, textStr)
-        navigator.showOverlay(
-            AppOverlay.Dialog(
-                key = COPY_CONFIRM_OVERLAY_KEY,
-                payload = COPY_CONFIRM_KEY,
+        AppNavigatorProviders.dispatch {
+            IntentData.put(COPY_CONFIRM_KEY, textStr)
+            showOverlay(
+                AppOverlay.Dialog(
+                    key = COPY_CONFIRM_OVERLAY_KEY,
+                    payload = COPY_CONFIRM_KEY,
+                )
             )
-        )
+        }
     }
 
     /**

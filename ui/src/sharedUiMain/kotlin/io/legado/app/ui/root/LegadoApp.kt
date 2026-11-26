@@ -133,8 +133,16 @@ fun LegadoApp(
         LocalScreenModelStore provides screenModelStore,
         LocalPlatformCapabilities provides capabilities,
     ) {
-        // 暴露 navigator 给非 Composable 代码 (Dialog/Fragment/Activity)
-        SideEffect { AppNavigatorProviders.register(navigator) }
+        // 导航调度宿主: 后台线程经 dispatch 投来的导航动作在界面主线程 scope 执行,
+        // 组合销毁即注销 (按实例比对, 旧宿主不清新宿主)。
+        val dispatchScope = rememberCoroutineScope()
+        val navigatorHost = remember(navigator, dispatchScope) {
+            AppNavigatorProviders.Host(navigator, dispatchScope)
+        }
+        SideEffect { AppNavigatorProviders.registerHost(navigatorHost) }
+        DisposableEffect(navigatorHost) {
+            onDispose { AppNavigatorProviders.unregisterHost(navigatorHost) }
+        }
 
         val entries by navigator.backStack.collectAsState()
         // 大图共享元素状态 (整个应用一份): 源封面与全屏查看器按它推导各自的 visible

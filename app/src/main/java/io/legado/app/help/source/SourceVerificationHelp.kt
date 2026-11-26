@@ -118,8 +118,7 @@ object VerificationUiProviderImpl : VerificationUiProvider {
         refetchAfterSuccess: Boolean?,
         asBottomSheet: Boolean,
     ) {
-        // getOrNull: 验证码请求由书源 JS 发起, 校验源/缓存下载等后台链上没有 UI 宿主
-        val navigator = AppNavigatorProviders.getOrNull() ?: return
+        // 源参数先快照成 spec, 导航动作经 dispatch 在宿主主线程执行, 无宿主静默丢弃。
         // 半屏与全屏共用同一个参数包: 两形态跑的是同一段实现 (WebViewScreen), 参数一份
         // 才谈得上行为一致 —— 书源 headerMap 预取、跳转拦截、验证回传全部同源。
         // (对照原 WebViewActivity 的 intent extras)
@@ -134,11 +133,11 @@ object VerificationUiProviderImpl : VerificationUiProvider {
         )
         if (asBottomSheet) {
             // BottomSheet 半屏方式打开 (对照 JsActivity BottomSheetDialog peekHeight=60%)
-            navigator.showOverlay(
-                AppOverlay.Sheet(key = "web_view", payload = url, webView = spec)
-            )
+            AppNavigatorProviders.dispatch {
+                showOverlay(AppOverlay.Sheet(key = "web_view", payload = url, webView = spec))
+            }
         } else {
-            navigator.push(spec)
+            AppNavigatorProviders.dispatch { push(spec) }
         }
     }
 }

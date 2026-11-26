@@ -33,7 +33,7 @@ import kotlinx.coroutines.withContext
 class RssJsActions(private val scope: CoroutineScope) : RssJsApi {
 
     override fun searchBook(key: String) {
-        AppNavigatorProviders.get().push(AppRoute.Search(key = key, submit = true))
+        AppNavigatorProviders.dispatch { push(AppRoute.Search(key = key, submit = true)) }
     }
 
     override fun addBook(bookUrl: String) {
@@ -45,9 +45,9 @@ class RssJsActions(private val scope: CoroutineScope) : RssJsApi {
             runCatching {
                 withContext(IoDispatcher) { getBookInfoByUrlAwait(bookUrl) }
             }.onSuccess { book ->
-                AppNavigatorProviders.get()
-                    .push(AppRoute.BookInfo(book.apply { addType(BookType.notShelf) }
-                        .toRouteRef()))
+                AppNavigatorProviders.dispatch {
+                    push(AppRoute.BookInfo(book.apply { addType(BookType.notShelf) }.toRouteRef()))
+                }
             }.onFailure { e ->
                 AppLog.put("添加书籍 $bookUrl 出错", e)
                 Toasters.get().toast(e.message ?: "添加书籍失败")

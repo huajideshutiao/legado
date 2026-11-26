@@ -160,7 +160,7 @@ object FileAssociationDispatch {
         // 再落回“不支持”。判据与 Android/iOS/鸿蒙 入口共用 [VideoDirect] 一份。
         VideoDirect.targetFor(path, title = fileName)?.let { target ->
             // getOrNull: 文件关联可能在 UI 就绪前就把路径投进来 (navigator 未注册)
-            AppNavigatorProviders.getOrNull()?.push(AppRoute.VideoPlay(target))
+            AppNavigatorProviders.dispatch { push(AppRoute.VideoPlay(target)) }
             return null
         }
         // 先试 JSON: 与 app 端 InputStream.isJson() 一样只探首尾 128 字节, 命中才全量读
@@ -256,7 +256,7 @@ object FileAssociationDispatch {
 
     private fun openBook(book: Book) {
         // getOrNull: 文件关联可能在 UI 就绪前把系统传来的文件路径投进来
-        AppNavigatorProviders.getOrNull()?.push(book.toReadRoute())
+        AppNavigatorProviders.dispatch { push(book.toReadRoute()) }
     }
 
     private fun String.fileName(): String = substringAfterLast('/').substringAfterLast('\\')

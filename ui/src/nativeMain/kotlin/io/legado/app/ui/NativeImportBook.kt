@@ -346,7 +346,7 @@ object NativeImportBook {
                 book.bookUrl = bookUrl
                 runCatching { bookDao.update(book) }
             }
-            AppNavigatorProviders.get().push(book.toReadRoute())
+            AppNavigatorProviders.dispatch { push(book.toReadRoute()) }
         }
     }
 
