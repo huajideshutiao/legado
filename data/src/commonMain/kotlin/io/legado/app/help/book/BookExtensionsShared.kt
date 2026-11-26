@@ -106,9 +106,20 @@ val BaseBook.isRemoteRefBook: Boolean
     get() = bookUrl.startsWith(BookType.webDavTag) || bookUrl.startsWith("http")
 
 /**
+ * 书架移出/删除时是否允许删本地源文件 (四端共用的唯一资格判据)。
+ *
+ * 媒体/漫画目录书的 bookUrl 是整个目录的引用, 远端引用书 (webDav:: 引用或 http 地址)
+ * 的源文件不在本机: 只能删记录与应用缓存/封面, 绝不删除目录或远端条目。
+ * 已下载到本机的 WebDav 副本 bookUrl 已是本地引用, 按用户勾选可删; origin 不参与判据。
+ */
+fun BaseBook.canDeleteLocalSourceFile(): Boolean =
+    isLocal && !isRemoteRefBook && !isMediaDirBook
+
+/**
  * 源文件在 WebDav 远端的视频书 (不落本地文件, 一集就是远端那个文件)。
  *
- * 这类书不能当“本地文件”处理: 移出书架不删源文件、刷新不拉文件、详情页不下载。
+ * 这类书不能当“本地文件”处理: 刷新不拉文件、详情页不下载。
+ * 移出书架是否可删源文件不看本标记, 按 bookUrl 资格判据 ([canDeleteLocalSourceFile])。
  */
 val BaseBook.isRemoteVideo: Boolean
     get() = isVideo && origin.startsWith(BookType.webDavTag)
@@ -308,9 +319,11 @@ suspend fun Book.requireNoConflictingShelfBook() {
  *
  * 对照 app 端 [io.legado.app.base.BaseReadViewModel.delBook] 与 `Book.delete()`: 不弹确认框,
  * 供未入架临时书清理 (目录页返回未选章节) 与确认后的下架共用。
- * 平台缓存清理 (正文/封面) 由各端在此之后自行处理。
+ * 应用缓存/封面由统一删除入口一并清理, 源文件按需删除。
  *
  * 本地书源文件删不掉时抛 [LocalBookSourceFileDeleteException], 供调用方如实提示。
+ * 是否删源文件按 [canDeleteLocalSourceFile] 与勾选判定: 远端 bookUrl 只清应用缓存/封面,
+ * 不发远端删除; 本地 bookUrl (含已下载的 WebDav 副本) 尊重用户勾选。
  */
 suspend fun Book.delBookCore(deleteOriginal: Boolean = false) {
     toggleBookshelfCore(inBookshelf = true)
@@ -319,11 +332,8 @@ suspend fun Book.delBookCore(deleteOriginal: Boolean = false) {
     if (!isLocal) return
     // 库里的记录已删: 路径记忆只关缓存, 不碰文件 (与书架删除同一口径)
     LocalBookLocators.get().removeLocalPathCache(this)
-    // 远端视频书没有本地源文件也没有可清的正文/封面缓存 (正文从不落缓存、封面为空),
-    // 整段本地清理都不适用
-    if (isRemoteVideo) return
     try {
-        FileBook.deleteBook(this, deleteOriginal)
+        FileBook.deleteBook(this, deleteOriginal && canDeleteLocalSourceFile())
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {

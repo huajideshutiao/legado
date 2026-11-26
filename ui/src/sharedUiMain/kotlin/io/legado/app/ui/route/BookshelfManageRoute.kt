@@ -22,6 +22,7 @@ import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.getRealBookSort
 import io.legado.app.help.book.BookHelpShared
+import io.legado.app.help.book.canDeleteLocalSourceFile
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfigProviders
@@ -43,7 +44,6 @@ import io.legado.app.ui.book.manage.BookshelfManageState
 import io.legado.app.ui.book.manage.BookshelfManageUiEvent
 import io.legado.app.ui.book.manage.BookshelfManageViewModelShared
 import io.legado.app.ui.book.manage.DeleteConfirmDialog
-import io.legado.app.ui.book.manage.canDeleteLocalSourceFile
 import io.legado.app.ui.book.manage.SourcePickerDialog
 import io.legado.app.ui.bookshelf.CoverSlotRatio
 import io.legado.app.ui.bookshelf.LocalBookCoverSlot
@@ -431,7 +431,7 @@ fun BookshelfManageRoute(
 
     // 删除确认对话框 (单项/批量)
     deleteTarget?.let { target ->
-        // 单项: 只有能删本地源文件的书显示勾选 (远端视频无本地源文件, 媒体/漫画目录书
+        // 单项: 只有能删本地源文件的书显示勾选 (远端引用书无本机源文件, 媒体/漫画目录书
         // 绝不删目录); 批量恒显示 (原版语义), 媒体目录书在删除执行时逐本过滤, 不改显示口径
         val showCheckbox = when (target) {
             is DeleteTarget.Single -> target.book.canDeleteLocalSourceFile()

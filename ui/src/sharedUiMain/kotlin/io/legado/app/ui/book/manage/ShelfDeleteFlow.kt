@@ -3,6 +3,7 @@ package io.legado.app.ui.book.manage
 import androidx.compose.runtime.Composable
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.entities.Book
+import io.legado.app.help.book.canDeleteLocalSourceFile
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.ui.root.PlatformCapabilityProviders
 
@@ -28,7 +29,7 @@ class ShelfDeleteRequest(
  */
 fun startShelfDelete(book: Book, onComplete: (Boolean?) -> Unit): ShelfDeleteRequest? {
     val platform = PlatformCapabilityProviders.get()
-    // 目录书源是整个目录、远端视频与远端引用书源不在本机: 任何入口都不带“删源文件”意图
+    // 目录书源是整个目录、远端引用书源不在本机: 任何入口都不带“删源文件”意图
     val deleteOriginal = platform.getDeleteBookOriginal() && book.canDeleteLocalSourceFile()
     if (platform.confirmsDeleteBookInCapability()) {
         platform.deleteBookshelfBook(book, deleteOriginal, onComplete)
@@ -47,7 +48,7 @@ fun startShelfDelete(book: Book, onComplete: (Boolean?) -> Unit): ShelfDeleteReq
  */
 fun confirmShelfDelete(book: Book, deleteOriginal: Boolean, onComplete: (Boolean?) -> Unit) {
     val platform = PlatformCapabilityProviders.get()
-    // 没有可选勾选框的书 (目录书/远端视频/远端引用书) 不回写偏好: 用户没做过选择
+    // 没有可选勾选框的书 (目录书/远端引用书) 不回写偏好: 用户没做过选择
     val canDeleteOriginal = book.canDeleteLocalSourceFile()
     if (canDeleteOriginal) platform.setDeleteBookOriginal(deleteOriginal)
     platform.deleteBookshelfBook(book, deleteOriginal && canDeleteOriginal, onComplete)
@@ -61,7 +62,7 @@ fun ShelfDeleteConfirmDialog(
     onDismiss: () -> Unit,
 ) {
     request?.let { pending ->
-        // 目录书/远端视频/远端引用书都没有可删的本地源文件: 不提供勾选
+        // 目录书/远端引用书都没有可删的本地源文件: 不提供勾选
         val canDeleteOriginal = pending.book.canDeleteLocalSourceFile()
         DeleteConfirmDialog(
             showCheckbox = canDeleteOriginal,

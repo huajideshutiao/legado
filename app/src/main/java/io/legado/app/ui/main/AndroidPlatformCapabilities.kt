@@ -39,6 +39,7 @@ import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.IntentHelp
 import io.legado.app.help.LauncherIconHelp
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.canDeleteLocalSourceFile
 import io.legado.app.help.book.delBookCore
 import io.legado.app.help.book.bookshelfJson
 import io.legado.app.help.book.getRemoteUrl
@@ -73,7 +74,6 @@ import io.legado.app.ui.book.import.local.ImportBookShared
 import io.legado.app.ui.book.import.local.ImportBookViewModel
 import io.legado.app.ui.book.info.WebFileFlowTexts
 import io.legado.app.ui.book.info.runWebFileReadFlow
-import io.legado.app.ui.book.manage.canDeleteLocalSourceFile
 import io.legado.app.ui.book.manage.reportLocalBookSourceFileDeleteFailure
 import io.legado.app.ui.book.read.config.FontItem
 import io.legado.app.ui.book.read.config.saveFontBytesToInternalDir
@@ -853,7 +853,7 @@ class AndroidPlatformCapabilities(
     /**
      * 下架: 删记录 + 清缓存/封面 + 按共享确认传入的 [deleteOriginal] 删本地源文件。
      *
-     * 媒体/漫画目录书与远端视频没有可删的本地源文件意图, 即使调用方传 true 也按 false 执行。
+     * 媒体/漫画目录书与远端引用书没有可删的本地源文件意图, 即使调用方传 true 也按 false 执行。
      */
     override fun deleteBookshelfBook(
         book: Book,
