@@ -113,6 +113,8 @@ object LrcParser {
             }
         }
         lines.sortBy { it.timeMs }
+        // 首份 LRC 里同一时间戳的重复行归并成一条, 先归并再叠加多语种
+        if (!mainIsQrc) lines.mergeSameTime()
         // 后续歌词只把文本叠加到已有条目上(多语种), 不引入新时间戳。
         // 每份自己识别格式: 逐字歌词的译文常常也是逐字格式, 按纯 LRC 读会整段丢掉
         for (i in 1 until content.size) {
@@ -171,6 +173,26 @@ object LrcParser {
             lines.add(LrcLine(lineStart, plain.toString(), words))
         }
         return lines
+    }
+
+    /**
+     * 首份 LRC 里同一时间戳的重复行归并成一条: 逐字采样沿用该时间戳第一次出现的行,
+     * 正文按原始出现顺序换行拼接。排序后同刻行相邻; -1 是无时间戳行, 不属于同刻, 不归并。
+     */
+    private fun MutableList<LrcLine>.mergeSameTime() {
+        var keep = 0
+        for (index in indices) {
+            val line = this[index]
+            if (keep > 0) {
+                val prev = this[keep - 1]
+                if (prev.timeMs >= 0 && prev.timeMs == line.timeMs) {
+                    this[keep - 1] = prev.copy(text = prev.text + "\n" + line.text)
+                    continue
+                }
+            }
+            this[keep++] = line
+        }
+        while (size > keep) removeAt(lastIndex)
     }
 
     /** 把时间轴转成逐行 LRC: 多语种叠加在同一时间戳上的几行拆成独立行, 系统侧按行读。 */
