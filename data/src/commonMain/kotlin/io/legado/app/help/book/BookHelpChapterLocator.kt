@@ -12,7 +12,7 @@ import kotlin.math.min
  * 换源章节定位算法 (app 端 `BookHelp.getDurChapter` 及其私有辅助方法的 commonMain 下沉版)。
  *
  * 原滞留 jvmAndAndroidMain 仅因两个章节号正则用 `java.util.regex.Pattern`, 此处等价改写为
- * kotlin [Regex] (正则串一字未改), 全平台 (Android/JVM/iOS/鸿蒙) 共用同一份实现。
+ * kotlin [Regex], 全平台 (Android/JVM/iOS/鸿蒙) 共用同一份实现。
  */
 object BookHelpChapterLocator {
 
@@ -107,9 +107,8 @@ object BookHelpChapterLocator {
     }
 
     private val regexOther by lazy {
-        // 所有非字母数字中日韩文字 CJK区+扩展A-F区
-        @Suppress("RegExpDuplicateCharacterInClass")
-        return@lazy "[^\\w\\u4E00-\\u9FEF〇\\u3400-\\u4DBF\\u20000-\\u2A6DF\\u2A700-\\u2EBEF]".toRegex()
+        // 所有非字母数字中日韩文字 CJK统一区+扩展A区
+        return@lazy "[^\\w\\u4E00-\\u9FEF〇\\u3400-\\u4DBF]".toRegex()
     }
 
     @Suppress("RegExpUnnecessaryNonCapturingGroup", "RegExpSimplifiable")
