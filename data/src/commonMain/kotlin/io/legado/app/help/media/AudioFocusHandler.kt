@@ -1,6 +1,5 @@
 package io.legado.app.help.media
 
-import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.PreferenceProviders
 
@@ -37,7 +36,6 @@ enum class AudioFocusChange {
  * 卡片状态变化时顺带开关音频会话/焦点 (见 [NowPlayingSink.setAudioFocus])。
  */
 class AudioFocusHandler(
-    private val logTag: String,
     private val isPaused: () -> Boolean,
     private val onPause: (abandonFocus: Boolean) -> Unit,
     private val onResume: () -> Unit,
@@ -56,37 +54,21 @@ class AudioFocusHandler(
 
     /** 处理一次焦点变更事件 (各端事件源翻译成 [AudioFocusChange] 后调用)。 */
     fun onFocusChange(change: AudioFocusChange) {
-        if (ignoreAudioFocus) {
-            AppLog.put("忽略音频焦点处理($logTag)")
-            return
-        }
+        if (ignoreAudioFocus) return
         when (change) {
-            AudioFocusChange.Gain -> {
-                if (needResumeOnGain) {
-                    AppLog.put("音频焦点获得,继续($logTag)")
-                    needResumeOnGain = false
-                    onResume()
-                } else {
-                    AppLog.put("音频焦点获得($logTag)")
-                }
+            AudioFocusChange.Gain -> if (needResumeOnGain) {
+                needResumeOnGain = false
+                onResume()
             }
 
-            AudioFocusChange.Loss -> {
-                AppLog.put("音频焦点丢失,暂停($logTag)")
-                onPause(true)
+            AudioFocusChange.Loss -> onPause(true)
+
+            AudioFocusChange.LossTransient -> if (!isPaused()) {
+                needResumeOnGain = true
+                onPause(false)
             }
 
-            AudioFocusChange.LossTransient -> {
-                AppLog.put("音频焦点暂时丢失,暂停($logTag)")
-                if (!isPaused()) {
-                    needResumeOnGain = true
-                    onPause(false)
-                }
-            }
-
-            AudioFocusChange.LossTransientCanDuck -> {
-                AppLog.put("音频焦点短暂丢失,不做处理($logTag)")
-            }
+            AudioFocusChange.LossTransientCanDuck -> Unit
         }
     }
 

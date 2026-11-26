@@ -102,7 +102,6 @@ abstract class BaseReadAloudService : BaseService() {
     }
     private val audioFocus by lazy {
         AudioFocusController(
-            logTag = "TTS",
             isPaused = { pause },
             onPause = { abandon -> pauseReadAloud(abandon) },
             onResume = { resumeReadAloud() }

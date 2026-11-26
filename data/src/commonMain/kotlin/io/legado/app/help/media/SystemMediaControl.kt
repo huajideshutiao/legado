@@ -125,7 +125,6 @@ object SystemMediaControl {
      * 且 `ignoreAudioFocus` 时连系统焦点都不申请。
      */
     private val audioFocusHandler = AudioFocusHandler(
-        logTag = "Media",
         isPaused = { !isPlaying },
         // abandonFocus=true (永久丢失) 时顺带归还平台焦点/停音频会话, 对照 Android 的
         // `pauseSession(abandonFocus = true)`; 短暂丢失保留焦点以便 gain 后自动续播

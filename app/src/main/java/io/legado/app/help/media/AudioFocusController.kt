@@ -15,10 +15,9 @@ import io.legado.app.help.config.AppConfig
  * [AudioFocusChange]。
  *
  * [AppConfig.ignoreAudioFocus] 开启时 request 直接返回 true (不申请系统焦点), 事件回调也由
- * 状态机自行跳过 —— 与下沉前逐字一致。
+ * 状态机自行跳过。
  */
 class AudioFocusController(
-    private val logTag: String,
     private val isPaused: () -> Boolean,
     private val onPause: (abandonFocus: Boolean) -> Unit,
     private val onResume: () -> Unit
@@ -29,7 +28,6 @@ class AudioFocusController(
     }
 
     private val handler = AudioFocusHandler(
-        logTag = logTag,
         isPaused = isPaused,
         onPause = onPause,
         onResume = onResume,

@@ -165,7 +165,6 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
     }
     private val audioFocus by lazy {
         AudioFocusController(
-            logTag = "Audio",
             isPaused = { pause },
             onPause = { abandon -> pauseSession(abandon) },
             onResume = { resumeSession() }
