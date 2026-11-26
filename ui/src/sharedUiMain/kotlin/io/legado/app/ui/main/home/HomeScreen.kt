@@ -121,7 +121,7 @@ import org.jetbrains.compose.resources.stringResource
  * - [tabSections]: tabTitle -> 该 tab 下的展示项列表 (SnapshotStateMap 引用, 按需订阅)
  * - [sectionBooks]: sectionKey(tabTitle + " " + sectionId) -> 该展示项的书籍列表
  * - [sectionLoading]: 同 key -> 该展示项是否加载中
- * - [sectionError]: 同 key -> 该展示项是否加载出错
+ * - [sectionError]: 同 key -> 该展示项加载失败, 值为错误详情 (空白=无详情, 对照原版 LoadMoreView.errorMsg)
  * - [sectionOptions]: 同 key -> 该展示项的只读参数行快照
  * - [infiniteHasMore]: tabTitle -> 该 tab 的无限流是否还有更多
  *
@@ -134,7 +134,7 @@ data class HomeUiState(
     val tabSections: Map<String, List<HomeSection>>,
     val sectionBooks: Map<String, List<SearchBook>>,
     val sectionLoading: Map<String, Boolean>,
-    val sectionError: Map<String, Boolean>,
+    val sectionError: Map<String, String>,
     val sectionInvalidated: Map<String, Boolean>,
     val sectionOptions: Map<String, List<ExploreOptionUiState>>,
     val infiniteHasMore: Map<String, Boolean>,

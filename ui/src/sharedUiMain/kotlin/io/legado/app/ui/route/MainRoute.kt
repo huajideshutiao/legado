@@ -155,7 +155,7 @@ import legado.ui.generated.resources.draw
 import legado.ui.generated.resources.empty
 import legado.ui.generated.resources.error
 import legado.ui.generated.resources.help
-import legado.ui.generated.resources.home_source_invalid
+import legado.ui.generated.resources.error_load_msg
 import legado.ui.generated.resources.explore_option_invalidated
 import legado.ui.generated.resources.ic_help
 import legado.ui.generated.resources.import_bookshelf
@@ -496,7 +496,7 @@ private fun HomeTabContent(
                 section = section,
                 books = state.sectionBooks[homeSectionKey(tabTitle, section.id)] ?: emptyList(),
                 loading = state.sectionLoading[homeSectionKey(tabTitle, section.id)] == true,
-                error = state.sectionError[homeSectionKey(tabTitle, section.id)] == true,
+                errorMessage = state.sectionError[homeSectionKey(tabTitle, section.id)],
                 invalidated = state.sectionInvalidated[homeSectionKey(tabTitle, section.id)] == true,
                 options = state.sectionOptions[homeSectionKey(tabTitle, section.id)] ?: emptyList(),
                 onOptionSelect = { name, value ->
@@ -518,7 +518,7 @@ private fun HomeTabContent(
                 section = section,
                 options = state.sectionOptions[homeSectionKey(tabTitle, section.id)] ?: emptyList(),
                 invalidated = state.sectionInvalidated[homeSectionKey(tabTitle, section.id)] == true,
-                error = state.sectionError[homeSectionKey(tabTitle, section.id)] == true,
+                errorMessage = state.sectionError[homeSectionKey(tabTitle, section.id)],
                 onOptionSelect = { name, value ->
                     screenModel.onSectionOptionSelect(tabTitle, section, name, value)
                 },
@@ -618,7 +618,7 @@ private fun HomeSectionBlock(
     section: HomeSection,
     books: List<SearchBook>,
     loading: Boolean,
-    error: Boolean,
+    errorMessage: String?,
     invalidated: Boolean,
     options: List<ExploreOptionUiState>,
     onOptionSelect: (String, String) -> Unit,
@@ -628,8 +628,6 @@ private fun HomeSectionBlock(
     onBookLongClick: (SearchBook, String?) -> Unit,
     onMoreClick: () -> Unit,
 ) {
-    // 对照 LoadMoreView.showErrorDialog: 错误占位点击弹对话框 (原版无 retry 监听, 无按钮)
-    var showErrorDialog by remember { mutableStateOf(false) }
     // 稳定化回调: 上层槽每次调用都新建 lambda 实例, 直接透传时数据未变也会全量重组本区块
     val currentOnOptionSelect = rememberUpdatedState(onOptionSelect)
     val stableOnOptionSelect: (String, String) -> Unit =
@@ -665,10 +663,7 @@ private fun HomeSectionBlock(
                 text = stringResource(Res.string.explore_option_invalidated),
             )
 
-            error -> SectionStateText(
-                text = stringResource(Res.string.home_source_invalid),
-                onClick = { showErrorDialog = true },
-            )
+            errorMessage != null -> HomeSectionError(errorMessage)
 
             books.isEmpty() -> if (loading) {
                 SectionStateLoading()
@@ -691,14 +686,6 @@ private fun HomeSectionBlock(
                 else -> HomeRankList(books, stableOnBookClick, stableOnBookLongClick, blockId)
             }
         }
-    }
-    // 对照 LoadMoreView.showErrorDialog: 标题"错误" + 书源无效, 无按钮
-    if (showErrorDialog) {
-        AppAlertDialog(
-            onDismissRequest = { showErrorDialog = false },
-            title = stringResource(Res.string.error),
-            message = stringResource(Res.string.home_source_invalid),
-        )
     }
 }
 
@@ -729,6 +716,32 @@ private fun SectionStateText(text: String, onClick: (() -> Unit)? = null) {
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(vertical = DesignTokens.spacingMd),
     )
+}
+
+/**
+ * 展示项加载失败占位 + 点击固定详情 (普通区块与无限流共用同一展示规则)。
+ *
+ * 占位显示真实消息首行; 空白 (失败无详情) 只显示普通加载失败文案且不提供点击。
+ * 完整消息走既有 TextDialog, 内容在点击那一刻固定; 详情属于本次失败占位, 该区块
+ * 转入成功/其他状态而离开组合时随之消失, 不做保活、不自动重弹。
+ */
+@Composable
+private fun HomeSectionError(errorMessage: String) {
+    var errorDetail by remember { mutableStateOf<String?>(null) }
+    val detail = errorMessage.takeIf { it.isNotBlank() }
+    val errorLoadLine = detail?.lineSequence()?.firstOrNull()?.takeIf { it.isNotBlank() }
+        ?: stringResource(Res.string.error_load_msg, "")
+    SectionStateText(
+        text = errorLoadLine,
+        onClick = detail?.let { message -> { errorDetail = message } },
+    )
+    errorDetail?.let { message ->
+        TextDialog(
+            title = stringResource(Res.string.error),
+            content = message,
+            onDismiss = { errorDetail = null },
+        )
+    }
 }
 
 /** 对照 HomeSectionAdapter.RANK_LIMIT: 排行榜样式仅展示前 N 名 */
@@ -914,7 +927,7 @@ private fun HomeInfiniteHeader(
     section: HomeSection,
     options: List<ExploreOptionUiState>,
     invalidated: Boolean,
-    error: Boolean,
+    errorMessage: String?,
     onOptionSelect: (String, String) -> Unit,
     onOptionsSelect: (String, Set<String>) -> Unit,
     onOptionReset: (String) -> Unit,
@@ -944,8 +957,8 @@ private fun HomeInfiniteHeader(
         )
         if (invalidated) {
             SectionStateText(text = stringResource(Res.string.explore_option_invalidated))
-        } else if (error) {
-            SectionStateText(text = stringResource(Res.string.home_source_invalid))
+        } else if (errorMessage != null) {
+            HomeSectionError(errorMessage)
         }
     }
 }

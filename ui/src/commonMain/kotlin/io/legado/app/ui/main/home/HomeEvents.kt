@@ -18,6 +18,16 @@ data class HomeTabEvent(
     }
 }
 
+/**
+ * 主页展示项加载失败事件（对照原版 LoadMoreView.error(msg)：message 为错误详情，
+ * 空白时点击不弹详情对话框）。
+ */
+data class SectionErrorEvent(
+    val tabTitle: String,
+    val sectionId: String,
+    val message: String
+)
+
 /** 主页展示项变更事件，所属 HomeTabFragment 按 tabTitle 过滤后做增量更新。 */
 data class HomeSectionEvent(
     val action: String,

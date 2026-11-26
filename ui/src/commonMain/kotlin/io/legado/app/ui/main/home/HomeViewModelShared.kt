@@ -13,6 +13,9 @@ import io.legado.app.model.webBook.ExploreOptionUiState
 import io.legado.app.model.webBook.WebBook.getBookListAwait
 import io.legado.app.model.webBook.mergeExploreOptionDefinitions
 import io.legado.app.model.webBook.pluginFilterSessionOf
+import legado.ui.generated.resources.Res
+import legado.ui.generated.resources.home_source_invalid
+import org.jetbrains.compose.resources.getString
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
@@ -112,9 +115,9 @@ class HomeViewModelShared(
     val sectionLoadingChangedFlow: SharedFlow<Pair<String, String>> =
         _sectionLoadingChangedFlow.asSharedFlow()
 
-    /** 携带 tabTitle + sectionId: 该展示项书源失效, UI 需展示错误占位 */
-    private val _sectionErrorChangedFlow = signalFlow<Pair<String, String>>()
-    val sectionErrorChangedFlow: SharedFlow<Pair<String, String>> =
+    /** 携带 tabTitle + sectionId + 错误详情: 该展示项加载失败, 详情空白时点击不弹 (对照 LoadMoreView.errorMsg) */
+    private val _sectionErrorChangedFlow = signalFlow<SectionErrorEvent>()
+    val sectionErrorChangedFlow: SharedFlow<SectionErrorEvent> =
         _sectionErrorChangedFlow.asSharedFlow()
 
     /** 携带 tabTitle + sectionId: 失效状态本身由 UI 回读当前会话, 不在事件里夹旧 bool。 */
@@ -264,9 +267,13 @@ class HomeViewModelShared(
         try {
             val source = appDb.bookSourceDao.getBookSource(section.sourceUrl)
             if (source == null) {
+                // 源查不到: 与原版 home_source_invalid 同口径的失败详情
+                val missingSource = getString(Res.string.home_source_invalid)
                 synchronized(state.stateLock) {
                     if (state.sectionGenerations[id] == generation) {
-                        _sectionErrorChangedFlow.tryEmit(state.currentTitle to id)
+                        _sectionErrorChangedFlow.tryEmit(
+                            SectionErrorEvent(state.currentTitle, id, missingSource)
+                        )
                     }
                 }
                 return
@@ -329,7 +336,7 @@ class HomeViewModelShared(
             synchronized(state.stateLock) {
                 if (state.sectionGenerations[id] == generation) {
                     AppLog.put("主页[${state.currentTitle}]展示项[${section.title}]加载失败", e)
-                    _sectionErrorChangedFlow.tryEmit(state.currentTitle to id)
+                    _sectionErrorChangedFlow.tryEmit(SectionErrorEvent(state.currentTitle, id, e.message ?: ""))
                 }
             }
         } finally {
@@ -478,6 +485,8 @@ class HomeViewModelShared(
         try {
             val source = appDb.bookSourceDao.getBookSource(section.sourceUrl)
             if (source == null) {
+                // 源查不到: 与原版 home_source_invalid 同口径的失败详情
+                val missingSource = getString(Res.string.home_source_invalid)
                 val terminal = synchronized(state.stateLock) {
                     if (state.infiniteGeneration != generation) false
                     else {
@@ -489,7 +498,9 @@ class HomeViewModelShared(
                 }
                 if (terminal) {
                     synchronized(state.stateLock) {
-                        _sectionErrorChangedFlow.tryEmit(state.currentTitle to id)
+                        _sectionErrorChangedFlow.tryEmit(
+                            SectionErrorEvent(state.currentTitle, id, missingSource)
+                        )
                         _sectionLoadingChangedFlow.tryEmit(state.currentTitle to id)
                     }
                 }
@@ -586,7 +597,7 @@ class HomeViewModelShared(
             if (terminal) {
                 AppLog.put("主页[${state.currentTitle}]无限流[${section.title}]加载失败", e)
                 synchronized(state.stateLock) {
-                    _sectionErrorChangedFlow.tryEmit(state.currentTitle to id)
+                    _sectionErrorChangedFlow.tryEmit(SectionErrorEvent(state.currentTitle, id, e.message ?: ""))
                 }
             }
         } finally {

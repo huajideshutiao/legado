@@ -97,7 +97,8 @@ class HomeScreenModel : ScreenModel, HomeUiActions {
             _state.update {
                 it.copy(
                     sectionBooks = it.sectionBooks + (key to books),
-                    sectionError = it.sectionError + (key to false),
+                    // 成功即无错: 不保留错误键 (空串不是"无错"的表达)
+                    sectionError = it.sectionError - key,
                 )
             }
         }
@@ -123,11 +124,11 @@ class HomeScreenModel : ScreenModel, HomeUiActions {
 
     /** sectionErrorChangedFlow: 加载失败, 置 error + 清 loading (对照 HomeTabState.onSectionError) */
     private fun observeSectionError() = scope.launch {
-        viewModelShared.sectionErrorChangedFlow.collect { (tabTitle, sectionId) ->
-            val key = homeSectionKey(tabTitle, sectionId)
+        viewModelShared.sectionErrorChangedFlow.collect { event ->
+            val key = homeSectionKey(event.tabTitle, event.sectionId)
             _state.update {
                 it.copy(
-                    sectionError = it.sectionError + (key to true),
+                    sectionError = it.sectionError + (key to event.message),
                     sectionLoading = it.sectionLoading + (key to false),
                 )
             }
