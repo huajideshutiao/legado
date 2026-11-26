@@ -46,6 +46,8 @@ object Permissions {
     const val REQUEST_IGNORE_BATTERY_OPTIMIZATIONS =
         "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
 
+    const val SYSTEM_ALERT_WINDOW = "android.permission.SYSTEM_ALERT_WINDOW"
+
     object Group {
         val STORAGE = if (isManageExternalStorage()) {
             arrayOf(MANAGE_EXTERNAL_STORAGE)

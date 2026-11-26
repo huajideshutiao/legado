@@ -27,6 +27,7 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <queries>
         <intent>
@@ -328,6 +329,16 @@
                 <data android:pathSuffix=".TS" />
             </intent-filter>
         </activity>
+        <!-- 歌词浮窗外观设置: 普通应用对话框需要 Activity 窗口令牌; 浮窗服务用新任务启动本透明页,
+             对话框的外点/返回/输入焦点/键盘交给标准 Activity + 普通对话框处理 -->
+        <activity
+            android:name=".ui.book.audio.AudioLyricOverlayStyleActivity"
+            android:configChanges="locale|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode|density|fontScale"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/AppTheme.Transparent" />
         <!-- windowSoftInputMode 必须在 manifest 声明 (对照原版逐 Activity 的 adjustResize):
              adjustResize 下 contentInsets 与 visibleInsets 都含 ime, ViewRootImpl 的窗口
              平移闸门 (visibleInsets > contentInsets) 才是关的; 未声明时窗口停在

@@ -52,6 +52,10 @@ targets:
           # entitlements 只由 CODE_SIGN_ENTITLEMENTS 引用, 不进构建产物
           # (扩展那份在 ShareExtension/ 内, 随上面那条已整个目录排除)
           - "iosApp.entitlements"
+          # 画中画占位视频单独声明为 resources, 避免被源的资源类型推断漏掉
+          - "pip_lyric.mp4"
+      - path: pip_lyric.mp4
+        buildPhase: resources
     info:
       path: Info.plist
       properties:

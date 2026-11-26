@@ -232,6 +232,23 @@
     <string name="publish_lyric_summary">当前歌词行推到 now-playing 标题 (车机 / 蓝牙 / 锁屏), 会顶掉章节名</string>
     <string name="audio_energy_glow_title">动态文本辉光</string>
     <string name="audio_edge_glow_title">边缘光效</string>
+    <string name="audio_lyric_overlay">桌面歌词</string>
+    <string name="audio_lyric_overlay_style">歌词外观</string>
+    <string name="audio_lyric_overlay_enable">开启桌面歌词</string>
+    <string name="audio_lyric_overlay_disable">关闭桌面歌词</string>
+    <string name="audio_lyric_overlay_no_sync">暂无同步歌词</string>
+    <string name="audio_lyric_overlay_permission_toast">请在音频页允许显示在其他应用上层后开启桌面歌词</string>
+    <string name="audio_lyric_overlay_permission_rationale">桌面歌词需要允许显示在其他应用上层</string>
+    <string name="audio_lyric_overlay_text_mode">显示内容</string>
+    <string name="audio_lyric_overlay_bilingual">原文和翻译</string>
+    <string name="audio_lyric_overlay_original_only">只显示原文</string>
+    <string name="audio_lyric_overlay_translation_preferred">优先显示翻译</string>
+    <string name="audio_lyric_overlay_width">宽度 %1$d dp</string>
+    <string name="audio_lyric_overlay_font_size">字号 %1$d sp</string>
+    <string name="audio_lyric_overlay_background_alpha">背景不透明度 %1$d%</string>
+    <string name="audio_lyric_overlay_text_color">文字颜色</string>
+    <string name="audio_lyric_overlay_pip_size">画中画窗口大小由系统控制</string>
+    <string name="audio_lyric_overlay_system_style">歌词组件由系统绘制，这里只能选择显示内容</string>
     <string name="all_source">全部书源</string>
     <string name="precision_search">精准搜索</string>
     <string name="screen">筛选</string>
@@ -1192,7 +1209,6 @@ Windows: winget install shinchiro.mpv 或 scoop install mpv,
     <string name="mpv_open_website">打开 mpv 官网</string>
     <string name="mpv_auto_download">自动下载便携版</string>
     <string name="mpv_downloading">正在准备 mpv 便携版...</string>
-    <string name="mpv_downloading_percent">正在下载 mpv 便携版... %1$s%%</string>
     <string name="mpv_download_failed">下载 mpv 失败: %1$s
 可改用 winget/scoop 安装, 或手动下载后在配置项 mpvPath 指定</string>
     <string name="mpv_redetect">重新检测</string>

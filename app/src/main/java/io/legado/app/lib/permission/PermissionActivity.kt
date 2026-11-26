@@ -147,6 +147,18 @@ class PermissionActivity : AppCompatActivity() {
                     }
                 }
             }
+
+            Request.TYPE_REQUEST_OVERLAY -> showSettingDialog(permissions, rationale) {
+                try {
+                    val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                    intent.data = "package:$packageName".toUri()
+                    settingActivityResult.launch(intent)
+                } catch (e: Exception) {
+                    AppLog.put("请求悬浮窗权限出错\n$e", e, true)
+                    resultCallback()?.onError(e)
+                    finish()
+                }
+            }
         }
         // 对话框已关闭、Activity 仍可见时 (从系统设置页返回等), 返回键 = 取消权限请求,
         // 语义对齐 showSettingDialog 的 onCancelled: 回调拒绝结果 + finish。

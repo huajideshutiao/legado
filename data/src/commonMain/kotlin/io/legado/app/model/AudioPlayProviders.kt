@@ -30,6 +30,14 @@ interface AudioPlayCommander {
     val isServiceRunning: Boolean
 
     /**
+     * 播放会话是否存活 (与会话状态机同源: [io.legado.app.model.audio.AudioPlaySession] 终结即 false)。
+     *
+     * Android 的 [isServiceRunning] 覆盖服务宿主的整个寿命 (会话终结到 onDestroy 之间仍为 true),
+     * 浮窗开关归属与权限迟到回执必须按本值判断, 不能把服务宿主寿命当成播放会话寿命。
+     */
+    val isSessionRunning: Boolean get() = isServiceRunning
+
+    /**
      * Service 未启动时 setTimer 暂存目标分钟数 (对应 app 端 `AudioPlayService.pendingTimerMinute`)。
      *
      * 会话开启时读取此值装入 SleepTimer (见 `AudioPlaySession.ensureRunning`)。

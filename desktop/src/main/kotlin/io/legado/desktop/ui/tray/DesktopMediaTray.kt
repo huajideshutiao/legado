@@ -10,6 +10,7 @@ import io.legado.app.help.toast.DesktopTrayNotifier
 import io.legado.app.model.ActiveReadBookRegistry
 import io.legado.app.model.AudioPlayCommanders
 import io.legado.app.model.AudioPlayShared
+import io.legado.app.model.audio.AudioLyricOverlay
 import io.legado.app.service.ReadAloudControllerShared
 import io.legado.app.service.ReadAloudControllerShared.ReadAloudState
 import io.legado.app.ui.compose.platform.syncGetString
@@ -798,6 +799,14 @@ object DesktopMediaTray {
         val toggleLabel = if (paused) str("resume", "继续") else str("pause", "暂停")
         // 原版通知第 1 个 action 是 Timer (addTimer 每次 +10 分钟, 180 封顶再按归零)
         entries += MenuEntry(str("set_timer", "定时")) { AudioPlayShared.addTimer() }
+        // 桌面歌词浮窗开关 (关歌词不停播放)
+        entries += MenuEntry(
+            if (AudioLyricOverlay.enabled.value) {
+                str("audio_lyric_overlay_disable", "关闭桌面歌词")
+            } else {
+                str("audio_lyric_overlay_enable", "开启桌面歌词")
+            }
+        ) { AudioLyricOverlay.setEnabled(!AudioLyricOverlay.enabled.value) }
         entries += MenuEntry(toggleLabel) {
             if (paused) AudioPlayShared.resume() else AudioPlayShared.pause()
         }

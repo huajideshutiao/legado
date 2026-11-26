@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -13,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.collect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -36,9 +38,12 @@ import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.showSourceLogin
 import io.legado.app.model.AudioPlayShared
+import io.legado.app.model.AudioPlayCommanders
+import io.legado.app.model.audio.AudioLyricOverlay
 import io.legado.app.model.audioCoverFallback
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.audio.AudioPlayOverflowActions
+import io.legado.app.ui.book.audio.AudioLyricOverlayStyleDialog
 import io.legado.app.ui.book.audio.AudioPlayPlatformProviders
 import io.legado.app.ui.book.audio.AudioPlayScreenModel
 import io.legado.app.ui.book.audio.AudioPlaySidePanelKind
@@ -54,6 +59,7 @@ import io.legado.app.ui.compose.platform.AppShortcutHandler
 import io.legado.app.ui.compose.platform.MediaKeyLongPressState
 import io.legado.app.ui.compose.platform.hasActiveBackLayer
 import io.legado.app.ui.compose.platform.mediaPlaybackKeys
+import io.legado.app.ui.compose.platform.rememberString
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.AppOverlay
@@ -245,6 +251,7 @@ fun AudioPlayRoute(
 
     // 平台对话框状态 (对照 VideoPlayRoute showLogDialog / pendingBookmark)
     var showLogDialog by remember { mutableStateOf(false) }
+    var showLyricOverlayStyleDialog by remember { mutableStateOf(false) }
     var pendingBookmark by remember { mutableStateOf<Bookmark?>(null) }
     // 目录弹窗显示开关 (窄屏目录入口, 对照阅读页 ReaderDialogEvent.Toc → TocDialogHost)
     var showTocDialog by remember { mutableStateOf(false) }
@@ -320,6 +327,27 @@ fun AudioPlayRoute(
     var edgeGlowEnabled by remember {
         mutableStateOf(pref.getBoolean(PreferKey.audioEdgeGlow, PreferKey.audioGlowDefault))
     }
+    val lyricOverlayEnabled by AudioLyricOverlay.enabled.collectAsState()
+    // 未授权时申请沿可见页面的既有权限通道; 页面离开即撤销 (迟到授权不再回投)
+    var lyricOverlayPermissionPending by remember { mutableStateOf(false) }
+    var cancelLyricOverlayPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            cancelLyricOverlayPermission?.invoke()
+            cancelLyricOverlayPermission = null
+            lyricOverlayPermissionPending = false
+        }
+    }
+    val overlayCapability = PlatformCapabilityProviders.get()
+    var overlaySupported by remember {
+        mutableStateOf(overlayCapability.audioLyricOverlaySupported)
+    }
+    LaunchedEffect(overlayCapability.audioLyricOverlaySupportFlow) {
+        overlayCapability.audioLyricOverlaySupportFlow?.collect { overlaySupported = it }
+    }
+    val overlayStyleInAppMenu = overlayCapability.audioLyricOverlayStyleInAppMenu
+    val overlayWidthSupported = overlayCapability.audioLyricOverlayWidthSupported
+    val overlayVisualStyleSupported = overlayCapability.audioLyricOverlayVisualStyleSupported
     val overflowActions = AudioPlayOverflowActions(
         hasLogin = state.hasLogin,
         showGlowToggle = PlatformCapabilityProviders.get().audioEnergyGlowSupported,
@@ -335,6 +363,48 @@ fun AudioPlayRoute(
             edgeGlowEnabled = !edgeGlowEnabled
             pref.putBoolean(PreferKey.audioEdgeGlow, edgeGlowEnabled)
             AudioPlayShared.syncAudioOffload()
+        },
+        showLyricOverlayToggle = overlaySupported,
+        lyricOverlayEnabled = lyricOverlayEnabled,
+        onToggleLyricOverlay = {
+            when {
+                AudioLyricOverlay.enabled.value -> {
+                    lyricOverlayPermissionPending = false
+                    cancelLyricOverlayPermission = null
+                    AudioLyricOverlay.setEnabled(false)
+                }
+
+                lyricOverlayPermissionPending -> {
+                    // 申请中再点 = 撤销本次申请, 保持关
+                    cancelLyricOverlayPermission?.invoke()
+                    cancelLyricOverlayPermission = null
+                    lyricOverlayPermissionPending = false
+                }
+
+                // 没有存活的播放会话时不开启: 开关只属于本次会话, 不留给下一会话
+                AudioPlayCommanders.getOrNull()?.isSessionRunning != true -> Unit
+
+                PlatformCapabilityProviders.get().hasAudioLyricOverlayPermission() ->
+                    AudioLyricOverlay.setEnabled(true)
+
+                else -> {
+                    lyricOverlayPermissionPending = true
+                    val requestRevision = AudioLyricOverlay.enabledRevision
+                    cancelLyricOverlayPermission = PlatformCapabilityProviders.get()
+                        .requestAudioLyricOverlayPermission { granted ->
+                            // 申请期间任何一端显式开/关或会话终结都作废本次回执
+                            val stillWanted = lyricOverlayPermissionPending &&
+                                AudioLyricOverlay.enabledRevision == requestRevision
+                            lyricOverlayPermissionPending = false
+                            cancelLyricOverlayPermission = null
+                            if (granted && stillWanted &&
+                                AudioPlayCommanders.getOrNull()?.isSessionRunning == true
+                            ) {
+                                AudioLyricOverlay.setEnabled(true)
+                            }
+                        }
+                }
+            }
         },
         onLogin = {
             // 统一登录入口: URL 登录桌面端直开登录窗口 (2026-08-07);
@@ -386,6 +456,11 @@ fun AudioPlayRoute(
                     "${pos.toDurationTime()} / ${if (total > 0) total.toDurationTime() else "未知"}"
             }
             pendingBookmark = bookmark
+        },
+        onOpenLyricOverlayStyle = if (overlayStyleInAppMenu) {
+            { showLyricOverlayStyleDialog = true }
+        } else {
+            null
         },
         onShowAppLog = { showLogDialog = true },
     )
@@ -606,6 +681,22 @@ fun AudioPlayRoute(
                 }
             },
             onDismiss = { showTocDialog = false },
+        )
+    }
+
+    // iOS 画中画 / 鸿蒙系统歌词组件没有浮窗内的设置按钮, 入口由音频页菜单提供
+    if (showLyricOverlayStyleDialog) {
+        AudioLyricOverlayStyleDialog(
+            onDismissRequest = { showLyricOverlayStyleDialog = false },
+            showWidth = overlayWidthSupported,
+            showVisualStyle = overlayVisualStyleSupported,
+            note = when {
+                !overlayVisualStyleSupported ->
+                    rememberString("audio_lyric_overlay_system_style")
+                !overlayWidthSupported ->
+                    rememberString("audio_lyric_overlay_pip_size")
+                else -> null
+            },
         )
     }
 }

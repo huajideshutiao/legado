@@ -90,6 +90,9 @@ object BackupConfigShared {
         PreferKey.webServiceWakeLock,
         PreferKey.readAloudWakeLock,
         PreferKey.audioPlayWakeLock,
+        // 浮窗位置只在本机坐标系里成立, 不随配置迁移
+        PreferKey.audioLyricOverlayX,
+        PreferKey.audioLyricOverlayY,
         "useZhLayout"
     )
 

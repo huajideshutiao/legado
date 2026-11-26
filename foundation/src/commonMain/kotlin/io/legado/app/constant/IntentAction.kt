@@ -25,6 +25,9 @@ object IntentAction {
     /** 按两个辉光开关重算解码省电策略 (开关切换后发给播放服务) */
     const val syncAudioOffload = "syncAudioOffload"
 
+    /** 切换桌面歌词浮窗 (服务/媒体自定义动作下发, 关歌词不停止音频) */
+    const val lyricOverlay = "lyricOverlay"
+
     // ===== MainActivity 通知 contentIntent 身份 action (与 route extra 配套) =====
     // 通知点击统一走 MainActivity → toLaunchRequest → NavigateTo(route); 各通知用不同 action
     // 保证 PendingIntent 身份不同 (FLAG_UPDATE_CURRENT 下 extras 不会被互相覆盖, 对齐 origin

@@ -28,6 +28,7 @@ import io.legado.app.help.http.registerNativeHttpProvider
 import io.legado.app.help.http.registerSharedCookieJarBridge
 import io.legado.app.help.image.registerReaderImageResolver
 import io.legado.app.help.media.registerOhosMediaNotificationController
+import io.legado.app.ui.book.audio.OhosAudioLyricOverlayHost
 import io.legado.app.help.notification.registerOhosNotificationProgress
 import io.legado.app.help.registerNativeDirectLinkUploadProviders
 import io.legado.app.help.registerNativeExploreKindsCacheProvider
@@ -350,6 +351,8 @@ fun registerOhosProviders() {
     registerOhosAudioPlayCommanders()
     // 系统媒体控制 (AVSession / 播控中心 / 锁屏控制卡片)
     registerOhosMediaNotificationController()
+    // 歌词组件能力查询与系统桌面歌词下发; 不支持时入口由 capability 隐藏
+    OhosAudioLyricOverlayHost.attach()
     // 换源平台 provider (commonMain ChangeBookSourceViewModelShared 调用, 须在 WebBookProviders 之后)
     registerNativeChangeBookSourcePlatform()
     // 书架管理平台 provider (commonMain BookshelfManageViewModelShared 调用, 须在 WebBookProviders 之后)

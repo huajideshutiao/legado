@@ -186,6 +186,18 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
     // 已组合的字符串, 所以与安卓一样靠重启生效 (对照原版 appCtx.restart())
     override val languageSwitchSupported: Boolean get() = true
 
+    // 桌面歌词是同级独立窗口, 无系统权限门槛
+    override val audioLyricOverlaySupported: Boolean get() = true
+
+    override fun hasAudioLyricOverlayPermission(): Boolean = true
+
+    override fun requestAudioLyricOverlayPermission(
+        onResult: (Boolean) -> Unit,
+    ): () -> Unit {
+        onResult(true)
+        return {}
+    }
+
     /** 关闭主窗口可缩小到系统托盘 (仅托盘图标能上屏的桌面环境)。 */
     override val closeToTraySupported: Boolean get() = DesktopMediaTray.traySupported()
 

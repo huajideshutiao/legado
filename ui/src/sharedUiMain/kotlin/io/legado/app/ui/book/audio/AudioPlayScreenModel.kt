@@ -109,6 +109,14 @@ data class AudioPlayOverflowActions(
     val edgeGlowEnabled: Boolean = true,
     /** 切换边缘光效 */
     val onToggleEdgeGlow: () -> Unit = {},
+    /** 本端是否有桌面歌词浮窗落点 (仅 Android/Desktop 接入, 其余端隐藏入口) */
+    val showLyricOverlayToggle: Boolean = false,
+    /** 本次播放会话的桌面歌词开关是否开启 */
+    val lyricOverlayEnabled: Boolean = false,
+    /** 切换桌面歌词 (未授权时走可见页面的既有权限通道并保持关) */
+    val onToggleLyricOverlay: () -> Unit = {},
+    /** 打开歌词外观设置 (iOS/鸿蒙浮窗自身没有设置按钮时由音频页菜单提供) */
+    val onOpenLyricOverlayStyle: (() -> Unit)? = null,
 )
 
 object AudioPlayPlatformProviders {

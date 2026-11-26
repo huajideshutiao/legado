@@ -88,6 +88,7 @@ import kotlinx.coroutines.withContext
 import platform.Foundation.NSBundle
 import platform.Foundation.NSDate
 import platform.Foundation.NSURL
+import platform.AVKit.AVPictureInPictureController
 import platform.Foundation.dateWithTimeIntervalSince1970
 import platform.UIKit.UIAlertAction
 import platform.UIKit.UIAlertActionStyleCancel
@@ -339,6 +340,16 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
     // AVAudioSession 真按 exclusive 切 MixWithOthers (见 IosMediaNotificationController
     // .setAudioFocus → applyAudioSession), 所以"忽略音频焦点"开关在本端真实生效
     override val audioFocusSupported: Boolean get() = true
+
+    // 跨应用歌词只在系统画中画里成立 (iOS 公开 API 没有 Android 悬浮窗/鸿蒙歌词组件
+    // 的等价物)。PiP 控制器本身要求系统支持, 不支持就不显示入口, 不做自绘悬浮降级。
+    override val audioLyricOverlaySupported: Boolean
+        get() = AVPictureInPictureController.isPictureInPictureSupported()
+    override fun hasAudioLyricOverlayPermission(): Boolean = true
+
+    // 画中画窗口尺寸由系统按视频比例决定, 不能任意调宽; 字号/颜色/背景仍可自定义
+    override val audioLyricOverlayWidthSupported: Boolean get() = false
+    override val audioLyricOverlayStyleInAppMenu: Boolean get() = true
 
     override fun shareText(text: String) {
         presentShareSheet(listOf(text))

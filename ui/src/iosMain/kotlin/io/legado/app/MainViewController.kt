@@ -30,6 +30,7 @@ import io.legado.app.ui.IosPlatformCapabilities
 import io.legado.app.ui.IosPlatformServices
 import io.legado.app.ui.IosNotificationPublisher
 import io.legado.app.ui.book.audio.AudioPlayPlatformProviders
+import io.legado.app.ui.book.audio.IosAudioLyricOverlayHost
 import io.legado.app.ui.book.audio.SharedAudioPlayPlatformProvider
 import io.legado.app.ui.book.manga.IosMangaReaderPlatform
 import io.legado.app.ui.book.manga.MangaReaderScreenModel
@@ -80,6 +81,8 @@ fun MainViewController(): UIViewController {
     PlatformServiceProviders.register(IosPlatformServices)
     ReaderPlatformProviders.register(IosReaderPlatformProvider)
     AudioPlayPlatformProviders.register(SharedAudioPlayPlatformProvider)
+    // iOS 跨应用歌词走系统画中画; 在窗口创建前挂上, 只随播放开关启停
+    IosAudioLyricOverlayHost.attach()
     MangaReaderScreenModel.Providers.register(IosMangaReaderPlatform)
     VideoPlayPlatformProviders.register(IosVideoPlayPlatformProvider)
     // 通知点击处理 (解出 userInfo 里的路由 → LaunchRequestBus 导航)。

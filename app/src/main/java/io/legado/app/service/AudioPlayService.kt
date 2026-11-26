@@ -5,8 +5,10 @@ package io.legado.app.service
 import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.provider.Settings
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -20,6 +22,7 @@ import io.legado.app.base.BaseService
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.IntentAction
 import io.legado.app.constant.NotificationId
+import io.legado.app.constant.Status
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.exoplayer.ExoPlayerHelper
 import io.legado.app.help.i18n.androidAppString
@@ -38,6 +41,7 @@ import io.legado.app.model.audio.AudioPlayAnalyzeRuleFactoryImpl
 import io.legado.app.model.audio.AudioPlayController
 import io.legado.app.model.audio.AudioPlaySession
 import io.legado.app.model.audio.AudioPlaySessionHost
+import io.legado.app.model.audio.AudioLyricOverlay
 import io.legado.app.model.audio.ExoPlayerAudioPlayController
 import io.legado.app.receiver.MediaButtonReceiver
 import io.legado.app.service.AudioPlayService.Companion.MAX_LRC_TEXT
@@ -50,6 +54,8 @@ import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 /**
@@ -69,6 +75,11 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
         @JvmStatic
         var isRun = false
             private set
+
+        /** 播放会话是否存活 (会话状态机终结即 false; 服务宿主可能存活到 onDestroy)。 */
+        @JvmStatic
+        val sessionRunning: Boolean
+            get() = instance?.session?.isRunning == true
 
         /** 运行中的实例 (onCreate 置, onDestroy 清)。 */
         @JvmStatic
@@ -131,6 +142,7 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
 
         private const val APP_ACTION_STOP = "Stop"
         private const val APP_ACTION_TIMER = "Timer"
+        private const val APP_ACTION_LYRIC_OVERLAY = "LyricOverlay"
 
         /**
          * 整段 LRC 文本的 metadata 键: 小米 MIUI 与华为 EMUI 的锁屏歌词读它自己滚动。
@@ -184,6 +196,10 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
     private var mediaSessionCompat: MediaSessionCompat? = null
     private var cover: Bitmap = BookCover.notificationDefaultCover
 
+    /** 桌面歌词悬浮窗宿主与开关观察 (随会话建立/终结挂载与释放)。 */
+    private val lyricOverlayHost by lazy { AudioLyricOverlayHost(this, lifecycleScope) }
+    private var lyricOverlayWatchJob: Job? = null
+
     /** 前台通知宿主 (去重 + 刷新 + 前台启动, 与朗读共用同一实现)。 */
     private val notificationHost by lazy {
         MediaNotificationHost(
@@ -192,7 +208,14 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
             async = { block -> execute { block() } },
             build = ::createNotification,
             dedupKey = {
-                listOf(pause, session.timerMinute, AudioPlay.book?.name, AudioPlay.durChapter?.title, cover)
+                listOf(
+                    pause,
+                    session.timerMinute,
+                    AudioPlay.book?.name,
+                    AudioPlay.durChapter?.title,
+                    cover,
+                    AudioLyricOverlay.enabled.value,
+                )
             },
             errorLog = { message, e -> AppLog.put("创建音频播放通知出错,$message", e, true) },
             onForegroundFailure = { stopSelf() },
@@ -242,6 +265,8 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
                     intent.getIntExtra("position", AudioPlay.durChapterPos)
                 )
 
+                IntentAction.lyricOverlay -> toggleLyricOverlay()
+
                 IntentAction.playData -> loadCover(AudioPlay.durCoverUrl)
                 IntentAction.stop -> stopSelf()
             }
@@ -252,6 +277,9 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
     override fun onDestroy() {
         super.onDestroy()
         session.endSession()
+        lyricOverlayWatchJob?.cancel()
+        lyricOverlayWatchJob = null
+        lyricOverlayHost.release()
         // 运行态随宿主销毁清理: 会话终结而宿主仍存活时它必须保持, 否则复用实例上的
         // 暂停/恢复/进度/媒体键与对外播控态全部失效
         isRun = false
@@ -262,6 +290,11 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
         exoPlayer.release()
         mediaSessionCompat?.release()
         notificationHost.cancelOnDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        lyricOverlayHost.onConfigurationChanged()
     }
 
     /** 暂停: 先放掉唤醒锁与音频焦点, 再交会话落状态。 */
@@ -322,6 +355,8 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
     }
 
     override fun onSessionStart() {
+        lyricOverlayHost.attach()
+        armLyricOverlayWatch()
         armLrcWatch()
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PLAYING)
         loadCover(AudioPlay.durCoverUrl)
@@ -331,6 +366,9 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
         playbackLock.release()
         lrcWatchJob?.cancel()
         lrcWatchJob = null
+        lyricOverlayWatchJob?.cancel()
+        lyricOverlayWatchJob = null
+        lyricOverlayHost.release()
         audioFocus.abandon()
         // 先上报最终播放态再收尾: 位置与媒体会话都还在, 置 STOPPED 才落得下去
         // (引擎位置已由 AudioPlaySession.endSession 先存)
@@ -388,6 +426,7 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
                     when (action) {
                         APP_ACTION_STOP -> stopSelf()
                         APP_ACTION_TIMER -> session.addTimer()
+                        APP_ACTION_LYRIC_OVERLAY -> toggleLyricOverlay()
                     }
                 }
             })
@@ -405,11 +444,11 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
                 .setState(state, exoPlayer.currentPosition, 1f)
                 .setBufferedPosition(exoPlayer.bufferedPosition)
                 // 媒体卡片 (Android 13+) 的按钮顺序 = 自定义动作的添加顺序 (先添加的排最左):
-                // 定时在左、停止在右, 与通知栏动作顺序 (见 createNotification) 同一口径
+                // 歌词在左、停止在右, 与通知栏动作顺序 (见 createNotification) 同一口径
                 .addCustomAction(
-                    APP_ACTION_TIMER,
-                    androidAppString("set_timer"),
-                    R.drawable.ic_time_add_24dp
+                    APP_ACTION_LYRIC_OVERLAY,
+                    lyricOverlayActionTitle(),
+                    lyricOverlayIcon()
                 )
                 .addCustomAction(
                     APP_ACTION_STOP,
@@ -490,6 +529,46 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
         }
     }
 
+    // ---------- 桌面歌词 ----------
+
+    private fun toggleLyricOverlay() {
+        if (AudioLyricOverlay.enabled.value) {
+            AudioLyricOverlay.setEnabled(false)
+            return
+        }
+        // 通知/媒体卡入口不能拉权限页: 只标准 Toast 提示从可见音频页授权, 保持关
+        if (!Settings.canDrawOverlays(this)) {
+            toastOnUi(androidAppString("audio_lyric_overlay_permission_toast"))
+            return
+        }
+        AudioLyricOverlay.setEnabled(true)
+    }
+
+    /** 开关变化刷新通知与媒体卡自定义动作; 首值不重发 (会话建立已有自己的播放态上报)。 */
+    private fun armLyricOverlayWatch() {
+        lyricOverlayWatchJob?.cancel()
+        lyricOverlayWatchJob = lifecycleScope.launch {
+            AudioLyricOverlay.enabled.drop(1).collect {
+                val state = when (AudioPlayShared.status) {
+                    Status.PLAY -> PlaybackStateCompat.STATE_PLAYING
+                    Status.PAUSE -> PlaybackStateCompat.STATE_PAUSED
+                    else -> PlaybackStateCompat.STATE_STOPPED
+                }
+                upMediaSessionPlaybackState(state)
+                upAudioPlayNotification()
+            }
+        }
+    }
+
+    private fun lyricOverlayActionTitle(): String = androidAppString(
+        if (AudioLyricOverlay.enabled.value) "audio_lyric_overlay_disable"
+        else "audio_lyric_overlay_enable"
+    )
+
+    private fun lyricOverlayIcon(): Int =
+        if (AudioLyricOverlay.enabled.value) R.drawable.ic_lyrics_24dp
+        else R.drawable.ic_lyrics_off_24dp
+
     // ---------- 通知 ----------
 
     private fun createNotification(): NotificationCompat.Builder {
@@ -531,9 +610,9 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
                 sessionToken = mediaSessionCompat?.sessionToken,
                 actions = listOf(
                     MediaPlaybackNotification.Action(
-                        R.drawable.ic_time_add_24dp,
-                        androidAppString("set_timer"),
-                        servicePendingIntent<AudioPlayService>(IntentAction.addTimer)
+                        lyricOverlayIcon(),
+                        lyricOverlayActionTitle(),
+                        servicePendingIntent<AudioPlayService>(IntentAction.lyricOverlay)
                     ),
                     MediaPlaybackNotification.Action(
                         R.drawable.ic_skip_previous,

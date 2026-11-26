@@ -5,6 +5,7 @@ import fs from '@ohos.file.fs';
 import avSession from '@ohos.multimedia.avsession';
 import wantAgent, { WantAgent } from '@ohos.app.ability.wantAgent';
 import common from '@ohos.app.ability.common';
+import { BusinessError } from '@kit.BasicServicesKit';
 import type Want from '@ohos.app.ability.Want';
 import { BridgeCommand, parseBridgeCommand } from './BridgeDispatch';
 import { acquireAudioTask, releaseAudioTask } from './ContinuousTaskArbiter';
@@ -179,6 +180,17 @@ const AUDIO_PLAY_ROUTE: string = 'route:audio_play';
 // 已下发的卡片元数据指纹 (相同就跳过 setAVMetadata, 对照 app 端 loadCover 的 lastCoverUrl 短路)
 let lastMetadataKey: string = '';
 
+// 播控卡片最近一次字段: 系统歌词组件只换 lyric 时不能把标题/封面从元数据里丢掉。
+let lastCardTitle: string = '';
+let lastCardArtist: string = '';
+let lastCardAuthor: string = '';
+let lastCardCover: string = '';
+let lastCardDuration: number = 0;
+
+// 系统桌面歌词 (AVSession 歌词组件) 状态; 只在 ArkTS 主线程读写
+let currentLyricText: string = '';
+let desktopLyricEnabled: boolean = false;
+
 // ===== 视频画面: 按逻辑播放面 owner 记真实 XComponent 面 =====
 // 每个真实面 (Index.ets LegadoVideoSurface 的实例 controller) 由 Kotlin 逻辑播放面 owner 归属:
 // 真实 onLoad 登记该 owner 的 surfaceId/controller, 真实 disappear/release 按 controller 引用摘自己,
@@ -343,6 +355,10 @@ interface MediaCommand extends BridgeCommand {
   isPlaying?: boolean;
   isPaused?: boolean;
   coverUrl?: string;
+  /** 仅 setDesktopLyric: AVSession 元数据的 LRC 全文 (≤40960 字节) */
+  lyric?: string;
+  /** 仅 setDesktopLyric: true=显示系统歌词组件, false=隐藏并关闭组件 */
+  visible?: boolean;
   /** 装源为本次序号; 视频播控/stop/release 回带本面最后一次实际装源序号 (按 owner+seq 核当前槽) */
   seq?: number;
   /** 视频逻辑播放面 owner (Kotlin 单调分配; 音频命令不带) */
@@ -359,6 +375,8 @@ interface MediaEventPayload {
   cachedDuration?: number;
   position?: number;
   command?: string; // 播控指令: play / pause / stop / next / previous / seek
+  /** 仅 desktopLyricSupported: 系统/设备是否支持 AVSession 歌词组件 */
+  supported?: boolean;
   /** 仅 onVideoSizeChange: 视频解码分辨率 (px), 供画面缩放算平移边界 */
   width?: number;
   height?: number;
@@ -466,6 +484,16 @@ export function handleMediaCommand(commandJson: string): void {
     case 'clearNowPlaying':
       handleClearNowPlaying().catch((err: Error) => {
         console.error('[MediaBridge] clearNowPlaying failed: ' + (err.message ?? String(err)));
+      });
+      break;
+    case 'queryDesktopLyric':
+      handleQueryDesktopLyric().catch((err: Error) => {
+        console.error('[MediaBridge] queryDesktopLyric failed: ' + (err.message ?? String(err)));
+      });
+      break;
+    case 'setDesktopLyric':
+      handleSetDesktopLyric(cmd).catch((err: Error) => {
+        console.error('[MediaBridge] setDesktopLyric failed: ' + (err.message ?? String(err)));
       });
       break;
     case 'enterPictureInPicture':
@@ -1652,6 +1680,110 @@ async function switchBackgroundTask(
   }
 }
 
+/** 系统是否支持 AVSession 歌词组件; API 缺失=false, 查询异常=undefined (不是能力结论)。 */
+async function isDesktopLyricSupportedSafe(): Promise<boolean | undefined> {
+  try {
+    if (typeof avSession.isDesktopLyricSupported !== 'function') {
+      return false;
+    }
+    return await avSession.isDesktopLyricSupported();
+  } catch (e) {
+    console.error('[MediaBridge] isDesktopLyricSupported failed: ' + (e as Error).message);
+    return undefined;
+  }
+}
+
+/**
+ * 下发 AVSession 元数据: 复用最近一次播控字段, 只更新 lyric/封面等变化项。
+ * 歌词组件只认 AVMetadata.lyric, 但它与播控卡片共用同一份元数据, 不能每次只写 lyric。
+ */
+async function pushAvMetadata(session: avSession.AVSession): Promise<void> {
+  const metadataKey: string = lastCardTitle + '#' + lastCardArtist + '#' + lastCardAuthor +
+    '#' + lastCardCover + '#' + lastCardDuration.toString() + '#' + currentLyricText;
+  if (metadataKey === lastMetadataKey) {
+    return;
+  }
+  lastMetadataKey = metadataKey;
+  const metadata: avSession.AVMetadata = {
+    assetId: 'legado_media',
+    title: lastCardTitle,
+    artist: lastCardArtist,
+    author: lastCardAuthor,
+    duration: lastCardDuration
+  };
+  // 空字符串会被当成非法图片路径, 无封面时不带该字段
+  if (lastCardCover.length > 0) {
+    metadata.mediaImage = lastCardCover;
+  }
+  // 系统歌词组件只接受 LRC 格式; 空文本时不要带该字段
+  if (currentLyricText.length > 0) {
+    metadata.lyric = currentLyricText;
+  }
+  await session.setAVMetadata(metadata);
+}
+
+/** 查询系统/设备是否支持歌词组件, 结果回投 Kotlin 决定音频页入口显隐。 */
+async function handleQueryDesktopLyric(): Promise<void> {
+  const supported = await isDesktopLyricSupportedSafe();
+  if (supported === undefined) {
+    // 查询本身失败不等于设备不支持; 不写能力终态, 稍后重查。
+    setTimeout(() => {
+      handleQueryDesktopLyric().catch((e: Error) => {
+        console.error('[MediaBridge] queryDesktopLyric retry error: ' + e.message);
+      });
+    }, 2000);
+    return;
+  }
+  emitEvent(PLAYER_ID_SESSION, { event: 'desktopLyricSupported', supported: supported });
+}
+
+/**
+ * 显示/隐藏系统桌面歌词组件。
+ *
+ * 顺序对齐官方文档: 先把 LRC 写进 AVMetadata.lyric, 再 enableDesktopLyric, 最后控制可见性。
+ * 不支持时只回投不可用事件, 不创建替代悬浮窗。
+ */
+async function handleSetDesktopLyric(cmd: MediaCommand): Promise<void> {
+  const visible: boolean = cmd.visible === true;
+  // 隐藏只走现有会话: 会话正在退役时不要 ensureAvSession 重建幽灵卡片。
+  const session = visible ? await ensureAvSession() : currentAvSession;
+  if (session == undefined) {
+    return;
+  }
+  const supported = await isDesktopLyricSupportedSafe();
+  if (supported === false) {
+    emitEvent(PLAYER_ID_SESSION, { event: 'desktopLyricUnsupported' });
+    return;
+  }
+  if (supported === undefined) {
+    // 查询异常不是能力结论; 保留开关与入口, 本次只放弃下发。
+    return;
+  }
+  try {
+    currentLyricText = visible ? (cmd.lyric ?? '') : '';
+    await pushAvMetadata(session);
+    if (visible) {
+      if (!desktopLyricEnabled) {
+        await session.enableDesktopLyric(true);
+        desktopLyricEnabled = true;
+      }
+      await session.setDesktopLyricVisible(true);
+    } else {
+      if (desktopLyricEnabled) {
+        await session.setDesktopLyricVisible(false);
+        await session.enableDesktopLyric(false);
+        desktopLyricEnabled = false;
+      }
+    }
+  } catch (e) {
+    console.error('[MediaBridge] setDesktopLyric error: ' + (e as Error).message);
+    // 只有 6600111 是"设备不支持"的能力结论; 传输/销毁竞态等错误不降级为永久不可用。
+    if ((e as BusinessError).code === 6600111) {
+      emitEvent(PLAYER_ID_SESSION, { event: 'desktopLyricUnsupported' });
+    }
+  }
+}
+
 /** 同步元数据与状态至系统播控卡片。 */
 async function handleSyncNowPlaying(cmd: MediaCommand): Promise<void> {
   const session = await ensureAvSession();
@@ -1665,28 +1797,12 @@ async function handleSyncNowPlaying(cmd: MediaCommand): Promise<void> {
   }
 
   try {
-    const title: string = cmd.title ?? '';
-    const artist: string = cmd.artist ?? '';
-    const author: string = cmd.album ?? '';
-    const cover: string = cmd.coverUrl ?? '';
-    const duration: number = cmd.duration ?? 0;
-    const metadataKey: string = title + '#' + artist + '#' + author +
-      '#' + cover + '#' + duration.toString();
-    if (metadataKey !== lastMetadataKey) {
-      lastMetadataKey = metadataKey;
-      const metadata: avSession.AVMetadata = {
-        assetId: 'legado_media',
-        title: title,
-        artist: artist,
-        author: author,
-        duration: duration
-      };
-      // 空字符串会被当成非法图片路径, 无封面时不带该字段
-      if (cover.length > 0) {
-        metadata.mediaImage = cover;
-      }
-      await session.setAVMetadata(metadata);
-    }
+    lastCardTitle = cmd.title ?? '';
+    lastCardArtist = cmd.artist ?? '';
+    lastCardAuthor = cmd.album ?? '';
+    lastCardCover = cmd.coverUrl ?? '';
+    lastCardDuration = cmd.duration ?? 0;
+    await pushAvMetadata(session);
 
     let stateCode = avSession.PlaybackState.PLAYBACK_STATE_STOP;
     if (cmd.isPlaying === true) {
@@ -1702,7 +1818,7 @@ async function handleSyncNowPlaying(cmd: MediaCommand): Promise<void> {
         updateTime: new Date().getTime()
       },
       speed: cmd.speed ?? 1.0,
-      duration: duration
+      duration: lastCardDuration
     };
     await session.setAVPlaybackState(playbackState);
   } catch (e) {
@@ -1719,6 +1835,13 @@ async function handleSyncNowPlaying(cmd: MediaCommand): Promise<void> {
 async function handleClearNowPlaying(): Promise<void> {
   await setBackgroundTask(false);
   lastMetadataKey = '';
+  lastCardTitle = '';
+  lastCardArtist = '';
+  lastCardAuthor = '';
+  lastCardCover = '';
+  lastCardDuration = 0;
+  currentLyricText = '';
+  desktopLyricEnabled = false;
   const session = currentAvSession;
   if (session == undefined) {
     return;

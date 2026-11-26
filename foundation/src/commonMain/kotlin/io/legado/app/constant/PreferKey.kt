@@ -141,6 +141,22 @@ object PreferKey {
 
     /** 上面两个辉光开关的默认值 (读取处统一引用它, 不各写一遍字面量) */
     const val audioGlowDefault = true
+
+    /**
+     * 桌面歌词浮窗位置 (本机坐标, 本机保存)。
+     *
+     * 位置只在当前设备上有意义, 两个键随备份排除 (见 BackupConfigShared.ignorePrefKeys);
+     * 样式键走正常备份。
+     */
+    const val audioLyricOverlayX = "audioLyricOverlayX"
+    const val audioLyricOverlayY = "audioLyricOverlayY"
+
+    /** 桌面歌词浮窗样式 (随配置备份)。 */
+    const val audioLyricOverlayDisplayMode = "audioLyricOverlayDisplayMode"
+    const val audioLyricOverlayWidth = "audioLyricOverlayWidth"
+    const val audioLyricOverlayFontSize = "audioLyricOverlayFontSize"
+    const val audioLyricOverlayTextColor = "audioLyricOverlayTextColor"
+    const val audioLyricOverlayBackgroundAlpha = "audioLyricOverlayBackgroundAlpha"
     const val progressBarBehavior = "progressBarBehavior"
     const val sourceEditMaxLine = "sourceEditMaxLine"
     const val ttsTimer = "ttsTimer"

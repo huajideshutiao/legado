@@ -136,6 +136,7 @@ import io.legado.desktop.model.webBook.DesktopImageControllerProvider
 import io.legado.desktop.tts.DesktopSystemTtsEngine
 import io.legado.desktop.ui.ChromeStripSpacer
 import io.legado.desktop.ui.DesktopDialogHost
+import io.legado.desktop.ui.DesktopLyricOverlayWindow
 import io.legado.desktop.ui.DesktopNativeChromeHost
 import io.legado.desktop.ui.DesktopPlatformCapabilities
 import io.legado.desktop.ui.DesktopPlatformServices
@@ -682,6 +683,9 @@ private fun runDesktopApp() = application {
             WindowExceptionHandler { DesktopCrashHandler.handleCrash(it, "Compose 未捕获异常") }
         }
     ) {
+    // 桌面歌词浮窗: 同级独立窗口 (不进主窗口内容, 不继承窗口控制条); 只在 GUI 根建窗,
+    // --server 模式不经过本组合, 不会触发 AWT
+    DesktopLyricOverlayWindow()
     Window(
         onCloseRequest = closeWindow,
         visible = windowVisible,

@@ -350,7 +350,8 @@ private fun toggleFullscreen() {
  * 惯例), 再用"按下时窗口位置 + 鼠标绝对位移"跟随; 还原瞬间的窗口位置突变被按下时
  * 重校准吸收, 无跳变。禁用延迟/轮询, 纯事件驱动。
  */
-private fun Modifier.windowDragger(window: ComposeWindow): Modifier = pointerInput(window) {
+internal fun Modifier.windowDragger(window: ComposeWindow, onMoved: () -> Unit = {}): Modifier =
+    pointerInput(window) {
     var grabOffset: Point? = null
     var wmHandled = false
     detectDragGestures(
@@ -372,8 +373,15 @@ private fun Modifier.windowDragger(window: ComposeWindow): Modifier = pointerInp
             val mouse = MouseInfo.getPointerInfo()?.location ?: return@detectDragGestures
             window.setLocation(mouse.x - offset.x, mouse.y - offset.y)
         },
-        onDragEnd = { grabOffset = null; wmHandled = false },
-        onDragCancel = { grabOffset = null; wmHandled = false },
+        onDragEnd = {
+            grabOffset = null
+            wmHandled = false
+            onMoved()
+        },
+        onDragCancel = {
+            grabOffset = null
+            wmHandled = false
+        },
     )
 }
 

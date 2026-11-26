@@ -38398,7 +38398,6 @@ HSPLlegado/ui/generated/resources/String7_commonMainKt;->mpv_auto_download_deleg
 HSPLlegado/ui/generated/resources/String7_commonMainKt;->mpv_detached_playing_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String7_commonMainKt;->mpv_download_failed_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String7_commonMainKt;->mpv_downloading_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
-HSPLlegado/ui/generated/resources/String7_commonMainKt;->mpv_downloading_percent_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String7_commonMainKt;->mpv_install_guide_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String7_commonMainKt;->mpv_not_found_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String7_commonMainKt;->mpv_open_in_browser_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;

@@ -526,6 +526,22 @@ private fun AudioPlayOverflowMenu(actions: AudioPlayOverflowActions) {
                 dismiss()
                 actions.onAddBookmark()
             }
+            if (actions.showLyricOverlayToggle) {
+                DropdownMenuItem(onClick = { dismiss(); actions.onToggleLyricOverlay() }) {
+                    Text(
+                        rememberString("audio_lyric_overlay"),
+                        color = AppTheme.colors.primaryText,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AppMenuCheckbox(checked = actions.lyricOverlayEnabled)
+                }
+                if (actions.onOpenLyricOverlayStyle != null) {
+                    AudioOverflowItem("audio_lyric_overlay_style") {
+                        dismiss()
+                        actions.onOpenLyricOverlayStyle.invoke()
+                    }
+                }
+            }
             if (actions.showGlowToggle) {
                 DropdownMenuItem(onClick = { dismiss(); actions.onToggleGlow() }) {
                     Text(

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
+import android.provider.Settings
 import androidx.annotation.StringRes
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -116,6 +117,8 @@ internal class Request : OnRequestPermissionsResultCallback {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         toIgnoreBatterySetting(deniedPermissions)
                     }
+                } else if (deniedPermissions.contains(Permissions.SYSTEM_ALERT_WINDOW)) {
+                    toOverlaySetting(deniedPermissions)
                 } else if (deniedPermissions.isNotEmpty()) {
                     App.instance.startActivity<PermissionActivity> {
                         putExtra(PermissionActivity.KEY_RATIONALE, rationale)
@@ -163,6 +166,12 @@ internal class Request : OnRequestPermissionsResultCallback {
 
                 Permissions.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS -> {
                     if (!powerManager.isIgnoringBatteryOptimizations(App.instance.packageName)) {
+                        deniedPermissionList.add(permission)
+                    }
+                }
+
+                Permissions.SYSTEM_ALERT_WINDOW -> {
+                    if (!Settings.canDrawOverlays(App.instance)) {
                         deniedPermissionList.add(permission)
                     }
                 }
@@ -267,6 +276,16 @@ internal class Request : OnRequestPermissionsResultCallback {
         }
     }
 
+    private fun toOverlaySetting(deniedPermissions: Array<String>) {
+        App.instance.startActivity<PermissionActivity> {
+            putExtra(PermissionActivity.KEY_RATIONALE, rationale)
+            putExtra(PermissionActivity.KEY_INPUT_REQUEST_TYPE, TYPE_REQUEST_OVERLAY)
+            putExtra(PermissionActivity.KEY_INPUT_PERMISSIONS_CODE, requestCode)
+            putExtra(PermissionActivity.KEY_INPUT_REQUEST_ID, id)
+            putExtra(PermissionActivity.KEY_INPUT_PERMISSIONS, deniedPermissions)
+        }
+    }
+
     override fun onRequestPermissionsResult(
         permissions: Array<String>,
         grantResults: IntArray
@@ -310,5 +329,6 @@ internal class Request : OnRequestPermissionsResultCallback {
         const val TYPE_MANAGE_ALL_FILES_ACCESS = 3
         const val TYPE_REQUEST_NOTIFICATIONS = 4
         const val TYPE_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS = 5
+        const val TYPE_REQUEST_OVERLAY = 6
     }
 }

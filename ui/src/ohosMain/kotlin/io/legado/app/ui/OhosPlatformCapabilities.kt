@@ -28,6 +28,7 @@ import io.legado.app.help.file.OhosDirAuthorizations
 import io.legado.app.help.file.OhosFilePickerException
 import io.legado.app.help.file.copyDocumentTo
 import io.legado.app.help.file.releasePickedDir
+import io.legado.app.help.media.OhosMediaNotificationController
 import io.legado.app.help.copyToClipboard as copyTextToClipboard
 import io.legado.app.help.readFromClipboard
 import io.legado.app.help.openURL
@@ -124,6 +125,19 @@ object OhosPlatformCapabilities : NativePlatformCapabilities {
     }
 
     override val capabilityScope: CoroutineScope get() = scope
+
+    // 鸿蒙跨应用歌词只走系统 AVSession 歌词组件 (API 23+), 不支持 SYSTEM_FLOAT_WINDOW/
+    // PiP 替代; 是否可用由 ArkTS isDesktopLyricSupported 查询回投, 未确认前入口隐藏。
+    override val audioLyricOverlaySupported: Boolean
+        get() = OhosMediaNotificationController.desktopLyricSupported
+    override val audioLyricOverlaySupportFlow: StateFlow<Boolean>
+        get() = OhosMediaNotificationController.desktopLyricSupportFlow
+    override fun hasAudioLyricOverlayPermission(): Boolean = true
+
+    // 组件窗口和样式都由系统绘制, 应用只能选择 LRC 文本内容
+    override val audioLyricOverlayWidthSupported: Boolean get() = false
+    override val audioLyricOverlayVisualStyleSupported: Boolean get() = false
+    override val audioLyricOverlayStyleInAppMenu: Boolean get() = true
 
     /**
      * 保存日志到书籍保存位置 (对照原版 `AboutFragment.saveLog` 的三段式: 未设置则提示中止、

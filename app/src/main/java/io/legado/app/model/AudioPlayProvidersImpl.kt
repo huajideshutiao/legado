@@ -28,6 +28,9 @@ object AudioPlayProvidersImpl : AudioPlayCommander {
     override val isServiceRunning: Boolean
         get() = AudioPlayService.isRun
 
+    override val isSessionRunning: Boolean
+        get() = AudioPlayService.sessionRunning
+
     override var pendingTimerMinute: Int
         get() = AudioPlayService.pendingTimerMinute
         set(value) {

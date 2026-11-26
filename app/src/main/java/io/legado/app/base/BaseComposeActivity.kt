@@ -41,6 +41,8 @@ import io.legado.app.utils.hideSoftInput
 import io.legado.app.utils.observeEvent
 import io.legado.app.utils.setLightNavigationBar
 import io.legado.app.utils.setLightStatusBar
+import io.legado.app.utils.isNightMode
+import io.legado.app.utils.sysConfiguration
 import io.legado.app.utils.setNavigationBarColorAuto
 import io.legado.app.utils.setStatusBarColorAuto
 import io.legado.app.utils.windowSize
@@ -203,6 +205,13 @@ abstract class BaseComposeActivity(
         // 故不再按多窗口状态分叉
         if (fullScreen) {
             edgeToEdge()
+        }
+        // 透明宿主: 系统栏底色交给页外内容, 图标明暗跟随系统深浅色; 深链透明壳同此
+        if (theme == Theme.Transparent) {
+            val isSystemNight = sysConfiguration.isNightMode
+            setLightStatusBar(!isSystemNight)
+            setLightNavigationBar(!isSystemNight)
+            return
         }
         val bg = ThemeConfig.curBgImagePath
         if (bg.isNullOrBlank()) {

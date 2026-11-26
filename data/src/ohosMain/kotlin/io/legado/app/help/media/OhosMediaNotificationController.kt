@@ -1,8 +1,11 @@
 package io.legado.app.help.media
 
 import io.legado.app.help.tts.OhosReadAloudHost
+import io.legado.app.model.audio.AudioLyricOverlay
 import io.legado.app.napi.OhosNativeBridge
 import io.legado.app.utils.KS_JSON
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 
 /**
@@ -11,6 +14,27 @@ import kotlinx.serialization.Serializable
  * 归属判定与取值都在 [SystemMediaControl], 这里只做 JSON 编解码。
  */
 object OhosMediaNotificationController : NowPlayingSink, OhosNativeBridge.MediaEventListener {
+
+    /** ArkTS isDesktopLyricSupported 回投; 未查询/不支持时为 false, 入口隐藏。 */
+    private val desktopLyricSupportState = MutableStateFlow(false)
+    val desktopLyricSupportFlow: StateFlow<Boolean> get() = desktopLyricSupportState
+    val desktopLyricSupported: Boolean get() = desktopLyricSupportState.value
+
+    /** 查询系统歌词组件能力 (API 23+ 且设备支持才为 true); 查询异常由 ArkTS 侧重试。 */
+    fun queryDesktopLyric() = send(MediaCommand(action = "queryDesktopLyric"))
+
+    /** 交给 ArkTS 的 AVSession 元数据 lyric 字段; visible=false 时关闭系统歌词组件。 */
+    fun setDesktopLyric(lrc: String, visible: Boolean) {
+        // 能力未确认/不支持时不发跨端命令, 不无意义地触碰系统会话。
+        if (!desktopLyricSupportState.value) return
+        send(
+            MediaCommand(
+                action = "setDesktopLyric",
+                lyric = lrc.takeIf { it.isNotEmpty() },
+                visible = visible,
+            )
+        )
+    }
 
     // ===== NowPlayingSink =====
 
@@ -42,6 +66,19 @@ object OhosMediaNotificationController : NowPlayingSink, OhosNativeBridge.MediaE
         val payload = runCatching {
             KS_JSON.decodeFromString(SessionCommandPayload.serializer(), eventJson)
         }.getOrNull() ?: return
+        when (payload.event) {
+            "desktopLyricSupported" -> {
+                desktopLyricSupportState.value = payload.supported == true
+                return
+            }
+
+            // 只由 ArkTS 确认的 6600111 / 查询 false 回投; 传输或销毁竞态错误不会走到这里。
+            "desktopLyricUnsupported" -> {
+                desktopLyricSupportState.value = false
+                AudioLyricOverlay.setEnabled(false)
+                return
+            }
+        }
         if (payload.event != "onCommand") return
         val command = when (payload.command) {
             "play" -> RemoteMediaCommand.Play
@@ -70,6 +107,8 @@ object OhosMediaNotificationController : NowPlayingSink, OhosNativeBridge.MediaE
         val isPlaying: Boolean? = null,
         val isPaused: Boolean? = null,
         val coverUrl: String? = null,
+        val lyric: String? = null,
+        val visible: Boolean? = null,
     )
 
     @Serializable
@@ -77,6 +116,7 @@ object OhosMediaNotificationController : NowPlayingSink, OhosNativeBridge.MediaE
         val event: String,
         val command: String? = null,
         val position: Long? = null,
+        val supported: Boolean? = null,
     )
 }
 

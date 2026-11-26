@@ -23,6 +23,7 @@ import io.legado.app.ui.book.source.BookSourceSort
 import io.legado.app.ui.compose.platform.syncGetString
 import io.legado.app.ui.widget.dialog.WaitDialogHandle
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
 import io.legado.app.utils.FlowBus
 import io.legado.app.utils.encodeURI
 import io.legado.app.utils.isAbsUrl
@@ -32,7 +33,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -447,6 +447,41 @@ interface PlatformCapabilities {
      * 仅 Android 的音频播放有 DSP offload; 其余端不存在这个取舍。
      */
     val audioEnergyGlowSupported: Boolean get() = false
+
+    /**
+     * 桌面歌词浮窗是否在本端有落点。
+     *
+     * Android 挂音频服务的悬浮窗 (需 SYSTEM_ALERT_WINDOW), 桌面建独立窗口;
+     * Harmony 仅在系统歌词组件可用 (API 23+) 时进入, iOS 仅在系统画中画可用时进入;
+     * 两端都不做无权/低版本降级, 不支持时入口隐藏。
+     */
+    val audioLyricOverlaySupported: Boolean get() = false
+
+    /** 桌面歌词浮窗权限是否已就绪 (Android 读 canDrawOverlays; 其余端无需申请)。 */
+    fun hasAudioLyricOverlayPermission(): Boolean = false
+
+    /** 浮窗宽度是否可调 (画中画/系统歌词组件的窗口尺寸由系统决定时为 false)。 */
+    val audioLyricOverlayWidthSupported: Boolean get() = true
+
+    /** 异步能力查询结果流 (鸿蒙 isDesktopLyricSupported); null = 该端能力是静态的。 */
+    val audioLyricOverlaySupportFlow: StateFlow<Boolean>? get() = null
+
+    /** 浮窗字号/颜色/背景是否可调 (鸿蒙系统歌词组件不开放样式时为 false)。 */
+    val audioLyricOverlayVisualStyleSupported: Boolean get() = true
+
+    /** 是否需要在音频页溢出菜单里额外提供"歌词外观"入口 (浮窗自身没有设置按钮的端)。 */
+    val audioLyricOverlayStyleInAppMenu: Boolean get() = false
+
+    /**
+     * 从当前可见页面申请桌面歌词浮窗权限。
+     *
+     * Android 走音频页既有的权限通道拉起系统悬浮窗权限页;
+     * 桌面无需申请, 直接回报已授权。返回值是撤销函数: 页面离开/会话结束时调用,
+     * 撤销未完成的申请, 迟到回执不再启用浮窗。
+     */
+    fun requestAudioLyricOverlayPermission(onResult: (Boolean) -> Unit): () -> Unit = {
+        onResult(false)
+    }
 
     /**
      * 绘制期模糊 (框架模糊修饰符) 在当前系统上是否真的生效。

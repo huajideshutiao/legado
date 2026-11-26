@@ -65,6 +65,8 @@ import io.legado.app.help.copyToFileAtomically
 import io.legado.app.help.file.AndroidDirAuthorizations
 import io.legado.app.help.i18n.androidAppString
 import io.legado.app.help.toast.Toasters
+import io.legado.app.lib.permission.Permissions
+import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.lib.theme.MonetColorExtract
 import io.legado.app.model.BookCover
 import io.legado.app.model.CheckSource
@@ -1437,6 +1439,29 @@ class AndroidPlatformCapabilities(
 
     // 安卓音频播放有 DSP offload, 与 PCM 能量拦截互斥, 辉光开关只在本端显示
     override val audioEnergyGlowSupported: Boolean get() = true
+
+    // 桌面歌词浮窗挂音频服务的 TYPE_APPLICATION_OVERLAY 窗口 (需系统悬浮窗权限)
+    override val audioLyricOverlaySupported: Boolean get() = true
+
+    override fun hasAudioLyricOverlayPermission(): Boolean = Settings.canDrawOverlays(activity)
+
+    override fun requestAudioLyricOverlayPermission(
+        onResult: (Boolean) -> Unit,
+    ): () -> Unit {
+        if (Settings.canDrawOverlays(activity)) {
+            onResult(true)
+            return {}
+        }
+        // 走既有权限通道 (可见音频页发起, 拒绝/取消都只回报 false)
+        val compat = PermissionsCompat.Builder()
+            .addPermissions(Permissions.SYSTEM_ALERT_WINDOW)
+            .rationale(androidAppString("audio_lyric_overlay_permission_rationale"))
+            .onGranted { onResult(true) }
+            .onDenied { onResult(false) }
+            .onError { onResult(false) }
+            .request()
+        return { compat.cancel() }
+    }
 
     // 框架的模糊修饰符仅在 Android 12 (API 31) 起的 RenderEffect 上有实现, 更低版本直接忽略
     override val drawBlurSupported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S

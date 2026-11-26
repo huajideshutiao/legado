@@ -348,6 +348,8 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         manager.cancelChapterLoad()
         manager.clearPendingSeek()
         LyricPublisher.detach()
+        // 会话真正终结: 浮窗开关回到默认关 (切章/暂停走 stopPlay/pause, 不到这里)
+        AudioLyricOverlay.resetSession()
         url = ""
         isPaused = true
         host.onSessionEnd()
