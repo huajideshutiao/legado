@@ -8,7 +8,7 @@ import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.Book
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.storage.BackupFileOps
-import io.legado.app.help.writeBytesAtomically
+import io.legado.app.help.copyToFileAtomically
 import io.legado.app.exception.SecurityException
 import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.LocalBookLocators
@@ -254,8 +254,7 @@ class NativeFileBookAccessor : FileBookAccessor {
      *
      * native 端无 SAF: 交给既有的 [WebDav.downloadTo] (savedPath, replaceExisting)
      * 边下边写有效书籍保存目录下的 `{fileName}` (用户在"书籍保存位置"选定),
-     * 不再经 [saveBookFile] (inputStream 重载) 的 `readFully()` 把整份文件读进内存 ——
-     * 峰值内存与文件大小无关。
+     * 不经中间字节数组中转 —— 峰值内存与文件大小无关。
      *
      * replaceExisting=true: 保持 [saveBookFile] (inputStream 重载) 的覆盖写语义
      * (downloadTo 在 replaceExisting=false 且文件已存在时直接返回, 不覆盖)。
@@ -332,13 +331,10 @@ class NativeFileBookAccessor : FileBookAccessor {
                     addSuppressed(e)
                 }
             }
-            // 进入物化前核父资格, 并在读完每一块后继续核: 撤销不必等整份读完
+            // 进入物化前核父资格; 之后每块写前由共享整份写入契约继续核, 撤销不必等整份写完
             parent?.ensureActive()
-            val bytes = inputStream.readFully(parent)
-            // 整份临时件就位后再替换正式名 (替换前由原语再核一次父): 写途中失败保留旧完整内容
-            if (!writeBytesAtomically(file.path, bytes, parent)) {
-                throw NoStackTraceException("写入书籍文件失败: ${file.path}")
-            }
+            // 分块写同目录临时件再原子改名: 失败按原异常类型抛出, 不伪装成别的失败类型
+            copyToFileAtomically(file.path, inputStream, parent)
             "file://" + file.absolutePath
         } finally {
             inputStream.close()
@@ -378,28 +374,6 @@ class NativeFileBookAccessor : FileBookAccessor {
 
 }
 
-/**
- * 读尽 [InputStream] 全部字节 (expect InputStream 无 readBytes, 手写累积)。
- *
- * [parent] 非空时每块前核资格: 真实父门贯通物化准备循环, 取消不必等整份读完。
- */
-internal fun InputStream.readFully(parent: Job? = null): ByteArray {
-    val chunks = mutableListOf<ByteArray>()
-    val buf = ByteArray(8192)
-    while (true) {
-        parent?.ensureActive()
-        val n = read(buf, 0, buf.size)
-        if (n <= 0) break
-        chunks.add(buf.copyOf(n))
-    }
-    val out = ByteArray(chunks.sumOf { it.size })
-    var off = 0
-    for (c in chunks) {
-        c.copyInto(out, off)
-        off += c.size
-    }
-    return out
-}
 
 /**
  * 压缩包子书回退: 子书文件读不到时按压缩包名找回原压缩包, 重新解压后打开同名书

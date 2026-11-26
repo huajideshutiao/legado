@@ -6,7 +6,7 @@ import io.legado.app.constant.DirUsage
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.storage.BackupFileOps
-import io.legado.app.help.writeBytesAtomically
+import io.legado.app.help.copyToFileAtomically
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.effectiveBookSaveDir
@@ -15,6 +15,7 @@ import io.legado.app.lib.webdav.WebDav
 import io.legado.app.model.analyzeRule.AnalyzeUrlCore
 import io.legado.app.utils.File
 import io.legado.app.utils.InputStream
+import io.legado.app.utils.toInputStream
 import io.legado.app.utils.IosSecurityScopeLease
 import io.legado.app.utils.IosSecurityScopedStorage
 import io.legado.app.utils.atomicWriteTempPath
@@ -217,16 +218,13 @@ class IosAuthorizedFileBookAccessor(
         fileName: String,
         parent: Job?,
     ): String {
-        // 父门与关闭都放进同一个保护范围: 已创建输入时也必须按保存入口的原契约关闭它
-        val bytes = try {
+        // 流在协调写入内分块写盘; 关闭归本入口 (保存入口的原契约: 返回/抛出前关闭输入)
+        return try {
             parent?.ensureActive()
-            inputStream.readFully(parent)
+            "file://" + writeSaveFile(fileName, inputStream, parent)
         } finally {
             inputStream.close()
         }
-        // 进入正式提交 (协调替换) 之前核真实父资格
-        parent?.ensureActive()
-        return "file://" + writeSaveFile(fileName, bytes, parent)
     }
 
     override suspend fun saveBookFile(
@@ -248,7 +246,7 @@ class IosAuthorizedFileBookAccessor(
             coroutineContext = currentCoroutineContext(),
         ).getByteArrayAwait()
         parent?.ensureActive()
-        return "file://" + writeSaveFile(fileName, bytes, parent)
+        return "file://" + writeSaveFile(fileName, bytes.toInputStream(), parent)
     }
 
     override suspend fun saveBookFileFromWebDav(webDav: WebDav, fileName: String): String {
@@ -308,9 +306,12 @@ class IosAuthorizedFileBookAccessor(
      *
      * 协调绑定真实父 ([IosSecurityScopedStorage.withAccessCaller] 的 caller): 等协调期间本请求
      * 被取消, 协调器对尚未起跑的写块 cancel() 不执行; 真起跑后的写触点再核一次父,
-     * 已撤销不得继续动正式件 ([writeBytesAtomically] 内部替换前还会再核同一父)。
+     * 已撤销不得继续动正式件。
+     *
+     * 落盘走共享整份写入契约 ([copyToFileAtomically]: 分块写同目录临时件 + 原子改名),
+     * 失败按原异常类型抛出, 不伪装成别的失败类型。
      */
-    private fun writeSaveFile(fileName: String, bytes: ByteArray, parent: Job?): String {
+    private fun writeSaveFile(fileName: String, input: InputStream, parent: Job?): String {
         val dir = requireBookSaveDir()
         return if (saveTargetExists(dir, fileName)) {
             IosSecurityScopedStorage.withAccessCaller(
@@ -319,9 +320,7 @@ class IosAuthorizedFileBookAccessor(
                 caller = parent,
             ) { coordinated ->
                 parent?.ensureActive()
-                if (!writeBytesAtomically(coordinated, bytes, parent)) {
-                    throw NoStackTraceException("写入书籍文件失败: $coordinated")
-                }
+                copyToFileAtomically(coordinated, input, parent)
                 coordinated
             }
         } else {
@@ -330,9 +329,7 @@ class IosAuthorizedFileBookAccessor(
             ) { coordinatedDir ->
                 val path = "$coordinatedDir/$fileName"
                 parent?.ensureActive()
-                if (!writeBytesAtomically(path, bytes, parent)) {
-                    throw NoStackTraceException("写入书籍文件失败: $path")
-                }
+                copyToFileAtomically(path, input, parent)
                 path
             }
         }
