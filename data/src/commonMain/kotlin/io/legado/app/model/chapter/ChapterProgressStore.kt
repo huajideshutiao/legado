@@ -85,9 +85,10 @@ object ChapterProgressStore {
     }
 
     /**
-     * 上传进度: 读 DB 最新行上传, 成功后只落 syncTime。
+     * 上传进度: 读 DB 最新行上传, 成功后只落同步时间。
      *
-     * 失败只记日志: 上传是尽力而为, 不该把宿主协程 (音频侧 = Service 生命周期) 拖死。
+     * 跨网络期间新进度/目录可能已写库, 回写只 PATCH syncTime 单列, 不用上传前读到的
+     * 整行覆盖。失败只记日志: 上传是尽力而为, 不该把宿主协程 (音频侧 = Service 生命周期) 拖死。
      */
     suspend fun uploadAwait(bookUrl: String) {
         runCatching {
@@ -98,7 +99,7 @@ object ChapterProgressStore {
             AppWebDavShared.uploadBookProgress(fresh)
             currentCoroutineContext().ensureActive()
             if (fresh.syncTime != syncTimeBefore) {
-                bookDao.update(fresh)
+                bookDao.upSyncTime(fresh.bookUrl, fresh.syncTime)
             }
         }.onFailure {
             currentCoroutineContext().ensureActive()
