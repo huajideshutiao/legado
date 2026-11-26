@@ -135,13 +135,30 @@ object AppPattern {
     )
 
     /**
+     * 本地可识别音频后缀 (导入与目录扫描共用): 按本端播放链能吃下的容器放宽,
+     * 与"对外投递申报"的 [audioFileTypes] 不是同一集合。
+     */
+    val localAudioFileExtensions: List<String> = listOf(
+        "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "ape", "amr", "mka", "aif", "aiff",
+    )
+
+    val localAudioFileRegex: Regex = Regex(
+        ".*\\.(${localAudioFileExtensions.joinToString("|")})$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** 本地可识别视频后缀: [videoFileTypes] 去掉 .ts (.ts 与 TypeScript 源码后缀冲突, 本地误报多)。 */
+    val localVideoFileExtensions: List<String> =
+        videoFileTypes.map { it.first }.filterNot { it == "ts" }
+
+    /**
      * 本地书导入 (选目录与选文件两条入口) 的选择面板过滤扩展名: 书文件 ∪ 压缩包 ∪ 音频 ∪ 视频。
      *
      * 面板过滤与导入页的可见/可导入判定同源于本清单 ([bookImportFileRegex]) —— 只喂面板会出现
      * "面板里选得到、列表里看不见"; 各端提供方报的类型并不可靠, 面板过滤只是收敛可选范围。
      */
     val bookImportFileExtensions = bookFileExtensions + archiveFileExtensions +
-        audioFileTypes.map { it.first } + videoFileTypes.map { it.first }
+        localAudioFileExtensions + localVideoFileExtensions
 
     /** 导入页可见/可导入的文件 (由 [bookImportFileExtensions] 派生, 与面板过滤同一份清单)。 */
     val bookImportFileRegex: Regex = Regex(

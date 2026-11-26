@@ -302,8 +302,9 @@ object NativeImportBook {
                 // importLocalFile 抛明确异常, 不静默跳过) —— 解压产物落"书籍保存位置"
                 FileBook.importLocalFile(file.path, parent)
             } else {
-                // 普通书文件: 先复制进沙盒再导入 (见类注释"沙盒语义")
-                FileBook.importLocalFile(sandboxCopy(file).path, parent)
+                // 普通书文件: 直接引用原文件 (外部目录的授权由各端 accessor 包裹),
+                // 不再复制进沙盒
+                FileBook.importLocalFile(file.path, parent)
             }
         }
         try {
@@ -351,12 +352,6 @@ object NativeImportBook {
         scope.launch {
             val bookDao = AppDbProviders.get().bookDao
             val book = bookDao.getBookByFileName(fileName) ?: return@launch
-            val saved = runCatching { sandboxCopy(file) }.getOrElse { return@launch }
-            val bookUrl = "file://" + saved.absolutePath
-            if (book.bookUrl != bookUrl) {
-                book.bookUrl = bookUrl
-                runCatching { bookDao.update(book) }
-            }
             AppNavigatorProviders.dispatch { push(book.toReadRoute()) }
         }
     }

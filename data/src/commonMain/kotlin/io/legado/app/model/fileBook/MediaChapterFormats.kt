@@ -11,13 +11,11 @@ import io.legado.app.constant.AppPattern
  */
 object MediaChapterFormats {
 
-    /** 可作媒体章节的音频后缀。 */
-    val audioSuffixes: List<String> = listOf(
-        "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "ape", "amr", "mka", "aif", "aiff",
-    )
+    /** 可作媒体章节的音频后缀 (与本地导入同一份清单)。 */
+    val audioSuffixes: List<String> = AppPattern.localAudioFileExtensions
 
-    /** 可作媒体章节的视频后缀 (与外部投递/播放器支持同一份清单)。 */
-    val videoSuffixes: List<String> = AppPattern.videoFileTypes.map { it.first }
+    /** 可作媒体章节的视频后缀 (与本地导入同一份清单, 不含 .ts)。 */
+    val videoSuffixes: List<String> = AppPattern.localVideoFileExtensions
 
     val audioRegex: Regex =
         Regex(".*\\.(${audioSuffixes.joinToString("|") { it }})$", RegexOption.IGNORE_CASE)

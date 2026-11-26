@@ -269,6 +269,8 @@ object IosSecurityScopedStorage {
         defaults.setObject(bookmark, forKey = IMPORT_ROOT_BOOKMARK_KEY)
         defaults.synchronize()
         synchronized(lock) { importRoot = AuthorizedRoot(DirUsage.BookTree, url, canonicalPath(path)) }
+        // 同时持久登记为书籍目录授权: 由导入页目录建出的目录书在冷启动 (未进导入页) 也要能读
+        registerAuthorized(DirUsage.BookTree, canonicalPath(path), bookmark)
         return path
     }
 
