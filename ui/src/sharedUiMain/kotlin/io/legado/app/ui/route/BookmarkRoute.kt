@@ -21,6 +21,7 @@ import io.legado.app.ui.root.AppRoute
 import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.ScreenModelStore
 import io.legado.app.ui.root.asBook
+import io.legado.app.ui.root.toReadRoute
 import io.legado.app.ui.root.toRouteRef
 import io.legado.app.utils.systemCurrentTimeMillis
 import kotlinx.coroutines.launch
@@ -95,10 +96,10 @@ fun BookmarkRoute(
                         Toasters.get().toast(getString(Res.string.no_book))
                         return@launch
                     }
-                    // 跳转阅读页定位到书签章节位置 (与 TocRoute.openBookmark 一致)
+                    // 跳转对应阅读页并定位到书签章节 (音频/视频/漫画/订阅各有自己的阅读页):
+                    // 写死文本阅读路由会让非文本书的书签落到错页
                     navigator.push(
-                        AppRoute.Reader(
-                            book.toRouteRef(),
+                        book.toRouteRef().toReadRoute(
                             bookmark.chapterIndex,
                             bookmark.chapterPos
                         )

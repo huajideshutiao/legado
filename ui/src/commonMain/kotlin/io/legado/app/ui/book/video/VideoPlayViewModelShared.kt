@@ -1244,7 +1244,8 @@ class VideoPlayViewModelShared(
             bookName = bookName,
             bookAuthor = book.author,
             chapterIndex = chapterIndex,
-            chapterPos = 0,
+            // 记真实播放位置 (毫秒): 点书签要回到这个位置, 而不是从头播
+            chapterPos = positionMs.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
             chapterName = chapterName,
             bookText = "",
             content = "${positionMs / 1000}s / ${durationMs / 1000}s",
