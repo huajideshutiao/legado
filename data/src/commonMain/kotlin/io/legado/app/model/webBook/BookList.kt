@@ -53,8 +53,8 @@ object BookList {
             appString(AppStringKey.error_get_web_content, analyzeUrl.ruleUrl)
         )
         val bookList = ArrayList<SearchBook>()
-        SourceDebugLoggers.log(bookSource.bookSourceUrl, "≡获取成功:${analyzeUrl.ruleUrl}")
-        SourceDebugLoggers.log(bookSource.bookSourceUrl, body, state = 10, showTime = false)
+        SourceDebugLoggers.log(bookSource.bookSourceUrl, "≡获取成功:${analyzeUrl.url}")
+        SourceDebugLoggers.log(bookSource.bookSourceUrl, body, state = 10)
         val analyzeRule = AnalyzeRuleFactories.create(ruleData, bookSource)
         analyzeRule.setContent(body).setBaseUrl(baseUrl)
         analyzeRule.setRedirectUrl(baseUrl)
@@ -159,7 +159,7 @@ object BookList {
             analyzeRule.setContent(body)
             SourceDebugLoggers.log(bookSource.bookSourceUrl, "┌判断是否有下一页")
             val raw = runCatching { analyzeRule.evalJS(hasMoreRuleStr, body) }.getOrNull()
-            SourceDebugLoggers.log(bookSource.bookSourceUrl, "└$raw")
+            SourceDebugLoggers.log(bookSource.bookSourceUrl, "└${raw ?: ""}")
             WebBookRuleUtils.parseBoolean(raw)
         }
         // 下一页地址规则 (对照原版订阅源列表的下一页规则): 从当前页响应里取链接,
@@ -281,7 +281,11 @@ object BookList {
             try {
                 searchBook.wordCount = analyzeRule.getStringList(ruleWordCount)
                     ?.joinToString(",") { wordCountFormat(it) }
-                SourceDebugLoggers.log(bookSource.bookSourceUrl, "└${searchBook.wordCount}", log)
+                SourceDebugLoggers.log(
+                    bookSource.bookSourceUrl,
+                    "└${searchBook.wordCount.orEmpty()}",
+                    log
+                )
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 SourceDebugLoggers.log(bookSource.bookSourceUrl, "└${e.message}", log)

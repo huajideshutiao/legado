@@ -12,7 +12,6 @@ import io.legado.app.help.source.SourceDebugLogger
 import io.legado.app.help.source.SourceDebugLoggerElement
 import io.legado.app.model.Debug.formatDuration
 import io.legado.app.model.analyzeRule.AnalyzeRuleCore
-import io.legado.app.model.analyzeRule.AnalyzeUrlCore
 import io.legado.app.model.analyzeRule.AnalyzeRuleFactories
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.model.webBook.WebBook.getBookInfoAwait
@@ -368,7 +367,6 @@ object Debug {
                 isSearch = false,
                 optionSelections = optionSelections,
                 onUrlResolved = { analyzeUrl ->
-                    logExploreUrl(requestId, analyzeUrl)
                     if (synchronized(lock) {
                             sessionActive && activeRequestId == requestId
                         }
@@ -401,23 +399,6 @@ object Debug {
         explore.start()
     }
 
-    /** 只记录真实请求已解析出的模板/选择/最终地址, 不额外求值。
-     * 模板与最终地址相同时，这两行与后续的获取成功重复，不再输出。 */
-    private fun logExploreUrl(requestId: Long, analyzeUrl: AnalyzeUrlCore) {
-        val substituted = analyzeUrl.ruleUrl != analyzeUrl.url
-        if (substituted) {
-            logFor(requestId, debugSource, "请求模板: ${analyzeUrl.ruleUrl}")
-        }
-        analyzeUrl.resolvedExploreOptions.forEach { option ->
-            val labels = option.options.joinToString(", ") { "${it.first}:${it.second}" }
-            val selected = option.selectionSnapshot().values.joinToString(",")
-            logFor(requestId, debugSource, "参数 ${option.name}: [$labels] 有效原始选择=$selected")
-        }
-        if (substituted) {
-            logFor(requestId, debugSource, "最终地址: ${analyzeUrl.url}")
-        }
-    }
-
     private fun searchDebug(
         scope: CoroutineScope,
         bookSource: BookSource,
@@ -435,7 +416,6 @@ object Debug {
                 1,
                 optionSelections = optionSelections,
                 onUrlResolved = { analyzeUrl ->
-                    logExploreUrl(requestId, analyzeUrl)
                     if (synchronized(lock) {
                             sessionActive && activeRequestId == requestId
                         }

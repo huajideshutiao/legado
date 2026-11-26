@@ -42,7 +42,7 @@ object BookInfo {
             appString(AppStringKey.error_get_web_content, baseUrl)
         )
         SourceDebugLoggers.log(bookSource.bookSourceUrl, "≡获取成功:${baseUrl}")
-        SourceDebugLoggers.log(bookSource.bookSourceUrl, body, state = 20, showTime = false)
+        SourceDebugLoggers.log(bookSource.bookSourceUrl, body, state = 20)
         val analyzeRule = AnalyzeRuleFactories.create(book, bookSource)
         analyzeRule.setContent(body).setBaseUrl(baseUrl)
         analyzeRule.setRedirectUrl(redirectUrl)
@@ -110,11 +110,10 @@ object BookInfo {
             currentCoroutineContext().ensureActive()
             SourceDebugLoggers.log(bookSource.bookSourceUrl, "┌获取字数")
             try {
-                analyzeRule.getStringList(infoRule.wordCount)
-                    ?.joinToString(",") { wordCountFormat(it) }.let {
-                    book.wordCount = it
-                    SourceDebugLoggers.log(bookSource.bookSourceUrl, "└${it}")
-                }
+                val wordCount = analyzeRule.getStringList(infoRule.wordCount)
+                    ?.joinToString(",") { wordCountFormat(it) }
+                book.wordCount = wordCount
+                SourceDebugLoggers.log(bookSource.bookSourceUrl, "└${wordCount.orEmpty()}")
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 SourceDebugLoggers.log(bookSource.bookSourceUrl, "└${e.message}")
