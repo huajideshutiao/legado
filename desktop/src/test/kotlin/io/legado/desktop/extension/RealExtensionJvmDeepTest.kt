@@ -22,12 +22,17 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import io.legado.app.help.file.AppFilesDir
+import io.legado.app.help.file.AppFilesDirs
 import io.legado.desktop.TestNetwork
 import io.legado.desktop.help.dex.CtorSiteFixer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.AfterClass
 import org.junit.BeforeClass
+import org.junit.ClassRule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
 import uy.kohesive.injekt.api.addSingletonFactory
@@ -154,9 +159,21 @@ class RealExtensionJvmDeepTest {
             return sampleApk(localFileName, apkUrl)
         }
 
+        /**
+         * 临时目录由 JUnit4 类规则管理 (assureDeletion): 删除失败 (文件向柄残留) 直接体现在测试结果里。
+         */
+        @JvmField
+        @ClassRule
+        val tempFiles: TemporaryFolder = TemporaryFolder.builder().assureDeletion().build()
+
+        /** 设置入口首句快照的原注册实现 (未注册时为 null); @BeforeClass 中途抛错后 @AfterClass 仍执行, 按它恢复。 */
+        private var savedFilesDirs: AppFilesDir? = null
+
         @BeforeClass
         @JvmStatic
         fun registerExtensionCompat() {
+            //首句先快照: 本类后段任何初始化失败都不能把原注册误判成未注册而清空
+            savedFilesDirs = runCatching { AppFilesDirs.get() }.getOrNull()
             // 与 Android 端 registerExtensionCompat 逐项对齐; 与 JvmExtensionLoaderTest 重复注册幂等
             Injekt.addSingleton(applicationStub)
             Injekt.addSingletonFactory<Json> {
@@ -174,6 +191,25 @@ class RealExtensionJvmDeepTest {
                     "Mozilla/5.0 (Linux; Android 13; Redmi 5 Plus) AppleWebKit/537.36 (KHTML, like Gecko) " +
                         "Chrome/120.0.0.0 Mobile Safari/537.36"
                 }
+            // 与生产启动序列对齐补注册 AppFilesDir: 扩展源构造期就会写 SharedPreferences, 缺注册
+            // 会在实例化点炸掉 (曾靠其他测试类先 bootstrap 的副作用顺序才偶尔能过); 指向临时目录
+            // 不触真实用户数据, 单类跑与全量跑结果一致; 结束后由 [tempFiles] 删除
+            val filesRoot = tempFiles.root
+            AppFilesDirs.register(object : AppFilesDir {
+                override val filesDir: String = File(filesRoot, "files").apply { mkdirs() }.absolutePath
+                override val cacheDir: String = File(filesRoot, "cache").apply { mkdirs() }.absolutePath
+                override val externalFilesDir: String? = null
+                override val externalCacheDir: String? = null
+            })
+        }
+
+        @AfterClass
+        @JvmStatic
+        fun restoreFilesDirs() {
+            // 临时注册不留给后继测试: 按注册前状态恢复 (本类先跑时是未注册态则清空)
+            val saved = savedFilesDirs
+            if (saved != null) AppFilesDirs.register(saved) else AppFilesDirs.reset()
+            savedFilesDirs = null
         }
     }
 
@@ -300,7 +336,8 @@ class RealExtensionJvmDeepTest {
         }
         assertTrue("样本应含接收者构造还原类, 实得 $targets", targets.isNotEmpty())
         targets.forEach { name ->
-            Class.forName(name, true, ext.classLoader)
+            // affectedClasses 产出 dex 内部名 (斜杠分隔), JVM binary name 必须点分
+            Class.forName(name.replace('/', '.'), true, ext.classLoader)
         }
     }
 
