@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,13 +51,28 @@ fun screenModelExceptionHandler(
  * ScreenModel / 共享 VM 的自管 scope 统一入口，见 [screenModelExceptionHandler]。
  *
  * 各处一律走本函数创建，不要再手写 `CoroutineScope(SupervisorJob() + xxx)`。
+ * 本入口是模型自管的 supervise 根 (无父 Job)。
  */
 fun screenModelScope(
     name: String,
     context: CoroutineContext = Dispatchers.Default,
     onError: ((Throwable) -> Unit)? = null,
+): CoroutineScope = screenModelScope(name, context, parent = null, onError = onError)
+
+/**
+ * 带可取消父 Job 的子 scope: 只创建 [parent] 下的独立子树, 取消子 scope 只收自己的子树,
+ * 取消父会连带取消; 异常仍按 [screenModelExceptionHandler] 隔离, 不上抛取消父。
+ *
+ * @param parent 子 scope 的父 Job (SupervisorJob 以它作父); 调用方已有子树归属时传入
+ * @param onError 额外的收尾动作, 隔离约定同 [screenModelExceptionHandler]
+ */
+fun screenModelScope(
+    name: String,
+    context: CoroutineContext = Dispatchers.Default,
+    parent: Job?,
+    onError: ((Throwable) -> Unit)? = null,
 ): CoroutineScope = CoroutineScope(
-    SupervisorJob() + context + screenModelExceptionHandler(name, onError)
+    SupervisorJob(parent) + context + screenModelExceptionHandler(name, onError)
 )
 
 object EmptyScreenModel : ScreenModel

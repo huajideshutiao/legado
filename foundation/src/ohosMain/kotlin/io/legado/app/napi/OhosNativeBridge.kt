@@ -792,7 +792,7 @@ object OhosNativeBridge {
     @Volatile
     private var mediaTsfn: OhosTsfnCallback? = null
 
-    /** media 事件监听器 Map<playerId, listener> (由各播放器按固定 id 注册)。 */
+    /** media 事件监听器 Map<playerId, listener> (每个 playerId 只投当前注册者)。 */
     private val mediaEventListeners = mutableMapOf<String, MediaEventListener>()
 
     /**
@@ -814,7 +814,7 @@ object OhosNativeBridge {
      * 按 playerId 设置 media 事件监听器 (由各播放器设置/清除)。
      *
      * @param playerId 播放实例 id, 如 [PLAYER_ID_AUDIO_BOOK] / [PLAYER_ID_HTTP_TTS]
-     * @param listener null 表示注销
+     * @param listener null 表示注销; 非 null 替换该 playerId 当前监听
      */
     fun setMediaEventListener(playerId: String, listener: MediaEventListener?) {
         synchronized(lock) {
@@ -822,6 +822,17 @@ object OhosNativeBridge {
                 mediaEventListeners.remove(playerId)
             } else {
                 mediaEventListeners[playerId] = listener
+            }
+        }
+    }
+
+    /**
+     * 按监听器引用注销: 只有当前注册者仍是本监听器时才摘除, 不误删后注册的新监听。
+     */
+    fun removeMediaEventListener(playerId: String, listener: MediaEventListener) {
+        synchronized(lock) {
+            if (mediaEventListeners[playerId] === listener) {
+                mediaEventListeners.remove(playerId)
             }
         }
     }
@@ -845,14 +856,14 @@ object OhosNativeBridge {
     /**
      * media 事件回调 (由 ArkTS 侧调 @CName legado_media_event 触发)。
      * ArkTS AVPlayer 状态变化 / 播放结束 / 错误 / 缓冲进度等事件通过 napi 回调推送给 Kotlin,
-     * 按 playerId 转发给对应的 [MediaEventListener]。
+     * 按 playerId 转发给当前 [MediaEventListener]。
      *
      * @param eventJson 事件 JSON (含 playerId + event, 如 `{"playerId":"httpTts","event":"onReady"}`)
      */
     fun onMediaEvent(eventJson: String) {
         val playerId = parsePlayerId(eventJson)
-        val listener = synchronized(lock) { mediaEventListeners[playerId] }
-        listener?.onMediaEvent(eventJson)
+        val listener = synchronized(lock) { mediaEventListeners[playerId] } ?: return
+        listener.onMediaEvent(eventJson)
     }
 
     /**

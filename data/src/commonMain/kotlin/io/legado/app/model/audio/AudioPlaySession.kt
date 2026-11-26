@@ -466,6 +466,8 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
                 AudioPlayController.STATE_READY -> {
                     hasRefreshedOnPlayError = false
                     host.onPlaybackReady()
+                    // 媒体真实就绪 (四端共用出口): 登记已接纳的书为已生效
+                    AudioPlayShared.onSessionReady()
                     manager.endLoading(playLoadingToken)
                     // 倍速重设: AVPlayer 的 play() 会把 rate 打回 1, mpv 换引擎实例后也回 1x
                     host.controller.setPlaybackSpeed(playSpeed)

@@ -9,8 +9,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.setValue
@@ -23,7 +21,7 @@ import androidx.compose.runtime.snapshotFlow
 import io.legado.app.help.toast.Toasters
 import io.legado.app.napi.OhosNativeBridge
 import io.legado.app.utils.KS_JSON
-import io.legado.app.utils.randomUUIDString
+import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,7 +47,7 @@ object OhosVideoPlayPlatformProvider : VideoPlayPlatformProvider {
      *
      * ArkTS 侧需以 [ARKUI_BUILDER_VIDEO_SURFACE] 为 key 调 `registerComposeInteropBuilder`
      * 注册一个 @Builder, 内部 `XComponent({type:'surface'}).onLoad{}` 取到 surfaceId 后
-     * 交给 MediaBridgeHandler 上对应 playerId 的 AVPlayer (`player.surfaceId = id`)。
+     * 按参数里的逻辑播放面 owner 登记给 MediaBridgeHandler, 只由该 owner 的槽绑面。
      * 播控命令仍走既有 media tsfn 通道, 与本视图无耦合。
      *
      * interactive=false: 触摸留给 Compose 控件层 (进度条/手势), ArkUI 侧不参与触摸测试。
@@ -65,49 +63,50 @@ object OhosVideoPlayPlatformProvider : VideoPlayPlatformProvider {
         // headerMap 必须与 url 同轨取: 书源视频与外部直投地址常靠 Referer/Cookie 过 CDN 防盗链,
         // 只把 url 递给 AVPlayer 就是裸请求 → 403, 观感是"黑屏一下然后报错"
         val headers = videoUrl?.headerMap?.toMap().orEmpty()
-        val ohosController = controller as? OhosVideoPlayerController
+        val ohosController = controller as OhosVideoPlayerController
 
         // 画面缩放: 以控制器为键 (控制器换实例后也要重发一次), 经 media 命令通道推给 ArkTS 侧 ——
         // XComponent 是原生 surface 混排节点, Compose 的图层变换作用不到它。
         LaunchedEffect(ohosController) {
-            snapshotFlow { screenModel.zoom.value }.collect { ohosController?.applyZoom(it) }
+            snapshotFlow { screenModel.zoom.value }.collect { ohosController.applyZoom(it) }
         }
 
         LaunchedEffect(url, headers) {
             if (url != null) {
-                ohosController?.loadUrl(url, headers)
+                ohosController.loadUrl(url, headers)
             } else {
                 // 切章/刷新把源置 null 只是"没有新源"的数据状态, 不是命令:
                 // 不显式 stop 的话上一章画面与声音会一直播到新章解析完
-                ohosController?.stop()
+                ohosController.stop()
             }
         }
 
-        // 无源时不挂 XComponent: AVPlayer 渲染到的是 ArkUI 侧的 surface, 新源到达前那块
-        // surface 还留着上一章的末帧 (声音已停但画面不走), 把节点移出组合就让位给黑底;
-        // 新 url 到达后重建 XComponent, onLoad 重新上报 surfaceId,
-        // `setVideoSurfaceId` / `bindVideoSurfaceIfNeeded` 两条路径都会把当前 player 绑上去。
-        if (url != null) {
-            // 认领记录在组合内登记, 先于 ArkUIView2 内部的 native 面构造; 认领身份随 parameter
-            // 同步下发, onLoad 事件按 token 记账; RememberObserver onForgotten/onAbandoned 清账,
-            // onRelease (真实卸载信号) 按认领身份解除绑定; 非空源切换分支不重建, 就绪态延续
-            val pipSurfaceClaim = remember(ohosController) {
-                ohosController?.let {
-                    OhosVideoPlayPlatformProvider.PipSurfaceClaim(it, randomUUIDString())
-                        .also(OhosVideoPlayPlatformProvider::registerPipSurfaceClaim)
-                }
+        // 无源时一般把 XComponent 移出组合: AVPlayer 渲染到的是 ArkUI 侧的 surface, 新源到达前
+        // 那块 surface 还留着上一章的末帧 (声音已停但画面不走), 移出就让位给黑底。
+        // 但本页仍在系统小窗 (或进入请求期) 时, 这块面就是小窗的内容: 拆掉等于把小窗内容抽走,
+        // 所以只在本页不在小窗时才移除。
+        val pipEntering by screenModel.pipEntering.collectAsState()
+        val keepSurface = url != null || pipEntering ||
+            rememberIsInPictureInPicture(ohosController) == true
+        if (keepSurface) {
+            // 本面的实际绑定在组合内建立并挂到所属控制器: 真实 onLoad 送达的 surfaceId 记在本面,
+            // 组合离开/放弃/onRelease 都按这个实际对象解除; 非空源切换分支不重建, 就绪态延续
+            val pipBinding = remember(ohosController) {
+                PipSurfaceBinding(ohosController).also { ohosController.pipBinding = it }
             }
-            // 认领身份经 builder 参数下发 (与视图建立同步, 不经异步命令通道); 按本次面/claim 固定
-            val pipClaimParameter = remember(pipSurfaceClaim) {
-                js { "pipClaim"(pipSurfaceClaim?.token.orEmpty()) }
+            // 逻辑播放面 owner 经 builder 参数下发 (与视图建立同步, 不经异步命令通道)
+            val pipParameter = remember(pipBinding, ohosController) {
+                js {
+                    "pipOwner"(ohosController.ownerLease)
+                }
             }
             ArkUIView2(
                 name = ARKUI_BUILDER_VIDEO_SURFACE,
                 modifier = modifier.fillMaxSize(),
                 background = Color.Black,
                 interactive = false,
-                parameter = pipClaimParameter,
-                onRelease = { pipSurfaceClaim?.release() },
+                parameter = pipParameter,
+                onRelease = { pipBinding.release() },
             )
         } else {
             Box(modifier.fillMaxSize().background(Color.Black))
@@ -153,6 +152,35 @@ object OhosVideoPlayPlatformProvider : VideoPlayPlatformProvider {
     /** ArkTS 侧 `registerComposeInteropBuilder` 的注册 key (需与 ets 端字面量一致)。 */
     const val ARKUI_BUILDER_VIDEO_SURFACE: String = "legadoVideoSurface"
 
+    /** 逻辑播放面身份分配 (每个 controller 一次, 同面换源不变)。 */
+    private val ownerLeaseSeq = atomic(0L)
+
+    /** 装源序号分配 (全局单调, 新旧 controller 不共用实例归零序号)。 */
+    private val sourceSeq = atomic(0L)
+
+    internal fun nextOwnerLease(): Long = ownerLeaseSeq.incrementAndGet()
+    internal fun nextSourceSeq(): Long = sourceSeq.incrementAndGet()
+
+    /** 已认领的最高视频面 owner (owner 全局单调; 其中仍活跃者为当前面)。 */
+    private var highestOwnerLease = 0L
+    private var currentOwnerActive = false
+    private var currentOwner: OhosVideoPlayerController? = null
+
+    override fun bindCurrentVideo(controller: VideoPlayerController?) {
+        val c = controller as? OhosVideoPlayerController ?: return
+        if (c.ownerLease < highestOwnerLease) return
+        if (c.ownerLease == highestOwnerLease) {
+            if (!currentOwnerActive || currentOwner === c) return
+        }
+        highestOwnerLease = c.ownerLease
+        currentOwner = c
+        currentOwnerActive = true
+        c.bindAsCurrentOwner()
+    }
+
+    internal fun isCurrentOwner(ownerLease: Long): Boolean =
+        currentOwnerActive && highestOwnerLease == ownerLease
+
     override fun applyFullscreen(enabled: Boolean) {
         // 沉浸式布局恒开 (宿主启动时建立), 全屏只控制系统栏显隐
         OhosNativeBridge.setWindowSystemBarEnable(!enabled, !enabled)
@@ -182,86 +210,166 @@ object OhosVideoPlayPlatformProvider : VideoPlayPlatformProvider {
     @Composable
     override fun rememberSystemFullScreen(): Boolean? = null
 
+    /**
+     * ArkTS onLoad 平台事件: 真实 surfaceId 记到该 owner 当前实际面的绑定上;
+     * 不是当前面的迟到事件是卸载/旧面取消, 静默丢弃 (就绪事实本就属于该面自身)。
+     */
+    internal fun onPipSurfaceReady(surfaceId: String?, owner: Long?) {
+        val binding = owner
+            ?.let { lease -> currentOwner?.takeIf { it.ownerLease == lease }?.pipBinding }
+            ?: return
+        surfaceId?.let { binding.surfaceId = it }
+    }
+
     /** 画中画真实态 (ArkTS PiPWindow stateChange 事件驱动, Compose 可观察)。 */
     internal var pipActive: Boolean by mutableStateOf(false)
 
-    /**
-     * 画中画前置就绪账目 (Compose 可观察), 与真实 interop surface 挂载/卸载对齐: 每个
-     * 渲染面分支组合时认领, 认领身份经 ArkUIView2 parameter 同步下发, onLoad 平台事件
-     * 携认领身份按面记账。
-     */
-    private class PipSurfaceClaim(
-        val controller: VideoPlayerController,
-        val token: String,
-    ) : RememberObserver {
-        val ready: MutableState<Boolean> = mutableStateOf(false)
+    /** 当前真实在窗的逻辑播放面 (null = 该绑定已终态/不在窗)。 */
+    private var actualPipOwner: OhosVideoPlayerController? by mutableStateOf(null)
 
-        /** 按认领身份解除本面绑定 (两个索引一致清除); 组合离开/放弃/onRelease 共用。 */
-        fun release() {
-            // 仅控制器槽位仍是本 claim 时清槽位; token 索引始终清自己, 不误删接替者账目
-            if (pipSurfaceClaims[controller]?.token == token) {
-                pipSurfaceClaims.remove(controller)
-            }
-            pipSurfaceClaimsByToken.remove(token)
-        }
-
-        override fun onRemembered() {}
-        override fun onForgotten() = release()
-        override fun onAbandoned() = release()
-    }
-
-    private val pipSurfaceClaims = mutableStateMapOf<VideoPlayerController, PipSurfaceClaim>()
-    private val pipSurfaceClaimsByToken = mutableStateMapOf<String, PipSurfaceClaim>()
-
-    /** 分支组合时登记 (先于 native 面构造, onLoad 事件按 token 记账); 同面重认领时作废被替换 token 账目。 */
-    private fun registerPipSurfaceClaim(claim: PipSurfaceClaim) {
-        pipSurfaceClaims.put(claim.controller, claim)?.let { pipSurfaceClaimsByToken.remove(it.token) }
-        pipSurfaceClaimsByToken[claim.token] = claim
-    }
-
-    /** ArkTS onLoad 平台事件 (认领身份); 无认领身份的迟到事件是卸载取消, 静默丢弃。 */
-    internal fun onPipSurfaceReady(claim: String?) {
-        val entry = claim?.let(pipSurfaceClaimsByToken::get) ?: return
-        entry.ready.value = true
-    }
-
-    /** 本次小窗请求的结算回调 (ArkTS 回传进入结果/失败时调用并作废); null = 没有请求在飞。 */
-    private var pipRequestSettled: (() -> Unit)? = null
+    /** 当前在飞/在窗的实际面绑定 (至多一份, 持到真实终态; 不按请求编号建表)。 */
+    private var activePipBinding: PipSurfaceBinding? by mutableStateOf(null)
 
     /**
-     * 画中画真实态 (ArkTS PiPWindow stateChange 事件驱动, Compose 可观察)。
-     * 原生 player 与系统 PiP surface 为 ArkTS 单例: controller 参数不参与归属判定;
-     * 不支持画中画的设备不会收到 stateChange, 恒为 false。
+     * 画中画真实态: 按真实在窗绑定所属的逻辑面判定; null 调用返回整体事实。
+     * 旧窗口的收尾事件不会把新面的在窗事实清掉。
      */
     @Composable
-    override fun rememberIsInPictureInPicture(controller: VideoPlayerController?): Boolean = pipActive
+    override fun rememberIsInPictureInPicture(controller: VideoPlayerController?): Boolean {
+        val c = controller as? OhosVideoPlayerController ?: return pipActive
+        return pipActive && actualPipOwner === c
+    }
 
     override val participatesInPictureInPicture: Boolean get() = true
 
+    /** 本面真实 onLoad 已送达 surfaceId (绑定挂在控制器上, 读到的是本面自己的事实)。 */
     @Composable
-    override fun rememberPictureInPictureStartable(controller: VideoPlayerController?): Boolean? =
-        controller?.let(pipSurfaceClaims::get)?.ready?.value ?: false
+    override fun rememberPictureInPictureStartable(controller: VideoPlayerController?): Boolean? {
+        val c = controller as? OhosVideoPlayerController ?: return false
+        return c.pipBinding?.surfaceId != null
+    }
 
     /**
-     * 经 media 命令通道请求 ArkTS 拉起画中画 (PiPWindow); 进入成功/失败由 onPipStateChanged 事件
-     * 结算, 不回送结果时由共享层超时结束请求期。
+     * 经 media 命令通道请求 ArkTS 拉起画中画 (PiPWindow, 见 MediaBridgeHandler.startVideoPip)。
+     * 请求挂在本面实际 surface 的唯一结算槽上, 成功/失败由 videoPipState 平台事件按 owner+surfaceId 结算;
+     * 面未就绪或已在窗时当场按真实结果结束请求期 (共享层据返回值立即收尾)。
      */
     override fun enterPictureInPicture(
         controller: VideoPlayerController?,
         onSettled: () -> Unit,
     ): Boolean {
         val c = controller as? OhosVideoPlayerController ?: return false
-        pipRequestSettled = onSettled
+        val binding = c.pipBinding ?: return false
+        if (binding.released || binding.surfaceId == null) return false
+        // 已在窗: 请求目标已达成, 只结算不再重复拉起
+        if (pipActive && actualPipOwner === c) {
+            onSettled()
+            return false
+        }
+        binding.settle = onSettled
+        activePipBinding = binding
         c.enterPictureInPicture()
         return true
     }
 
-    /** 把 ArkTS 回传的进入结果结算给共享层 (无请求在飞时是 no-op, 用户自己开关小窗也走这里)。 */
-    internal fun settlePipRequest() {
-        val settled = pipRequestSettled ?: return
-        pipRequestSettled = null
-        settled()
+    /**
+     * 画中画事件归属: 只认当前在飞/在窗的实际面绑定 —— 旧面/旧窗的收尾不结算新请求、不清新面事实;
+     * 非终态事件不预清在窗事实, 绑定保留到真实 STOPPED。
+     */
+    internal fun onPipStateEvent(
+        isPip: Boolean?,
+        message: String?,
+        surfaceId: String?,
+        owner: Long?,
+        terminal: Boolean?,
+    ) {
+        // 绑定已终态/不存在: 迟到事件不再改整体态、也不再重复提示
+        val binding = activePipBinding ?: return
+        if (owner != null && owner != binding.controller.ownerLease) return
+        if (surfaceId != null && surfaceId != binding.surfaceId) return
+        fun settleBinding() {
+            val callback = binding.settle ?: return
+            binding.settle = null
+            if (!binding.released) callback()
+        }
+        if (message != null) {
+            if (terminal == true) {
+                activePipBinding = null
+                if (actualPipOwner === binding.controller) {
+                    actualPipOwner = null
+                    pipActive = false
+                }
+                settleBinding()
+                if (!binding.released) {
+                    Toasters.get().toast(message)
+                }
+            } else if (!binding.released) {
+                // 非终态错误只提示: 实际窗事实与绑定保留到真实 STOPPED
+                Toasters.get().toast(message)
+            }
+            return
+        }
+        when {
+            isPip == true -> {
+                actualPipOwner = binding.controller
+                pipActive = true
+                settleBinding()
+            }
+
+            terminal == true -> {
+                activePipBinding = null
+                if (actualPipOwner === binding.controller) {
+                    actualPipOwner = null
+                    pipActive = false
+                }
+                settleBinding()
+            }
+            // 非终态退出不预清已在窗事实: 保持到 STOPPED 终态
+        }
     }
+
+    /**
+     * 页面/播放器释放: 不伪造退出、不作废其他面的事实; 只保留本面绑定到真实终态,
+     * 释放期的请求结算回调不再回打已销毁的页面。停窗命令随 release 命令按 owner 下发。
+     */
+    internal fun onControllerReleased(controller: OhosVideoPlayerController) {
+        if (currentOwner === controller) {
+            currentOwner = null
+            currentOwnerActive = false
+        }
+        controller.pipBinding?.let {
+            it.released = true
+            it.settle = null
+        }
+    }
+}
+
+/**
+ * 一个真实渲染面的画中画绑定: 由所属控制器直接持有, 不设随机认领串与按请求编号的全局表。
+ *
+ * - [surfaceId]: 本面真实 onLoad 送达的面 id (null = 面未就绪, 此时不能起窗);
+ * - [settle]: 本面当前进入请求的唯一结算槽 (一面同时只有一个在飞请求);
+ * - [released]: 页面已释放, 迟到回调不再回打已销毁的页面。
+ */
+internal class PipSurfaceBinding(
+    val controller: OhosVideoPlayerController,
+) : RememberObserver {
+    var surfaceId: String? by mutableStateOf(null)
+    var settle: (() -> Unit)? = null
+    var released = false
+
+    /** 组合离开/放弃/onRelease: 按实际对象从控制器解除本面 (继任面另建对象, 不受影响)。 */
+    fun release() {
+        released = true
+        settle = null
+        if (controller.pipBinding === this) {
+            controller.pipBinding = null
+        }
+    }
+
+    override fun onRemembered() {}
+    override fun onForgotten() = release()
+    override fun onAbandoned() = release()
 }
 
 /**
@@ -276,6 +384,12 @@ class OhosVideoPlayerController(
     private val screenModel: VideoPlayScreenModel,
     private val onPlaybackEnded: () -> Unit,
 ) : VideoPlayerController, OhosNativeBridge.MediaEventListener {
+
+    /** 本逻辑播放面的稳定身份 (同面换书/换章不变; 媒体槽与画面记录按它归属)。 */
+    internal val ownerLease: Long = OhosVideoPlayPlatformProvider.nextOwnerLease()
+
+    /** 本面实际的画中画绑定 (RenderSurface 组合内建立并挂上; 面卸载/页面释放即解除)。 */
+    internal var pipBinding: PipSurfaceBinding? by mutableStateOf(null)
 
     @Volatile
     private var playing = false
@@ -305,6 +419,15 @@ class OhosVideoPlayerController(
     /** 本次装载的地址 (http(s) 直链 / 本地 URI); null = 未装载、已 stop 或出错卸载 */
     @Volatile
     private var loadedUrl: String? = null
+    /** 本次装载的请求头 (与 [loadedUrl] 一起构成"已装源"去重事实; 只在网络流播时非空) */
+    @Volatile
+    private var loadedHeaders: Map<String, String> = emptyMap()
+    /**
+     * 本面最后一次实际装源的序号 (全局单调分配, ArkTS 槽与事件按 seq+owner 对账)。
+     * 旧一轮装载的晚到事件与别面事件据此丢弃; stop/release 命令仍指向该实际槽。
+     */
+    @Volatile
+    private var lastSourceSeq = 0L
     /**
      * 本次装载走的是哪条通道: true = 本地 fd (`setSource`), false = 网络流播 (`setSourceUrl`)。
      * 与 [loadedUrl] 同拍写入; 缓冲回显与错误文案要按通道区分 (见 [bufferedMs])。
@@ -378,7 +501,8 @@ class OhosVideoPlayerController(
      *   (与音频书缓存播同一条通道, 画面靠 [ARKUI_BUILDER_VIDEO_SURFACE] 的 surface 照常出)。
      */
     fun loadUrl(url: String, headers: Map<String, String> = emptyMap()) {
-        if (url == loadedUrl) return
+        // 已装源事实 = 地址 + 请求头: 同址同头 (普通重组/重复触发) 不重装, 请求头变化必须重装
+        if (url == loadedUrl && headers == loadedHeaders) return
         if (url.isBlank()) return  // 空串 = 这一拍还没有源 (不是错), 等下一次 videoUrl 变化
         unsupportedPlaySource(url)?.let { message ->
             // 装不了的源不下发命令 (ArkTS 侧也只会回一次 onError), 直接把文案报给页面:
@@ -392,7 +516,10 @@ class OhosVideoPlayerController(
         val keepPlaying = loadedUrl == null || playWhenReady
         val local = isLocalPlayUrl(url)
         loadedUrl = url
+        loadedHeaders = headers
         loadedLocal = local
+        val seq = OhosVideoPlayPlatformProvider.nextSourceSeq()
+        lastSourceSeq = seq
         playWhenReady = keepPlaying
         ready = false
         playing = false
@@ -407,12 +534,14 @@ class OhosVideoPlayerController(
         sendCommand(
             if (local) {
                 // 本地形态不带 headers: 请求头只对网络流有意义, 授权体 URI 的访问权在 fd 上
-                MediaCommand(action = "setSource", path = url)
+                MediaCommand(action = "setSource", path = url, owner = ownerLease, seq = seq)
             } else {
                 MediaCommand(
                     action = "setSourceUrl",
                     url = url,
                     headers = headers.takeIf { it.isNotEmpty() },
+                    owner = ownerLease,
+                    seq = seq,
                 )
             }
         )
@@ -423,8 +552,6 @@ class OhosVideoPlayerController(
         if (!listenerRegistered) {
             OhosNativeBridge.setMediaEventListener(OhosNativeBridge.PLAYER_ID_VIDEO_BOOK, this)
             listenerRegistered = true
-            // 进页清残留: 上一页异常退出时 PiP 事件可能被 loadedUrl 守卫拦掉未落 false
-            OhosVideoPlayPlatformProvider.pipActive = false
         }
     }
 
@@ -455,7 +582,7 @@ class OhosVideoPlayerController(
         if (playing || playWhenReady) {
             // 意图位 / playing 任一为真都算"正在播或在等播": 下发暂停并落下意图
             // (缓冲卡顿中 playing 还没回来, 只看它会按出一次 play)
-            sendCommand(MediaCommand(action = "pause"))
+            sendCommand(MediaCommand(action = "pause", owner = ownerLease, seq = lastSourceSeq))
             playing = false
             playWhenReady = false
         } else {
@@ -463,11 +590,15 @@ class OhosVideoPlayerController(
                 // 播完后按播放 = 重播本片 (AVPlayer 停在 completed 时直接 play 不一定回头)
                 ended = false
                 cachedPosition = 0L
-                sendCommand(MediaCommand(action = "seekTo", position = 0L))
+                sendCommand(
+                    MediaCommand(action = "seekTo", position = 0L, owner = ownerLease, seq = lastSourceSeq)
+                )
             }
             // play 命令只表示请求起播；重试计数只在 ArkTS 回推 onReady 后清零。
-            sendCommand(MediaCommand(action = "play"))
-            if (speed != 1f) sendCommand(MediaCommand(action = "setSpeed", speed = speed))
+            sendCommand(MediaCommand(action = "play", owner = ownerLease, seq = lastSourceSeq))
+            if (speed != 1f) {
+                sendCommand(MediaCommand(action = "setSpeed", speed = speed, owner = ownerLease, seq = lastSourceSeq))
+            }
             playWhenReady = true
         }
         publishPlayback()
@@ -477,7 +608,7 @@ class OhosVideoPlayerController(
     override fun pause() {
         playWhenReady = false
         playing = false
-        sendCommand(MediaCommand(action = "pause"))
+        sendCommand(MediaCommand(action = "pause", owner = ownerLease, seq = lastSourceSeq))
         publishPlayback()
     }
 
@@ -494,7 +625,9 @@ class OhosVideoPlayerController(
     override fun stop() {
         val hadSource = loadedUrl != null
         loadedUrl = null
+        loadedHeaders = emptyMap()
         loadedLocal = false
+        // 事件作废靠清 [loadedUrl] (stop 后不会再有同代的合法事件); 序号保持本面最后一次实际装源
         ready = false
         playing = false
         ended = false
@@ -506,7 +639,11 @@ class OhosVideoPlayerController(
         startSeekApplied = true
         // 从未装载过 (无 ArkTS 侧实例可停) 就不下发: 避免空跑一条命令, 也避开旧实例
         // 残留事件与新装载抢状态
-        if (hadSource) sendCommand(MediaCommand(action = "stop"))
+        if (hadSource) {
+            sendCommand(
+                MediaCommand(action = "stop", owner = ownerLease, seq = lastSourceSeq)
+            )
+        }
         publishPlayback()
     }
 
@@ -537,13 +674,15 @@ class OhosVideoPlayerController(
             stop()
             return
         }
+        // 明确重新加载: 即使地址与请求头都没变也要增新一代实际装源 (清守卫 + 新一轮全局 seq)
         loadedUrl = null
+        loadedHeaders = emptyMap()
         loadUrl(source.url, source.headerMap.toMap())
     }
 
     override fun seekTo(positionMs: Long) {
         cachedBufferedMs = 0L
-        sendCommand(MediaCommand(action = "seekTo", position = positionMs))
+        sendCommand(MediaCommand(action = "seekTo", position = positionMs, owner = ownerLease, seq = lastSourceSeq))
         cachedPosition = positionMs
         // 手动 seek 即视为已定位: 未消费的恢复位置不得在之后把用户拽回去
         startSeekApplied = true
@@ -556,13 +695,15 @@ class OhosVideoPlayerController(
         this.speed = speed
         // 与 iOS 不同: AVPlayer setSpeed 只改倍速, 不带"以该速率起播"语义,
         // 暂停态下发不会把视频恢复播放, 因此照常透传 (缓存值同时驱动倍速钮回显)
-        sendCommand(MediaCommand(action = "setSpeed", speed = speed))
+        sendCommand(MediaCommand(action = "setSpeed", speed = speed, owner = ownerLease, seq = lastSourceSeq))
         publishPlayback()
     }
 
     fun setVolume(vol: Float) {
         volume = vol.coerceIn(0f, 1f)
-        sendCommand(MediaCommand(action = "setVolume", volume = volume.toDouble()))
+        sendCommand(
+            MediaCommand(action = "setVolume", volume = volume.toDouble(), owner = ownerLease, seq = lastSourceSeq)
+        )
     }
 
     fun setBrightness(b: Float) {
@@ -578,12 +719,16 @@ class OhosVideoPlayerController(
             OhosNativeBridge.setWindowBrightness(-1f)
             brightness = -1f
         }
-        // 页面销毁: PiP 小窗若还挂着必须收起 (ArkTS 侧 handleRelease 同步 stopPiP),
-        // 事件通道 (loadedUrl 守卫已拦掉排队事件) 不再回 true, 这里同步落真实态防残留
-        OhosVideoPlayPlatformProvider.pipActive = false
-        sendCommand(MediaCommand(action = "release"))
+        // 释放只把自己拥有的小窗停掉 (按 owner 下发); 不伪造退出、不清别面事实,
+        // 真实终态仍由本面绑定的 videoPipState 平台事件结算
+        OhosVideoPlayPlatformProvider.onControllerReleased(this)
+        sendCommand(MediaCommand(action = "release", owner = ownerLease, seq = lastSourceSeq))
         if (listenerRegistered) {
-            OhosNativeBridge.setMediaEventListener(OhosNativeBridge.PLAYER_ID_VIDEO_BOOK, null)
+            // 按监听器引用注销: 交接期同 playerId 的新控制器注册不受影响
+            OhosNativeBridge.removeMediaEventListener(
+                OhosNativeBridge.PLAYER_ID_VIDEO_BOOK,
+                this,
+            )
             listenerRegistered = false
         }
         playing = false
@@ -606,10 +751,14 @@ class OhosVideoPlayerController(
         val event = runCatching {
             KS_JSON.decodeFromString(MediaEvent.serializer(), eventJson)
         }.getOrNull() ?: return
+        // 别面事件一律丢弃: 交接期新旧控制器都注册了同一 playerId, 旧面事件不得改新面状态
+        if (event.owner != null && event.owner != ownerLease) return
         // 无源 (stop / release / 出错后) 一律丢弃: tsfn 投递是异步的, 刚停掉的旧实例还会排队的
         // 残留事件 (paused / error / position), 接下来会把我们自己的 stop 当成播放错误,
         // 反过来触发一次空重试 (或把新章的起播意图抹掉)
         if (loadedUrl == null) return
+        // 本面旧一轮装源的晚到事件 (seq 非本面最后一次实际装源) 一律丢弃
+        if (event.seq != null && event.seq != lastSourceSeq) return
         when (event.event) {
             "onReady" -> {
                 ready = true
@@ -620,14 +769,18 @@ class OhosVideoPlayerController(
                     startSeekApplied = true
                     val startMs = pendingStartSeekMs
                     if (startMs > 0L) {
-                        sendCommand(MediaCommand(action = "seekTo", position = startMs))
+                        sendCommand(
+                            MediaCommand(action = "seekTo", position = startMs, owner = ownerLease, seq = lastSourceSeq)
+                        )
                         cachedPosition = startMs
                     }
                 }
                 // 起播意图在装载侧定下 (见 [loadUrl]), prepare 完成后在此落地
                 if (playWhenReady) {
-                    sendCommand(MediaCommand(action = "play"))
-                    if (speed != 1f) sendCommand(MediaCommand(action = "setSpeed", speed = speed))
+                    sendCommand(MediaCommand(action = "play", owner = ownerLease, seq = lastSourceSeq))
+                    if (speed != 1f) {
+                        sendCommand(MediaCommand(action = "setSpeed", speed = speed, owner = ownerLease, seq = lastSourceSeq))
+                    }
                 }
             }
 
@@ -655,6 +808,7 @@ class OhosVideoPlayerController(
                 val pos = cachedPosition
                 val local = loadedLocal
                 loadedUrl = null
+                loadedHeaders = emptyMap()
                 loadedLocal = false
                 ready = false
                 publishPlayback()
@@ -685,15 +839,6 @@ class OhosVideoPlayerController(
                 return
             }
 
-            "onPipStateChanged" -> {
-                // 小窗窗口态由 ArkTS PiPWindow stateChange 推来; isPip 缺省视为 false
-                val active = event.isPip == true
-                OhosVideoPlayPlatformProvider.pipActive = active
-                // 进入成功/失败的结果已到 (toast 文案随事件来): 结算请求期, 页面回常规渲染
-                OhosVideoPlayPlatformProvider.settlePipRequest()
-                event.message?.let { Toasters.get().toast(it) }
-                return
-            }
             "onPlaying" -> {
                 playing = true
                 ended = false
@@ -725,7 +870,18 @@ class OhosVideoPlayerController(
 
     /** 经 media 命令通道请求 ArkTS 拉起画中画 (PiPWindow, 见 MediaBridgeHandler.startVideoPip)。 */
     internal fun enterPictureInPicture() {
-        sendCommand(MediaCommand(action = "enterPictureInPicture"))
+        sendCommand(
+            MediaCommand(
+                action = "enterPictureInPicture",
+                owner = ownerLease,
+            )
+        )
+    }
+
+    /** 被 VideoRoute live 栈顶绑为实际当前面: 通知 ArkTS 当前 owner 并重发本面缩放。 */
+    internal fun bindAsCurrentOwner() {
+        sendCommand(MediaCommand(action = "bindVideoOwner", owner = ownerLease))
+        applyZoom(screenModel.zoom.value)
     }
 
     /**
@@ -736,9 +892,12 @@ class OhosVideoPlayerController(
      * Compose 图层变换影响, 缩放只能在 ArkTS 侧做 (见 MediaBridgeHandler.handleSetVideoZoom)。
      */
     internal fun applyZoom(zoom: VideoZoom) {
+        // 非实际当前面的旧配置不得改新 owner 的画面
+        if (!OhosVideoPlayPlatformProvider.isCurrentOwner(ownerLease)) return
         sendCommand(
             MediaCommand(
                 action = "setVideoZoom",
+                owner = ownerLease,
                 scale = zoom.scale,
                 panX = zoom.panX,
                 panY = zoom.panY,
@@ -770,6 +929,11 @@ class OhosVideoPlayerController(
         val scale: Float? = null,
         val panX: Float? = null,
         val panY: Float? = null,
+        // 装源与播控/stop/release 共用: 媒体控制回带本面最后一次实际装源序号,
+        // ArkTS 按 owner+seq 只动本面对应槽
+        val seq: Long? = null,
+        // 视频逻辑播放面 owner (媒体槽与视频面记录按它归属; 音频不带)
+        val owner: Long? = null,
     )
 
     @Serializable
@@ -780,11 +944,13 @@ class OhosVideoPlayerController(
         val duration: Long? = null,
         val cachedDuration: Long? = null,
         val position: Long? = null,
-        // 仅 onPipStateChanged: true/false = 当前是否在画中画窗口; 带非空 message = 失败提示
-        val isPip: Boolean? = null,
         // 仅 onVideoSizeChange: 视频解码分辨率 (px)
         val width: Int? = null,
         val height: Int? = null,
+        // 本次装源序号 (视频): 本面旧链晚到事件据此丢弃; 音频事件不带
+        val seq: Long? = null,
+        // 视频逻辑播放面 owner: 别面事件据此丢弃; 音频事件不带
+        val owner: Long? = null,
     )
 }
 

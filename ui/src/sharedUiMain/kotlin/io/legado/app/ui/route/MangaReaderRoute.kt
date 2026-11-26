@@ -37,6 +37,7 @@ import io.legado.app.ui.root.RouteResults
 import io.legado.app.ui.root.ScreenModelStore
 import io.legado.app.ui.root.SystemBarsPolicy
 import io.legado.app.ui.root.asBook
+import io.legado.app.ui.root.contentKey
 import io.legado.app.ui.root.toRouteRef
 import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
@@ -78,27 +79,16 @@ fun MangaReaderRoute(
     val backStack by navigator.backStack.collectAsState()
     val scope = rememberCoroutineScope()
 
-    // 初始化书籍数据, 透传书签跳转参数 (对照 app 端 applyBookmarkPosition: chapterIndex/chapterPos)
-    // 只按书的身份重启: 同一页面被单例复用只换章节时不得重发 Init (Init 会重新拉目录)
-    LaunchedEffect(route.book) {
-        screenModel.dispatch(
-            MangaReaderUiEvent.Init(route.book, route.chapterIndex, route.chapterPos)
+    // 目标与定位一起交模型: 换书/同书新定位/同书无定位由模型按冻结内容键分类,
+    // 定位统一在目标目录提交后才施加 (未就绪时只暂存最新一次)。
+    val contentKey = route.book.contentKey
+    LaunchedEffect(contentKey, route.chapterIndex, route.chapterPos) {
+        screenModel.acceptRouteContent(
+            book = route.book,
+            key = contentKey,
+            chapterIndex = route.chapterIndex,
+            chapterPos = route.chapterPos,
         )
-    }
-
-    // 单例页复用: 同一页面被再次打开时路由参数会变 (对照原版 singleTask + onNewIntent)。
-    // 换书交给上面的 Init 全量重载; 只换章节时按新章节定位。
-    val appliedTarget = remember {
-        mutableStateOf(route.book to (route.chapterIndex to route.chapterPos))
-    }
-    LaunchedEffect(route.book, route.chapterIndex, route.chapterPos) {
-        val target = route.book to (route.chapterIndex to route.chapterPos)
-        if (target == appliedTarget.value) return@LaunchedEffect
-        val previous = appliedTarget.value
-        appliedTarget.value = target
-        if (previous.first != target.first) return@LaunchedEffect
-        val index = target.second.first ?: return@LaunchedEffect
-        screenModel.dispatch(MangaReaderUiEvent.OpenChapter(index, target.second.second ?: 0))
     }
 
     // 订阅子页结果回填 (对照 ReadMangaActivity.Content LaunchedEffect + VideoPlayRoute)

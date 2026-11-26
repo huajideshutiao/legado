@@ -75,7 +75,6 @@ import io.legado.app.ui.book.read.readerAutoPageActive
 import io.legado.app.ui.book.read.readerMenuLayoutVisible
 import io.legado.app.ui.book.video.VideoPlayScreenModel
 import io.legado.app.ui.book.video.VideoPlayPlatformProviders
-import io.legado.app.utils.randomUUIDString
 import io.legado.app.ui.bookshelf.CoverSlotRatio
 import io.legado.app.ui.bookshelf.LocalBookCoverSlot
 import io.legado.app.ui.bookshelf.toCoverBook
@@ -162,10 +161,21 @@ fun LegadoApp(
                     if (topEntry != null && topVideoPlay != null && topVideoPlay.playTarget == target) {
                         val model =
                             screenModelStore.getOrCreateTyped(topEntry) { VideoPlayScreenModel() }
-                        if (wantFloat) model.rearmAutoPictureInPicture(randomUUIDString())
+                        if (wantFloat) model.armAutoPictureInPicture(target)
                         else model.cancelAutoPictureInPicture()
                     } else {
-                        push(AppRoute.VideoPlay(target = target, isFloat = wantFloat))
+                        // 视频页是单页路由: push 可能命中栈中已存在的视频页 (不在栈顶也复用)。
+                        // 意图必须落在该现存模型上, 不能只靠 Route 首次组合时的 isFloat 才生效。
+                        val existedIds = backStack.value.mapTo(mutableSetOf()) { it.id }
+                        val entryId = push(AppRoute.VideoPlay(target = target, isFloat = wantFloat))
+                        val reusedEntry = backStack.value.lastOrNull()
+                            ?.takeIf { entry -> entry.id == entryId && entry.id in existedIds }
+                        if (reusedEntry != null) {
+                            val model =
+                                screenModelStore.getOrCreateTyped(reusedEntry) { VideoPlayScreenModel() }
+                            if (wantFloat) model.armAutoPictureInPicture(target)
+                            else model.cancelAutoPictureInPicture()
+                        }
                     }
                 }
             }

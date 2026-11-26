@@ -115,6 +115,7 @@ import io.legado.app.ui.root.RouteResultPayload
 import io.legado.app.ui.root.RouteResults
 import io.legado.app.ui.root.ScreenModelStore
 import io.legado.app.ui.root.asBook
+import io.legado.app.ui.root.contentKey
 import io.legado.app.ui.root.toRouteRef
 import io.legado.app.ui.widget.dialog.HelpDialog
 import kotlinx.coroutines.launch
@@ -286,41 +287,21 @@ fun ReaderRoute(
     }
     // endregion
 
-    // 初始化书籍数据（对照 app 端 ReadBookViewModel.initData + applyBookmarkPosition）。
-    // 推迟到正文区实测后再装载：首排必用实测视口，杜绝 LayoutConfig.DEFAULT(720x1080)
-    // 先行排版 → 实测配置到达后再整章重排的「二次排版」（对照原版 initData 用
-    // Looper.myQueue().addIdleHandler 把 loadContent 推迟到视图测量完成后执行）。
-    // 按书身份只装载一次: 后续 textAreaSize 变化（窗口 resize）不重复 initBook,
-    // 单例页复用换成另一本书时重新装载。
-    // initBook 只做状态落位与装载登记 (整段跑在可取消任务内), 正文装载/本地文件检查/云进度
-    // 都在该任务里执行, 组合期的 UI 线程不做 DB/文件 IO。
-    // 已装载的书 (单例页复用可能把本页换成另一本书): 按书身份判定是否重新装载,
-    // 与原先的一次性标志等价 (窗口 resize 不重复装载), 但换书时能重新装载。
-    var loadedRef by remember { mutableStateOf<BookRef?>(null) }
-    LaunchedEffect(textAreaSize, route.book) {
-        if (textAreaSize == null) return@LaunchedEffect
-        if (loadedRef == route.book) return@LaunchedEffect
-        loadedRef = route.book
-        screenModel.initBook(
-            book,
-            route.chapterIndex,
-            route.chapterPos,
+    // 目标与定位一起交模型: 换内容/同内容新定位/同内容无定位由模型按冻结内容键分类,
+    // 定位统一在目标目录提交后才施加 (未就绪时只暂存最新一次)。
+    // textAreaSize 首次可用后才交: 首排必用实测视口 (杜绝默认视口先排版再整章重排);
+    // 门槛按可用性做 key, 窗口 resize 只改尺寸本身, 不重发目标/定位。
+    val contentKey = route.book.contentKey
+    val textAreaReady = textAreaSize != null
+    LaunchedEffect(contentKey, route.chapterIndex, route.chapterPos, textAreaReady) {
+        if (!textAreaReady) return@LaunchedEffect
+        screenModel.acceptRouteContent(
+            book = book,
+            key = contentKey,
+            chapterIndex = route.chapterIndex,
+            chapterPos = route.chapterPos,
             isSearchBook = route.book is BookRef.Search,
         )
-    }
-
-    // 单例页复用只换章节: 按新章节定位 (对照原版 onNewIntent → openChapter), 不重新装载书
-    val appliedTarget = remember {
-        mutableStateOf(route.book to (route.chapterIndex to route.chapterPos))
-    }
-    LaunchedEffect(route.book, route.chapterIndex, route.chapterPos) {
-        val target = route.book to (route.chapterIndex to route.chapterPos)
-        if (target == appliedTarget.value) return@LaunchedEffect
-        val previous = appliedTarget.value
-        appliedTarget.value = target
-        if (previous.first != target.first) return@LaunchedEffect
-        val index = target.second.first ?: return@LaunchedEffect
-        screenModel.openChapter(index, target.second.second)
     }
 
     // 界面状态按**当前菜单控制器实例**建立: 绑定换了就是新的一份, 不回用旧宿主的菜单状态

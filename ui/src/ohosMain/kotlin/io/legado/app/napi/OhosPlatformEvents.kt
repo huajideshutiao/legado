@@ -240,9 +240,22 @@ internal object OhosPlatformEventChannel {
             // 服务没开时共享侧是 no-op, 故与 Android "只在 Service 存活期监听" 观感一致。
             "networkAvailable" -> refreshOhosWebServerAddresses()
 
-            // 视频画中画前置就绪 (Index.ets XComponent onLoad → MediaBridgeHandler.setVideoPipSurfaceController)
+            // 视频画中画前置就绪 (Index.ets XComponent onLoad → MediaBridgeHandler.registerVideoSurface):
+            // 真实 surfaceId 记到该 owner 当前实际面的绑定上
             "videoPipSurfaceReady" ->
-                OhosVideoPlayPlatformProvider.onPipSurfaceReady(payload.claim)
+                OhosVideoPlayPlatformProvider.onPipSurfaceReady(
+                    surfaceId = payload.surfaceId,
+                    owner = payload.owner,
+                )
+
+            // 视频画中画生命周期 (按 owner+实际 surfaceId 归属当前在飞/在窗绑定; 控制器注销媒体监听后仍能结算)
+            "videoPipState" -> OhosVideoPlayPlatformProvider.onPipStateEvent(
+                isPip = payload.isPip,
+                message = payload.message,
+                surfaceId = payload.surfaceId,
+                owner = payload.owner,
+                terminal = payload.terminal,
+            )
 
             // 电话状态三态 → 朗读宿主 (门槛与恢复语义都在共享件里)
             "callStateChange" -> when (payload.state) {
@@ -286,7 +299,7 @@ internal object OhosPlatformEventChannel {
  *
  * @param type 事件类型: "httpProgress" | "lifecycle" | "colorMode" |
  *   "audioDeviceChange" | "audioFocusChange" | "callStateChange" | "networkAvailable" | "dialogResult" |
- *   "notificationAction" | "continuousTaskCancel"
+ *   "notificationAction" | "continuousTaskCancel" | "videoPipSurfaceReady" | "videoPipState"
  * @param url httpProgress: 请求 url (与 addListener 的 url 对应)
  * @param bytesReceived httpProgress: 已接收字节数
  * @param totalBytes httpProgress: 总字节数 (<=0 表示未知, 如分块传输无 Content-Length)
@@ -297,6 +310,12 @@ internal object OhosPlatformEventChannel {
  * @param change audioFocusChange: "gain" | "loss" | "lossTransient" | "lossTransientCanDuck"
  * @param state callStateChange: "idle" | "ringing" | "offHook"
  * @param requestId dialogResult: 对应 [OhosNativeBridge.invokeDialogSync] 生成的请求 ID
+ * @param isPip videoPipState: true = 在窗/进入窗, false = 退出/失败
+ * @param terminal videoPipState: true = 本面本次进入真实终态 (STOPPED/ERROR/启动失败)
+ * @param owner videoPipState/videoPipSurfaceReady: 逻辑播放面 owner (事件归属)
+ * @param surfaceId videoPipSurfaceReady: XComponent 真实 surface id;
+ *   videoPipState: 本面真实 surface id (面还未登记时的拒绝只带 owner)
+ * @param message videoPipState: 失败提示
  * @param dialogResult dialogResult: 系统对话框结果 JSON (`{ok,index}` / `{ok,confirmed}` / `{ok,cancelled}`)
  * @param notificationId notificationAction: 通知 id (与 ArkTS NOTIFICATION_ROUTES、[io.legado.app.constant.NotificationId] 同一张 id 表);
  *   continuousTaskCancel: 被取消方的业务通知 id
@@ -320,7 +339,11 @@ internal data class OhosPlatformEventPayload(
     val notificationId: Int = 0,
     val action: String? = null,
     val reason: Int = 0,
-    // 视频画中画 surface 就绪: 真实 surfaceId 与渲染面认领身份
+    // 视频画面面就绪/画中画事件: 真实 surfaceId 与逻辑播放面 owner (事件归属)
     val surfaceId: String? = null,
-    val claim: String? = null,
+    // 视频画中画生命周期 (type=videoPipState): 另带在窗标志与终态/失败提示
+    val isPip: Boolean? = null,
+    val terminal: Boolean? = null,
+    val owner: Long? = null,
+    val message: String? = null,
 )

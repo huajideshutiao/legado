@@ -18,17 +18,27 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
- * 阅读进度落库与云端同步 (四模式共用)。
+ * 交接时固定的进度快照 (调用方拍下当时生效的书/章/位置, 后续保存/上传只操作快照)。
  *
- * 原版由 `Book.saveRead()` 扩展 + `BaseReadViewModel.uploadProgress/syncProgress` 承担;
- * KMP 化后四模式各写一份 (文字 `saveProgressAwait`、漫画 `saveReadAwait`、
- * 音频 `AudioPlayShared.saveRead`、视频 `saveRead`), 且分化出「有没有回写内存 book 实体」
- * 「有没有发 UP_BOOKSHELF」「章名要不要过替换规则」三处差异。此处收敛为单一实现。
- *
- * 章名一律过标题替换规则 + 内存目录优先取章 (原版 `ReadBook.saveRead` 口径);
- * 视频原先直接用 `chapter.title` 不过规则, 是缺陷 (书架/详情显示的章名与阅读页不一致), 不复刻。
+ * @param book 交接发生时的书籍实体引用
+ * @param durChapterPos 章内位置, 末页/末图停留时由调用方取负编码 (同 [ChapterProgressStore.save])
+ */
+data class ChapterProgressSnapshot(
+    val book: Book,
+    val durChapterIndex: Int,
+    val durChapterPos: Int,
+    val chapter: BookChapter?,
+)
+
+/**
+ * 阅读进度落库与云端同步 (四模式共用): 快照保存、PATCH 进度并回写固定 book、
+ * 章名过标题替换规则、已落库进度的上传与云端三路比对。
  */
 object ChapterProgressStore {
+
+    /** 快照版 [save]: 交接时固定旧书/章/位置, 不读任何"当前书"状态。 */
+    suspend fun save(snapshot: ChapterProgressSnapshot) =
+        save(snapshot.book, snapshot.durChapterIndex, snapshot.durChapterPos, snapshot.chapter)
 
     /**
      * 落库当前进度并回写内存 [book] 实体。
@@ -66,20 +76,12 @@ object ChapterProgressStore {
     }
 
     /**
-     * 落库 + 通知书架刷新 + 上传云端进度 (原版 onPause 的「先 saveRead 再 uploadProgress」顺序)。
-     *
-     * 上传读的是 DB 刚落的最新行而非内存实体, 避免长持有实体整行冲写并发修改。
+     * 上传已落库的进度行: 通知书架重查后读 DB 最新行上传, 不再重写进度列。
+     * 供交接保存完成后的云端收尾使用 (失败只记日志)。
      */
-    suspend fun saveAndUpload(
-        book: Book,
-        durChapterIndex: Int,
-        durChapterPos: Int,
-        chapter: BookChapter?,
-    ) {
-        save(book, durChapterIndex, durChapterPos, chapter)
-        // 落库后通知书架重查 (Room 失效推送为主, 显式事件作双保险, 保证立即刷新)
-        postEvent(EventBus.UP_BOOKSHELF, book.bookUrl)
-        uploadAwait(book.bookUrl)
+    suspend fun uploadSaved(bookUrl: String) {
+        postEvent(EventBus.UP_BOOKSHELF, bookUrl)
+        uploadAwait(bookUrl)
     }
 
     /**

@@ -970,7 +970,7 @@ class IosVideoPlayerController(
  * 变换后的外接矩形反算 bounds, 把画面缩放抵消掉。
  */
 @OptIn(ExperimentalForeignApi::class)
-private class PlayerLayerView : UIView {
+internal class PlayerLayerView : UIView {
     val playerLayer = AVPlayerLayer()
 
     /** 当前画面缩放 (默认值 1.0): 布局/画面尺寸变化后按同一份比例重放, 故存在视图上 */

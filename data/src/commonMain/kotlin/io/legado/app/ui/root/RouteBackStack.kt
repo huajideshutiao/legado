@@ -23,11 +23,45 @@ class RouteBackStack(
     restoredSnapshot: NavigationSnapshot? = null,
 ) {
     private var nextEntryId: Long = restoredSnapshot?.nextEntryId ?: 1L
-    private val _backStack: MutableStateFlow<List<RouteEntry>> = MutableStateFlow(
-        restoredSnapshot?.entries?.takeIf { it.isNotEmpty() }
-            ?: listOf(newEntry(initialRoute, resultKey = null))
-    )
+
+    /** 恢复的快照 (空快照回落初始路由), 收拢四类内容页的重复 entry。 */
+    private val restoredEntries: List<RouteEntry> = restoredSnapshot?.entries
+        ?.takeIf { it.isNotEmpty() }
+        ?.let(::normalizeSingletonContentPages)
+        ?: listOf(newEntry(initialRoute, resultKey = null))
+
+    private val _backStack: MutableStateFlow<List<RouteEntry>> = MutableStateFlow(restoredEntries)
     val backStack: StateFlow<List<RouteEntry>> = _backStack.asStateFlow()
+
+    /**
+     * 收拢快照里同一类内容页的多个 entry: 每类只保留最靠近栈顶的那个, 其它类页面不受影响。
+     *
+     * 指向被移除 entry 的回传关联 (resultKey + resultTargetEntryId) 一并清掉: 留着会把将来的
+     * 结果投给已不存在的页面, 也不改投保留的那个同类页。
+     */
+    private fun normalizeSingletonContentPages(entries: List<RouteEntry>): List<RouteEntry> {
+        val seenKinds = HashSet<Any>()
+        val removedIds = HashSet<RouteEntryId>()
+        val kept = ArrayList<RouteEntry>(entries.size)
+        for (entry in entries.asReversed()) {
+            val route = entry.route
+            if (route.isSingletonContentPage && !seenKinds.add(route::class)) {
+                removedIds.add(entry.id)
+                continue
+            }
+            kept.add(entry)
+        }
+        if (removedIds.isEmpty()) return entries
+        kept.reverse()
+        return kept.map { entry ->
+            val target = entry.resultTargetEntryId
+            if (target != null && target in removedIds) {
+                entry.copy(resultKey = null, resultTargetEntryId = null)
+            } else {
+                entry
+            }
+        }
+    }
 
     fun peek(): RouteEntry? = _backStack.value.lastOrNull()
 
@@ -90,6 +124,9 @@ class RouteBackStack(
         return RoutePushResult(reused.id, removed)
     }
 
+    /**
+     * 替换栈顶页 (原位替掉顶页新建, 沿用被替页的回传关联)。
+     */
     fun replace(route: AppRoute): RouteEntryId {
         val old = _backStack.value.last()
         val entry = newEntry(route, old.resultKey, old.resultTargetEntryId)

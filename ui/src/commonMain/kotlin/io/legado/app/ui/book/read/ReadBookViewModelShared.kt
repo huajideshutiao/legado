@@ -41,6 +41,7 @@ import io.legado.app.model.ReadBookPlatforms
 import io.legado.app.model.ReadBookShared
 import io.legado.app.model.chapter.ChapterLoadingGuard
 import io.legado.app.model.chapter.ChapterPreDownloader
+import io.legado.app.model.chapter.ChapterProgressSnapshot
 import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.chapter.ChapterTocUpdater
 import io.legado.app.model.chapter.ChapterWindowSlot
@@ -70,6 +71,7 @@ import io.legado.app.ui.book.read.page.provider.SimpleChapterLayout
 import io.legado.app.ui.book.read.page.provider.SimpleTextMeasurer
 import io.legado.app.ui.book.read.page.provider.TextMeasurerProviders
 import io.legado.app.ui.book.searchContent.SearchResult
+import io.legado.app.ui.root.BookContentKey
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.ensureBookSaveDirSelected
 import io.legado.app.ui.root.screenModelScope
@@ -93,6 +95,7 @@ import okio.FileNotFoundException
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -447,10 +450,43 @@ class ReadBookViewModelShared(
      * 切章取消窗口外任务; 附带清理窗口外未完成的段评 IO (对照 app
      * ReadBook.clearExpiredChapterLoadingJob 的 reviewCountDeferred 分支)。
      */
-    private val loadGuard = ChapterLoadingGuard(
-        scope = scope,
+    // region 当前书任务子树 (换书/换源时整树取消并等真正退休)
+    private var contentScope: CoroutineScope = newContentScope()
+    private var downloadScope: CoroutineScope = newDownloadScope()
+
+    private fun newContentScope(): CoroutineScope =
+        screenModelScope("阅读内容", parent = scope.coroutineContext[Job])
+
+    private fun newDownloadScope(): CoroutineScope =
+        screenModelScope("阅读预下载", IoDispatcher, parent = contentScope.coroutineContext[Job])
+
+    private fun newLoadGuard() = ChapterLoadingGuard(
+        scope = contentScope,
         onExpired = { _, clearAll -> clearExpiredReviewCount(clearAll) },
     )
+
+    /**
+     * 作废当前书的任务子树 (目录单飞/装载/布局/段评/预下载/目录更新/入场云拉取),
+     * 并重建下一本书的工具实例。返回退休 Job: 调用方取消后 await 它真正结束。
+     */
+    fun retireBookContentTasks(): Job? {
+        val retired = contentScope.coroutineContext[Job]
+        contentScope = newContentScope()
+        downloadScope = newDownloadScope()
+        loadGuard = newLoadGuard()
+        preDownloader = newPreDownloader()
+        tocUpdater = newTocUpdater()
+        directoryLoadingJob = null
+        directoryLoadFailed = false
+        layoutDebounceJob?.cancel()
+        layoutDebounceJob = null
+        synchronized(syncLock) { reviewCountDeferred.clear() }
+        retired?.cancel()
+        return retired
+    }
+    // endregion
+
+    private var loadGuard = newLoadGuard()
 
     /**
      * 目录加载任务（单飞）。独立于 [chapterLoadingJobs]，不参与同章替换取消：
@@ -475,7 +511,6 @@ class ReadBookViewModelShared(
      * 避免打开阅读页时系统栏 inset / 页眉页脚测量收敛造成的瞬时多次整章重排。
      */
     private var layoutDebounceJob: Job? = null
-    private val downloadScope = screenModelScope("阅读预下载", IoDispatcher)
 
     /**
      * 正文预下载 (与漫画模式共用实现)。
@@ -483,8 +518,8 @@ class ReadBookViewModelShared(
      * guard 传 null: 文字侧下载走 [CacheBookShared], 并发去重由其 onDownloadSet 保证;
      * 它的完成回调不经本 VM, 占了装载标记无处释放会永久堵住该章。
      */
-    private val preDownloader = ChapterPreDownloader(
-        scope = scope,
+    private fun newPreDownloader() = ChapterPreDownloader(
+        scope = contentScope,
         downloadScope = downloadScope,
         guard = null,
         preDownloadNum = { AppConfigProviders.get().preDownloadNum },
@@ -503,6 +538,8 @@ class ReadBookViewModelShared(
         download = { chapter, semaphore -> downloadForPreload(chapter, semaphore) },
     )
 
+    private var preDownloader = newPreDownloader()
+
     /**
      * 预下载单章正文 (对照 app 端 ReadBook.download): 走 [CacheBookShared] 的限流下载队列,
      * 正文落盘与失败计数由其内部完成, 完成回调经 CacheBookCallbacks 到平台侧。
@@ -518,8 +555,8 @@ class ReadBookViewModelShared(
     }
 
     /** 目录自动更新 (与漫画模式共用实现)。 */
-    private val tocUpdater = ChapterTocUpdater(
-        scope = scope,
+    private fun newTocUpdater() = ChapterTocUpdater(
+        scope = contentScope,
         onUpdated = { _, chapters ->
             readBook.updateChapterList(chapters)
             if (readBook.nextTextChapter.value == null) {
@@ -535,6 +572,8 @@ class ReadBookViewModelShared(
         // 消息页只留给用户主动发起的 [updateToc]。
         onError = { AppLog.put(appString(AppStringKey.error_load_toc), it, true) },
     )
+
+    private var tocUpdater = newTocUpdater()
 
     /** 段评数按 chapter.index 复用；与 app ReadBook.reviewCountDeferred 生命周期一致。 */
     private val reviewCountDeferred = mutableMapOf<Int, Deferred<Map<Int, Int>?>>()
@@ -751,7 +790,9 @@ class ReadBookViewModelShared(
             }
         }
 
-        override fun uploadProgress() = this@ReadBookViewModelShared.uploadProgress()
+        override fun uploadProgress() {
+            this@ReadBookViewModelShared.uploadProgress()
+        }
     }
 
     init {
@@ -783,7 +824,7 @@ class ReadBookViewModelShared(
         if (config.viewWidth == current.viewWidth) {
             // 仅高度变化：300ms 去抖合并
             layoutDebounceJob?.cancel()
-            layoutDebounceJob = scope.launch {
+            layoutDebounceJob = contentScope.launch {
                 delay(LAYOUT_HEIGHT_DEBOUNCE_MS)
                 applyLayoutConfig(config)
             }
@@ -1131,7 +1172,7 @@ class ReadBookViewModelShared(
     private fun startDirectoryLoad(book: Book): Job {
         val job = synchronized(syncLock) {
             directoryLoadingJob?.let { return it }
-            val newJob = scope.launch {
+            val newJob = contentScope.launch {
                 // 本地书目录拉取必须能上报权限拒绝事件: 顶层 [fetchChapterListFromSource] 把异常
                 // 吞成空列表, 这里直接走 [BookChapterLoader.fetchFromSource] 保留异常
                 // (对照原版 loadChapterListAwait 的本地书失败分支)。
@@ -1279,7 +1320,7 @@ class ReadBookViewModelShared(
         if (rule.reviewCountRule.isNullOrBlank()) return null
         synchronized(syncLock) {
             reviewCountDeferred[chapter.index]?.let { return it }
-            return scope.async(IoDispatcher) {
+            return contentScope.async(IoDispatcher) {
                 WebBook.getReviewCountAwait(source, book, chapter).getOrNull()
             }.also { reviewCountDeferred[chapter.index] = it }
         }
@@ -1294,7 +1335,7 @@ class ReadBookViewModelShared(
         textChapter: TextChapterShared,
     ) {
         if (deferred == null || textChapter.reviewCountApplied) return
-        scope.launch {
+        contentScope.launch {
             val map = deferred.await() ?: return@launch
             if (map.isEmpty()) return@launch
             if (chapter.index != readBook.durChapterIndex.value) return@launch
@@ -1471,6 +1512,8 @@ class ReadBookViewModelShared(
 
             ChapterWindowSlot.CUR -> {
                 readBook.updateTextChapter(0, textChapter)
+                // 当前章正文真实发布: 登记本书已生效身份 (同书切章不清, 换书/换源才换)
+                publishedContentKey = BookContentKey(book.bookUrl, book.origin)
                 // 偏移语义来自本次装载的入参 (对照原版 resetPageOffset 是 loadContent 的实参):
                 // 保偏移 = 同章重载/重排/编辑保存/滚动跨章接手占位页; 该章已预载/已排版时
                 // 不经过装载, 因此不存在跨任务残留
@@ -1697,28 +1740,78 @@ class ReadBookViewModelShared(
     }
 
     /**
-     * 持久化阅读进度到 books 表。
+     * 固定本次有效进度并落库 (普通本地保存归当前书内容任务)。
      *
-     * 与 app 端 `ReadBookActivity.onStop` → `appDb.bookDao.updateProgress` 编排对应：
-     * 取 [ReadBookShared] 当前 durChapterIndex / durChapterPos / 章节标题，PATCH 进
-     * books 表（避免整行 update 冲掉后台 updateToc/refreshBookInfo 写入的最新元数据）。
-     *
-     * 平台侧退出阅读时经 [onCleared] 间接触发（落库 + WebDav 上传）。
+     * 调用当下按 [publishedIdentity] 取快照 (书/章/末页编码/内存章); 身份缺失/不匹配不产生保存。
+     * 任务随书内容子树退休, 换内容/退出由最终快照补写。
      */
     fun saveProgress() {
-        scope.launch { saveProgressAwait() }
+        val snapshot = currentProgressSnapshot() ?: return
+        launchLocalSave(snapshot)
     }
 
-    /** [saveProgress] 的 suspend 核心，供进度上传前"先落库再上传"复用（原版 onPause 先 saveRead 再 uploadProgress）。 */
-    private suspend fun saveProgressAwait() {
-        val book = readBook.book.value ?: return
+    /** 调用当下固定有效进度快照; 身份缺失/不匹配返回 null。 */
+    private fun currentProgressSnapshot(): ChapterProgressSnapshot? =
+        publishedIdentity?.let { progressSnapshot(it) }
+
+    /**
+     * 调用当下按已生效身份固定进度快照 (书/章/末页编码/内存章), 之后的保存/上传只操作快照。
+     *
+     * 身份不存在/不匹配返回 null (半初始化或已切走的书不得被当成当前进度落库)。
+     */
+    fun progressSnapshot(expected: BookContentKey): ChapterProgressSnapshot? {
+        if (publishedContentKey != expected) return null
+        val book = readBook.book.value ?: return null
         val index = readBook.durChapterIndex.value
-        ChapterProgressStore.save(
+        return ChapterProgressSnapshot(
             book = book,
             durChapterIndex = index,
             durChapterPos = encodedChapterPos(),
-            chapter = resolveChapter(book, index, readBook.chapterList.value),
+            // 只取内存目录里的章 (UI 调用点不得查库); 缺章保持 null, 落库时保留原章名
+            chapter = readBook.chapterList.value.getOrNull(index),
         )
+    }
+
+    /** 旧『实际已生效身份』: 由当前章正文真实发布时登记。 */
+    val publishedIdentity: BookContentKey? get() = publishedContentKey
+
+    /** 换内容清理落定: 旧书不再是已生效内容 (B 未发布正文前不得生成交接快照)。 */
+    fun clearPublishedIdentity() {
+        publishedContentKey = null
+    }
+
+    /** 本书里当前章正文真实发布时的书键 (半初始化/失败的书不登记)。 */
+    private var publishedContentKey: BookContentKey? = null
+
+    /** 普通本地保存: 写入当前书内容任务, 换内容/退出随子树退休。 */
+    private fun launchLocalSave(snapshot: ChapterProgressSnapshot): Job =
+        contentScope.launch(IoDispatcher) { ChapterProgressStore.save(snapshot) }
+
+    /**
+     * 交接快照落库后的云端收尾: 独立 scope, 不进入新书装载等待 (时机与次数同原交接)。
+     */
+    fun uploadHandoffProgress(snapshot: ChapterProgressSnapshot) {
+        if (snapshot.book.isNotShelf) return
+        progressSyncScope.launch {
+            ChapterProgressStore.uploadSaved(snapshot.book.bookUrl)
+        }
+    }
+
+    /**
+     * 退出阅读页的最终保存: 先退休本书内容任务 (含在途普通保存), 再在很小的不可取消段
+     * 写最后快照。网络不进本段; 上云沿用 [uploadProgress] 的时机与次数。
+     */
+    fun saveProgressOnExit(upload: Boolean) {
+        val snapshot = currentProgressSnapshot() ?: return
+        progressSyncScope.launch {
+            retireBookContentTasks()?.join()
+            withContext(NonCancellable) {
+                withContext(IoDispatcher) { ChapterProgressStore.save(snapshot) }
+            }
+            if (upload && !snapshot.book.isNotShelf) {
+                ChapterProgressStore.uploadSaved(snapshot.book.bookUrl)
+            }
+        }
     }
 
     /**
@@ -1766,7 +1859,7 @@ class ReadBookViewModelShared(
      */
     private fun pullCloudProgress(book: Book) {
         ChapterProgressStore.pullCloud(
-            scope = progressSyncScope,
+            scope = contentScope,
             book = book,
             enabled = PreferenceProviders.get().getBoolean(PreferKey.syncBookProgressPlus, false),
             onNewProgress = { ReadBookEvents.postConfirmNewProgress(it) },
@@ -1812,35 +1905,19 @@ class ReadBookViewModelShared(
     }
 
     /**
-     * 落库并上传当前阅读进度（原版 BaseReadViewModel.uploadProgress）。
+     * 固定本次有效进度并上传。
      *
-     * 上传时机与原版一致：平台 onPause（Activity 生命周期桥接，见 ReaderScreenModel.onPause）
-     * 与退出阅读（[onCleared]）时触发，不再切章即上传。
+     * 本地保存归当前书内容任务; 上传另起任务仅等本次本地保存, 再按快照书址通知/上传。
+     * @return false = 当前无已生效内容, 未产生保存/上传。
      */
-    fun uploadProgress() {
-        readBook.book.value ?: return
+    fun uploadProgress(): Boolean {
+        val snapshot = currentProgressSnapshot() ?: return false
+        val localJob = launchLocalSave(snapshot)
         progressSyncScope.launch {
-            uploadProgressAwait()
+            localJob.join()
+            ChapterProgressStore.uploadSaved(snapshot.book.bookUrl)
         }
-    }
-
-    /**
-     * 上传核心：先 [saveProgressAwait] 落库（原版 onPause 先 saveRead 再 uploadProgress），
-     * 再读 DB 最新行构造 BookProgress 上传（[saveProgress] 只 PATCH DB 不回写内存 book 实体，
-     * 直接用 readBook.book.value 会带旧 index/pos）。
-     * 上传成功后持久化 syncTime（原版 book.update()；这里 update 的是刚读出的短窗口快照行，
-     * 避免长持有实体整行冲写并发修改）。
-     */
-    private suspend fun uploadProgressAwait() {
-        val book = readBook.book.value ?: return
-        val index = readBook.durChapterIndex.value
-        // 落库 → 通知书架重查 → 读 DB 最新行上传（实现已收敛至 [ChapterProgressStore]，四模式共用）
-        ChapterProgressStore.saveAndUpload(
-            book = book,
-            durChapterIndex = index,
-            durChapterPos = encodedChapterPos(),
-            chapter = resolveChapter(book, index, readBook.chapterList.value),
-        )
+        return true
     }
 
     /**
@@ -2658,9 +2735,11 @@ class ReadBookViewModelShared(
      * [syncSuccessAction]。手动路径与自动拉取共用 progressSyncScope。
      */
     fun syncProgressManual(uploadSuccessAction: () -> Unit, syncSuccessAction: () -> Unit) {
-        val book = readBook.book.value ?: return
+        val snapshot = currentProgressSnapshot() ?: return
+        val book = snapshot.book
+        val localJob = launchLocalSave(snapshot)
         progressSyncScope.launch {
-            saveProgressAwait()
+            localJob.join()
             AppWebDavShared.syncProgress(
                 book = book,
                 manual = true,

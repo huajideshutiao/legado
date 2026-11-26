@@ -12,6 +12,7 @@ import {
   emitPlatformEvent,
   AudioDeviceChangeEvent,
   AudioFocusChangeEvent,
+  VideoPipStateEvent,
 } from './PlatformEventBridge';
 
 /**
@@ -39,7 +40,10 @@ import {
  * {
  *   "playerId": "<string?>",   // 缺省 = "default"; syncNowPlaying/clearNowPlaying 不带
  *   "action": "setSource" | "setSourceUrl" | "play" | "pause" | "stop" | "seekTo" |
- *             "setSpeed" | "setVolume" | "release" | "syncNowPlaying" | "clearNowPlaying",
+ *             "setSpeed" | "setVolume" | "release" | "syncNowPlaying" | "clearNowPlaying" |
+ *             "enterPictureInPicture" | "setVideoZoom" | "bindVideoOwner",
+ *   "owner": <number?>,        // 视频逻辑播放面 owner (媒体槽/画面/画中画归属)
+ *   "seq": <number?>,          // 装源为本次序号; 视频播控/stop/release 为本面最后一次实际装源序号
  *   "path": "<string?>",       // setSource 时交 fs.openSync 的本地地址 (沙箱绝对路径或 file URI)
  *   "url": "<string?>",        // setSourceUrl 时为网络流地址
  *   "headers": <Record?>,      // setSourceUrl 时为请求头
@@ -64,13 +68,18 @@ import {
  *   "percent": <number?>,      // onBufferingUpdate 时为缓冲百分比 (0-100)
  *   "duration": <number?>,     // onDuration 时为总时长 (毫秒)
  *   "position": <number?>,     // onPosition / seek 指令的位置 (毫秒)
- *   "command": "<string?>"     // onCommand: play|pause|stop|next|previous|seek
+ *   "command": "<string?>",    // onCommand: play|pause|stop|next|previous|seek
+ *   "seq": <number?>,          // 本槽本次装源序号 (所有 id 回带)
+ *   "owner": <number?>         // 视频逻辑播放面 owner (音频事件不带)
  * }
  *
  * ## 平台事件 (ArkTS → Kotlin, via legado.platformEvent, 非本模块的 mediaEvent)
- * 音频设备变化与音频打断不经 mediaEvent, 而是 PlatformEventBridge 的统一通道:
+ * 音频设备变化与音频打断、视频面就绪与画中画生命周期不经 mediaEvent, 而是
+ * PlatformEventBridge 的统一通道:
  * `{ type: 'audioDeviceChange', disconnected: true }` /
- * `{ type: 'audioFocusChange', change: 'gain'|'loss'|'lossTransient'|'lossTransientCanDuck' }`
+ * `{ type: 'audioFocusChange', change: 'gain'|'loss'|'lossTransient'|'lossTransientCanDuck' }` /
+ * `{ type: 'videoPipSurfaceReady', owner, surfaceId }` /
+ * `{ type: 'videoPipState', owner, surfaceId?, isPip, terminal, message? }`
  *
  * # AVPlayer 状态机
  * idle → (设源) → initialized → (prepare) → prepared → (play) → playing ↔ paused
@@ -104,10 +113,40 @@ export const PLAYER_ID_VIDEO: string = 'videoBook';
 /** 系统播控会话交互 id (AVSession 远程播控指令派发)。 */
 export const PLAYER_ID_SESSION: string = 'session';
 
-/** 单个播放实例的状态 (AVPlayer + 其打开的本地文件 fd)。 */
+/** 单个播放实例的状态 (AVPlayer + 其打开的本地文件 fd + 本次装源序号)。 */
 class PlayerSlot {
   player: media.AVPlayer | null = null;
   fd: number | null = null;
+  /** 本次装源的序号 (= Kotlin 命令里的 seq): 同一 id 换源时旧链的晚到结果不得写/释放新槽 */
+  seq: number = 0;
+  /** 视频逻辑播放面 owner (Kotlin 单调分配, 同面换源不变); 音频槽保持 0 */
+  owner: number = 0;
+  /** 是否已在 initialized 设置过 surfaceId (SDK: 之后才允许在后续状态重设) */
+  surfaceBound: boolean = false;
+  /** 创建本槽实例的 Promise (同步登记后才 await; 兑现实例先归本槽) */
+  playerPromise: Promise<media.AVPlayer> | null = null;
+  /** 前驱槽完整退休 (含前驱正在等的更早退休) */
+  predecessorRetired: Promise<void> = Promise.resolve();
+  /** 本槽完整退休 (只建一次, 重复调用等同一份) */
+  retired: Promise<void> | null = null;
+  /** 装源流程落定信号: 兑现时 player/fd 已就位或本槽已放弃 */
+  setupSettled: Promise<void>;
+  private resolveSetup: () => void = () => {};
+  /** 本次 prepare 是否已启动 (同一来源只 prepare 一次) */
+  prepareStarted: boolean = false;
+  /** 本次 prepare Promise */
+  preparePromise: Promise<void> | null = null;
+
+  constructor() {
+    this.setupSettled = new Promise<void>((resolve) => {
+      this.resolveSetup = () => resolve(undefined);
+    });
+  }
+
+  /** 装源流程落定 (可重复调用, 只兑现一次) */
+  settleSetup(): void {
+    this.resolveSetup();
+  }
 }
 
 // playerId → 播放实例
@@ -140,31 +179,114 @@ const AUDIO_PLAY_ROUTE: string = 'route:audio_play';
 // 已下发的卡片元数据指纹 (相同就跳过 setAVMetadata, 对照 app 端 loadCover 的 lastCoverUrl 短路)
 let lastMetadataKey: string = '';
 
-// 视频画面 surfaceId (由 Index.ets 经 registerComposeInteropBuilder 的 XComponent.onLoad 注入;
-// 先于 AVPlayer 创建时暂存, 创建 videoBook 播放器时再绑定)
-let videoSurfaceId: string | null = null;
+// ===== 视频画面: 按逻辑播放面 owner 记真实 XComponent 面 =====
+// 每个真实面 (Index.ets LegadoVideoSurface 的实例 controller) 由 Kotlin 逻辑播放面 owner 归属:
+// 真实 onLoad 登记该 owner 的 surfaceId/controller, 真实 disappear/release 按 controller 引用摘自己,
+// 不清/不覆盖继任面。AVPlayer 绑面只取本槽 owner 的记录; 画中画也直接挂在本面记录上。
+interface VideoSurfaceRecord {
+  owner: number;
+  controller: XComponentController;
+  surfaceId: string;
+  /** 本面复用的 native PiPController (一个实际面一个; 面记录被摘后由在飞/在窗绑定持到终态) */
+  pipController: PiPWindow.PiPController | null;
+  /** 本面当前在飞/在窗的进入绑定 (真实终态清回 null; 不存在按请求编号的全局表) */
+  pipRecord: VideoPipRecord | null;
+}
 
-// ===== 视频画中画 (PiPWindow, 仅 videoBook 播放器使用) =====
-// PiP 窗口复用页面 XComponent 的 surface: componentController 传 Index.ets 的
-// videoSurfaceController (模块级单例, onLoad 时经 setVideoPipSurfaceController 注入),
-// 系统把该 XComponent 的 surface 转移进小窗, AVPlayer 继续写同一 surfaceId 无需重绑。
-let videoPipSurfaceController: XComponentController | undefined = undefined;
-let videoPipController: PiPWindow.PiPController | undefined = undefined;
+let videoSurfaces: Map<number, VideoSurfaceRecord> = new Map<number, VideoSurfaceRecord>();
+
+/** 已认领的最高视频 owner 与其中仍活跃的当前面 (owner 单调, 退休后保留最高值不复活)。 */
+let highestVideoOwner: number = 0;
+let highestVideoOwnerActive: boolean = false;
+
+/** 只认最高且活跃 owner 的视频面 (旧 owner 不得施加缩放/改新面)。 */
+function isCurrentVideoOwner(owner?: number): boolean {
+  return owner != undefined && owner === highestVideoOwner && highestVideoOwnerActive;
+}
+
+/** 接纳视频 owner: 更大者成为新的最高面; 相等只在该 owner 仍活跃时接纳; 更小或已退休均丢弃。 */
+function acceptVideoOwner(owner: number): boolean {
+  if (owner <= 0) {
+    return false;
+  }
+  if (owner > highestVideoOwner) {
+    highestVideoOwner = owner;
+    highestVideoOwnerActive = true;
+    return true;
+  }
+  return owner === highestVideoOwner && highestVideoOwnerActive;
+}
+
+/** 本 owner 退页: 只退休最高值, 不清掉数值 (迟到旧命令不得复活)。 */
+function retireVideoOwner(owner: number): void {
+  if (owner === highestVideoOwner) {
+    highestVideoOwnerActive = false;
+  }
+}
 
 /**
- * 注入视频画面 XComponent 的 controller (Index.ets XComponent.onLoad 时调用),
- * 画中画拉起时作为 PiPConfiguration.componentController 交给系统。
- * claim = 本面画中画认领身份 (Kotlin 经 ArkUIView2 builder 参数下发, 与视图建立同步)。
+ * 登记某 owner 的真实画面 (Index.ets LegadoVideoSurface 的真实 onLoad 调用)。
+ *
+ * surfaceId 与 controller 一起记在该 owner 名下; 就绪事实经统一平台事件通道回送 Kotlin
+ * (owner+surfaceId 归属当前实际面, 不再携认领串)。
  */
-export function setVideoPipSurfaceController(controller: XComponentController, claim: string): void {
-  videoPipSurfaceController = controller;
-  // 画中画前置 (XComponent onLoad) 经统一平台事件通道回送 Kotlin: 携真实 surfaceId 与认领身份
+export function registerVideoSurface(owner: number, controller: XComponentController): void {
+  const surfaceId: string = controller.getXComponentSurfaceId();
+  const record: VideoSurfaceRecord = {
+    owner: owner,
+    controller: controller,
+    surfaceId: surfaceId,
+    pipController: null,
+    pipRecord: null,
+  };
+  videoSurfaces.set(owner, record);
   emitPlatformEvent({
     type: 'videoPipSurfaceReady',
-    surfaceId: controller.getXComponentSurfaceId(),
-    claim: claim,
+    owner: owner,
+    surfaceId: surfaceId,
   });
+  bindSurfaceToSlot(record);
 }
+
+/** 释放某 owner 的面记录 (真实 disappear/release): controller 仍是本记录才摘, 不清继任面。 */
+export function releaseVideoSurface(owner: number, controller: XComponentController): void {
+  const record = videoSurfaces.get(owner);
+  if (record != null && record.controller === controller) {
+    // 真实面卸载: 只摘本面记录; 本面 native PiPController 由在飞/在窗绑定持到终态
+    videoSurfaces.delete(owner);
+  }
+}
+
+/** 面就绪时为本 owner 的当前槽补绑 (首绑只在 initialized; 已首设过可在后续状态重设)。 */
+function bindSurfaceToSlot(record: VideoSurfaceRecord): void {
+  const slot = players.get(PLAYER_ID_VIDEO);
+  if (slot == null || slot.owner !== record.owner || slot.player == null) {
+    return;
+  }
+  const player: media.AVPlayer = slot.player;
+  if (player.state === 'initialized') {
+    bindVideoSurfaceOnLoad(slot, player, record.surfaceId);
+  } else if (slot.surfaceBound) {
+    applySurfaceId(slot, player, record.surfaceId, 're-set');
+  }
+}
+
+// ===== 视频画中画 (PiPWindow, 仅 videoBook 播放器使用) =====
+// 进入绑定直接挂在真实面记录上 (不按请求编号建表): 逻辑 owner / 实际捕获的面 / start 与 stop 状态;
+// 本面复用自己的 native PiPController (存在面记录上)。状态闭包捕获本次绑定而不读全局最新绑定;
+// 复用同一 nativeController (同一实际面) 时先 off 再挂本次闭包, 旧排队闭包回旧绑定并被面身份检查丢弃。
+interface VideoPipRecord {
+  owner: number;
+  /** 本次请求实际捕获的真实面记录 (强持到本次终态, 面卸载后迟到 create 不得重新入缓存) */
+  surface: VideoSurfaceRecord;
+  startSettled: boolean;
+  windowStarted: boolean;
+  releaseRequested: boolean;
+  stopRequested: boolean;
+}
+
+// 已确认在窗的绑定 (控制条/stop 归属); 只由真实 STARTED/start 兑现写入, 真实 STOPPED 清回
+let actualVideoPipWindow: VideoPipRecord | null = null;
 
 /** 本地事件监听项: listener + 关注的 playerId (null = 全收)。 */
 class LocalListenerEntry {
@@ -221,6 +343,10 @@ interface MediaCommand extends BridgeCommand {
   isPlaying?: boolean;
   isPaused?: boolean;
   coverUrl?: string;
+  /** 装源为本次序号; 视频播控/stop/release 回带本面最后一次实际装源序号 (按 owner+seq 核当前槽) */
+  seq?: number;
+  /** 视频逻辑播放面 owner (Kotlin 单调分配; 音频命令不带) */
+  owner?: number;
 }
 
 interface MediaEventPayload {
@@ -233,13 +359,15 @@ interface MediaEventPayload {
   cachedDuration?: number;
   position?: number;
   command?: string; // 播控指令: play / pause / stop / next / previous / seek
-  /** 仅 onPipStateChanged: true/false = 当前是否在画中画窗口; 非空 message = 失败提示 */
-  isPip?: boolean;
   /** 仅 onVideoSizeChange: 视频解码分辨率 (px), 供画面缩放算平移边界 */
   width?: number;
   height?: number;
   /** 仅 onAmplitude: AVPlayer 上报的各声道最大电平值 (供歌词辉光呼吸) */
   amplitude?: Array<number>;
+  /** 本槽本次装源序号 (所有 id 回带; Kotlin 据此丢弃旧链晚到事件) */
+  seq?: number;
+  /** 视频逻辑播放面 owner (Kotlin 据此丢弃别面事件); 音频事件不带 */
+  owner?: number;
 }
 
 /** 尺寸 (px)。 */
@@ -263,28 +391,20 @@ export function initMediaBridge(callback: MediaEventCallback, context: common.UI
 }
 
 /**
- * 绑定视频画面 surface (Index.ets 的 XComponent.onLoad 回调调用)。
+ * 设 surfaceId 的唯一执行点 (只在 SDK 声明的可设状态调用; 见两个调用点的前置条件)。
  *
- * XComponent(type:'surface') 加载完成时把 surfaceId 交给 AVPlayer (player.surfaceId =
- * surfaceId) 才能显示画面 (否则视频只能出声)。surfaceId 可能先于 videoBook AVPlayer 创建
- * (Compose 先渲染 surface、后发 setSourceUrl / setSource), 故先暂存, 播放器创建时再绑定。
- * 两条装源通道 (网络流播 / 本地 fd) 都在 createAVPlayer 后调 bindVideoSurfaceIfNeeded。
- *
- * @param surfaceId XComponent.onLoad 的 surfaceId (目标平台 surface)
+ * @param reason 日志用来源 (initialized / re-set / 面后到)
  */
-export function setVideoSurfaceId(surfaceId: string): void {
-  videoSurfaceId = surfaceId;
-  // 若 videoBook 播放器已存在则立即绑定
-  const slot = players.get(PLAYER_ID_VIDEO);
-  if (slot != null && slot.player != null) {
-    try {
-      slot.player.surfaceId = surfaceId;
-      console.info('[MediaBridge] video surface bound: id=' + surfaceId);
-    } catch (e) {
-      console.error('[MediaBridge] bind video surface failed: ' + (e as Error).message);
-    }
-  } else {
-    console.info('[MediaBridge] video surfaceId stored (player not ready yet): ' + surfaceId);
+function applySurfaceId(
+  slot: PlayerSlot, player: media.AVPlayer, surfaceId: string, reason: string
+): void {
+  try {
+    player.surfaceId = surfaceId;
+    slot.surfaceBound = true;
+    console.info('[MediaBridge] video surface bound (' + reason + '): id=' + surfaceId
+      + ' state=' + player.state);
+  } catch (e) {
+    console.error('[MediaBridge] bind video surface failed: ' + (e as Error).message);
   }
 }
 
@@ -304,32 +424,39 @@ export function handleMediaCommand(commandJson: string): void {
 
   switch (cmd.action) {
     case 'setSource':
-      handleSetSource(id, cmd.path ?? '').catch((err: Error) => {
-        emitEvent(id, { event: 'onError', message: 'setSource failed: ' + (err.message ?? String(err)) });
+      // 装源失败按本次捕获的槽身份 (seq+owner) 在 handler 内回送, 不在这里拿命令重建身份
+      handleSetSource(id, cmd.path ?? '', cmd.owner, cmd.seq ?? 0).catch((err: Error) => {
+        console.error('[MediaBridge] setSource unhandled: ' + (err.message ?? String(err)));
       });
       break;
     case 'setSourceUrl':
-      handleSetSourceUrl(id, cmd.url ?? '', cmd.headers).catch((err: Error) => {
-        emitEvent(id, { event: 'onError', message: 'setSourceUrl failed: ' + (err.message ?? String(err)) });
+      handleSetSourceUrl(id, cmd.url ?? '', cmd.headers, cmd.owner, cmd.seq ?? 0).catch((err: Error) => {
+        console.error('[MediaBridge] setSourceUrl unhandled: ' + (err.message ?? String(err)));
       });
       break;
     case 'play':
-      handlePlay(id);
+      handlePlay(id, cmd.owner, cmd.seq);
       break;
     case 'pause':
-      handlePause(id);
+      handlePause(id, cmd.owner, cmd.seq);
       break;
     case 'stop':
-      handleStop(id);
+      handleStop(id, cmd.owner, cmd.seq);
       break;
     case 'seekTo':
-      handleSeekTo(id, cmd.position ?? 0);
+      handleSeekTo(id, cmd.position ?? 0, cmd.owner, cmd.seq);
       break;
     case 'setSpeed':
-      handleSetSpeed(id, cmd.speed ?? 1);
+      handleSetSpeed(id, cmd.speed ?? 1, cmd.owner, cmd.seq);
       break;
     case 'setVolume':
-      handleSetVolume(id, cmd.volume ?? 1);
+      handleSetVolume(id, cmd.volume ?? 1, cmd.owner, cmd.seq);
+      break;
+    case 'bindVideoOwner':
+      // Kotlin VideoRoute live 栈顶绑定实际当前视频面: 旧 owner 的全局缩放不再施加
+      if (cmd.owner != undefined) {
+        acceptVideoOwner(cmd.owner);
+      }
       break;
     case 'syncNowPlaying':
       handleSyncNowPlaying(cmd).catch((err: Error) => {
@@ -342,7 +469,7 @@ export function handleMediaCommand(commandJson: string): void {
       });
       break;
     case 'enterPictureInPicture':
-      startVideoPip().catch((err: Error) => {
+      startVideoPip(cmd.owner ?? 0).catch((err: Error) => {
         console.error('[MediaBridge] enterPictureInPicture failed: ' + (err.message ?? String(err)));
       });
       break;
@@ -350,14 +477,14 @@ export function handleMediaCommand(commandJson: string): void {
       handleSetVideoZoom(cmd);
       break;
     case 'release':
-      handleRelease(id);
+      handleRelease(id, cmd.owner, cmd.seq);
       break;
     default:
       console.warn('[MediaBridge] unknown action: ' + cmd.action);
   }
 }
 
-// ===== setSource: 打开文件 → 创建 AVPlayer → 设源 → prepare =====
+// ===== setSource: 等前驱退休 → 创建 AVPlayer → 打开文件 → 设源 → prepare (initialized 后同一门启动) =====
 
 /**
  * 本地 (fd) 通道装源。
@@ -372,42 +499,60 @@ export function handleMediaCommand(commandJson: string): void {
  *   (@ohos.app.ability.Want.d.ts: "ability.params.stream: File URIs to be authorized to the
  *   target ability"), 开不出来就走下面的错误通道。
  *
- * 开不出来 (权限失效 / 文件已删) 就抛, 由 handleMediaCommand 的 catch 回 onError;
- * 抛之前必须把已占的槽位与已开的 fd 收干净 (失败态下 fd 泄漏比音频严重: 视频 URI 更常被打回)。
+ * 开不出来 (权限失效 / 文件已删) 按本次槽身份回 onError;
+ * 失败前必须把已占的槽位与已开的 fd 收干净 (失败态下 fd 泄漏比音频严重: 视频 URI 更常被打回)。
  */
-async function handleSetSource(id: string, path: string): Promise<void> {
+async function handleSetSource(
+  id: string, path: string, owner: number | undefined, seq: number
+): Promise<void> {
   if (path.length === 0) {
-    emitEvent(id, { event: 'onError', message: 'setSource: path is empty' });
+    emitEvent(id, {
+      event: 'onError', seq: seq,
+      owner: id === PLAYER_ID_VIDEO ? (owner ?? 0) : undefined,
+      message: 'setSource: path is empty'
+    });
+    return;
+  }
+  if (id === PLAYER_ID_VIDEO && refuseVideoSource(owner ?? 0, seq)) {
     return;
   }
 
-  // 释放旧 player + 关闭旧 fd
-  await releasePlayer(id);
-
-  const slot = new PlayerSlot();
-  players.set(id, slot);
+  // 同步先发布本槽 (前驱退休 Promise 记在本槽), 创建实例前先等前驱完整退休
+  const slot = beginLoad(id, owner ?? 0, seq);
   try {
-    // 打开本地文件 (先占槽再开 fd: 中途抛错时 fd 已记在 slot 上, 能一起回收)
-    const file = openLocalFile(path);
-    slot.fd = file.fd;
+    await slot.predecessorRetired;
+    if (!isCurrentSlot(id, slot)) {
+      slot.settleSetup();
+      await retireSlot(slot);
+      return;
+    }
 
-    // 创建 AVPlayer 并注册事件监听
-    const player = await media.createAVPlayer();
-    slot.player = player;
-    registerPlayerEvents(id, player);
-    bindVideoSurfaceIfNeeded(id, player);
+    // 创建 AVPlayer 并注册事件监听 (回调带本次装源序号, 旧链晚到事件不会写给新槽)
+    const player = await startPlayerCreate(slot);
+    if (!isCurrentSlot(id, slot)) {
+      slot.settleSetup();
+      await retireSlot(slot);
+      return;
+    }
+    registerPlayerEvents(id, player, slot);
 
     // 设源: 用 fd:// 协议指向本地文件
+    const file = openLocalFile(path);
+    slot.fd = file.fd;
     player.url = 'fd://' + file.fd;
-    console.info('[MediaBridge] setSource: id=' + id + ' path=' + path + ' fd=' + file.fd);
-
-    // 异步 prepare, 就绪后 stateChange('prepared') 触发 onReady 事件
-    await player.prepare();
+    console.info('[MediaBridge] setSource: id=' + id + ' seq=' + seq + ' path=' + path + ' fd=' + file.fd);
+    // 本槽 player/fd 已就位, 退休方可收尾
+    slot.settleSetup();
+    maybePrepare(id, slot, player);
   } catch (err) {
-    // 装载中途失败 (开不出 fd / 建实例 / prepare 被拒): 释放实例并关掉已开的 fd 后原样抛出,
-    // 由 handleMediaCommand 的 catch 统一回 onError
-    await releasePlayer(id);
-    throw err as Error;
+    // 装载中途失败 (开不出 fd / 建实例 / 被取代): 先落定本槽再退休自己, 后改的不报错
+    const current = isCurrentSlot(id, slot);
+    slot.settleSetup();
+    await failSlot(id, slot);
+    if (!current) return;
+    const e = err as Error;
+    console.error('[MediaBridge] setSource failed: ' + (e.message ?? String(err)));
+    emitSlotEvent(id, slot, { event: 'onError', message: 'setSource failed: ' + (e.message ?? String(err)) });
   }
 }
 
@@ -467,70 +612,98 @@ function sandboxPathFromFileUri(uri: string): string | null {
 }
 
 // ===== setSourceUrl: 网络流播 (免预下载), 带请求头 (API 12+) =====
-async function handleSetSourceUrl(id: string, url: string, headers?: Record<string, string>): Promise<void> {
+async function handleSetSourceUrl(
+  id: string, url: string, headers: Record<string, string> | undefined,
+  owner: number | undefined, seq: number
+): Promise<void> {
   if (url.length === 0) {
-    emitEvent(id, { event: 'onError', message: 'setSourceUrl: url is empty' });
+    emitEvent(id, {
+      event: 'onError', seq: seq,
+      owner: id === PLAYER_ID_VIDEO ? (owner ?? 0) : undefined,
+      message: 'setSourceUrl: url is empty'
+    });
+    return;
+  }
+  if (id === PLAYER_ID_VIDEO && refuseVideoSource(owner ?? 0, seq)) {
     return;
   }
 
-  await releasePlayer(id);
-
-  const slot = new PlayerSlot();
-  players.set(id, slot);
-
+  // 同步先发布本槽, 创建实例前先等前驱完整退休
+  const slot = beginLoad(id, owner ?? 0, seq);
   try {
-    const player = await media.createAVPlayer();
-    slot.player = player;
-    registerPlayerEvents(id, player);
-    bindVideoSurfaceIfNeeded(id, player);
+    await slot.predecessorRetired;
+    if (!isCurrentSlot(id, slot)) {
+      slot.settleSetup();
+      await retireSlot(slot);
+      return;
+    }
+    const player = await startPlayerCreate(slot);
+    if (!isCurrentSlot(id, slot)) {
+      slot.settleSetup();
+      await retireSlot(slot);
+      return;
+    }
+    registerPlayerEvents(id, player, slot);
 
     // MediaSource 支持自定义请求头 (Referer/User-Agent/Cookie), 直接设 url 属性做不到
     const source: media.MediaSource = media.createMediaSourceWithUrl(url, headers);
     await player.setMediaSource(source);
+    if (!isCurrentSlot(id, slot)) {
+      slot.settleSetup();
+      await retireSlot(slot);
+      return;
+    }
     // 只记条数不记内容: headers 里常是 Cookie/Token, 不得进日志
-    console.info('[MediaBridge] setSourceUrl: id=' + id + ' url=' + url
+    console.info('[MediaBridge] setSourceUrl: id=' + id + ' seq=' + seq + ' url=' + url
       + ' headerCount=' + (headers === undefined ? 0 : Object.keys(headers).length));
-
-    // setMediaSource 完成即进入 initialized, 仍需 prepare 才 ready
-    await player.prepare();
+    // 本槽 player 已就位, 退休方可收尾; setMediaSource 完成即进入 initialized
+    slot.settleSetup();
+    maybePrepare(id, slot, player);
   } catch (e) {
+    const current = isCurrentSlot(id, slot);
+    slot.settleSetup();
+    await failSlot(id, slot);
+    if (!current) return;
     const err = e as BusinessError;
     console.error('[MediaBridge] setSourceUrl failed: ' + (err.message ?? String(e)));
-    emitEvent(id, { event: 'onError', message: 'setSourceUrl failed: ' + (err.message ?? String(e)) });
+    emitSlotEvent(id, slot, { event: 'onError', message: 'setSourceUrl failed: ' + (err.message ?? String(e)) });
   }
 }
 
 // ===== play =====
-function handlePlay(id: string): void {
-  const player = playerOf(id);
-  if (player != null) {
-    player.play().catch((err: Error) => {
-      emitEvent(id, { event: 'onError', message: 'play failed: ' + (err.message ?? String(err)) });
-    });
-  } else {
-    console.warn('[MediaBridge] play: avPlayer is null, id=' + id);
+function handlePlay(id: string, owner?: number, seq?: number): void {
+  const slot = slotOf(id, owner, seq);
+  if (slot == null || slot.player == null) {
+    console.warn('[MediaBridge] play: slot is null, id=' + id + ' owner=' + String(owner) + ' seq=' + String(seq));
+    return;
   }
+  const player: media.AVPlayer = slot.player;
+  player.play().catch((err: Error) => {
+    emitSlotEvent(id, slot, { event: 'onError', message: 'play failed: ' + (err.message ?? String(err)) });
+  });
 }
 
 // ===== pause =====
-function handlePause(id: string): void {
-  const player = playerOf(id);
-  if (player != null) {
-    player.pause().catch((err: Error) => {
-      emitEvent(id, { event: 'onError', message: 'pause failed: ' + (err.message ?? String(err)) });
-    });
-  } else {
-    console.warn('[MediaBridge] pause: avPlayer is null, id=' + id);
+function handlePause(id: string, owner?: number, seq?: number): void {
+  const slot = slotOf(id, owner, seq);
+  if (slot == null || slot.player == null) {
+    console.warn('[MediaBridge] pause: slot is null, id=' + id + ' owner=' + String(owner) + ' seq=' + String(seq));
+    return;
   }
+  const player: media.AVPlayer = slot.player;
+  player.pause().catch((err: Error) => {
+    emitSlotEvent(id, slot, { event: 'onError', message: 'pause failed: ' + (err.message ?? String(err)) });
+  });
 }
 
 // ===== stop =====
-function handleStop(id: string): void {
-  const player = playerOf(id);
-  if (player == null) {
-    console.warn('[MediaBridge] stop: avPlayer is null, id=' + id);
+function handleStop(id: string, owner?: number, seq?: number): void {
+  const slot = slotOf(id, owner, seq);
+  if (slot == null || slot.player == null) {
+    console.warn('[MediaBridge] stop: slot is null, id=' + id + ' owner=' + String(owner) + ' seq=' + String(seq));
     return;
   }
+  const player: media.AVPlayer = slot.player;
   // stop 只在 prepared/playing/paused/completed 合法 (官方接口约束), 其余状态调用会以
   // 5400102 被当播放错误上报; 已停止/未装载时停止本就是幂等空操作, 直接跳过
   const state = player.state;
@@ -538,42 +711,42 @@ function handleStop(id: string): void {
     return;
   }
   player.stop().catch((err: Error) => {
-    emitEvent(id, { event: 'onError', message: 'stop failed: ' + (err.message ?? String(err)) });
+    emitSlotEvent(id, slot, { event: 'onError', message: 'stop failed: ' + (err.message ?? String(err)) });
   });
 }
 
 // ===== seekTo =====
-function handleSeekTo(id: string, position: number): void {
-  const player = playerOf(id);
-  if (player != null) {
-    player.seek(position);
-  } else {
-    console.warn('[MediaBridge] seekTo: avPlayer is null, id=' + id);
+function handleSeekTo(id: string, position: number, owner?: number, seq?: number): void {
+  const slot = slotOf(id, owner, seq);
+  if (slot == null || slot.player == null) {
+    console.warn('[MediaBridge] seekTo: slot is null, id=' + id + ' owner=' + String(owner) + ' seq=' + String(seq));
+    return;
   }
+  slot.player.seek(position);
 }
 
 // ===== setSpeed (倍速, 浮点 → PlaybackSpeed 枚举档位) =====
-function handleSetSpeed(id: string, speed: number): void {
-  const player = playerOf(id);
-  if (player != null) {
-    player.setSpeed(mapSpeed(speed));
-  } else {
-    console.warn('[MediaBridge] setSpeed: avPlayer is null, id=' + id);
+function handleSetSpeed(id: string, speed: number, owner?: number, seq?: number): void {
+  const slot = slotOf(id, owner, seq);
+  if (slot == null || slot.player == null) {
+    console.warn('[MediaBridge] setSpeed: slot is null, id=' + id + ' owner=' + String(owner) + ' seq=' + String(seq));
+    return;
   }
+  slot.player.setSpeed(mapSpeed(speed));
 }
 
-function handleSetVolume(id: string, volume: number): void {
-  const player = playerOf(id);
-  if (player != null) {
-    // 0..1 归一后夹住: Kotlin 侧手势给的就是 0..1, 越界会被 AVPlayer 拒报错
-    const v = Math.min(Math.max(volume, 0), 1);
-    try {
-      player.setVolume(v);
-    } catch (err) {
-      console.warn('[MediaBridge] setVolume failed: ' + String(err));
-    }
-  } else {
-    console.warn('[MediaBridge] setVolume: avPlayer is null, id=' + id);
+function handleSetVolume(id: string, volume: number, owner?: number, seq?: number): void {
+  const slot = slotOf(id, owner, seq);
+  if (slot == null || slot.player == null) {
+    console.warn('[MediaBridge] setVolume: slot is null, id=' + id + ' owner=' + String(owner) + ' seq=' + String(seq));
+    return;
+  }
+  // 0..1 归一后夹住: Kotlin 侧手势给的就是 0..1, 越界会被 AVPlayer 拒报错
+  const v = Math.min(Math.max(volume, 0), 1);
+  try {
+    slot.player.setVolume(v);
+  } catch (err) {
+    console.warn('[MediaBridge] setVolume failed: ' + String(err));
   }
 }
 
@@ -587,15 +760,16 @@ function mapSpeed(rate: number): media.PlaybackSpeed {
 }
 
 // ===== release =====
-function handleRelease(id: string): void {
-  if (id === PLAYER_ID_VIDEO) {
-    // 页面销毁/播放器释放: PiP 小窗必须先收 (否则小窗挂着即将销毁的 surface)
-    stopVideoPip();
-    // 画面缩放的三个全局键无其它复位时机 (小窗里手势被禁, 退页不再有状态变化):
-    // 不在这里清就会带出页面的残留缩放
-    handleSetVideoZoom({ action: 'setVideoZoom' });
+function handleRelease(id: string, owner?: number, seq?: number): void {
+  if (id === PLAYER_ID_VIDEO && owner != undefined) {
+    // 旧 owner release 只停自己/本 owner 小窗, 不清新 owner 的槽与缩放
+    stopVideoPipOfOwner(owner);
+    if (isCurrentVideoOwner(owner)) {
+      handleSetVideoZoom({ action: 'setVideoZoom' }, true);
+      retireVideoOwner(owner);
+    }
   }
-  releasePlayer(id).catch((err: Error) => {
+  releasePlayer(id, owner, seq).catch((err: Error) => {
     console.error('[MediaBridge] release failed: ' + (err.message ?? String(err)));
   });
 }
@@ -603,67 +777,253 @@ function handleRelease(id: string): void {
 // ===== 视频画中画 =====
 
 /**
+ * 回送一条画中画生命周期事件 (统一平台事件通道, 控制器注销媒体监听后仍能送达结算)。
+ * 归属按 owner+本面真实 surfaceId; 面还未登记时的拒绝只带 owner (Kotlin 在飞绑定自归属)。
+ */
+function emitVideoPipState(
+  owner: number, surface: VideoSurfaceRecord | undefined, isPip: boolean, terminal: boolean, message?: string
+): void {
+  const payload: VideoPipStateEvent = {
+    type: 'videoPipState', owner: owner, isPip: isPip, terminal: terminal
+  };
+  if (surface != undefined) {
+    payload.surfaceId = surface.surfaceId;
+  }
+  if (message != undefined) {
+    payload.message = message;
+  }
+  emitPlatformEvent(payload);
+}
+
+/**
  * 拉起 videoBook 的画中画小窗 (PiPWindow, 模板 VIDEO_PLAY)。
  *
- * 前置: 页面 XComponent 已 onLoad (controller 已注入) 且媒体会话 context 已就绪;
- * 失败 (设备不支持 / 系统拒绝) 经 onPipStateChanged 事件带回 message, Kotlin 侧 toast。
- * 小窗系统控制条的 play/pause 请求经 controlPanelActionEvent 直接驱动 videoBook 播放器。
+ * 进入绑定直接挂在本实际面记录上 (不再按请求编号建全局表):
+ * - 任何 create/start await 前先挂上本面, create 期 release/换面仍能归属本面;
+ * - 面按 owner 取真实面, 本面复用自己的 native PiPController (面卸载不迟入缓存);
+ * - 复用同一 native controller 前先 off 再挂本次闭包, 旧排队闭包回旧绑定且按本面身份自动丢弃;
+ * - create/start 拒绝按本面失败回送; 页面已释放的请求在 start 兑现后只 stop 自己的 controller 一次。
+ *
+ * @param owner 逻辑播放面 owner (真实面记录与本面 PiPController 归属)
  */
-async function startVideoPip(): Promise<void> {
-  if (abilityContext == undefined || videoPipSurfaceController == undefined) {
-    emitEvent(PLAYER_ID_VIDEO, {
-      event: 'onPipStateChanged', isPip: false,
-      message: '画中画不可用: 视频画面未就绪'
-    });
+async function startVideoPip(owner: number): Promise<void> {
+  const context = abilityContext;
+  if (context == undefined) {
+    emitVideoPipState(owner, undefined, false, true, '画中画不可用: 视频画面未就绪');
     return;
   }
-  try {
-    if (videoPipController == undefined) {
-      videoPipController = await PiPWindow.create({
-        context: abilityContext,
-        componentController: videoPipSurfaceController,
+  const surface = videoSurfaces.get(owner);
+  if (surface == undefined) {
+    emitVideoPipState(owner, undefined, false, true, '画中画不可用: 视频画面未就绪');
+    return;
+  }
+  // 任何 create/start await 前先挂到本实际面: release 在 create 期间也能看到并标记本面
+  const record: VideoPipRecord = {
+    owner: owner,
+    surface: surface,
+    startSettled: false,
+    windowStarted: false,
+    releaseRequested: false,
+    stopRequested: false,
+  };
+  surface.pipRecord = record;
+  if (!acceptVideoOwner(owner)) {
+    cancelVideoPipRecord(record);
+    return;
+  }
+
+  let controller = surface.pipController;
+  if (controller == null) {
+    let created: PiPWindow.PiPController;
+    try {
+      created = await PiPWindow.create({
+        context: context,
+        componentController: surface.controller,
         templateType: PiPWindow.PiPTemplateType.VIDEO_PLAY,
       });
-      videoPipController.on('stateChange', (state: PiPWindow.PiPState, reason: string) => {
-        console.info('[MediaBridge] videoPip stateChange: ' + state + ' reason=' + reason);
-        // ABOUT_TO_START/STARTED = 在小窗; ABOUT_TO_STOP/STOPPED/ABOUT_TO_RESTORE = 已退出
-        // (ABOUT_TO_RESTORE 时小窗即将消失, 页面提前恢复全量渲染)
-        const isPip = state === PiPWindow.PiPState.ABOUT_TO_START || state === PiPWindow.PiPState.STARTED;
-        emitEvent(PLAYER_ID_VIDEO, { event: 'onPipStateChanged', isPip: isPip });
-      });
-      videoPipController.on('controlPanelActionEvent', (event: PiPWindow.PiPActionEventType, status?: number) => {
-        if (event === 'playbackStateChanged') {
-          if (status === 0) {
-            handlePause(PLAYER_ID_VIDEO);
-          } else {
-            handlePlay(PLAYER_ID_VIDEO);
-          }
-        }
-      });
+    } catch (e) {
+      // 本面已被新绑定/释放收走: 不再重复失败
+      if (surface.pipRecord !== record) {
+        return;
+      }
+      const err = e as Error;
+      console.error('[MediaBridge] videoPip create failed: ' + (err.message ?? String(e)));
+      record.startSettled = true;
+      emitVideoPipState(record.owner, surface, false, true,
+        '画中画启动失败: ' + (err.message ?? String(e)));
+      surface.pipRecord = null;
+      return;
     }
-    await videoPipController.startPiP();
-    // startPiP 兑现 = 系统已把小窗拉起 (声明文件: 拉不起来按 1300012/1300013/1300014/1300015 拒),
-    // 据此回传一次进入结果 —— stateChange 事件不送达时请求期也得有人结算
-    emitEvent(PLAYER_ID_VIDEO, { event: 'onPipStateChanged', isPip: true });
+    controller = created;
+    // 只有本请求捕获的真实面仍挂载时才登记复用; 旧面卸载后迟到结果不得重新入缓存
+    if (videoSurfaces.get(owner) === surface) {
+      surface.pipController = controller;
+    }
+  }
+
+  if (surface.pipRecord !== record) {
+    return;
+  }
+  const nativeController = controller;
+  // create 期间释放/换面/owner 退休或被更大 owner 取代: 不再发 start, 本面从未创建系统窗
+  if (videoSurfaces.get(owner) !== surface || !isCurrentVideoOwner(owner) ||
+    record.releaseRequested) {
+    cancelVideoPipRecord(record);
+    return;
+  }
+
+  // 复用同一 nativeController 时先摘旧闭包再挂本次闭包 (旧 SDK 排队闭包仍捕获旧绑定)
+  nativeController.off('stateChange');
+  nativeController.off('controlPanelActionEvent');
+  nativeController.on('stateChange', (state: PiPWindow.PiPState, reason: string) => {
+    handleVideoPipState(record, state, reason);
+  });
+  nativeController.on('controlPanelActionEvent', (event: PiPWindow.PiPActionEventType, status?: number) => {
+    if (event !== 'playbackStateChanged') {
+      return;
+    }
+    // 控制条只驱本绑定确认在窗的 owner 当前槽 (不冻结进入时 seq, 不控制别 owner)
+    if (actualVideoPipWindow !== record) {
+      return;
+    }
+    const slot = players.get(PLAYER_ID_VIDEO);
+    if (slot == null || slot.owner !== record.owner || slot.player == null) {
+      return;
+    }
+    if (status === 0) {
+      handlePause(PLAYER_ID_VIDEO, record.owner, slot.seq);
+    } else {
+      handlePlay(PLAYER_ID_VIDEO, record.owner, slot.seq);
+    }
+  });
+  try {
+    await nativeController.startPiP();
   } catch (e) {
     const err = e as Error;
-    videoPipController = undefined;
-    emitEvent(PLAYER_ID_VIDEO, {
-      event: 'onPipStateChanged', isPip: false,
-      message: '画中画启动失败: ' + (err.message ?? String(e))
-    });
+    console.error('[MediaBridge] videoPip start failed: owner=' + owner + ' ' + (err.message ?? String(e)));
+    // 真实终态已收走本绑定/本面换了新绑定时不再重复失败
+    if (surface.pipRecord !== record) {
+      return;
+    }
+    if (!record.startSettled) {
+      record.startSettled = true;
+      if (actualVideoPipWindow === record) {
+        actualVideoPipWindow = null;
+      }
+      emitVideoPipState(record.owner, surface, false, true,
+        '画中画启动失败: ' + (err.message ?? String(e)));
+      surface.pipRecord = null;
+    }
+    return;
+  }
+  if (surface.pipRecord !== record) {
+    return;
+  }
+  record.startSettled = true;
+  markVideoPipStarted(record);
+  if (record.releaseRequested) {
+    stopVideoPipRecord(record);
   }
 }
 
-/** 收起画中画小窗 (页面销毁/播放器释放时调用; 未拉起过是 no-op)。 */
-function stopVideoPip(): void {
-  const pip = videoPipController;
-  if (pip == undefined) {
+/** 未发 start 的绑定取消: 从未创建系统窗, 以 isPip=false、terminal=true、无错误提示终结本面绑定; 不清其它在窗绑定。 */
+function cancelVideoPipRecord(record: VideoPipRecord): void {
+  if (record.surface.pipRecord !== record) {
     return;
   }
-  pip.stopPiP().catch((err: Error) => {
-    console.error('[MediaBridge] videoPip stop failed: ' + (err.message ?? String(err)));
+  record.surface.pipRecord = null;
+  emitVideoPipState(record.owner, record.surface, false, true);
+}
+
+/** 真实 STARTED/start 兑现才记实际在窗; 本面绑定被新绑定取代后的旧事件不再抢窗。 */
+function markVideoPipStarted(record: VideoPipRecord): void {
+  if (record.surface.pipRecord !== record) {
+    return;
+  }
+  actualVideoPipWindow = record;
+  if (!record.windowStarted) {
+    record.windowStarted = true;
+    emitVideoPipState(record.owner, record.surface, true, false);
+  }
+}
+
+/** 本面的 native 小窗状态 (闭包捕获本次绑定; 只对仍是本面当前绑定的事件生效)。 */
+function handleVideoPipState(record: VideoPipRecord, state: PiPWindow.PiPState, reason: string): void {
+  if (record.surface.pipRecord !== record) {
+    return;
+  }
+  console.info('[MediaBridge] videoPip stateChange: owner=' + record.owner
+    + ' surfaceId=' + record.surface.surfaceId + ' state=' + state + ' reason=' + reason);
+  if (state === PiPWindow.PiPState.ABOUT_TO_START) {
+    // 请求期不宣布实际在窗; 进入事实只由 STARTED / start 真实兑现确认
+    return;
+  }
+  if (state === PiPWindow.PiPState.STARTED) {
+    markVideoPipStarted(record);
+    return;
+  }
+  if (state === PiPWindow.PiPState.ABOUT_TO_STOP || state === PiPWindow.PiPState.ABOUT_TO_RESTORE) {
+    // 非终态: 不预清实际在窗事实, 保持到真实 STOPPED
+    return;
+  }
+  if (state === PiPWindow.PiPState.STOPPED) {
+    record.surface.pipRecord = null;
+    if (actualVideoPipWindow === record) {
+      actualVideoPipWindow = null;
+    }
+    emitVideoPipState(record.owner, record.surface, false, true);
+    return;
+  }
+  if (state === PiPWindow.PiPState.ERROR) {
+    // start 未落定: 真实 start 拒绝由 catch 报唯一失败结果, 此处不宣告关闭
+    if (!record.startSettled) {
+      return;
+    }
+    // 已在窗/停止拒绝: 只提示非终态错误, 实际窗事实与绑定保留到真正 STOPPED
+    emitVideoPipState(record.owner, record.surface, record.windowStarted, false,
+      '画中画异常: ' + reason);
+  }
+}
+
+/** 停本绑定的 native 小窗一次 (重复调用只发一次; 绑定由真实 STOPPED/失败收尾)。 */
+function stopVideoPipRecord(record: VideoPipRecord): void {
+  if (record.stopRequested) {
+    return;
+  }
+  const controller = record.surface.pipController;
+  if (controller == null) {
+    return;
+  }
+  record.stopRequested = true;
+  controller.stopPiP().catch((err: Error) => {
+    if (record.surface.pipRecord !== record) {
+      return;
+    }
+    // 停止拒绝按本窗非终态错误提示: 不删绑定、不伪结算、保持实际窗事实
+    emitVideoPipState(record.owner, record.surface, record.windowStarted, false,
+      '画中画停止失败: ' + (err.message ?? String(err)));
   });
+}
+
+/**
+ * 停某逻辑 owner 实际绑定的在飞/在窗实例:
+ * 已在窗/已兑现的立即停自己; 仍在飞 start 的只标记释放, 等 start 真实结果后由 start 收口。
+ * 只处理本 owner 自己的绑定, 不停新 owner、不重建播放服务。
+ */
+function stopVideoPipOfOwner(owner: number): void {
+  // 面记录可能已被真实卸载摘掉: 在窗绑定仍在 actualVideoPipWindow 上, 可归本 owner 直接取
+  const actual = actualVideoPipWindow;
+  const record = (actual != null && actual.owner === owner)
+    ? actual
+    : (videoSurfaces.get(owner)?.pipRecord ?? null);
+  if (record == null) {
+    return;
+  }
+  record.releaseRequested = true;
+  // start 仍在飞时不能伪撤销: 等本次 start 真实结果后由 start 收口停自己的 controller
+  if (record.startSettled) {
+    stopVideoPipRecord(record);
+  }
 }
 
 // ===== 音频设备变化与音频焦点事件源 =====
@@ -771,7 +1131,12 @@ function removeAudioRoutingMonitor(): void {
 }
 
 // ===== AVPlayer 事件注册 =====
-function registerPlayerEvents(id: string, player: media.AVPlayer): void {
+/**
+ * 注册事件回调。视频回调带本次装源槽身份: 槽已被同 id 的下一次装源/释放取代时, 旧实例的
+ * 晚到回调一律丢弃 (不写新槽状态、不回送旧结果)。
+ */
+function registerPlayerEvents(id: string, player: media.AVPlayer, slot: PlayerSlot): void {
+  const isCurrent = (): boolean => isCurrentSlot(id, slot);
   // 音频打断 (系统/其它应用抢焦点) → 统一平台事件通道, Kotlin 侧落在 SystemMediaControl
   // 的四档状态机上。只对有声书与 HttpTTS 两个音频实例有意义; 语义映射逐档对齐 Android
   // AudioManager.AUDIOFOCUS_* (RESUME→gain / STOP→loss / PAUSE→lossTransient / DUCK→canDuck /
@@ -802,24 +1167,32 @@ function registerPlayerEvents(id: string, player: media.AVPlayer): void {
 
   // 状态变化 → 转换为 Kotlin 侧事件
   player.on('stateChange', (state: string, reason: media.StateChangeReason) => {
+    if (!isCurrent()) return;
     console.info('[MediaBridge] stateChange: id=' + id + ' state=' + state + ' reason=' + reason);
     switch (state) {
+      case 'initialized':
+        // 来源已进入 initialized: 走同一道 prepare 门 (先面后 prepare, 缺面等真实 onLoad)
+        maybePrepare(id, slot, player);
+        break;
       case 'prepared':
         // 准备就绪 → 发 onReady (Kotlin 侧据此触发段落推进)
-        emitEvent(id, { event: 'onReady' });
+        emitSlotEvent(id, slot, { event: 'onReady' });
         break;
       case 'playing':
-        emitEvent(id, { event: 'onPlaying' });
+        emitSlotEvent(id, slot, { event: 'onPlaying' });
         break;
       case 'paused':
-        emitEvent(id, { event: 'onPaused' });
+        emitSlotEvent(id, slot, { event: 'onPaused' });
         break;
       case 'completed':
         // 播放结束 → 发 onEndOfMedia (Kotlin 侧据此推进到下一段)
-        emitEvent(id, { event: 'onEndOfMedia' });
+        emitSlotEvent(id, slot, { event: 'onEndOfMedia' });
         break;
       case 'error':
-        emitEvent(id, { event: 'onError', message: 'AVPlayer entered error state, reason=' + reason });
+        emitSlotEvent(id, slot, {
+          event: 'onError',
+          message: 'AVPlayer entered error state, reason=' + reason,
+        });
         break;
       default:
         // idle / initialized / stopped / released 等状态不转发
@@ -829,24 +1202,28 @@ function registerPlayerEvents(id: string, player: media.AVPlayer): void {
 
   // 错误事件 → 发 onError
   player.on('error', (err: Error) => {
-    emitEvent(id, { event: 'onError', message: err.message ?? String(err) });
+    if (!isCurrent()) return;
+    emitSlotEvent(id, slot, { event: 'onError', message: err.message ?? String(err) });
   });
 
   // 时长更新 → 发 onDuration (供 Kotlin 缓存 duration getter)
   player.on('durationUpdate', (duration: number) => {
-    emitEvent(id, { event: 'onDuration', duration: duration });
+    if (!isCurrent()) return;
+    emitSlotEvent(id, slot, { event: 'onDuration', duration: duration });
   });
 
   // 解码分辨率变化 (装载完成 / 切清晰度) → 发 onVideoSizeChange
   // 画面缩放的平移边界取它 (与 Kotlin 手势层同一口径), 缺失时按铺满容器兜底
   // 回调实参是两个 number (SDK d.ts: OnVideoSizeChangeHandler = (width, height) => void)
   player.on('videoSizeChange', (width: number, height: number) => {
-    emitEvent(id, { event: 'onVideoSizeChange', width: width, height: height });
+    if (!isCurrent()) return;
+    emitSlotEvent(id, slot, { event: 'onVideoSizeChange', width: width, height: height });
   });
 
   // 播放位置更新 → 发 onPosition (供 Kotlin 缓存 currentPosition getter)
   player.on('timeUpdate', (time: number) => {
-    emitEvent(id, { event: 'onPosition', position: time });
+    if (!isCurrent()) return;
+    emitSlotEvent(id, slot, { event: 'onPosition', position: time });
   });
 
   // 缓冲更新 → 发 onBufferingUpdate
@@ -856,14 +1233,15 @@ function registerPlayerEvents(id: string, player: media.AVPlayer): void {
   // CACHED_DURATION 档携带已缓存时长 ms, 单独走 cachedDuration 字段 (进度条缓冲层用:
   // 百分比是"起播缓冲进度", 缓冲完成后恒 100, 折算成时长就是一条永远铺满的假缓冲条)
   player.on('bufferingUpdate', (infoType: media.BufferingInfoType, value: number) => {
+    if (!isCurrent()) return;
     if (infoType === media.BufferingInfoType.BUFFERING_PERCENT) {
-      emitEvent(id, { event: 'onBufferingUpdate', percent: value });
+      emitSlotEvent(id, slot, { event: 'onBufferingUpdate', percent: value });
     } else if (infoType === media.BufferingInfoType.BUFFERING_START) {
-      emitEvent(id, { event: 'onBufferingUpdate', percent: 0 });
+      emitSlotEvent(id, slot, { event: 'onBufferingUpdate', percent: 0 });
     } else if (infoType === media.BufferingInfoType.BUFFERING_END) {
-      emitEvent(id, { event: 'onBufferingUpdate', percent: 100 });
+      emitSlotEvent(id, slot, { event: 'onBufferingUpdate', percent: 100 });
     } else if (infoType === media.BufferingInfoType.CACHED_DURATION) {
-      emitEvent(id, { event: 'onCachedDuration', cachedDuration: value });
+      emitSlotEvent(id, slot, { event: 'onCachedDuration', cachedDuration: value });
     }
   });
 }
@@ -880,64 +1258,203 @@ export const VIDEO_ZOOM_SCALE_KEY: string = 'legadoVideoZoomScale';
 export const VIDEO_ZOOM_PAN_X_KEY: string = 'legadoVideoZoomPanX';
 export const VIDEO_ZOOM_PAN_Y_KEY: string = 'legadoVideoZoomPanY';
 
-function handleSetVideoZoom(cmd: MediaCommand): void {
+function handleSetVideoZoom(cmd: MediaCommand, force: boolean = false): void {
+  // 缩放属于逻辑 owner 的真实面: 只由最高且活跃 owner 施加 (同页换源不清 zoom)
+  if (!force && !isCurrentVideoOwner(cmd.owner)) {
+    return;
+  }
   AppStorage.setOrCreate(VIDEO_ZOOM_SCALE_KEY, cmd.scale ?? 1);
   AppStorage.setOrCreate(VIDEO_ZOOM_PAN_X_KEY, cmd.panX ?? 0);
   AppStorage.setOrCreate(VIDEO_ZOOM_PAN_Y_KEY, cmd.panY ?? 0);
 }
 
 /** 视频解码分辨率 (px); 未装载 / 未就绪时返回 0 (调用方按铺满容器兜底)。 */
-export function getVideoPixelSize(): Size2D {
-  const player = playerOf(PLAYER_ID_VIDEO);
-  if (player == null) {
+export function getVideoPixelSize(owner?: number): Size2D {
+  const slot = players.get(PLAYER_ID_VIDEO);
+  if (slot == null || owner == undefined || slot.owner !== owner || slot.player == null) {
     return { width: 0, height: 0 };
   }
-  return { width: player.width, height: player.height };
+  return { width: slot.player.width, height: slot.player.height };
 }
 
 // ===== 内部工具函数 =====
 
-/** 取指定 playerId 的 AVPlayer (不存在返回 null)。 */
-function playerOf(id: string): media.AVPlayer | null {
-  const slot = players.get(id);
-  return slot != null ? slot.player : null;
+// ===== 装源槽的换代 (同一 playerId 换源不交错) =====
+
+/** 视频装源槽发布前的 owner/seq 门禁: 旧 owner 不接管; 同 owner 不新于当前真实槽的 seq 不重占。 */
+function refuseVideoSource(owner: number, seq: number): boolean {
+  if (!acceptVideoOwner(owner)) {
+    return true;
+  }
+  const current = players.get(PLAYER_ID_VIDEO);
+  if (current != null && current.owner === owner && seq <= current.seq) {
+    return true;
+  }
+  return false;
 }
 
-/** videoBook 播放器创建后若已有暂存 surfaceId 则立即绑定 (视频画面显示)。 */
-function bindVideoSurfaceIfNeeded(id: string, player: media.AVPlayer): void {
-  if (id !== PLAYER_ID_VIDEO) return;
-  if (videoSurfaceId == null) return;
-  try {
-    player.surfaceId = videoSurfaceId;
-    console.info('[MediaBridge] video surface bound on player create: id=' + videoSurfaceId);
-  } catch (e) {
-    console.error('[MediaBridge] bind video surface on create failed: ' + (e as Error).message);
+/**
+ * 发布新装源槽 (同步, 在任何 await 之前): Map 立即指向本次新槽, 旧槽从此只能自己收尾。
+ * 前驱的完整退休 Promise 记入本槽, 创建播放器前必须先等它 (含前驱正在等的更早退休)。
+ */
+function beginLoad(id: string, owner: number, seq: number): PlayerSlot {
+  const slot = new PlayerSlot();
+  slot.owner = owner;
+  slot.seq = seq;
+  const previous = players.get(id);
+  slot.predecessorRetired = previous == null ? Promise.resolve() : retireSlot(previous);
+  players.set(id, slot);
+  return slot;
+}
+
+/** 槽仍是该 id 的当前槽 (被同一 id 的下一次装源/释放取代后为 false)。 */
+function isCurrentSlot(id: string, slot: PlayerSlot): boolean {
+  return players.get(id) === slot;
+}
+
+/**
+ * 命令目标槽: 带 owner (视频) 时必须同时是本次实际装源 seq 的槽 —— 新 owner 接管或同面换源后,
+ * 旧 owner/旧 seq 的命令不碰继任槽; 不带 owner (音频/旧协议) 保持按 id 取槽。
+ */
+function slotOf(id: string, owner?: number, seq?: number): PlayerSlot | null {
+  const slot = players.get(id);
+  if (slot == null) {
+    return null;
+  }
+  if (owner == undefined) {
+    return slot;
+  }
+  if (slot.owner !== owner) {
+    return null;
+  }
+  if (id === PLAYER_ID_VIDEO && (seq == undefined || slot.seq !== seq)) {
+    return null;
+  }
+  return slot;
+}
+
+/** 创建本槽实例: Promise 先同步登记到本槽, 兑现实例先归本槽, 其它 await 者才看得到。 */
+function startPlayerCreate(slot: PlayerSlot): Promise<media.AVPlayer> {
+  const promise = media.createAVPlayer().then((player: media.AVPlayer) => {
+    slot.player = player;
+    return player;
+  });
+  slot.playerPromise = promise;
+  return promise;
+}
+
+/**
+ * 退休一个槽: 等本槽装源流程落定 → 等本槽实例 release 兑现 → 取并关本槽自己的 fd 一次。
+ * 重复调用返回同一份退休 Promise; 不动 Map, 不影响接替的新槽。
+ */
+async function retireSlotBody(slot: PlayerSlot): Promise<void> {
+  await slot.setupSettled;
+  const player = slot.player;
+  slot.player = null;
+  if (player != null) {
+    try {
+      await player.release();
+    } catch (e) {
+      console.error('[MediaBridge] release AVPlayer error: ' + (e as Error).message);
+    }
+  }
+  const fd = slot.fd;
+  slot.fd = null;
+  if (fd != null) {
+    try {
+      fs.closeSync(fd);
+    } catch (e) {
+      console.error('[MediaBridge] close fd error: ' + (e as Error).message);
+    }
   }
 }
 
-/** 释放指定 playerId 的 AVPlayer 并关闭文件 fd */
-async function releasePlayer(id: string): Promise<void> {
+function retireSlot(slot: PlayerSlot): Promise<void> {
+  if (slot.retired != null) return slot.retired;
+  const retired = retireSlotBody(slot);
+  slot.retired = retired;
+  return retired;
+}
+
+/** 当前槽失败: 先摘掉 Map 指针 (仅当仍指向它), 再退休本槽。 */
+async function failSlot(id: string, slot: PlayerSlot): Promise<void> {
+  if (players.get(id) === slot) {
+    players.delete(id);
+  }
+  await retireSlot(slot);
+}
+
+/**
+ * 首绑画面: 面已 onLoad 且在 initialized 时先设 surfaceId 再 prepare;
+ * 面后到时若已首设过, 在 SDK 允许的后续状态重设 (不重 prepare)。
+ */
+function bindVideoSurfaceOnLoad(slot: PlayerSlot, player: media.AVPlayer, surfaceId: string): void {
+  if (!slot.surfaceBound && player.state !== 'initialized') {
+    console.warn('[MediaBridge] video surface not bound: state=' + player.state
+      + ' (首绑只在 initialized, 等下一次装源的真实 initialized)');
+    return;
+  }
+  applySurfaceId(slot, player, surfaceId, slot.surfaceBound ? 're-set' : 'initialized');
+  maybePrepare(PLAYER_ID_VIDEO, slot, player);
+}
+
+/**
+ * 启动 prepare 的唯一门 (视频: 实际槽仍 current + initialized + 面已 onLoad 且首设成功; 先 surface 再 prepare)。
+ * 缺条件时等真实事件 (来源设完 / stateChange('initialized') / surface onLoad), 不预先 prepare。
+ */
+function maybePrepare(id: string, slot: PlayerSlot, player: media.AVPlayer): void {
+  if (slot.prepareStarted) return;
+  if (!isCurrentSlot(id, slot) || slot.player !== player) return;
+  if (id === PLAYER_ID_VIDEO) {
+    if (player.state !== 'initialized') return;
+    const surface = videoSurfaces.get(slot.owner);
+    if (surface == null) return;
+    if (!slot.surfaceBound) applySurfaceId(slot, player, surface.surfaceId, 'initialized');
+    if (!slot.surfaceBound) return;
+  }
+  slot.prepareStarted = true;
+  const preparePromise = player.prepare();
+  slot.preparePromise = preparePromise;
+  preparePromise.catch((err: Error) => {
+    if (!isCurrentSlot(id, slot)) return;
+    emitSlotEvent(id, slot, {
+      event: 'onError',
+      message: 'prepare failed: ' + (err.message ?? String(err)),
+    });
+    failSlot(id, slot).catch((e: Error) => {
+      console.error('[MediaBridge] prepare 失败后释放失败: ' + (e.message ?? String(e)));
+    });
+  });
+}
+
+/**
+ * 释放指定 playerId 的 AVPlayer 并关闭文件 fd (同步摘 Map, 在飞装源链随后自行放弃)。
+ *
+ * 视频带 owner/seq: 只退休本 owner 且仍是本面最后一次实际装源的那个槽;
+ * 旧 owner 的释放不删新 owner 的槽, 也不拿已递增的空源序号指错槽。
+ */
+async function releasePlayer(id: string, owner?: number, seq?: number): Promise<void> {
   const slot = players.get(id);
   if (slot == null) {
     return;
   }
+  if (owner != undefined && slot.owner !== owner) {
+    return;
+  }
+  if (owner != undefined && seq != undefined && slot.seq !== seq) {
+    return;
+  }
   players.delete(id);
-  if (slot.player != null) {
-    try {
-      slot.player.release();
-    } catch (e) {
-      console.error('[MediaBridge] release AVPlayer error: ' + (e as Error).message);
-    }
-    slot.player = null;
+  await retireSlot(slot);
+}
+
+/** 按本次捕获的槽身份回送事件 (seq + 视频 owner; 不在 async 返回后另贴当前身份)。 */
+function emitSlotEvent(id: string, slot: PlayerSlot, event: MediaEventPayload): void {
+  event.seq = slot.seq;
+  if (id === PLAYER_ID_VIDEO) {
+    event.owner = slot.owner;
   }
-  if (slot.fd != null) {
-    try {
-      fs.closeSync(slot.fd);
-    } catch (e) {
-      console.error('[MediaBridge] close fd error: ' + (e as Error).message);
-    }
-    slot.fd = null;
-  }
+  emitEvent(id, event);
 }
 
 /** 发送事件到 Kotlin (通过 EntryAbility 注入的 legado.mediaEvent 回调) + 本地 UI 监听器 */

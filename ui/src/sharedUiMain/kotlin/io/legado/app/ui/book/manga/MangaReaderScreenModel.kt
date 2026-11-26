@@ -11,6 +11,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.changeSourceTo
 import io.legado.app.help.config.PreferenceProviders
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.model.chapter.ChapterLoadState
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
 import io.legado.app.ui.book.manga.config.MangaFooterConfig
@@ -20,6 +21,7 @@ import io.legado.app.ui.book.read.ReadBookEvents
 import io.legado.app.ui.book.read.config.ClickActionConfig
 import io.legado.app.ui.book.read.page.provider.ChapterContentParserShared
 import io.legado.app.ui.book.read.page.readClickActionConfig
+import io.legado.app.ui.root.BookContentKey
 import io.legado.app.ui.root.BookRef
 import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.screenModelScope
@@ -30,6 +32,8 @@ import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.utils.toJson
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +46,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 import kotlin.math.abs
 
@@ -340,11 +345,21 @@ class MangaReaderScreenModel : ScreenModel {
         scope.launch {
             runCatching {
                 currentBook?.changeSourceTo(newBook, toc)
-                // 目录先进内存: 未入书架的书没落库, 少了这步会再回源拉一次目录
-                shared.onSourceChanged(newBook, toc, source)
-                // 换源后内容整体重建, 按迁移后的进度重新定位 (对照原版换源后回到原阅读位置)
-                requestCurrentPosition()
+                withContext(mainDispatcher) {
+                    ensureActive()
+                    // 目录先进内存: 未入书架的书没落库, 少了这步会再回源拉一次目录
+                    shared.onSourceChanged(newBook, toc, source)
+                    // 页内换源成功后更新接纳内容身份
+                    val key = BookContentKey(newBook.bookUrl, newBook.origin)
+                    acceptedContentKey = key
+                    acceptedBookRef = BookRef.Stored(newBook)
+                    pendingLocateIndex = null
+                    pendingLocatePos = 0
+                    // 换源后内容整体重建, 按迁移后的进度重新定位 (对照原版换源后回到原阅读位置)
+                    requestCurrentPosition()
+                }
             }.onFailure {
+                currentCoroutineContext().ensureActive()
                 AppLog.put("换源失败\n$it", it, true)
             }
         }
@@ -522,6 +537,54 @@ class MangaReaderScreenModel : ScreenModel {
      * 内容层已消费定位请求 (对照官方 UI 事件口径: 消费后回报状态持有者清空, 否则下一轮内容
      * 重建会把视口拉回旧目标)。按 id 比对: 回报的是过期请求时不清新请求 (id 单调, 不复位)。
      */
+    // region 路由接纳 (MangaReaderRoute 唯一入口; 定位一律在目录提交后施加)
+    /** 路由接纳的内容身份 (冻结书址+来源, 由路由快照拍下, 也是本页唯一的最新请求身份)。 */
+    private var acceptedContentKey: BookContentKey? = null
+
+    /** 本目标最新待定位 (目录未就绪时暂存, 到齐后取最新一次施加)。 */
+    private var pendingLocateIndex: Int? = null
+    private var pendingLocatePos = 0
+
+    /** 已接纳的书引用 (初始装载失败重试时用它重装本目标, 不回退旧书)。 */
+    private var acceptedBookRef: BookRef? = null
+
+    /**
+     * 路由目标 + 定位接纳。
+     *
+     * 换书: 冻结内容键、作废旧定位、按本次定位暂存后完整装载 (初始定位同经待定位字段)；
+     * 同书无定位: 保持当前阅读; 同书新定位: 目录已提交则直接跳章, 否则暂存最新一次。
+     */
+    fun acceptRouteContent(
+        book: BookRef,
+        key: BookContentKey,
+        chapterIndex: Int?,
+        chapterPos: Int?,
+    ) {
+        val locateIndex = chapterIndex?.takeIf { it >= 0 }
+        val locatePos = if (locateIndex != null) chapterPos ?: 0 else 0
+        if (acceptedContentKey != key) {
+            acceptedContentKey = key
+            acceptedBookRef = book
+            pendingLocateIndex = locateIndex
+            pendingLocatePos = locatePos
+            dispatch(MangaReaderUiEvent.Init(book))
+            return
+        }
+        if (locateIndex == null) return
+        if (isCatalogReadyFor(key) && locateIndex in chapterList.indices) {
+            dispatch(MangaReaderUiEvent.OpenChapter(locateIndex, locatePos))
+        } else {
+            pendingLocateIndex = locateIndex
+            pendingLocatePos = locatePos
+        }
+    }
+
+    /** 目录已在本目标上提交 (数据归属按冻结内容键 + 当前已装载书址, 不看加载态)。 */
+    private fun isCatalogReadyFor(key: BookContentKey): Boolean =
+        chapterList.isNotEmpty() &&
+            currentBook?.let { BookContentKey(it.bookUrl, it.origin) } == key
+    // endregion
+
     fun onPositionRequestConsumed(request: MangaPositionRequest) {
         _state.update { it.withRequestReceipt(request) }
     }
@@ -529,14 +592,28 @@ class MangaReaderScreenModel : ScreenModel {
     fun dispatch(event: MangaReaderUiEvent) {
         when (event) {
             is MangaReaderUiEvent.Init -> {
-                // 对照 app 端 applyBookmarkPosition: chapterIndex>=0 时跳转到指定章节位置。
-                // 定位请求在初始化成功后才发: 此刻 shared.book 已是从库里装载的权威进度,
-                // 用路由快照 (BookRef) 的 dur 字段会因快照过期定到错章
+                // 目录在本目标上提交后才定位: 待定位优先, 否则回到库里权威进度
+                // (用路由快照的 dur 字段会因快照过期定到错章)
+                val routeKey = acceptedContentKey
                 shared.initData(
                     book = event.book,
-                    overrideIndex = event.chapterIndex ?: -1,
-                    overridePos = event.chapterPos ?: 0,
-                    success = {
+                    requestKey = acceptedContentKey,
+                    success = success@{
+                        // 目录已在本目标上提交: 本目标内容键落账 (身份只在 ScreenModel 保留一份)
+                        if (routeKey != null && acceptedContentKey == routeKey) {
+                            val pendingIndex = pendingLocateIndex
+                            if (pendingIndex != null && pendingIndex in shared.chapterList.value.indices) {
+                                pendingLocateIndex = null
+                                val pendingPos = pendingLocatePos
+                                if (shared.openChapter(pendingIndex, pendingPos)) {
+                                    requestJumpTo(
+                                        shared.durChapterIndex.value,
+                                        shared.durChapterPos.value,
+                                    )
+                                    return@success
+                                }
+                            }
+                        }
                         val book = shared.book.value
                         if (book != null) {
                             requestJumpTo(book.durChapterIndex, abs(book.durChapterPos))
@@ -570,8 +647,14 @@ class MangaReaderScreenModel : ScreenModel {
             }
             // 对照 app 端 tvRetry 点击: 先隐藏重试页再重新加载 (重载后回到原位置)
             MangaReaderUiEvent.Retry -> {
-                requestCurrentPosition()
-                shared.loadOrUpContent()
+                // 以冻结的接纳身份判断目录是否已成功提交, 不从重置后的当前书字段重算
+                val accepted = acceptedBookRef
+                if (accepted != null && acceptedContentKey?.let { !isCatalogReadyFor(it) } != false) {
+                    dispatch(MangaReaderUiEvent.Init(accepted))
+                } else {
+                    requestCurrentPosition()
+                    shared.loadOrUpContent()
+                }
             }
             // 刷新当前章: 删缓存后重载 (对照 app 端 MangaMenuAction.REFRESH)。
             // 定位请求在重载边界 (openChapter 清空发布) 之后才发: 刷新目标是当前章, 请求若先发
@@ -697,17 +780,8 @@ data class MangaReaderUiState(
 
 /** ScreenModel 可处理的 UI 事件 (平台相关回调如 onBack/onOpenToc 仍走 Route)。 */
 sealed interface MangaReaderUiEvent {
-    /**
-     * 初始化书籍 (Route 解析 BookRef.asBook() 后注入)。
-     *
-     * @param chapterIndex 书签跳转目标章节索引, null 表示不覆盖 (对应 app 端 intent chapterIndex 缺省)
-     * @param chapterPos 书签跳转目标章节位置, 仅 chapterIndex 非空时生效 (对应 app 端 intent chapterPos)
-     */
-    data class Init(
-        val book: BookRef,
-        val chapterIndex: Int? = null,
-        val chapterPos: Int? = null,
-    ) : MangaReaderUiEvent
+    /** 初始化书籍 (Route 解析 BookRef.asBook() 后注入; 定位经接纳入口的待定位字段施加) */
+    data class Init(val book: BookRef) : MangaReaderUiEvent
 
     /** 下一章 */
     object NextChapter : MangaReaderUiEvent

@@ -221,6 +221,9 @@ class AppNavigator(
         return true
     }
 
+    /**
+     * 替换栈顶页。
+     */
     fun replace(route: AppRoute): RouteEntryId {
         // replace 同样是新导航动作 (当前无调用点, 预留防止未来遗漏), 先关对话框类 overlay
         dismissDialogOverlays()

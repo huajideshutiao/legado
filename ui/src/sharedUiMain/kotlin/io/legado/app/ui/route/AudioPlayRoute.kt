@@ -69,6 +69,7 @@ import io.legado.app.ui.root.RouteResultPayload
 import io.legado.app.ui.root.RouteResults
 import io.legado.app.ui.root.ScreenModelStore
 import io.legado.app.ui.root.asBook
+import io.legado.app.ui.root.contentKey
 import io.legado.app.ui.root.rememberSharedCoverDestinationBinding
 import io.legado.app.utils.toDurationTime
 import kotlinx.coroutines.launch
@@ -172,31 +173,16 @@ fun AudioPlayRoute(
         }
     }
 
-    // 初始化标题 (对照 viewModel.initData 中 titleData.postValue(book.name) + applyBookmarkPosition)
-    // 只按书的身份重启: 同一页面被单例复用只换章节时不得重发 Init (Init 会重新拉目录)
-    LaunchedEffect(route.book) {
-        screenModel.dispatch(
-            AudioPlayUiEvent.Init(route.book, route.chapterIndex, route.chapterPos)
+    // 目标与定位一起交模型: 换书/同书新定位/同书无定位由模型按冻结内容键分类,
+    // 定位统一在目标目录提交后才施加 (未就绪时只暂存最新一次, 不另发定位路径)。
+    val contentKey = route.book.contentKey
+    LaunchedEffect(contentKey, route.chapterIndex, route.chapterPos) {
+        screenModel.acceptRouteContent(
+            book = route.book,
+            key = contentKey,
+            chapterIndex = route.chapterIndex,
+            chapterPos = route.chapterPos,
         )
-    }
-
-    // 单例页复用: 同一页面被再次打开时路由参数会变 (对照原版 singleTask + onNewIntent)。
-    // 换书交给上面的 Init 全量重载; 只换章节时按原版 applyBookmarkPosition 轻量定位。
-    val appliedTarget = remember {
-        mutableStateOf(route.book to (route.chapterIndex to route.chapterPos))
-    }
-    LaunchedEffect(route.book, route.chapterIndex, route.chapterPos) {
-        val target = route.book to (route.chapterIndex to route.chapterPos)
-        if (target == appliedTarget.value) return@LaunchedEffect
-        val previous = appliedTarget.value
-        appliedTarget.value = target
-        if (previous.first != target.first) return@LaunchedEffect
-        val index = target.second.first ?: return@LaunchedEffect
-        val pos = target.second.second ?: 0
-        when {
-            index != previous.second.first -> AudioPlayShared.skipTo(index, pos)
-            pos != (previous.second.second ?: 0) -> AudioPlayShared.adjustProgress(pos)
-        }
     }
 
     // 退出音频页: 落库进度 + 通知书架刷新 (对齐阅读器/视频/漫画行为, 回归 2026-08)。

@@ -20,11 +20,15 @@ import io.legado.app.model.AudioPlayShared.bookSourceOf
 import io.legado.app.model.AudioPlayShared.durLrc
 import io.legado.app.model.AudioPlayShared.resetData
 import io.legado.app.model.audio.AudioSpectrum
+import io.legado.app.model.chapter.ChapterProgressSnapshot
 import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.chapter.resolveChapter
+import io.legado.app.ui.root.BookContentKey
+import io.legado.app.ui.root.screenModelScope
 import io.legado.app.utils.postEvent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -110,6 +114,54 @@ object AudioPlayShared {
             field = if (value.isNaN()) SPEED_DEFAULT else value.coerceIn(SPEED_MIN, SPEED_MAX)
         }
     var book: Book? = null
+
+    /** 已接纳的内容身份 (Main 接纳时落账)。 */
+    private var acceptedBookKey: BookContentKey? = null
+
+    /** 实际媒体已就绪的书身份 (共用 STATE_READY 回调登记)。 */
+    private var readyBookKey: BookContentKey? = null
+
+    /** 新内容被接纳: 旧书的就绪身份作废 (目录/媒体尚未就绪)。 */
+    fun acceptContent(key: BookContentKey) {
+        acceptedBookKey = key
+        // 同内容重入保持原就绪身份 (媒体未重装)
+        if (readyBookKey != key) readyBookKey = null
+    }
+
+    /** 媒体真实就绪 (四端共用 STATE_READY 出口): 登记已接纳书为已生效。 */
+    fun onSessionReady() {
+        readyBookKey = acceptedBookKey
+    }
+
+    /** 交接快照归属: 旧『实际已就绪身份』。 */
+    val readyIdentity: BookContentKey? get() = readyBookKey
+
+    /** 已接纳内容身份 (失败目录/未接纳为 null)。 */
+    val acceptedIdentity: BookContentKey? get() = acceptedBookKey
+
+    /**
+     * 纯内存换内容清理 (Main): 只停旧媒体并清旧业务归属, 服务与后台 scope 不动。
+     * 请求书仅作轻量展示, 不登记为已生效。
+     */
+    fun beginContentSwitch(requestedBook: Book) {
+        stopPlay()
+        status = Status.STOP
+        book = requestedBook
+        chapterList = null
+        bookSource = null
+        durChapter = null
+        durChapterIndex = requestedBook.durChapterIndex
+        durChapterPos = requestedBook.durChapterPos
+        chapterSize = 0
+        simulatedChapterSize = 0
+        durPlayUrl = ""
+        durAudioSize = 0
+        publishedLrcKey = null
+        durLrc.value = null
+        acceptedBookKey = null
+        readyBookKey = null
+    }
+
     var chapterSize = 0
     var simulatedChapterSize = 0
     var chapterList: List<BookChapter>? = null
@@ -338,7 +390,14 @@ object AudioPlayShared {
     }
 
     suspend fun upData(book: Book, source: BookSource?) {
-        if (durChapterIndex != book.durChapterIndex || this.book?.bookUrl != book.bookUrl) {
+        // 同书同源重入的复用前提: 本次完整目录数量、目标章索引、目标章 URL 三者全同
+        // (chapterList 已由接纳块先换成新列表; chapterSize 与 durChapter 仍是旧事实)
+        val targetChapter = chapterList?.getOrNull(book.durChapterIndex)
+        if (durChapterIndex != book.durChapterIndex ||
+            this.book?.bookUrl != book.bookUrl ||
+            chapterSize != chapterList?.size ||
+            durChapter?.url != targetChapter?.url
+        ) {
             resetData(book, source)
             return
         }
@@ -499,8 +558,42 @@ object AudioPlayShared {
         return true
     }
 
+    /**
+     * 实际已生效目标的进度快照 (仅媒体已就绪且书/目录仍属当前已接纳目标时拍摄)。
+     * 缺章只使快照的章字段为空, 不影响快照本身的有效性。
+     */
+    fun progressSnapshot(): ChapterProgressSnapshot? {
+        val key = readyBookKey
+        if (key == null || key != acceptedBookKey) return null
+        val book = book ?: return null
+        if (book.bookUrl != key.bookUrl || book.origin != key.origin) return null
+        val index = durChapterIndex
+        val chapter = chapterList?.getOrNull(index)
+            ?: durChapter?.takeIf {
+                chapterList.isNullOrEmpty() && it.index == index && it.bookUrl == key.bookUrl
+            }
+        return ChapterProgressSnapshot(
+            book = book,
+            durChapterIndex = index,
+            durChapterPos = durChapterPos,
+            chapter = chapter,
+        )
+    }
+
     fun saveRead() {
-        Coroutine.async { saveReadAwait() }
+        val snapshot = progressSnapshot() ?: return
+        saveReadScope.launch { saveReadSnapshot(snapshot) }
+    }
+
+    /** 音频进度保存作用域: 进程级, 归音频会话寿命 (换书只换书籍任务, 不换它)。 */
+    private val saveReadScope = screenModelScope("音频进度保存", IoDispatcher)
+
+    /**
+     * 按固定快照落库并通知书架: 只写库, 不上云 (上云由调用方按原时机另起)。
+     */
+    suspend fun saveReadSnapshot(snapshot: ChapterProgressSnapshot) {
+        ChapterProgressStore.save(snapshot)
+        postEvent(EventBus.UP_BOOKSHELF, snapshot.book.bookUrl)
     }
 
     /**
@@ -509,31 +602,22 @@ object AudioPlayShared {
      * 供退出流程在结束进程前确保当前位置已写回库 (异步版会在进程结束前被截断)。
      */
     suspend fun saveReadAwait() {
-        val book = book ?: return
-        // 落库 + 回写内存 book 实体 + 通知书架重查 (实现已收敛至 [ChapterProgressStore], 四模式共用)。
-        // 章名以当前 durChapter 为准: next/prev/skipTo 已预同步 book.durChapterIndex,
-        // 若按 "book.durChapterIndex != durChapterIndex" 判断章节是否变化则恒为 false,
-        // durChapterTitle 会永远停在旧章标题 (回归 2026-08)。
-        ChapterProgressStore.save(
-            book = book,
-            durChapterIndex = durChapterIndex,
-            durChapterPos = durChapterPos,
-            chapter = durChapter,
-        )
-        postEvent(EventBus.UP_BOOKSHELF, book.bookUrl)
+        val snapshot = progressSnapshot() ?: return
+        saveReadSnapshot(snapshot)
     }
 
     /**
      * 保存章节长度
      */
     fun saveDurChapter(audioSize: Long) {
+        val book = book ?: return
         val chapter = durChapter ?: return
+        durAudioSize = audioSize.toInt()
+        chapter.end = audioSize
         Coroutine.async {
-            durAudioSize = audioSize.toInt()
-            chapter.end = audioSize
             // 只 PATCH end 列; 整行 update 会冲掉正文解析等并发写入的章节字段
-            if (!book!!.isNotShelf) {
-                AppDbProviders.get().bookChapterDao.upEnd(chapter.bookUrl, chapter.url, chapter.end)
+            if (!book.isNotShelf) {
+                AppDbProviders.get().bookChapterDao.upEnd(chapter.bookUrl, chapter.url, audioSize)
             }
         }
     }

@@ -40,6 +40,7 @@ import io.legado.app.ui.compose.platform.rememberPainter
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.AppRoute
+import io.legado.app.ui.root.BookRef
 import io.legado.app.ui.root.ImportStageDialog
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.OnRouteLifecycle
@@ -47,11 +48,11 @@ import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.RouteResultPayload
 import io.legado.app.ui.root.RouteResults
 import io.legado.app.ui.root.ScreenModelStore
-import io.legado.app.ui.root.VideoPlayTarget
 import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.toRouteRef
 import io.legado.app.utils.format
-import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.bookmark_add
@@ -103,19 +104,16 @@ fun VideoPlayRoute(
     val state by screenModel.state.collectAsState()
     val scope = rememberCoroutineScope()
 
-    // 用路由持有的 Book 初始化章节状态 (bookName/chapterTitle/curChapterIndex/inShelf);
-    // chapterIndex/chapterPos 用于书签/目录回传定位 (对照 AudioPlayUiEvent.Init)。
-    // 直投形态则走 PlayDirect, 不携书也不查书源。
-    LaunchedEffect(book) {
-        when (val target = route.playTarget) {
-            is VideoPlayTarget.FromBook -> screenModel.dispatch(
-                VideoPlayUiEvent.ShowBook(target.book, route.chapterIndex, route.chapterPos)
-            )
-
-            is VideoPlayTarget.Direct -> screenModel.dispatch(
-                VideoPlayUiEvent.PlayDirect(target)
-            )
-        }
+    // 按完整播放目标接纳内容 (单页复用后同一模型换目标): 同一本书/同一媒体输入不重装,
+    // 同书新章/位置走轻量定位, 另一书/来源变化/直投↔书/地址或请求头或 mime 变化走完整交接。
+    // 键里不带 Book 对象: Book 是可变实体, 同一本书加载后字段会变 (会误触发重装)。
+    LaunchedEffect(route.playTarget, route.chapterIndex, route.chapterPos) {
+        screenModel.acceptRouteTarget(
+            target = route.playTarget,
+            chapterIndex = route.chapterIndex,
+            chapterPos = route.chapterPos,
+            isSearchBook = route.book is BookRef.Search,
+        )
     }
 
     // 计时 + 落库上传 (对照 app onResume/onPause; onCleared 兜底释放播放器)。
@@ -154,15 +152,13 @@ fun VideoPlayRoute(
                 }
 
                 RouteResults.CHANGE_SOURCE -> {
-                    // 换源回传新 source + book + toc: 迁移落库并用外部章节初始化
+                    // 换源回传新 source + book + toc: 迁移落库并冻结新源身份后按外部章节装载
                     (result.payload as? RouteResultPayload.ChangeSource)?.let { cs ->
                         scope.launch {
                             screenModel.shared.curBook?.changeSourceTo(
                                 cs.book, cs.toc, !cs.book.isNotShelf
                             )
-                            screenModel.shared.initWithExternalChapters(
-                                cs.book, cs.source, cs.toc, cs.book.durChapterIndex
-                            )
+                            screenModel.onSourceChanged(cs.book, cs.source, cs.toc)
                         }
                     }
                 }
@@ -223,14 +219,14 @@ fun VideoPlayRoute(
         }
     }
 
-    // 自动小窗 (openVideoPlayer isFloat=true): 初始意图 token 由 entry 稳定派生, 同址重开请求为随机 UUID。
-    // saveable「初始意图已接纳」事实在武装时记一次: 进程重建后已接纳即不再武装 (不补开旧意图),
-    // 重开页面 = 新路由实例 = 新事实; rearm 的新 token 不受该事实限制, 始终可响应。
+    // 自动小窗 (openVideoPlayer isFloat=true): saveable「初始意图已接纳」事实在武装时记一次,
+    // 进程重建后已接纳即不再武装 (不补开旧意图), 重开页面 = 新路由实例 = 新事实;
+    // 同址重开的 true 请求不受该事实限制, 由 LegadoApp 的 openVideoPlayer 入口再武装。
     var autoPipInitialAccepted by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(screenModel) {
+    LaunchedEffect(screenModel, route.isFloat) {
         if (route.isFloat && !autoPipInitialAccepted) {
             autoPipInitialAccepted = true
-            screenModel.armAutoPictureInPicture("pip-init-${entry.id.value}")
+            screenModel.armAutoPictureInPicture(route.playTarget)
         }
     }
     val currentPipState by rememberUpdatedState(pipState)
@@ -239,33 +235,41 @@ fun VideoPlayRoute(
     )
 
     // 自动小窗触发: 参与小窗的平台, 真实装源 + 平台必需前提齐备后, 走与手动钮同一条进入
-    // 序列; 待发 token 消费即清空, 重组/回前台不重放。画面比例不设门槛 (纯音频/未知
-    // 分辨率由 Android buildPipParams 按 16:9 收敛, 手动路径同款)。
-    if (screenModel.platform?.participatesInPictureInPicture == true) {
-        val playbackState = screenModel.controller?.playback?.collectAsState()
-        val pipEnteringState = screenModel.pipEntering.collectAsState()
-        LaunchedEffect(screenModel, screenModel.controller) {
-            snapshotFlow {
-                val token = screenModel.autoPipRequestToken
-                token != null &&
-                    backStack.lastOrNull()?.id == entry.id && (
-                    currentPipState == true ||
-                        (!pipEnteringState.value &&
-                            playbackState?.value?.let { !it.idle && !it.isBuffering } == true &&
-                            (currentStartable ?: true))
-                    )
-            }.filter { it }.collect {
-                if (currentPipState == true) {
-                    // 请求归属的视频已在系统小窗: 请求即达成, 消费不再发起 (用户关闭后无新调用不重放)
-                    screenModel.consumeAutoPictureInPictureRequest()
-                } else {
-                    if (screenModel.consumeAutoPictureInPictureRequest() == null) return@collect
-                    // 两帧窗口内失去栈顶或意图代次被同址后续打开取代则不再发起; 在飞期被新 true 取代的
-                    // 最新 token 仍待发, 序列结束后按新代次发起
-                    val generation = screenModel.autoPipGeneration
-                    screenModel.enterPictureInPicture(scope) {
-                        navigator.backStack.value.lastOrNull()?.id == entry.id &&
-                            screenModel.autoPipGeneration == generation
+    // 序列。等待只绑在当前待发目标上 (换目标/页面销毁即取消), 消费即清空; 已在系统小窗时
+    // 请求即达成, 不调用进入 (用户关窗后无新 true 不补开)。媒体就绪取当前控制器自己的
+    // 播放态流: 缓冲/未就绪时判 false 后, READY 会再发一次让它继续 (不再读 StateFlow.value
+    // 的瞬时快照); 画面比例不设门槛 (纯音频/未知分辨率由 Android buildPipParams 按 16:9
+    // 收敛, 手动路径同款)。
+    val pendingAutoPipTarget by rememberUpdatedState(screenModel.autoPipRequestTarget)
+    val pipController = screenModel.controller
+    if (screenModel.platform?.participatesInPictureInPicture == true && pipController != null) {
+        LaunchedEffect(screenModel, pendingAutoPipTarget, pipController) {
+            if (pendingAutoPipTarget == null) return@LaunchedEffect
+            combine(
+                pipController.playback,
+                snapshotFlow {
+                    // 待发必须归属当前已接纳内容 (按冻结内容身份比对, 不看路由快照其它字段),
+                    // 且本页仍是栈顶; 未在窗时还要求请求期未结束且平台当前可起。
+                    val ownedAndTop = screenModel.autoPipRequestTarget != null &&
+                        screenModel.isAutoPipRequestOwnedByAccepted() &&
+                        backStack.lastOrNull()?.id == entry.id
+                    val inPictureInPicture = currentPipState == true
+                    val startable = !pipEntering && (currentStartable ?: true)
+                    Triple(ownedAndTop, inPictureInPicture, startable)
+                },
+            ) { playing, gates ->
+                val (owned, inPictureInPicture, startable) = gates
+                // 媒体就绪: 本代输入已发布且播放器不处于未就绪/缓冲
+                val mediaReady = !playing.idle && !playing.isBuffering &&
+                    screenModel.shared.hasCurrentInput
+                if (owned && (inPictureInPicture || (startable && mediaReady))) gates else null
+            }.filterNotNull().collect { (_, inPictureInPicture, _) ->
+                if (screenModel.consumeAutoPictureInPictureRequest(inPictureInPicture)) {
+                    if (!inPictureInPicture) {
+                        screenModel.enterPictureInPicture(scope) {
+                            navigator.backStack.value.lastOrNull()?.id == entry.id &&
+                                screenModel.isAcceptedMediaReady()
+                        }
                     }
                 }
             }

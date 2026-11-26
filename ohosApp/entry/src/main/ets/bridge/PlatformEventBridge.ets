@@ -17,6 +17,8 @@
  * - 系统对话框结果: { type: 'dialogResult', requestId, dialogResult } (系统对话框桥的响应侧)
  * - 通知按钮点击: { type: 'notificationAction', notificationId, action }
  * - 长时任务取消: { type: 'continuousTaskCancel', reason, notificationId }
+ * - 视频画面就绪: { type: 'videoPipSurfaceReady', owner, surfaceId }
+ * - 视频画中画生命周期: { type: 'videoPipState', owner, surfaceId?, isPip, terminal, message? }
  *
  * 后加的三类经 [emitPlatformEvent] 走同一通道 (不再各建一套回送函数)。
  *
@@ -193,17 +195,32 @@ export interface ContinuousTaskCancelEvent {
   notificationId: number;  // 被取消方的业务通知 id (0 = 不是本应用申请的那条)
 }
 
-/** 视频画中画前置就绪事件载荷 (XComponent onLoad, 与 Kotlin OhosPlatformEventPayload 对齐)。 */
+/** 视频画中画生命周期事件载荷 (与 Kotlin OhosPlatformEventPayload 对齐, type=videoPipState)。
+ *
+ * 走统一平台事件通道而不走 mediaEvent: 播放器控制器可能先注销媒体监听, 小窗终态仍必须送达结算。
+ * 事件按 owner+实际 surfaceId 归属当前在飞/在窗面绑定, 不再携进入请求序号。
+ */
+export interface VideoPipStateEvent {
+  type: string;        // 'videoPipState'
+  owner: number;       // 逻辑播放面 owner (事件归属; 旧面收尾不清新面)
+  surfaceId?: string;  // 本面实际 XComponent surface id (面还未登记时的拒绝只带 owner)
+  isPip: boolean;      // true = 在窗/进入窗, false = 退出/失败
+  terminal: boolean;   // true = 本面本次进入真实终态 (STOPPED/ERROR/启动失败)
+  message?: string;    // 失败提示 (有值即本次失败)
+}
+
+/** 视频画面就绪事件载荷 (XComponent onLoad, 与 Kotlin OhosPlatformEventPayload 对齐)。 */
 export interface VideoPipSurfaceReadyEvent {
   type: string;            // 'videoPipSurfaceReady'
+  owner: number;           // 逻辑播放面 owner (就绪事实归属本面)
   surfaceId: string;       // XComponent 真实 surface id
-  claim: string;           // 渲染面画中画认领身份 (Kotlin ArkUIView2 parameter 下发)
 }
 
 /** 后加的平台事件载荷集合 (共用 [emitPlatformEvent])。 */
 export type ExtraPlatformEvent =
   AudioDeviceChangeEvent | AudioFocusChangeEvent | PhoneCallStateEvent | NetworkAvailableEvent |
-  NotificationActionEvent | ContinuousTaskCancelEvent | VideoPipSurfaceReadyEvent;
+  NotificationActionEvent | ContinuousTaskCancelEvent | VideoPipSurfaceReadyEvent |
+  VideoPipStateEvent;
 
 /**
  * 推送一条后加类型的平台事件 (媒体设备变化/音频焦点/电话状态/网络可用/通知按钮点击/长时任务取消)。

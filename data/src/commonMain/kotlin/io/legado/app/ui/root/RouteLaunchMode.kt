@@ -27,6 +27,9 @@ val AppRoute.launchMode: RouteLaunchMode
         is AppRoute.AudioPlay, is AppRoute.BookSourceEdit, is AppRoute.ReplaceEdit,
         is AppRoute.About -> RouteLaunchMode.SingleTask
 
+        // 四类内容页 (小说/音频/视频/漫画) 各最多一页: 视频页按单例页处理
+        is AppRoute.VideoPlay -> RouteLaunchMode.SingleTask
+
         // 原版 singleTop
         is AppRoute.BookInfo, is AppRoute.BookSourceManage, is AppRoute.TxtTocRule,
         is AppRoute.RuleSub, is AppRoute.ReplaceRule, is AppRoute.SourceFilterRule,
@@ -39,3 +42,12 @@ val AppRoute.launchMode: RouteLaunchMode
 
 /** 两个路由是否指向同一类页面: 单例判定按页面类型, 不看参数 (对照原版按 Activity 类判定)。 */
 internal fun AppRoute.samePage(other: AppRoute): Boolean = this::class == other::class
+
+/**
+ * 四类内容页 (小说/音频/视频/漫画): 每类在栈中最多一个 entry, 不同类可并存。
+ *
+ * 恢复导航快照、替换栈顶时据此收拢同类页面, 不触碰其它页面。
+ */
+internal val AppRoute.isSingletonContentPage: Boolean
+    get() = this is AppRoute.Reader || this is AppRoute.AudioPlay ||
+        this is AppRoute.VideoPlay || this is AppRoute.MangaReader

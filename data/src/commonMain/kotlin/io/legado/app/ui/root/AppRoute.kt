@@ -394,6 +394,22 @@ sealed interface BookRef {
 }
 
 /**
+ * 书籍来源标识: 内容身份 = 书址 + 来源 (单页导航/换内容判定用)。
+ *
+ * 搜索书与书架行都取自身 origin; 不从 Book 的可变字段反推。
+ */
+val BookRef.originKey: String
+    get() = when (this) {
+        is BookRef.Stored -> value.origin
+        is BookRef.Search -> value.origin
+    }
+
+/** 内容身份 (书): 书址 + 来源。两个不可变值, 由路由快照拍下后冻结。 */
+data class BookContentKey(val bookUrl: String, val origin: String)
+
+val BookRef.contentKey: BookContentKey get() = BookContentKey(bookUrl, originKey)
+
+/**
  * Book → 路由可序列化快照。
  *
  * # 拷贝契约 (2026-08: 去掉内部 copy)

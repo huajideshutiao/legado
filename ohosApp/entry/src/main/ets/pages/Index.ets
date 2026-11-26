@@ -33,16 +33,15 @@ import {
 import { initKeyboardBridge } from '../bridge/KeyboardBridgeHandler';
 import { initSystemBridgeUiContext } from '../bridge/SystemBridgeHandler';
 import { initSysDialogBridgeUiContext } from '../bridge/SysDialogBridgeHandler';
-import { setVideoSurfaceId, setVideoPipSurfaceController, getVideoPixelSize, Size2D } from '../bridge/MediaBridgeHandler';
+import { registerVideoSurface, releaseVideoSurface, getVideoPixelSize, Size2D } from '../bridge/MediaBridgeHandler';
 
 const DOMAIN: number = 0x0000;
 
 // 视频画面 surface builder (K/N OhosVideoPlayPlatformProvider 的 ArkUIView2(name="legadoVideoSurface")
 // 混排到 Compose 层级时由 CPF 调用)。
 // 纯 ArkTS XComponent 的 onLoad 不带 surfaceId (回调参数是 native 侧自定义 context), 故绑
-// XComponentController, onLoad 后经 getXComponentSurfaceId() 取 id 交给 MediaBridgeHandler
-// 绑定到 videoBook AVPlayer (player.surfaceId = surfaceId), 否则视频只能出声没有画面。
-const videoSurfaceController: XComponentController = new XComponentController();
+// 每个组件实例自己的 XComponentController, onLoad 后经 getXComponentSurfaceId() 取 id 交给
+// MediaBridgeHandler, 由它按逻辑播放面 owner 记账并绑定到 videoBook AVPlayer。
 
 /**
  * 视频画面 (XComponent surface + 画面缩放)。
@@ -66,17 +65,23 @@ struct LegadoVideoSurface {
   @StorageLink('legadoVideoZoomPanY') panY: number = 0;
   @State boxWidth: number = 0;
   @State boxHeight: number = 0;
-  // 本面画中画认领身份 (Kotlin 经 ArkUIView2 builder 参数下发, 与视图建立同步; onLoad 回带)
-  pipClaim: string = '';
+  // 本面的逻辑播放面 owner (Kotlin 单调数值; 经 builder 参数下发, 面绑定按它归属)
+  pipOwner: number = 0;
+  // 本组件自己的画面控制器: 每个真实面一块 XComponentController, 不用模块级单例
+  private surfaceController: XComponentController = new XComponentController();
+
+  aboutToDisappear(): void {
+    // 真实卸载只摘本面的 owner 记录 (controller 对不上继任者时不删)
+    releaseVideoSurface(this.pipOwner, this.surfaceController);
+  }
 
   build() {
     Stack() {
-      XComponent({ id: 'legadoVideoSurface', type: XComponentType.SURFACE, controller: videoSurfaceController })
+      XComponent({ id: 'legadoVideoSurface', type: XComponentType.SURFACE, controller: this.surfaceController })
         .onLoad((): void => {
-          setVideoSurfaceId(videoSurfaceController.getXComponentSurfaceId());
-          // controller 一并注入画中画通道 (PiPWindow.create 的 componentController 复用本 XComponent 的 surface),
-          // 就绪事件回带认领身份, Kotlin 侧按 token 记账
-          setVideoPipSurfaceController(videoSurfaceController, this.pipClaim);
+          // 真实 onLoad 登记本 owner 的 surfaceId/controller; AVPlayer 只绑本 owner 的面,
+          // 画中画也只用本面的 controller (PiPWindow.create 的 componentController)
+          registerVideoSurface(this.pipOwner, this.surfaceController);
         })
         .onAreaChange((_oldArea: Area, newArea: Area): void => {
           this.boxWidth = newArea.width as number;
@@ -94,7 +99,7 @@ struct LegadoVideoSurface {
 
   /** 画面按宽高比 FIT 进容器的显示尺寸 (vp); 视频尺寸未知时按铺满容器 (同手势层的兜底口径)。 */
   private fitContent(): Size2D {
-    const size: Size2D = getVideoPixelSize();
+    const size: Size2D = getVideoPixelSize(this.pipOwner);
     if (size.width <= 0 || size.height <= 0 || this.boxWidth <= 0 || this.boxHeight <= 0) {
       return { width: this.boxWidth, height: this.boxHeight };
     }
@@ -119,15 +124,18 @@ struct LegadoVideoSurface {
   }
 }
 
-/** 读 builder 参数里的画中画认领身份 (Kotlin ArkUIView2 parameter 同步下发; 缺省为空串)。 */
-function videoSurfaceClaimOf(param: object): string {
-  const args = param as Record<string, Object>;
-  return typeof args.pipClaim === 'string' ? args.pipClaim : '';
+/** 视频面 builder 参数 (Kotlin ArkUIView2 parameter 同步下发)。 */
+interface VideoSurfaceParams {
+  pipOwner: number;
 }
 
 @Builder
 function LegadoVideoSurfaceBuilder(param: object) {
-  LegadoVideoSurface({ pipClaim: videoSurfaceClaimOf(param) })
+  const args = param as Record<string, Object>;
+  const params: VideoSurfaceParams = {
+    pipOwner: args.pipOwner as number,
+  };
+  LegadoVideoSurface({ pipOwner: params.pipOwner })
 }
 
 // ===== Markdown 查看器 Web 组件 (interop builder) =====
@@ -164,7 +172,7 @@ function LegadoMarkdownWebBuilder(param: object) {
 // 未注册时该 interop 节点为空 (前台 Web 不可用, 仅显示 Kotlin 侧占位文本)。
 //
 // 多实例: 每个槽位一个组件实例 (被压栈页面保留自己的历史与状态), 实例身份 instanceId
-// 由 Kotlin 经 ArkUIView2 parameter 下发 (与视频 surface 的 pipClaim 同范式), 各实例的
+// 由 Kotlin 经 ArkUIView2 parameter 下发 (与视频 surface 的 pipOwner 同范式), 各实例的
 // controller/加载状态/事件接线全部隔离。
 
 /** 读 builder 参数里的实例身份 (Kotlin ArkUIView2 parameter 同步下发; 缺省为空串)。 */
