@@ -4,7 +4,6 @@ import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.source.online.HttpSource
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.extension.model.ContentWarning
-import io.legado.app.help.extension.ExtensionPrefs
 import io.legado.app.help.extension.model.InstallStep
 import io.legado.app.help.extension.model.MangaExtension
 import io.legado.app.help.extension.MangaExtensionManager
@@ -12,11 +11,9 @@ import io.legado.app.help.extension.PluginSourceIcons
 import io.legado.app.help.extension.model.MangaExtensionRepo
 import io.legado.app.help.extension.model.RepoKind
 import io.legado.app.model.plugin.pluginInstalledOf
-import io.legado.app.ui.book.manga.extension.MangaContentFilter
 import io.legado.app.ui.book.manga.extension.MangaContentWarning
 import io.legado.app.ui.book.manga.extension.MangaExtensionItem
 import io.legado.app.ui.book.manga.extension.MangaExtensionKind
-import io.legado.app.ui.book.manga.extension.MangaExtensionKindFilter
 import io.legado.app.ui.book.manga.extension.MangaExtensionService
 import io.legado.app.ui.book.manga.extension.MangaExtensionSourceEntry
 import io.legado.app.ui.book.manga.extension.MangaExtensionUiState
@@ -34,7 +31,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
@@ -94,22 +90,8 @@ open class SharedMangaExtensionPlatform(
      */
     private val refreshing = MutableStateFlow(false)
 
-    private val languages = MutableStateFlow(ExtensionPrefs.getSelectedLanguages())
-
-    private val kindFilter = MutableStateFlow(ExtensionPrefs.getKindFilter().toKindFilter())
-
-    private val contentFilter = MutableStateFlow(ExtensionPrefs.getContentFilter().toContentFilter())
-
-    /** 「可用」列表的三路筛选项 (语言/类型/内容分级)。 */
-    private data class Filters(
-        val languages: Set<String>,
-        val kind: MangaExtensionKindFilter,
-        val content: MangaContentFilter,
-    )
-
-    /** 辅助输入四元组 (kotlinx.coroutines 强类型 combine 最多 5 路, 主 combine 已占 4 路流)。 */
+    /** 辅助输入三元组 (kotlinx.coroutines 强类型 combine 最多 5 路, 主 combine 已占 4 路流)。 */
     private data class AuxState(
-        val filters: Filters,
         val installSteps: Map<String, MangaInstallState>,
         val refreshing: Boolean,
         val updatedNames: Set<String>,
@@ -126,26 +108,13 @@ open class SharedMangaExtensionPlatform(
     override fun init() {
         if (!inited.compareAndSet(false, true)) return
         MangaExtensionManager.init()
-
-        // 恢复备份会把偏好整份换掉: 内存里的三路筛选跟着重读, 否则旧筛选继续生效,
-        // 且用户下一次操作会把恢复后的值覆盖回去。
-        MangaExtensionManager.restoreGeneration.drop(1)
-            .onEach {
-                languages.value = ExtensionPrefs.getSelectedLanguages()
-                kindFilter.value = ExtensionPrefs.getKindFilter().toKindFilter()
-                contentFilter.value = ExtensionPrefs.getContentFilter().toContentFilter()
-            }
-            .launchIn(scope)
     }
 
     private fun startStateAssembly() {
         // updatedNames 必须作为 combine 输入: checkForUpdates 在 Manager 发射完状态之后才写它,
         // 不参与 combine 就没有重算触发, 条目 hasUpdate 不会刷新。
-        val filters = combine(languages, kindFilter, contentFilter) { langs, kind, content ->
-            Filters(langs, kind, content)
-        }
-        val aux = combine(filters, installSteps, refreshing, updatedNames) { filterState, steps, isRefreshing, updated ->
-            AuxState(filterState, steps, isRefreshing, updated)
+        val aux = combine(installSteps, refreshing, updatedNames) { steps, isRefreshing, updated ->
+            AuxState(steps, isRefreshing, updated)
         }
         combine(
             MangaExtensionManager.loadedExtensions,
@@ -158,13 +127,8 @@ open class SharedMangaExtensionPlatform(
                 loading = false,
                 installed = loaded.values.map { it.toItem(auxState.updatedNames) },
                 notLoaded = notLoaded.values.map { it.toItem() },
-                available = available
-                    .filter { it.matches(auxState.filters) }
-                    .map { it.toItem() },
+                available = available.map { it.toItem() },
                 availableLanguages = available.mapTo(sortedSetOf("all")) { it.lang },
-                selectedLanguages = auxState.filters.languages,
-                kindFilter = auxState.filters.kind,
-                contentFilter = auxState.filters.content,
                 repos = repos.map { MangaRepoItem(it.name, it.indexUrl, it.signingKeyFingerprint) },
                 installSteps = auxState.installSteps,
                 refreshing = auxState.refreshing,
@@ -174,7 +138,7 @@ open class SharedMangaExtensionPlatform(
 
     override suspend fun refresh() {
         // 已在刷新则不叠加 (幂等): refreshing 是 combine 的独立输入路, 置位/复位都会经
-        // state 流出, 整页转圈由 UI 侧 `loading || refreshing` 呈现。
+        // state 流出, 列表下拉指示器按 UI 侧呈现。
         if (refreshing.value) return
         refreshing.value = true
         try {
@@ -182,21 +146,6 @@ open class SharedMangaExtensionPlatform(
         } finally {
             refreshing.value = false
         }
-    }
-
-    override fun setLanguages(languages: Set<String>) {
-        this.languages.value = languages
-        ExtensionPrefs.setSelectedLanguages(languages)
-    }
-
-    override fun setKindFilter(filter: MangaExtensionKindFilter) {
-        kindFilter.value = filter
-        ExtensionPrefs.setKindFilter(filter.takeIf { it != MangaExtensionKindFilter.ALL }?.name)
-    }
-
-    override fun setContentFilter(filter: MangaContentFilter) {
-        contentFilter.value = filter
-        ExtensionPrefs.setContentFilter(filter.takeIf { it != MangaContentFilter.ALL }?.name)
     }
 
     override suspend fun checkForUpdates(): List<String> {
@@ -379,34 +328,6 @@ open class SharedMangaExtensionPlatform(
         // 唯一可靠依据是条目所属仓库的 kind (yuzono/anime-repo = ANIME)
         kind = kindOf(repo),
     )
-
-    /**
-     * 「可用」列表筛选: 语言 (空集=全部) + 类型 + 内容分级 (NSFW 档含 MIXED, 与列表
-     * 角标同判定)。
-     */
-    private fun MangaExtension.Available.matches(filters: Filters): Boolean {
-        val languageOk = filters.languages.isEmpty() ||
-            lang in filters.languages ||
-            "all" in filters.languages
-        val kindOk = when (filters.kind) {
-            MangaExtensionKindFilter.ALL -> true
-            MangaExtensionKindFilter.MANGA -> kindOf(repo) == MangaExtensionKind.MANGA
-            MangaExtensionKindFilter.VIDEO -> kindOf(repo) == MangaExtensionKind.VIDEO
-        }
-        val contentOk = when (filters.content) {
-            MangaContentFilter.ALL -> true
-            MangaContentFilter.SAFE -> contentWarning == ContentWarning.SAFE
-            MangaContentFilter.NSFW -> contentWarning != ContentWarning.SAFE
-        }
-        return languageOk && kindOk && contentOk
-    }
-
-    /** 偏好里的档位名 → UI 枚举 (未知/缺省=不过滤)。 */
-    private fun String?.toKindFilter(): MangaExtensionKindFilter =
-        MangaExtensionKindFilter.entries.find { it.name == this } ?: MangaExtensionKindFilter.ALL
-
-    private fun String?.toContentFilter(): MangaContentFilter =
-        MangaContentFilter.entries.find { it.name == this } ?: MangaContentFilter.ALL
 
     /** 仓库 kind → 插件类型 (可用条目的类型唯一依据)。 */
     private fun kindOf(repo: MangaExtensionRepo): MangaExtensionKind =

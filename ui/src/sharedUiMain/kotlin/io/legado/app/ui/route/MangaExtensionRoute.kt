@@ -6,13 +6,12 @@ import androidx.compose.runtime.getValue
 import io.legado.app.ui.book.manga.extension.MangaExtensionScreen
 import io.legado.app.ui.book.manga.extension.MangaExtensionScreenModel
 import io.legado.app.ui.root.AppNavigator
-import io.legado.app.ui.root.AppRoute
 import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.ScreenModelStore
 
 /**
  * 漫画插件管理页路由: 绑定 [MangaExtensionScreenModel] (首入口 init, 幂等) 并渲染
- * [MangaExtensionScreen]; 仓库管理子页 push [AppRoute.MangaExtensionRepos]。
+ * [MangaExtensionScreen]; 仓库管理由页面内对话框承担, 不占导航层级。
  */
 @Composable
 fun MangaExtensionRoute(
@@ -24,6 +23,7 @@ fun MangaExtensionRoute(
         MangaExtensionScreenModel()
     }
     val state by screenModel.state.collectAsState()
+    val filter by screenModel.filter.collectAsState()
     val prefDialog by screenModel.prefDialog.collectAsState()
     val searchQuery by screenModel.searchQuery.collectAsState()
     val searchFilterQuery by screenModel.searchFilterQuery.collectAsState()
@@ -31,7 +31,9 @@ fun MangaExtensionRoute(
     MangaExtensionScreen(
         state = state,
         onBack = { navigator.pop() },
-        onManageRepos = { navigator.push(AppRoute.MangaExtensionRepos) },
+        filter = filter,
+        onAddRepo = screenModel::addRepo,
+        onRemoveRepo = screenModel::removeRepo,
         onInstall = screenModel::install,
         onUpdate = screenModel::update,
         onCancelInstall = screenModel::cancelInstall,

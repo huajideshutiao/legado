@@ -42,6 +42,9 @@ import io.legado.app.ui.compose.component.AppChoiceRowGroup
 import io.legado.app.ui.compose.component.AppSearchField
 import io.legado.app.ui.compose.component.AppTitleBar
 import io.legado.app.ui.compose.component.FastScrollLazyColumn
+import io.legado.app.ui.compose.component.PullToRefreshDefaults
+import io.legado.app.ui.compose.component.pullToRefresh
+import io.legado.app.ui.compose.component.rememberPullToRefreshState
 import io.legado.app.ui.compose.platform.AppBackHandler
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
@@ -55,7 +58,6 @@ import legado.ui.generated.resources.ic_baseline_close
 import legado.ui.generated.resources.ic_clear_all
 import legado.ui.generated.resources.ic_download
 import legado.ui.generated.resources.ic_other_setting
-import legado.ui.generated.resources.ic_refresh_black_24dp
 import legado.ui.generated.resources.ic_search
 import legado.ui.generated.resources.ic_verified_user
 import legado.ui.generated.resources.ic_web_outline
@@ -100,19 +102,24 @@ private const val NsfwLabel = "NSFW"
  * 源 id 与源站点 (忽略大小写, 逗号分隔多个子串按"或"匹配; 对齐 Mihon searchQueryPredicate)。
  * 筛选条紧贴标题栏下方: 语言 (仅多语言时展示) / 类型 / 内容分级统一按选项数裁决 (选项数 > 4
  * 出 chip 行, 否则并排下拉并显示当前档位), 三路均为单选语义 (选中即当前档位, 再选同档无动作,
- * 选「全部」回到不过滤); 只过滤「可用」列表并持久化 (对齐 Mihon enabledLanguages 只作用于可用扩展)。
- * 列表分区自上而下: 未信任 (确认后
- * 信任) → 未装载原因 (直接展示) → 可更新 → 已装 (按语言分组) → 可用。条目尾部动作全部为
+ * 选「全部」回到不过滤); 只过滤「可用」列表, 档位仅存活于本页 (退出页面恢复「全部」, 不落盘)。
+ * 列表分区自上而下: 未信任 (确认后信任) → 未装载原因 (直接展示) → 可更新 → 已装 (按语言分组) → 可用。
+ * 列表区下拉刷新仓库索引 (刷新中列表保持可用, 仅首屏加载整页转圈)。
+ * 条目尾部动作全部为
  * 图标 (设置/打开网站/安装/更新/卸载/信任; 打开网站仅未安装的可用条目), 安装/更新
  * 进度经 state.installSteps 呈现, 进行中点取消图标。条目标题显示**源名** (中文站点扩展名多为
  * 拉丁文, 如 Dm5 / Jinman Tiantang; 源名才是用户认得的名字, 无源信息回退扩展名),
- * 第二行只留版本。仓库入口 (六边形设置图标) 收进标题栏。
+ * 第二行只留版本。仓库入口 (六边形设置图标) 弹仓库管理对话框。
  */
 @Composable
 fun MangaExtensionScreen(
     state: MangaExtensionUiState,
     onBack: () -> Unit,
-    onManageRepos: () -> Unit,
+    /** 语言/类型/内容分级筛选 (页面内状态, 只作用「可用」列表)。 */
+    filter: MangaExtensionFilterState,
+    /** 仓库对话框内增删仓库 (失败经页面状态管理提示)。 */
+    onAddRepo: (String) -> Unit,
+    onRemoveRepo: (String) -> Unit,
     onInstall: (String) -> Unit,
     onUpdate: (String) -> Unit,
     onCancelInstall: (String) -> Unit,
@@ -169,7 +176,9 @@ fun MangaExtensionScreen(
     // 确认弹窗待操作包名 (信任/卸载共用各自弹窗)
     var pendingTrustPkg by remember { mutableStateOf<String?>(null) }
     var pendingUninstallPkg by remember { mutableStateOf<String?>(null) }
+    var showReposDialog by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+    val pullState = rememberPullToRefreshState()
 
     // 搜索模式的系统返回 = 退出搜索 (页面内子状态自带可见退出口)
     AppBackHandler(enabled = searchQuery != null) { onSearchQueryChange(null) }
@@ -205,14 +214,7 @@ fun MangaExtensionScreen(
                         )
                     }
                 }
-                IconButton(onClick = onRefresh) {
-                    Icon(
-                        painter = painterResource(Res.drawable.ic_refresh_black_24dp),
-                        contentDescription = null,
-                        tint = colors.primaryText,
-                    )
-                }
-                IconButton(onClick = onManageRepos) {
+                IconButton(onClick = { showReposDialog = true }) {
                     Icon(
                         painter = painterResource(Res.drawable.ic_other_setting),
                         contentDescription = titleRepos,
@@ -229,7 +231,7 @@ fun MangaExtensionScreen(
                     // "all" 恒在首位: 下拉用下标表达"全部", 不能依赖语言码的字典序
                     // (af/ar 等排在 "all" 之前会顶掉它)。已选但已不在可用列表的语言补到末尾,
                     // 让下拉如实显示当前过滤值而不是回退成"全部"。
-                    val chosen = state.selectedLanguages.firstOrNull()
+                    val chosen = filter.language
                     val languages = buildList {
                         add("all")
                         state.availableLanguages.forEach { if (it != "all") add(it) }
@@ -245,7 +247,7 @@ fun MangaExtensionScreen(
                             onSelect = { index ->
                                 val lang = languages[index]
                                 when {
-                                    lang in state.selectedLanguages -> Unit
+                                    lang == chosen -> Unit
                                     lang == "all" -> onSelectLanguage(null)
                                     else -> onSelectLanguage(lang)
                                 }
@@ -258,17 +260,17 @@ fun MangaExtensionScreen(
                         fieldKey = "manga-extension-kind",
                         definitionKey = MangaExtensionKindFilter.entries,
                         title = kindTitle,
-                        options = MangaExtensionKindFilter.entries.map { filter ->
-                            when (filter) {
+                        options = MangaExtensionKindFilter.entries.map { option ->
+                            when (option) {
                                 MangaExtensionKindFilter.ALL -> allText
                                 MangaExtensionKindFilter.MANGA -> kindMangaText
                                 MangaExtensionKindFilter.VIDEO -> kindVideoText
                             }
                         },
-                        selectedIndex = state.kindFilter.ordinal,
+                        selectedIndex = filter.kind.ordinal,
                         onSelect = { index ->
-                            val filter = MangaExtensionKindFilter.entries[index]
-                            if (filter != state.kindFilter) onSelectKind(filter)
+                            val kind = MangaExtensionKindFilter.entries[index]
+                            if (kind != filter.kind) onSelectKind(kind)
                         },
                     ),
                 )
@@ -277,17 +279,17 @@ fun MangaExtensionScreen(
                         fieldKey = "manga-extension-content",
                         definitionKey = MangaContentFilter.entries,
                         title = contentTitle,
-                        options = MangaContentFilter.entries.map { filter ->
-                            when (filter) {
+                        options = MangaContentFilter.entries.map { option ->
+                            when (option) {
                                 MangaContentFilter.ALL -> allText
                                 MangaContentFilter.SAFE -> contentSafeText
                                 MangaContentFilter.NSFW -> NsfwLabel
                             }
                         },
-                        selectedIndex = state.contentFilter.ordinal,
+                        selectedIndex = filter.content.ordinal,
                         onSelect = { index ->
-                            val filter = MangaContentFilter.entries[index]
-                            if (filter != state.contentFilter) onSelectContent(filter)
+                            val content = MangaContentFilter.entries[index]
+                            if (content != filter.content) onSelectContent(content)
                         },
                     ),
                 )
@@ -303,96 +305,53 @@ fun MangaExtensionScreen(
             state.installed.forEach { add(it.pkgName) }
             state.notLoaded.forEach { add(it.pkgName) }
         }
-        val available = state.available.filter { it.pkgName !in installedPkgNames && matchesQuery(it) }
+        val available = state.available.filter {
+            it.pkgName !in installedPkgNames && it.matchesFilter(filter) && matchesQuery(it)
+        }
         val filterActive = !searchFilterQuery.isNullOrEmpty() ||
-            state.selectedLanguages.isNotEmpty() ||
-            state.kindFilter != MangaExtensionKindFilter.ALL ||
-            state.contentFilter != MangaContentFilter.ALL
+            filter.language != null ||
+            filter.kind != MangaExtensionKindFilter.ALL ||
+            filter.content != MangaContentFilter.ALL
 
-        if (state.loading || state.refreshing) {
+        if (state.loading) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-        } else if (installed.isEmpty() && notLoadedOthers.isEmpty() && untrusted.isEmpty() &&
-            available.isEmpty()
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = if (filterActive) noResultText else emptyText,
-                    color = colors.secondaryText,
-                )
-            }
         } else {
-            FastScrollLazyColumn(Modifier.fillMaxSize()) {
-                if (untrusted.isNotEmpty()) {
-                    item(key = "sec_untrusted") { SectionHeader(untrustedTitle) }
-                    items(untrusted, key = { "u" to it.pkgName }) { item ->
-                        ExtensionRow(
-                            item = item,
-                            onConfigure = if (item.isConfigurable) {
-                                { onOpenPrefDialog(item.pkgName) }
-                            } else {
-                                null
-                            },
-                            action = {
-                                IconActionButton(
-                                    icon = Res.drawable.ic_verified_user,
-                                    contentDescription = trustText,
-                                    tint = colors.accent,
-                                    onClick = { pendingTrustPkg = item.pkgName },
-                                )
-                            },
-                        )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pullToRefresh(
+                        isRefreshing = state.refreshing,
+                        state = pullState,
+                        onRefresh = onRefresh,
+                    ),
+            ) {
+                FastScrollLazyColumn(Modifier.fillMaxSize()) {
+                    if (untrusted.isNotEmpty()) {
+                        item(key = "sec_untrusted") { SectionHeader(untrustedTitle) }
+                        items(untrusted, key = { "u" to it.pkgName }) { item ->
+                            ExtensionRow(
+                                item = item,
+                                onConfigure = if (item.isConfigurable) {
+                                    { onOpenPrefDialog(item.pkgName) }
+                                } else {
+                                    null
+                                },
+                                action = {
+                                    IconActionButton(
+                                        icon = Res.drawable.ic_verified_user,
+                                        contentDescription = trustText,
+                                        tint = colors.accent,
+                                        onClick = { pendingTrustPkg = item.pkgName },
+                                    )
+                                },
+                            )
+                        }
                     }
-                }
-                if (notLoadedOthers.isNotEmpty()) {
-                    // 无独立分区标题: 未装载原因在条目内红字展示 (不再额外增 string key)
-                    items(notLoadedOthers, key = { "n" to it.pkgName }) { item ->
-                        ExtensionRow(
-                            item = item,
-                            onConfigure = if (item.isConfigurable) {
-                                { onOpenPrefDialog(item.pkgName) }
-                            } else {
-                                null
-                            },
-                            action = {
-                                IconActionButton(
-                                    icon = Res.drawable.ic_clear_all,
-                                    contentDescription = uninstallText,
-                                    tint = NsfwBadgeColor,
-                                    onClick = { pendingUninstallPkg = item.pkgName },
-                                )
-                            },
-                        )
-                    }
-                }
-                if (updatable.isNotEmpty()) {
-                    item(key = "sec_updatable") { SectionHeader(updateText) }
-                    items(updatable, key = { "up" to it.pkgName }) { item ->
-                        ExtensionRow(
-                            item = item,
-                            onConfigure = if (item.isConfigurable) {
-                                { onOpenPrefDialog(item.pkgName) }
-                            } else {
-                                null
-                            },
-                            action = {
-                                ExtensionStepAction(
-                                    pkgName = item.pkgName,
-                                    installSteps = state.installSteps,
-                                    primaryText = updateText,
-                                    onPrimary = onUpdate,
-                                    onCancel = onCancelInstall,
-                                )
-                            },
-                        )
-                    }
-                }
-                installed
-                    .groupBy { it.lang?.takeIf { lang -> lang.isNotBlank() } ?: "all" }
-                    .forEach { (lang, list) ->
-                        item(key = "sec_installed_$lang") { SectionHeader(lang) }
-                        items(list, key = { "i" to it.pkgName }) { item ->
+                    if (notLoadedOthers.isNotEmpty()) {
+                        // 无独立分区标题: 未装载原因在条目内红字展示 (不再额外增 string key)
+                        items(notLoadedOthers, key = { "n" to it.pkgName }) { item ->
                             ExtensionRow(
                                 item = item,
                                 onConfigure = if (item.isConfigurable) {
@@ -411,26 +370,87 @@ fun MangaExtensionScreen(
                             )
                         }
                     }
-                if (available.isNotEmpty()) {
-                    item(key = "sec_available") { SectionHeader(availableText) }
-                    items(available, key = { "a" to it.pkgName }) { item ->
-                        ExtensionRow(
-                            item = item,
-                            onConfigure = null,
-                            // 打开网站: 索引源站点 (Mihon 同款入口, 只给未安装的可用条目)
-                            websiteUrl = item.websiteUrl,
-                            action = {
-                                ExtensionStepAction(
-                                    pkgName = item.pkgName,
-                                    installSteps = state.installSteps,
-                                    primaryText = installText,
-                                    onPrimary = onInstall,
-                                    onCancel = onCancelInstall,
+                    if (updatable.isNotEmpty()) {
+                        item(key = "sec_updatable") { SectionHeader(updateText) }
+                        items(updatable, key = { "up" to it.pkgName }) { item ->
+                            ExtensionRow(
+                                item = item,
+                                onConfigure = if (item.isConfigurable) {
+                                    { onOpenPrefDialog(item.pkgName) }
+                                } else {
+                                    null
+                                },
+                                action = {
+                                    ExtensionStepAction(
+                                        pkgName = item.pkgName,
+                                        installSteps = state.installSteps,
+                                        primaryText = updateText,
+                                        onPrimary = onUpdate,
+                                        onCancel = onCancelInstall,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    installed
+                        .groupBy { it.lang?.takeIf { lang -> lang.isNotBlank() } ?: "all" }
+                        .forEach { (lang, list) ->
+                            item(key = "sec_installed_$lang") { SectionHeader(lang) }
+                            items(list, key = { "i" to it.pkgName }) { item ->
+                                ExtensionRow(
+                                    item = item,
+                                    onConfigure = if (item.isConfigurable) {
+                                        { onOpenPrefDialog(item.pkgName) }
+                                    } else {
+                                        null
+                                    },
+                                    action = {
+                                        IconActionButton(
+                                            icon = Res.drawable.ic_clear_all,
+                                            contentDescription = uninstallText,
+                                            tint = NsfwBadgeColor,
+                                            onClick = { pendingUninstallPkg = item.pkgName },
+                                        )
+                                    },
                                 )
-                            },
-                        )
+                            }
+                        }
+                    if (available.isNotEmpty()) {
+                        item(key = "sec_available") { SectionHeader(availableText) }
+                        items(available, key = { "a" to it.pkgName }) { item ->
+                            ExtensionRow(
+                                item = item,
+                                onConfigure = null,
+                                // 打开网站: 索引源站点 (Mihon 同款入口, 只给未安装的可用条目)
+                                websiteUrl = item.websiteUrl,
+                                action = {
+                                    ExtensionStepAction(
+                                        pkgName = item.pkgName,
+                                        installSteps = state.installSteps,
+                                        primaryText = installText,
+                                        onPrimary = onInstall,
+                                        onCancel = onCancelInstall,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
+                if (installed.isEmpty() && notLoadedOthers.isEmpty() && untrusted.isEmpty() &&
+                    available.isEmpty()
+                ) {
+                    Text(
+                        text = if (filterActive) noResultText else emptyText,
+                        color = colors.secondaryText,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+                PullToRefreshDefaults.Indicator(
+                    state = pullState,
+                    isRefreshing = state.refreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    color = colors.accent,
+                )
             }
         }
     }
@@ -463,6 +483,15 @@ fun MangaExtensionScreen(
             },
         )
     }
+    // 插件仓库管理对话框 (标题栏六边形图标入口)
+    if (showReposDialog) {
+        MangaReposDialog(
+            repos = state.repos,
+            onAddRepo = onAddRepo,
+            onRemoveRepo = onRemoveRepo,
+            onDismiss = { showReposDialog = false },
+        )
+    }
     // 插件自带配置弹窗 (仅 ConfigurableSource 条目可达)
     prefDialog?.let { dialog ->
         ExtensionPrefDialog(
@@ -476,6 +505,25 @@ fun MangaExtensionScreen(
             onDismiss = onDismissPrefDialog,
         )
     }
+}
+
+/**
+ * 「可用」列表的筛选判定: 语言 (null=全部) + 类型 + 内容分级 (NSFW 档含 MIXED, 与列表
+ * 角标同判定)。
+ */
+private fun MangaExtensionItem.matchesFilter(filter: MangaExtensionFilterState): Boolean {
+    val languageOk = filter.language == null || lang == filter.language
+    val kindOk = when (filter.kind) {
+        MangaExtensionKindFilter.ALL -> true
+        MangaExtensionKindFilter.MANGA -> kind == MangaExtensionKind.MANGA
+        MangaExtensionKindFilter.VIDEO -> kind == MangaExtensionKind.VIDEO
+    }
+    val contentOk = when (filter.content) {
+        MangaContentFilter.ALL -> true
+        MangaContentFilter.SAFE -> contentWarning == MangaContentWarning.SAFE
+        MangaContentFilter.NSFW -> contentWarning != MangaContentWarning.SAFE
+    }
+    return languageOk && kindOk && contentOk
 }
 
 /**

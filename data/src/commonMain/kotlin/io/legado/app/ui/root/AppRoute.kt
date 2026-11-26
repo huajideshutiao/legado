@@ -54,10 +54,6 @@ sealed interface AppRoute {
     data object TvBox : AppRoute
 
     @Serializable
-    @SerialName("manga_extension_repos")
-    data object MangaExtensionRepos : AppRoute
-
-    @Serializable
     @SerialName("explore_show")
     data class ExploreShow(
         val source: BookSource,

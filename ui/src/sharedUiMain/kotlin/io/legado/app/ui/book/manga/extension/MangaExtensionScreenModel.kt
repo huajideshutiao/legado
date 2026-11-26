@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.manga.extension
 
 import io.legado.app.constant.AppLog
+import io.legado.app.help.toast.Toasters
 import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.screenModelScope
 import kotlinx.coroutines.CancellationException
@@ -263,22 +264,56 @@ class MangaExtensionScreenModel : ScreenModel {
         service?.trust(pkgName)
     }
 
-    fun setLanguages(languages: Set<String>) {
-        service?.setLanguages(languages)
+    /** 添加插件仓库 (失败经 toast 报给用户); 仓库对话框内动作。 */
+    fun addRepo(url: String) {
+        val svc = service ?: return
+        scope.launch {
+            svc.addRepo(url)
+                .onFailure { Toasters.get().toast(it.message ?: it.toString()) }
+        }
     }
 
-    /** 单选语言筛选: null=全部 (空集), 其余=仅保留该语言; 语言 chips 点选转发。 */
+    /** 删除插件仓库 (按索引地址), 平台侧删除后自动重拉可用列表。 */
+    fun removeRepo(indexUrl: String) {
+        val svc = service ?: return
+        scope.launch {
+            svc.removeRepo(indexUrl)
+                .onFailure { Toasters.get().toast(it.message ?: it.toString()) }
+        }
+    }
+
+    // region 页面内筛选 (不持久化, 随页面销毁恢复默认)
+
+    private val _filter = MutableStateFlow(MangaExtensionFilterState())
+
+    /** 语言/类型/内容分级筛选 (只作用「可用」列表显示)。 */
+    val filter: StateFlow<MangaExtensionFilterState> = _filter.asStateFlow()
+
+    /** 单选语言筛选: null=全部。 */
     fun selectLanguage(language: String?) {
-        setLanguages(language?.let { setOf(it) } ?: emptySet())
+        _filter.update { it.copy(language = language) }
     }
 
-    /** 类型筛选 (只作用「可用」列表; 持久化), 与语言筛选同一套 chips 语义。 */
-    fun selectKind(filter: MangaExtensionKindFilter) {
-        service?.setKindFilter(filter)
+    fun selectKind(kind: MangaExtensionKindFilter) {
+        _filter.update { it.copy(kind = kind) }
     }
 
-    /** 内容分级筛选 (同 [selectKind])。 */
-    fun selectContent(filter: MangaContentFilter) {
-        service?.setContentFilter(filter)
+    fun selectContent(content: MangaContentFilter) {
+        _filter.update { it.copy(content = content) }
     }
+
+    // endregion
 }
+
+/** 插件类型筛选档位 (只作用「可用」列表; [ALL] 不过滤)。 */
+enum class MangaExtensionKindFilter { ALL, MANGA, VIDEO }
+
+/** 内容分级筛选档位 ([NSFW] 档含 MIXED, 与列表 NSFW 角标同判定; [ALL] 不过滤)。 */
+enum class MangaContentFilter { ALL, SAFE, NSFW }
+
+/** 页面内筛选状态 (语言单选, null=全部)。 */
+data class MangaExtensionFilterState(
+    val language: String? = null,
+    val kind: MangaExtensionKindFilter = MangaExtensionKindFilter.ALL,
+    val content: MangaContentFilter = MangaContentFilter.ALL,
+)

@@ -55,15 +55,6 @@ interface MangaExtensionService {
     /** 信任未签名校验通过的插件 (按包名, 未信任确认弹窗确认后调用)。 */
     fun trust(pkgName: String)
 
-    /** 设置展示语言过滤并触发可用列表重算。 */
-    fun setLanguages(languages: Set<String>)
-
-    /** 设置插件类型过滤 (只作用「可用」列表, 与语言过滤同域) 并持久化。 */
-    fun setKindFilter(filter: MangaExtensionKindFilter)
-
-    /** 设置内容分级过滤 (同 [setKindFilter]) 并持久化。 */
-    fun setContentFilter(filter: MangaContentFilter)
-
     /** 添加插件仓库 (名称与指纹由仓库索引元数据带回)。 */
     suspend fun addRepo(url: String): Result<MangaRepoItem>
 
@@ -130,12 +121,6 @@ enum class MangaContentWarning { SAFE, MIXED, NSFW }
  * 未装载条目按仓库 kind; 可用条目按所属仓库 kind。
  */
 enum class MangaExtensionKind { MANGA, VIDEO }
-
-/** 插件类型过滤档位 (只作用「可用」列表; [ALL] 不过滤)。 */
-enum class MangaExtensionKindFilter { ALL, MANGA, VIDEO }
-
-/** 内容分级过滤档位 ([NSFW] 档含 MIXED, 与列表 NSFW 角标同判定; [ALL] 不过滤)。 */
-enum class MangaContentFilter { ALL, SAFE, NSFW }
 
 /**
  * 插件声明的源条目 (仓库索引的 `sources[]`; 已装载条目取活源实例, 未装载条目为空表)。
@@ -231,21 +216,15 @@ data class MangaExtensionUiState(
     /** 已装但未装载出源 (未信任/被过滤/失败...), 卸载/信任操作对其生效 */
     val notLoaded: List<MangaExtensionItem> = emptyList(),
     val available: List<MangaExtensionItem> = emptyList(),
-    /** 可用插件的语言全集 (未按语言筛选, 语言 chips 数据源恒完整)。 */
+    /** 可用插件的语言全集 (未按语言筛选, 语言筛选项数据源恒完整)。 */
     val availableLanguages: Set<String> = emptySet(),
-    /** 当前语言筛选 (空集=全部, 单选语义; 语言 chips 选中态与可用列表过滤同源)。 */
-    val selectedLanguages: Set<String> = emptySet(),
-    /** 当前类型筛选 (只作用「可用」列表, 与语言筛选同域同生命周期)。 */
-    val kindFilter: MangaExtensionKindFilter = MangaExtensionKindFilter.ALL,
-    /** 当前内容分级筛选 (同 [kindFilter])。 */
-    val contentFilter: MangaContentFilter = MangaContentFilter.ALL,
     val repos: List<MangaRepoItem> = emptyList(),
     val installSteps: Map<String, MangaInstallState> = emptyMap(),
     /**
-     * 刷新仓库索引中 (点右上角刷新按钮后置位)。
+     * 下拉刷新仓库索引中。
      * 与首屏加载 [loading] 分开持有: 平台 combine 每次发射都会重建整个 state,
      * 若复用 [loading] 会被 combine 立即覆盖回 false (本字段由独立 StateFlow 参与 combine,
-     * 故不会被覆盖)。整页转圈由 `loading || refreshing` 取或呈现。
+     * 故不会被覆盖)。列表下拉指示器按本字段呈现, 首屏只按 [loading] 整页转圈。
      */
     val refreshing: Boolean = false,
 )

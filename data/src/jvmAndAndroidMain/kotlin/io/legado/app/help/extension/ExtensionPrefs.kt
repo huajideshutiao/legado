@@ -16,16 +16,13 @@ import kotlinx.serialization.builtins.serializer
  *
  * 存储经 [PreferenceProviders] 平台抽象: Android 端委托 defaultSharedPreferences
  * (与下沉前 App.instance.getPrefString 同一文件, 存量数据无缝延续), 桌面端委托
- * java.util.prefs。public 可见性: 语言/类型/内容过滤读写被 ui 层插件服务消费。
+ * java.util.prefs。
  */
 object ExtensionPrefs {
 
     private const val KEY_REPOS = "mangaExtensionRepos"
     private const val KEY_TRUSTED_SIGNATURES = "mangaExtensionTrustedSignatures"
     private const val KEY_SOURCE_ENABLED = "mangaExtensionSourceEnabled"
-    private const val KEY_LANGUAGES = "mangaExtensionLanguages"
-    private const val KEY_KIND_FILTER = "mangaExtensionKindFilter"
-    private const val KEY_CONTENT_FILTER = "mangaExtensionContentFilter"
 
     private val repoListSerializer = ListSerializer(MangaExtensionRepo.serializer())
     private val stringSetSerializer = ListSerializer(String.serializer())
@@ -73,38 +70,6 @@ object ExtensionPrefs {
 
     fun setTrustedSignatures(signatures: Set<String>) {
         putPrefString(KEY_TRUSTED_SIGNATURES, GSON.encodeToString(stringSetSerializer, signatures.toList()))
-    }
-
-    /** 展示语言过滤 (可用列表; 空集=全部语言, 匹配语义 ext.lang ∈ 集合 || "all" ∈ 集合)。 */
-    fun getSelectedLanguages(): Set<String> {
-        val json = getPrefString(KEY_LANGUAGES) ?: return emptySet()
-        return runCatching {
-            GSON.decodeFromString(stringSetSerializer, json).toSet()
-        }.getOrNull().orEmpty()
-    }
-
-    fun setSelectedLanguages(languages: Set<String>) {
-        putPrefString(
-            KEY_LANGUAGES,
-            GSON.encodeToString(stringSetSerializer, languages.toList()),
-        )
-    }
-
-    /**
-     * 展示类型过滤档位名 (只作用「可用」列表); 空/缺省=不过滤。
-     * 取值域由 ui 层枚举 (MangaExtensionKindFilter) 定义 —— :data 分层不引用 :ui 类型。
-     */
-    fun getKindFilter(): String? = getPrefString(KEY_KIND_FILTER)?.takeIf { it.isNotBlank() }
-
-    fun setKindFilter(name: String?) {
-        putPrefString(KEY_KIND_FILTER, name.orEmpty())
-    }
-
-    /** 内容分级过滤档位名 (同 [getKindFilter])。 */
-    fun getContentFilter(): String? = getPrefString(KEY_CONTENT_FILTER)?.takeIf { it.isNotBlank() }
-
-    fun setContentFilter(name: String?) {
-        putPrefString(KEY_CONTENT_FILTER, name.orEmpty())
     }
 
     /** 源启用表 (稀疏存储, 缺省启用), key 为源 id 的字符串形式。 */
