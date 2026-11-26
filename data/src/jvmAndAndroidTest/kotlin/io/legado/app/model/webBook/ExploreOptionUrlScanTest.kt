@@ -10,8 +10,8 @@ import kotlin.test.assertTrue
  * [parseExploreOptionsFromUrl] / [replaceExploreOptionsInUrl] /
  * [replaceExploreOptionsWithSelection] 的扫描与选择契约。
  *
- * 覆盖: 声明形态、同名一致性、每段包装共用原始选择、重复取值别名、空值多选标题、
- * 单选空值省略段、畸形声明的位置诊断, 以及定义更新时的有效选择沿用。
+ * 覆盖: 声明形态（含模板内外双尖形态）、同名一致性、每段包装共用原始选择、重复取值别名、
+ * 空值多选标题、单选空值省略段、畸形声明的位置诊断, 以及定义更新时的有效选择沿用。
  */
 class ExploreOptionUrlScanTest {
 
@@ -361,6 +361,74 @@ class ExploreOptionUrlScanTest {
     fun `模板表达式里的同形文本不当声明`() {
         val url = "<t(a:1,b:2)>{{ '<x('.repeat(2) }}"
         assertEquals(listOf("t"), parseExploreOptionsFromUrl(url).map { it.name })
+    }
+
+    @Test
+    fun `模板内双尖声明按默认值替换并可改选`() {
+        val url = "{{ne.call(this,{s:key,type:<<t(单曲:1,专辑:10)>>,limit:30})}}"
+        val opt = parseExploreOptionsFromUrl(url).single()
+        assertEquals("t", opt.name)
+        assertEquals(listOf("单曲" to "1", "专辑" to "10"), opt.options)
+        assertEquals("{{ne.call(this,{s:key,type:1,limit:30})}}", replaceExploreOptionsInUrl(url) { null })
+        assertEquals("{{ne.call(this,{s:key,type:10,limit:30})}}", replaceExploreOptionsInUrl(url) { "10" })
+    }
+
+    @Test
+    fun `模板内字符串位置的双尖声明同样替换`() {
+        val url = "{{body('<<t(a:1,b:2)>>')}}"
+        assertEquals("t", parseExploreOptionsFromUrl(url).single().name)
+        assertEquals("{{body('1')}}", replaceExploreOptionsInUrl(url) { null })
+    }
+
+    @Test
+    fun `模板外双尖与单尖等价且不残留尖括号`() {
+        val url = "https://x.com/list<<type(男:1,女:2)>>"
+        assertEquals("type", parseExploreOptionsFromUrl(url).single().name)
+        assertEquals("https://x.com/list1", replaceExploreOptionsInUrl(url) { null })
+    }
+
+    @Test
+    fun `模板内裸单尖不当声明且不挡后续双尖`() {
+        assertTrue(parseExploreOptionsFromUrl("{{x <t(a:1)> y}}").isEmpty())
+        assertEquals(
+            listOf("t"),
+            parseExploreOptionsFromUrl("{{ <b(1)> x<<t(a:1,b:2)>>}}").map { it.name },
+        )
+    }
+
+    @Test
+    fun `模板内残缺双尖静默跳过`() {
+        assertTrue(parseExploreOptionsFromUrl("{{x<<t(a:1)>y}}").isEmpty())
+        assertTrue(parseExploreOptionsFromUrl("{{x<<t(a}}>}}").isEmpty())
+    }
+
+    @Test
+    fun `模板外残缺双尖报错`() {
+        assertFailsWith<ExploreOptionSyntaxException> { parseExploreOptionsFromUrl("x<<t(a:1)>y") }
+        assertFailsWith<ExploreOptionSyntaxException> { parseExploreOptionsFromUrl("x<<t(a:1") }
+    }
+
+    @Test
+    fun `同名声明跨形态要求一致`() {
+        val opts = parseExploreOptionsFromUrl("<t(a:1,b:2)>{{x<<t(a:1,b:2)>>}}")
+        assertEquals(1, opts.size)
+        assertFailsWith<ExploreOptionSyntaxException> {
+            parseExploreOptionsFromUrl("<t(a:1,b:2)>{{x<<t(a:1,b:3)>>}}")
+        }
+    }
+
+    @Test
+    fun `多选双尖带分隔符`() {
+        val url = "{{x<<tag(热血:rexue,科幻:kehuan)|,>>}}"
+        val opt = parseExploreOptionsFromUrl(url).single()
+        assertEquals(true, opt.multiSelect)
+        assertEquals(",", opt.separator)
+        assertEquals(
+            "{{xrexue,kehuan}}",
+            replaceExploreOptionsWithSelection(url) {
+                ExploreOptionSelection(true, listOf("rexue", "kehuan"))
+            },
+        )
     }
 
     @Test

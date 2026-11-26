@@ -64,6 +64,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -78,16 +79,40 @@ import java.util.concurrent.TimeUnit
 class ExploreOptionDesktopIntegrationTest {
 
     companion object {
+
+        /** 进程原 Locale (default/DISPLAY/FORMAT 三口各存一份), @AfterClass 按原值还原。 */
+        private var savedDefaultLocale: java.util.Locale? = null
+        private var savedDisplayLocale: java.util.Locale? = null
+        private var savedFormatLocale: java.util.Locale? = null
+
         @JvmStatic
         @BeforeClass
         fun boot() {
-            java.util.Locale.setDefault(java.util.Locale.ENGLISH)
+            // 先快照再 bootstrap: DesktopLanguage 的 systemLocale 在 bootstrap 内首次加载时缓存
+            // Locale.getDefault(), 若先设英文, 恢复 JVM Locale 后 auto 语言仍会读到被污染的缓存
+            savedDefaultLocale = java.util.Locale.getDefault()
+            savedDisplayLocale = java.util.Locale.getDefault(java.util.Locale.Category.DISPLAY)
+            savedFormatLocale = java.util.Locale.getDefault(java.util.Locale.Category.FORMAT)
             TvBoxTestRuntime.bootstrap()
+            java.util.Locale.setDefault(java.util.Locale.ENGLISH)
             PlatformCapabilityProviders.register(DesktopPlatformCapabilities)
             ScreenInfoProviders.register(object : ScreenInfoProvider {
                 override val screenWidthPx: Int = 2400
                 override val screenHeightPx: Int = 900
             })
+        }
+
+        @JvmStatic
+        @AfterClass
+        fun restoreLocale() {
+            // boot 里 setDefault(Locale) 覆盖 DISPLAY/FORMAT 两类, 恢复也逐类还原
+            val default = savedDefaultLocale
+            if (default != null) java.util.Locale.setDefault(default)
+            savedDisplayLocale?.let { java.util.Locale.setDefault(java.util.Locale.Category.DISPLAY, it) }
+            savedFormatLocale?.let { java.util.Locale.setDefault(java.util.Locale.Category.FORMAT, it) }
+            savedDefaultLocale = null
+            savedDisplayLocale = null
+            savedFormatLocale = null
         }
     }
 
@@ -95,6 +120,9 @@ class ExploreOptionDesktopIntegrationTest {
     private var executor: java.util.concurrent.ExecutorService? = null
     private lateinit var scope: CoroutineScope
     private val requests = CopyOnWriteArrayList<String>()
+
+    /** 非 GET 请求的方法与请求体 (HTTP 层观察点): `POST /post k=3`。 */
+    private val bodies = CopyOnWriteArrayList<String>()
     private val slowStarted = CountDownLatch(1)
     private val releaseSlow = CountDownLatch(1)
     private val slowFinished = CountDownLatch(1)
@@ -378,6 +406,28 @@ class ExploreOptionDesktopIntegrationTest {
         assertEquals(1, vm.optionsFlow.value.size)
         assertTrue(requests.last().contains("&x=2"))
         assertTrue(requests.last().contains("&y=2"))
+    }
+
+    @Test
+    fun `模板内双尖声明经真实QuickJS求值写进POST body并与模板外共享选择`() = runBlocking {
+        startServer { pageOneHtml(next = null) }
+        val vm = ExploreShowViewModelShared(scope)
+        val books = collectBooks(vm)
+        val template = "$sourceUrl/post?type=<type(单曲:1,专辑:10)>," +
+            "{\"method\":\"POST\",\"body\":\"{{'k=' + (<<type(单曲:1,专辑:10)>>) * 3}}\"}"
+        vm.initData(source(), "本地", template)
+        assertEquals(listOf("书A"), books.receiveBookList().map { it.name })
+        assertEquals("type", vm.optionsFlow.value.single().name)
+        // HTTP 层精确相等: method=POST, query 与 body 都来自 QuickJS 实际读取的替换值 (1)*3=3
+        assertEquals("/post?type=1", requests.last())
+        assertEquals("POST /post k=3", bodies.last())
+
+        assertTrue(vm.selectOption("type", "10"))
+        vm.explore(true)
+        assertEquals(listOf("书A"), books.receiveBookList().map { it.name })
+        // 同名模板外/模板内共享同一选择: query 与 body 都随选择变 (10)*3=30
+        assertEquals("/post?type=10", requests.last())
+        assertEquals("POST /post k=30", bodies.last())
     }
 
     @Test
@@ -1493,6 +1543,11 @@ class ExploreOptionDesktopIntegrationTest {
         httpServer.createContext("/") handler@ { exchange ->
             val query = exchange.requestURI.rawQuery.orEmpty()
             requests.add("${exchange.requestURI.path}?$query")
+            exchange.requestBody.use { body ->
+                body.readBytes().takeIf { it.isNotEmpty() }?.let {
+                    bodies.add("${exchange.requestMethod} ${exchange.requestURI.path} ${it.decodeToString()}")
+                }
+            }
             if (failPath != null && exchange.requestURI.path.startsWith(failPath)) {
                 val bytes = "server error".toByteArray()
                 exchange.sendResponseHeaders(500, bytes.size.toLong())

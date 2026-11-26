@@ -315,7 +315,8 @@ data class ExploreOption(
 }
 
 /**
- * 解析 URL 中 `<name(key1:value1,key2:value2,...)>` 或 `<name(...)|sep>` 形式的可选项声明。
+ * 解析 URL 中 `<name(key1:value1,key2:value2,...)>`、`<name(...)|sep>` 及双尖形态
+ * `<<name(...)[|sep]>>` 的可选项声明；双尖形态在模板 `{{...}}` 内外都认。
  * 首/末项若不含 `:` 则视为 prefix/suffix，resolvedValue 仅在有选中时才把它们拼上，否则整段为空。
  * 同名键以第一次出现为准；中间无 `:` 时键值取同一字符串；没有可选项时按声明位置报错。
  * 末尾 `|sep` 表示多选，多个选中值用 `sep` 拼接；不存在 `|sep` 即单选。
@@ -324,8 +325,9 @@ data class ExploreOption(
  * 扫描走共用件 [BalanceScan]：content 段用括号深度定位收尾 `)`，tag label 里的成对括号
  * (例如 `动作(热血):action`) 才能被正确切出。
  *
+ * 模板区内只认双尖形态且残缺静默跳过（当模板 JS 文本处理），裸单尖一律不当声明；模板区外
  * 确属声明却无法完整解析时抛 [ExploreOptionSyntaxException] 并给出起始位置，调用方停止本次请求；
- * 不含 `<name(` 形态的普通文本不报错。
+ * 不含声明形态的普通文本不报错。
  */
 fun parseExploreOptionsFromUrl(url: String): List<ExploreOption> {
     val out = ArrayList<ExploreOption>()
@@ -387,7 +389,7 @@ fun replaceExploreOptionsWithSelection(
 }
 
 /**
- * 用 `selectedValue(name)` 提供的最终文本替换 url 中的 `<name(...)>` 段。
+ * 用 `selectedValue(name)` 提供的最终文本替换 url 中的声明段（裸单尖或双尖形态）。
  * 回调返回的文本原样写入，不再套本段前后缀；返回 null 时回退到该段默认选择。
  */
 fun replaceExploreOptionsInUrl(
@@ -473,9 +475,11 @@ private fun ExploreOption.wrap(selection: ExploreOptionSelection?): String {
 }
 
 /**
- * 单次遍历扫描 url 中所有合法 `<name(...)>` / `<name(...)|sep>` 段。
- * 命中一段回调 (start=`<` 下标, endExclusive=`>` 后一位, 已构造好的 option)。
- * 不含 `<name(` 形态的文本跳过；确属声明但解析失败的位置直接抛诊断。
+ * 单次遍历扫描 url 中所有合法声明段：裸形态 `<name(...)[|sep]>` 与双尖形态 `<<name(...)[|sep]>>`。
+ * 模板区 (`{{...}}`) 外两种形态同权，确属声明但解析失败的位置直接抛诊断；
+ * 模板区内只认双尖形态（引号内也认，形态自证意图）且残缺一律静默跳过，裸单尖不当声明。
+ * 命中一段回调 (start=`<` 下标, endExclusive=收尾后一位, 已构造好的 option)。
+ * 不含声明形态的文本跳过。
  */
 private inline fun scanExploreOptions(
     url: String,
@@ -483,35 +487,55 @@ private inline fun scanExploreOptions(
 ) {
     val n = url.length
     var i = 0
-    // 记住下一个模板起点, 每段后只从新位置向后找一次, 不重扫剩余全文。
+    // 记住当前模板区, 每段后只从新位置向后找一次, 不重扫剩余全文。
     var templateStart = url.indexOf("{{", 0)
+    var templateEnd = if (templateStart >= 0) url.indexOf("}}", templateStart + 2) else -1
     while (i < n) {
         val lt = url.indexOf('<', i)
-        if (templateStart in 0 until lt) {
-            val templateEnd = url.indexOf("}}", templateStart + 2)
+        if (lt < 0) return
+        // 当前模板区收尾已越过 lt 时前进到下一个模板区, 与求值器的 {{...}} 顺序配对一致。
+        while (templateStart >= 0 && templateEnd >= 0 && templateEnd + 2 <= lt) {
+            templateStart = url.indexOf("{{", templateEnd + 2)
+            templateEnd = if (templateStart >= 0) url.indexOf("}}", templateStart + 2) else -1
+        }
+        if (templateStart >= 0 && templateStart < lt && (templateEnd < 0 || lt < templateEnd + 2)) {
+            // 模板区内: 只认双尖形态, 残缺静默跳过; 裸单尖一律当模板 JS 文本
             if (templateEnd < 0) return
-            i = templateEnd + 2
-            if (templateStart < i) templateStart = url.indexOf("{{", i)
+            i = if (lt + 1 < n && url[lt + 1] == '<') {
+                val end = tryParseSegment(url, lt, onSegment, doubleForm = true, lenient = true)
+                if (end > lt) end else lt + 2
+            } else {
+                lt + 1
+            }
             continue
         }
-        if (lt < 0) return
-        val end = tryParseSegment(url, lt, onSegment)
-        i = if (end > lt) end else lt + 1
-        if (templateStart in 0 until i) templateStart = url.indexOf("{{", i)
+        // 模板区外: 两种形态同权, 残缺即抛
+        val isDouble = lt + 1 < n && url[lt + 1] == '<'
+        val end = tryParseSegment(url, lt, onSegment, doubleForm = isDouble, lenient = false)
+        i = if (end > lt) end else lt + if (isDouble) 2 else 1
     }
 }
 
+/** [lenient] 为模板区内残缺声明静默跳过; 否则按声明位置抛诊断。 */
+private fun fail(lenient: Boolean, ltIndex: Int, detail: String): Int {
+    if (lenient) return -1
+    throw ExploreOptionSyntaxException(ltIndex, detail)
+}
+
 /**
- * 从 `<` 起点尝试解析一段。成功回调 [onSegment] 并返回 `>` 之后一位；
- * 不是声明形态返回 -1；确属声明但格式错误抛 [ExploreOptionSyntaxException]。
+ * 从 `<` 起点尝试解析一段声明。双尖形态 ([doubleForm]) 以 `<<` 起、`>>` 收，其余结构与裸形态一致。
+ * 成功回调 [onSegment] 并返回收尾之后一位；不是声明形态返回 -1；
+ * 确属声明但格式错误时按 [lenient] 决定抛 [ExploreOptionSyntaxException] 还是返回 -1 静默跳过。
  */
 private inline fun tryParseSegment(
     url: String,
     ltIndex: Int,
-    onSegment: (start: Int, endExclusive: Int, option: ExploreOption) -> Unit
+    onSegment: (start: Int, endExclusive: Int, option: ExploreOption) -> Unit,
+    doubleForm: Boolean,
+    lenient: Boolean,
 ): Int {
     val n = url.length
-    var p = ltIndex + 1
+    var p = ltIndex + if (doubleForm) 2 else 1
     val nameStart = p
     while (p < n) {
         val c = url[p]
@@ -524,26 +548,22 @@ private inline fun tryParseSegment(
         url, nameEnd, '(', ')',
         quote = false, escape = BalanceScan.Escape.NEVER
     )
-    if (afterContent < 0) {
-        throw ExploreOptionSyntaxException(ltIndex, "括号没有配对的右括号")
-    }
+    if (afterContent < 0) return fail(lenient, ltIndex, "括号没有配对的右括号")
     val contentStart = nameEnd + 1
     val contentEnd = afterContent - 1
-    if (contentEnd == contentStart) {
-        throw ExploreOptionSyntaxException(ltIndex, "括号内容为空")
-    }
+    if (contentEnd == contentStart) return fail(lenient, ltIndex, "括号内容为空")
     p = afterContent
     var separator = ""
     if (p < n && url[p] == '|') {
         val sepStart = p + 1
         val gt = url.indexOf('>', sepStart)
-        if (gt < 0) throw ExploreOptionSyntaxException(ltIndex, "多选分隔符后缺少右尖括号")
-        if (gt == sepStart) throw ExploreOptionSyntaxException(ltIndex, "多选分隔符为空")
+        if (gt < 0) return fail(lenient, ltIndex, "多选分隔符后缺少右尖括号")
+        if (gt == sepStart) return fail(lenient, ltIndex, "多选分隔符为空")
         separator = url.substring(sepStart, gt)
         p = gt
     }
-    if (p >= n || url[p] != '>') {
-        throw ExploreOptionSyntaxException(ltIndex, "声明缺少右尖括号")
+    if (p >= n || url[p] != '>' || (doubleForm && (p + 1 >= n || url[p + 1] != '>'))) {
+        return fail(lenient, ltIndex, if (doubleForm) "声明缺少收尾>>" else "声明缺少右尖括号")
     }
     val option = buildExploreOption(
         url = url,
@@ -552,8 +572,8 @@ private inline fun tryParseSegment(
         contentStart = contentStart,
         contentEnd = contentEnd,
         separator = separator
-    ) ?: throw ExploreOptionSyntaxException(ltIndex, "没有可提交的选项")
-    val endExclusive = p + 1
+    ) ?: return fail(lenient, ltIndex, "没有可提交的选项")
+    val endExclusive = p + if (doubleForm) 2 else 1
     onSegment(ltIndex, endExclusive, option)
     return endExclusive
 }
