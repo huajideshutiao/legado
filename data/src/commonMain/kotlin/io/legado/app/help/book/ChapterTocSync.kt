@@ -5,7 +5,6 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.coroutine.IoDispatcher
-import io.legado.app.model.fileBook.MediaChapterFormats
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -14,8 +13,8 @@ import kotlinx.coroutines.withContext
 /** 章节缓存文件名形态: `{5 位以上 index}-{16 位 titleMD5}.{后缀}` (见 [BookChapter.getFileName])。 */
 private val chapterCacheName = Regex("^(\\d{5,})-([0-9a-fA-F]{16})\\.([A-Za-z0-9]+)$")
 
-/** 章节缓存的媒体/歌词后缀白名单 (封面、`.nb` 正文、子目录一律不参与迁移/清理)。 */
-private val chapterCacheSuffixes: Set<String> = MediaChapterFormats.cacheSuffixes
+/** 章节缓存的媒体本体/歌词后缀集合 (封面、`.nb` 正文、子目录不参与迁移/清理)。 */
+private val chapterCacheSuffixes: Set<String> = BookHelpShared.chapterCacheSuffixes
 
 /**
  * 目录替换前的旧→新章节地址映射应用。
@@ -24,7 +23,7 @@ private val chapterCacheSuffixes: Set<String> = MediaChapterFormats.cacheSuffixe
  *    回填 [Book.durChapterIndex]/[Book.durChapterTitle], 避免旧 index 指向重排后的另一集;
  *    目标 url 不在新目录时保持原值 (没有定义过的重定位规则不猜、不清零、不找相似标题)。
  * 2. **章节缓存迁移**: 仅在线音视频书 (`!isLocal && (isAudio || isVideo)`)。缓存文件按旧/新
- *    章节的 `index + titleMD5` 基名一对一改名, 媒体后缀白名单 + 可选 `.lrc` 同组处理;
+ *    章节的 `index + titleMD5` 基名一对一改名, 媒体本体后缀白名单 + `.lrc` 歌词同组处理;
  *    先整书把命中缓存改成随机临时名 (任一失败尽力全回滚并跳过孤儿清理), 再逐组补偿到新名;
  *    补偿失败按文件实际位置降级 (媒体在那即可播, 歌词没到即缺), 不宣称绝对原子。
  *    最后清掉目录顶层不再对应任何章节的章节形态媒体/歌词缓存 (不扫封面/子目录/其它后缀)。

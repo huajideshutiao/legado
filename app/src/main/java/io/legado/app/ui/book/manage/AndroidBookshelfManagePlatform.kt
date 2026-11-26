@@ -13,12 +13,11 @@ import io.legado.app.model.fileBook.FileBook
  *
  * - [migrateBook]: 用接口默认实现 (下沉后的 `Book.migrateTo`), 不再自写。
  * - [getChapterFiles]: 委托 [BookHelp.getChapterFiles]。
- * - [getCacheSize]: 用接口默认实现 (返回 0), 与原行为一致 (原 app 端未统计缓存大小)。
  * - [deleteLocalBook]: 委托 [FileBook.deleteBook]。
  */
 class AndroidBookshelfManagePlatform : BookshelfManagePlatform {
 
-    // migrateBook / getCacheSize 用接口默认实现, 不再 override
+    // migrateBook 用接口默认实现, 不再 override
 
     /** 委托 [BookHelp.getChapterFiles], 列出已缓存章节文件名集合。 */
     override fun getChapterFiles(book: Book): HashSet<String> {

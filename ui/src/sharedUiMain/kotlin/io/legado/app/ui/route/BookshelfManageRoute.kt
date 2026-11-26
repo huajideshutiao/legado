@@ -31,6 +31,7 @@ import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.service.ServiceLaunchers
 import io.legado.app.help.toast.Toasters
 import io.legado.app.model.CacheBookShared
+import io.legado.app.model.MediaCachedChapter
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.group.GroupEditDialog
 import io.legado.app.ui.book.group.GroupManageDialog
@@ -142,10 +143,20 @@ fun BookshelfManageRoute(
             val running = CacheBookShared.isRun
             if (running != downloadRunning) downloadRunning = running
             // 秒级服务滴答 payload 为空串, 无对应行, 丢弃 (节流/去重)
-            val bookUrl = payload as? String
-            if (!bookUrl.isNullOrEmpty()) {
-                // 合并同书事件: 同 key 滴答递增
-                bookTicks[bookUrl] = (bookTicks[bookUrl] ?: 0) + 1
+            when (payload) {
+                is MediaCachedChapter -> {
+                    // 媒体本体刚落盘 (歌词-only/清单不算): 合并成功事件并只刷新对应行
+                    manageVm.mergeCachedChapter(payload.bookUrl, payload.chapterUrl)
+                    bookTicks[payload.bookUrl] = (bookTicks[payload.bookUrl] ?: 0) + 1
+                }
+
+                else -> {
+                    val bookUrl = payload as? String
+                    if (!bookUrl.isNullOrEmpty()) {
+                        // 合并同书事件: 同 key 滴答递增
+                        bookTicks[bookUrl] = (bookTicks[bookUrl] ?: 0) + 1
+                    }
+                }
             }
         }
     }
@@ -163,7 +174,7 @@ fun BookshelfManageRoute(
             val pair = payload as? Pair<*, *> ?: return@collect
             val book = pair.first as? Book ?: return@collect
             val chapter = pair.second as? BookChapter ?: return@collect
-            manageVm.cacheChapters[book.bookUrl]?.add(chapter.url)
+            manageVm.mergeCachedChapter(book.bookUrl, chapter.url)
             bookTicks[book.bookUrl] = (bookTicks[book.bookUrl] ?: 0) + 1
         }
     }
@@ -292,7 +303,7 @@ fun BookshelfManageRoute(
             },
             // 单项下载图标: 已全部缓存则跳过, 否则运行中停止/未运行开始 (对照 app 端 toggleDownload)
             onToggleDownload = { book ->
-                val cs = manageVm.cacheChapters[book.bookUrl]?.size
+                val cs = manageVm.cacheChapterCount(book.bookUrl)
                 if (cs != book.totalChapterNum) {
                     toggleDownload(book)
                 }
@@ -304,7 +315,7 @@ fun BookshelfManageRoute(
             onOriginText = { book ->
                 if (book.isLocal) labels.localBook else book.originName
             },
-            // 缓存进度文案: 读 VM.cacheChapters (对照 app 端 cacheInfo)
+            // 缓存进度文案: 读 VM.cacheChapterCount (对照 app 端 cacheInfo)
             onCacheInfo = { book -> cacheInfo(book, manageVm, labels) },
             // 单项删除: 弹确认对话框
             onDeleteBook = { book -> deleteTarget = DeleteTarget.Single(book) },
@@ -315,7 +326,7 @@ fun BookshelfManageRoute(
             },
             // 顶栏下载后续/停止
             onDownloadAfter = {
-                downloadAfter(screenModel) { book -> manageVm.cacheChapters[book.bookUrl]?.size }
+                downloadAfter(screenModel) { book -> manageVm.cacheChapterCount(book.bookUrl) }
             },
             // 顶栏全部下载/停止
             onDownloadAll = { downloadAll(screenModel) },
@@ -537,18 +548,18 @@ private fun downloadAll(screenModel: BookshelfManageScreenModel) {
     }
 }
 
-/** 缓存进度文案: 读 VM.cacheChapters (对照 app 端 cacheInfo) */
+/** 缓存进度文案: 读 VM.cacheChapterCount (对照 app 端 cacheInfo) */
 private fun cacheInfo(
     book: Book,
     vm: BookshelfManageViewModelShared,
     labels: ManageLabels,
 ): String? {
     if (book.isLocal) return null
-    val cs = vm.cacheChapters[book.bookUrl]
-    return if (cs == null) {
+    val count = vm.cacheChapterCount(book.bookUrl)
+    return if (count == null) {
         labels.loading
     } else {
-        labels.downloadCount.format(cs.size, book.totalChapterNum)
+        labels.downloadCount.format(count, book.totalChapterNum)
     }
 }
 

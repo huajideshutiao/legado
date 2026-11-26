@@ -6,6 +6,7 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
+import io.legado.app.help.book.BookHelpShared
 import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.help.book.canDeleteLocalSourceFile
 import io.legado.app.help.book.isLocal
@@ -16,7 +17,12 @@ import io.legado.app.help.toast.Toasters
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.book.manage.BookshelfManagePlatformProviders.get
 import io.legado.app.ui.compose.platform.syncGetString
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -120,18 +126,40 @@ class BookshelfManageViewModelShared(
     /**
      * 每本书已缓存的章节 URL 集合 (对照原 `val cacheChapters = hashMapOf<String, HashSet<String>>()`)。
      *
-     * Activity 多处直接读写 (`viewModel.cacheChapters[book.bookUrl]?.add(chapter.url)`
-     * / `?.size` / `?.let { ... }`), 通过 getter 转发暴露可变映射, 行为不变。
+     * 扫描在 IO 协程执行, 路由成功事件在 UI 线程到达, 所有读写统一走 [cacheLock];
+     * 初次扫描尚未发布时, 成功事件先落 [pendingCachedChapters], 扫描完成再合并。
      */
-    val cacheChapters = hashMapOf<String, HashSet<String>>()
+    private val cacheChapters = hashMapOf<String, HashSet<String>>()
+    private val pendingCachedChapters = hashMapOf<String, HashSet<String>>()
+    /** 当前一次 loadCacheFiles 请求实际扫描的非本地书 URL 范围。 */
+    private var scanningBookUrls: Set<String> = emptySet()
+    /** 每次 loadCacheFiles 递增; 旧 Job 即便阻塞读返回后也不能发布结果。 */
+    private var scanGeneration: Long = 0
+    private val cacheLock = SynchronizedObject()
 
     /**
-     * 每本书缓存文件总字节 (任务要求"缓存统计:展示每本书缓存大小")。
+     * 将已落盘章节合并进缓存集合。
      *
-     * [loadCacheFiles] 扫描时调用 [BookshelfManagePlatform.getCacheSize] 累加, 供宿主端
-     * [io.legado.app.ui.route.BookshelfManageRoute.cacheInfo] 拼接 "12/100 · 3.5MB" 文案。
+     * 该书初次扫描还没发布结果时先暂存, 由 [loadCacheFiles] 在扫描完成时一并合并;
+     * 扫描已完成则直接加入现有集合。该方法可在 UI 线程调用, 内部短锁保护普通 HashSet。
      */
-    val cacheSizes = hashMapOf<String, Long>()
+    fun mergeCachedChapter(bookUrl: String, chapterUrl: String) {
+        synchronized(cacheLock) {
+            val cached = cacheChapters[bookUrl]
+            when {
+                cached != null -> cached.add(chapterUrl)
+                // 只暂存当前扫描请求范围内、尚未 publish 的书的成功事件;
+                // 范围外不建 pending, 下次打开该书分组由磁盘扫描发现, 避免无消费累积。
+                bookUrl in scanningBookUrls ->
+                    pendingCachedChapters.getOrPut(bookUrl) { hashSetOf() }.add(chapterUrl)
+            }
+        }
+    }
+
+    /** 当前缓存章节数; 初次扫描完成前用已到达的成功事件数先行展示。 */
+    fun cacheChapterCount(bookUrl: String): Int? = synchronized(cacheLock) {
+        cacheChapters[bookUrl]?.size ?: pendingCachedChapters[bookUrl]?.size
+    }
 
     /**
      * 批量更新书籍 canUpdate 标记, 对应 app 端 `upCanUpdate(books, canUpdate)`。
@@ -288,10 +316,9 @@ class BookshelfManageViewModelShared(
      *    - 若缓存文件名非空, 取 `appDb.bookChapterDao.getChapterList(bookUrl)` 同步
      *      `book.totalChapterNum`, 遍历章节判断:
      *      * `cacheNames.contains(chapter.getFileName())` 文件存在 → 加入 chapterCaches;
+     *      * 线上音视频书媒体本体命中缓存白名单后缀 (歌词单独不算) → 加入 chapterCaches;
      *      * `chapter.isVolume` 卷章节 (无正文) → 也视为已缓存 (与原一致);
      *    - 把 chapterCaches 存入 [cacheChapters];
-     *    - 调 [BookshelfManagePlatform.getCacheSize] 取缓存总字节存入 [cacheSizes]
-     *      (任务要求"缓存统计:展示每本书缓存大小");
      *    - 每扫描完成 20 本合并推送一次 [_upAdapter] (任务2: 批量发射, 对照原
      *      `upAdapterLiveData.sendValue(book.bookUrl)` 逐本通知, 由宿主端按 bookUrl
      *      per-key 聚合, 单书事件仅触发该书行局部刷新, 不再整页重组);
@@ -302,37 +329,85 @@ class BookshelfManageViewModelShared(
      * @param books 待扫描缓存的书籍列表
      */
     fun loadCacheFiles(books: List<Book>) {
+        // 先在锁内发布本次请求的范围和代次, 再取消旧 Job:
+        // 旧 Job 即使阻塞读返回, 也会在发布前看到代次已变而停止。
+        val scanToken = synchronized(cacheLock) {
+            scanGeneration++
+            scanningBookUrls = books.asSequence()
+                .filterNot { it.isLocal }
+                .map { it.bookUrl }
+                .toSet()
+            val stalePending = pendingCachedChapters.keys.filter { it !in scanningBookUrls }
+            stalePending.forEach { pendingCachedChapters.remove(it) }
+            scanGeneration
+        }
         loadChapterCoroutine?.cancel()
         loadChapterCoroutine = Coroutine.async(scope = scope) {
+            ensureScanRequest(scanToken)
             // 批量发射窗口: 每批 20 本合并 emit 一次, 降低事件量 (任务2)
             val batch = ArrayList<String>(20)
             books.forEach { book ->
-                if (!book.isLocal && !cacheChapters.contains(book.bookUrl)) {
+                ensureScanRequest(scanToken)
+                val shouldScan = synchronized(cacheLock) {
+                    !book.isLocal && !cacheChapters.containsKey(book.bookUrl)
+                }
+                if (shouldScan) {
                     val chapterCaches = hashSetOf<String>()
                     val cacheNames = platform.getChapterFiles(book)
+                    // getChapterFiles 是非挂起阻塞读, 返回后 Job 可能已被取消/替换
+                    ensureScanRequest(scanToken)
                     if (cacheNames.isNotEmpty()) {
                         appDb.bookChapterDao.getChapterList(book.bookUrl).also {
                             book.totalChapterNum = it.size
                         }.forEach { chapter ->
-                            if (cacheNames.contains(chapter.getFileName()) || chapter.isVolume) {
+                            if (cacheNames.contains(chapter.getFileName()) ||
+                                chapter.isVolume ||
+                                BookHelpShared.hasChapterMediaCache(book, chapter)
+                            ) {
                                 chapterCaches.add(chapter.url)
                             }
                         }
                     }
-                    cacheChapters[book.bookUrl] = chapterCaches
-                    // 缓存大小统计: 平台遍历缓存目录求和 (任务要求"展示每本书缓存大小")
-                    cacheSizes[book.bookUrl] = platform.getCacheSize(book)
+                    ensureScanRequest(scanToken)
+                    // 范围/代次检查与 cacheChapters 发布在同一短锁内可建立顺序:
+                    // 新请求先拿到锁则旧 Job 的 token 必不匹配, 不得写 published marker。
+                    val job = currentCoroutineContext()[Job]
+                    val published = synchronized(cacheLock) {
+                        if (scanToken != scanGeneration || job?.isActive != true) {
+                            false
+                        } else {
+                            // 扫描期间到达的成功事件 (以及并发的旧扫描结果) 不能被本次空/旧结果覆盖
+                            cacheChapters[book.bookUrl]?.let { chapterCaches.addAll(it) }
+                            pendingCachedChapters.remove(book.bookUrl)?.let { chapterCaches.addAll(it) }
+                            cacheChapters[book.bookUrl] = chapterCaches
+                            true
+                        }
+                    }
+                    if (!published) {
+                        throw CancellationException("缓存扫描请求已被替换")
+                    }
                     batch.add(book.bookUrl)
                     if (batch.size >= 20) {
+                        ensureScanRequest(scanToken)
                         _upAdapter.tryEmit(batch.toList())
                         batch.clear()
                     }
                 }
-                ensureActive()
+                ensureScanRequest(scanToken)
             }
             if (batch.isNotEmpty()) {
+                ensureScanRequest(scanToken)
                 _upAdapter.tryEmit(batch.toList())
             }
+        }
+    }
+
+    /** 每次阻塞/异步工作返回及发布前复核: 当前 Job 仍活跃且 scan 代次未被新请求替换。 */
+    private suspend fun ensureScanRequest(token: Long) {
+        currentCoroutineContext().ensureActive()
+        val current = synchronized(cacheLock) { token == scanGeneration }
+        if (!current) {
+            throw CancellationException("缓存扫描请求已被替换")
         }
     }
 
@@ -401,17 +476,6 @@ interface BookshelfManagePlatform {
      * @return 已缓存的章节文件名集合 (不含路径, 用于 [BookChapter.getFileName] 比对)
      */
     fun getChapterFiles(book: Book): HashSet<String>
-
-    /**
-     * 统计书籍缓存文件总字节 (任务要求"缓存统计:展示每本书缓存大小")。
-     *
-     * app 端委托 `BookHelp` 缓存目录遍历求和 (book_cache/<folder>/ 下所有文件 size 累加)。
-     * 默认返回 0, 未实现端不显示大小, 不破坏现有行为。
-     *
-     * @param book 待统计的书籍
-     * @return 缓存文件总字节; 0 表示无缓存或未实现
-     */
-    fun getCacheSize(book: Book): Long = 0L
 
     /**
      * 删除本地书源文件 (对照 `FileBook.deleteBook(book, deleteOriginal)`)。

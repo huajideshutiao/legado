@@ -64,6 +64,12 @@ import kotlin.concurrent.Volatile
 import kotlin.coroutines.CoroutineContext
 import kotlin.math.min
 
+/** 线上音视频单章媒体本体已落盘 (UP_DOWNLOAD 载荷): 书架管理把该章并入该书的已缓存章节集合。 */
+data class MediaCachedChapter(
+    val bookUrl: String,
+    val chapterUrl: String,
+)
+
 /**
  * 跨平台 CacheBook 调度核心 (commonMain): 章节预下载调度。
  *
@@ -672,6 +678,10 @@ object CacheBookShared {
                         cacheMediaChapter(chapter)
                     }.onSuccess {
                         onSuccess(chapter)
+                        // 媒体本体已落盘才计入书架缓存计数 (无本体/仅歌词/M3U8 清单不加)
+                        if (BookHelpShared.hasChapterMediaCache(book, chapter)) {
+                            postEvent(EventBus.UP_DOWNLOAD, MediaCachedChapter(book.bookUrl, chapter.url))
+                        }
                     }.onError {
                         onPreError(chapter, it)
                         //出现错误等待一秒后重新加入待下载列表
@@ -783,7 +793,15 @@ object CacheBookShared {
             if (!downloaded) error("媒体缓存下载失败: ${book.name}-${chapter.title}")
             // 媒体已就位: 取消不得再继续拉歌词
             currentCoroutineContext().ensureActive()
-            cacheLyrics(chapter)
+            try {
+                cacheLyrics(chapter)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 歌词只是侧车: 普通业务失败不影响媒体本体已缓存的结果;
+                // Error 等致命异常不吞, 由调用链正常传播。
+                AppLog.put("歌词缓存失败: ${book.name}-${chapter.title}\n${e.message}", e)
+            }
         }
 
         /** 播放侧同一套媒体解析: 视频复用共享解析器, 音频复用书源地址规则。 */

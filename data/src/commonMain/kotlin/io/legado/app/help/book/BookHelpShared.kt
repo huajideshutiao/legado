@@ -71,6 +71,9 @@ object BookHelpShared {
         listOf("mp3", "m4a", "aac", "flac", "wav") +
             AppPattern.videoFileTypes.map { it.first }.filter { it != "m3u8" }
 
+    /** 章节缓存 (媒体本体 + 歌词) 的后缀集合: 单章删除与目录迁移/孤儿清理共用同一份。 */
+    val chapterCacheSuffixes: Set<String> = (chapterMediaSuffixes + lyricSuffix).toSet()
+
     /** 章节媒体/歌词缓存适用的书: 线上音视频书 (本地媒体引用源文件, 不缓存)。 */
     fun isChapterMediaBook(book: Book): Boolean =
         !book.isLocal && (book.isAudio || book.isVideo)
@@ -398,8 +401,7 @@ object BookHelpShared {
         val storage = BookStorageProviders.get()
         storage.deleteCacheFile(book, chapter.getFileName())
         if (!isChapterMediaBook(book)) return
-        chapterMediaSuffixes.forEach { storage.deleteCacheFile(book, chapter.getFileName(it)) }
-        storage.deleteCacheFile(book, chapter.getFileName(lyricSuffix))
+        chapterCacheSuffixes.forEach { storage.deleteCacheFile(book, chapter.getFileName(it)) }
     }
 
     /** updateCacheFolder 前置比较: getFolderNameNoCache 相同则无需重命名 (对照 app 端 BookHelp.updateCacheFolder)。 */
