@@ -30,6 +30,8 @@ import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
 import io.legado.app.ui.book.manga.entities.BaseMangaPage
 import io.legado.app.ui.book.manga.entities.MangaPage
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -413,6 +415,11 @@ class MangaRenderState {
 
     var preloadCount = 0
     /**
+     * -1 不限制预载数量: 范围仍按 [onVisibleRangeChanged] 的现有方向取到 items 边界,
+     * 不改变触发时机, 也不预扫整本书。
+     */
+    var preloadUnlimited = false
+    /**
      * 已预载批次的归属 (contentBookUrl to contentGeneration); null = 尚未为任何批次预载。
      *
      * 只用于预载簿记: 换书/换源后首尾可见 index 可能一模一样, 但同坐标页属于新书源,
@@ -422,10 +429,18 @@ class MangaRenderState {
     private var lastVisibleFirst = -1
     private var lastVisibleLast = -1
     private var preloadedRange = IntRange.EMPTY
-    private val preloadTargets = ArrayDeque<Job>()
+    private val preloadTargetsLock = SynchronizedObject()
+    /**
+     * 预载任务表, 按提交顺序 FIFO。
+     * - 有限 1..30 保持原队列生命周期, 超限时淘汰最早任务;
+     * - -1 由完成/取消回调及时移除, 不按数量取消。
+     * LinkedHashSet 的 remove(element) 为 O(1), firstOrNull() 取最早任务;
+     * 无上限模式不必再用线性 remove 扫描。
+     */
+    private val preloadTargets = LinkedHashSet<Job>()
 
     fun onVisibleRangeChanged(first: Int, last: Int) {
-        if (first < 0 || preloadCount <= 0) return
+        if (first < 0 || (!preloadUnlimited && preloadCount <= 0)) return
         // 换批 (换书/换源): 同坐标页也要按新书源重新预载 —— 只按整数区间去重会漏掉它们。
         // 判定只用批次归属/代际, 不用 contentEpoch (同代每页进度发布会反复重置)。
         // 空批 (换源后正文未就绪, first 不合法) 在上一行已早退, 不会消耗这次重置。
@@ -439,17 +454,21 @@ class MangaRenderState {
         val forward = first >= lastVisibleFirst
         lastVisibleFirst = first
         lastVisibleLast = last
-        val range = if (forward) {
-            (last + 1)..(last + preloadCount)
-        } else {
-            (first - preloadCount) until first
-        }
         val snapshot = items
         val book = book ?: return
         // 书源与 book/items 同批冻结: 换源后 bookSource 是活字段, 在 IO lambda 内晚读会把
         // 旧批次图片交给新书源去取图/写缓存
         val source = bookSource
         val exec = preloadExecutor ?: return
+        // -1 只在数量上不设上限, 方向/重叠簿记仍沿用现有逻辑:
+        // forward 取当前可见末页之后到 items 末页, reverse 取 items 首页到当前可见首页之前。
+        // items 是已装载窗口, 有限边界自然收敛; 不预扫整本书, 也不使用 Int.MAX。
+        val range = when {
+            preloadUnlimited && forward -> (last + 1)..snapshot.lastIndex
+            preloadUnlimited -> 0 until first
+            forward -> (last + 1)..(last + preloadCount)
+            else -> (first - preloadCount) until first
+        }
         for (pos in range) {
             if (pos in preloadedRange) continue
             val item = snapshot.getOrNull(pos) as? MangaPage ?: continue
@@ -458,13 +477,35 @@ class MangaRenderState {
             // 留在 UI 线程上跑 = 预载几张图就卡几张图的时间
             val job = scope?.launch(IoDispatcher) { exec(item.mImageUrl, book, source) }
                 ?: return
-            preloadTargets.addLast(job)
-            // 队列长度对齐 maxPreload: 滑出窗口的旧预载请求取消
-            while (preloadTargets.size > preloadCount) {
-                preloadTargets.removeFirst().cancel()
+            synchronized(preloadTargetsLock) { preloadTargets.add(job) }
+            if (preloadUnlimited) {
+                // -1: 完成/取消即移出任务表, N 个任务不会永久积累已完成 Job。
+                // 该回调在 IO 线程执行, 与 UI 侧 add 共用短锁。
+                job.invokeOnCompletion {
+                    synchronized(preloadTargetsLock) { preloadTargets.remove(job) }
+                }
+            } else {
+                // 有限窗口保留原有阈值与任务表生命周期: 超限才取消最早的预载请求。
+                trimPreloadTargets(preloadCount)
             }
         }
         preloadedRange = range
+    }
+
+    /** 有限数量窗口的任务表上限 (与原 preloadCount 语义一致); -1 由完成回调自行移除。 */
+    private fun trimPreloadTargets(limit: Int) {
+        if (limit <= 0) return
+        val canceledJobs = mutableListOf<Job>()
+        synchronized(preloadTargetsLock) {
+            while (preloadTargets.size > limit) {
+                // LinkedHashSet 按插入顺序迭代: 最早任务即队首
+                val oldest = preloadTargets.firstOrNull() ?: break
+                preloadTargets.remove(oldest)
+                canceledJobs.add(oldest)
+            }
+        }
+        // 锁外取消, 避免取消回调在持锁期间重入
+        canceledJobs.forEach { it.cancel() }
     }
 
     // ---- GIF 播完翻页装填注册表(原 Activity 遍历 RV children) ----

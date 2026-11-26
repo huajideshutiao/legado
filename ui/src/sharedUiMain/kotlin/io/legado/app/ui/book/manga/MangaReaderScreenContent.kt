@@ -106,6 +106,7 @@ import legado.ui.generated.resources.previous_chapter
 import legado.ui.generated.resources.refresh
 import legado.ui.generated.resources.reload
 import legado.ui.generated.resources.review
+import legado.ui.generated.resources.unlimited
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
@@ -291,7 +292,9 @@ fun MangaReaderScreenContent(
     renderState.grayEnabled = grayEnabled
     // 对照 app 端 initRenderLayer: GIF 播完翻页只在横向模式生效
     renderState.gifAutoNext = gifAutoNext && horizontal
-    renderState.preloadCount = preDownloadNum
+    // -1 不限制预载数量 (方向和触发仍由可见区间驱动); 正数按运行时有效值收敛到 0..30
+    renderState.preloadCount = preDownloadNum.coerceIn(0, 30)
+    renderState.preloadUnlimited = preDownloadNum < 0
     renderState.preloadExecutor = preloadImage
 
     /**
@@ -1012,7 +1015,11 @@ private fun MangaOverflowMenu(
     onAddBookmark: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val preDownloadText = stringResource(Res.string.pre_download_m, preDownloadNum)
+    val preDownloadText = if (preDownloadNum < 0) {
+        stringResource(Res.string.unlimited)
+    } else {
+        stringResource(Res.string.pre_download_m, preDownloadNum)
+    }
     val hideTitleText = stringResource(Res.string.hide_manga_title)
     val autoPageText = stringResource(Res.string.enable_auto_page_scroll)
     val autoPageSpeedText = stringResource(Res.string.manga_auto_page_speed, autoPageSpeed)

@@ -101,6 +101,8 @@ import org.jetbrains.compose.resources.stringResource
  * @param onDismiss 取消/dismiss 回调
  * @param neutralButtonText 中性按钮文案 (可选, 配合 [onNeutral] 使用)
  * @param onNeutral 中性按钮回调 (可选)
+ * @param onUserInput 用户实际编辑输入框/点按步进/操作滑条时回调; 确认、取消和程序性回写不触发。
+ *   默认 no-op, 不影响既有调用点。
  */
 @Composable
 fun NumberPickerDialog(
@@ -112,6 +114,7 @@ fun NumberPickerDialog(
     onDismiss: () -> Unit,
     neutralButtonText: String? = null,
     onNeutral: (() -> Unit)? = null,
+    onUserInput: () -> Unit = {},
 ) {
     require(range.first <= range.last) { "Invalid range: $range (first > last)" }
     val colors = AppTheme.colors
@@ -176,7 +179,10 @@ fun NumberPickerDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
-                    onClick = { stepBy(-1) },
+                    onClick = {
+                        onUserInput()
+                        stepBy(-1)
+                    },
                     modifier = Modifier.size(40.dp),
                 ) {
                     Icon(
@@ -195,6 +201,8 @@ fun NumberPickerDialog(
                         if (filtered.length != length) {
                             replace(0, length, filtered)
                         }
+                        // 用户输入即使最终文本同值也先到这里; 与程序性 edit 区分。
+                        onUserInput()
                     },
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Number,
@@ -211,7 +219,10 @@ fun NumberPickerDialog(
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
-                    onClick = { stepBy(1) },
+                    onClick = {
+                        onUserInput()
+                        stepBy(1)
+                    },
                     modifier = Modifier.size(40.dp),
                 ) {
                     Icon(
@@ -234,6 +245,7 @@ fun NumberPickerDialog(
                         onValueChange(newValue)
                     }
                 },
+                onValueChangeFinished = { onUserInput() },
                 color = colors.accent,
                 trackColor = colors.accent.copy(alpha = 0.2f),
                 modifier = Modifier.fillMaxWidth(),
