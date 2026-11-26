@@ -9,6 +9,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.FileUtilsCommon
 import io.legado.app.help.book.BookHelpProviders
 import io.legado.app.help.glide.progress.reportImageProgress
+import io.legado.app.help.image.pageImageKey
 import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.EncodingDetect
 import io.legado.app.utils.File
@@ -69,10 +70,12 @@ class CbzFile(var book: Book) {
         override fun getImage(book: Book, href: String) =
             getEFile(book).zipFile?.run {
                 getEntry(href)?.let { entry ->
-                    // 远程包内取图: 区间读取的字节按该图地址上报, 漫画页转圈环心得真实百分比
+                    // 远程包内取图: 区间读取的字节按该书内页身份上报, 漫画页转圈环心得真实百分比
+                    // (页地址在包内是条目名, 两本书的同名页必须分开计)
                     if (this is RemoteZipWrapper) {
+                        val key = pageImageKey(book.bookUrl, href)
                         getInputStream(entry) { read, total ->
-                            reportImageProgress(href, read, total, total > 0 && read >= total)
+                            reportImageProgress(key, read, total, total > 0 && read >= total)
                         }
                     } else {
                         getInputStream(entry)
@@ -127,14 +130,20 @@ class CbzFile(var book: Book) {
                 ?.let { GSON.fromJsonObject<ZipImageCache>(it).getOrNull() }
         }.getOrNull()
 
-        val res = if (cache != null) {
-            (zipFile as? RemoteZipWrapper)?.restore(
-                cache.eocdOffset, cache.centralOffset, cache.entries
-            )
+        // 同一次读取只取一份 wrapper
+        val zf = zipFile
+        // 本地缓存照旧直接用; 远程缓存要先恢复中央目录, 恢复失败 (旧缓存没有展示名) 才丢弃,
+        // 走下面的冷路径重新解析并写回 —— 只有远程旧缓存首次读取会重新解析
+        val cacheUsable = if (zf is RemoteZipWrapper) {
+            cache != null && zf.restore(cache.eocdOffset, cache.centralOffset, cache.entries)
+        } else {
+            cache != null
+        }
+        val res = if (cacheUsable && cache != null) {
             cache.entries
         } else {
 
-            zipFile?.run {
+            zf?.run {
                 runCatching {
                     entries().asSequence().filter {
                         !it.isDirectory && AppPattern.imgFileRegex.matches(it.name)
@@ -291,20 +300,31 @@ class CbzFile(var book: Book) {
         book.totalChapterNum = chapters.size
 
         val keys = chapters.keys.sortedWith(AlphanumComparator)
-        val commonPrefix = keys.firstOrNull()?.substringBeforeLast("/", "")
-            ?.takeIf { prefix -> prefix.isNotEmpty() && keys.all { it.startsWith("$prefix/") } }
+        // 分组键 (目录) 的展示路径: 优先取组内某条目的解码名里的目录段, 取不到则沿用原始键。
+        // decoded 表示这份路径是否真的来自 wrapper 的解码名 —— 不能用 displayKey != key 推断:
+        // 本地 EFS 条目的原键本就是 Unicode, 两者相等时再按 Latin-1 解码会破坏名称
+        val displayKeys = keys.map { key ->
+            val decodedPath = chapters[key]?.firstOrNull()
+                ?.let { entry -> zipFile?.displayName(entry) }
+                ?.replace('\\', '/')
+                ?.substringBeforeLast('/', key)
+            Triple(key, decodedPath ?: key, decodedPath != null)
+        }
+        val commonPrefix = displayKeys.firstOrNull()?.second?.substringBeforeLast("/", "")
+            ?.takeIf { prefix -> prefix.isNotEmpty() && displayKeys.all { it.second.startsWith("$prefix/") } }
             ?.let { "$it/" } ?: ""
 
-        return keys.mapIndexedTo(ArrayList()) { i, f ->
-            val displayTitle = if (commonPrefix.isNotEmpty() && f.startsWith(commonPrefix)) {
-                f.substring(commonPrefix.length)
-            } else f
+        return displayKeys.mapIndexedTo(ArrayList()) { i, (f, displayKey, decoded) ->
+            val displayTitle = if (commonPrefix.isNotEmpty() && displayKey.startsWith(commonPrefix)) {
+                displayKey.substring(commonPrefix.length)
+            } else displayKey
 
             BookChapter(
+                // 章节地址与图片查找始终用原始条目键
                 url = f,
                 title = if (displayTitle.isNotEmpty()) {
-                    // zip 条目名按 ISO-8859-1 字节存入, 需按探测到的字符集还原显示名
-                    decodeEntryName(displayTitle, charsetName)
+                    // 已从 wrapper 取到解码路径则直接用; 回退到原始键时才按探测到的代码页还原
+                    if (decoded) displayTitle else decodeEntryName(displayTitle, charsetName)
                 } else "正文",
                 bookUrl = book.bookUrl,
                 index = i,

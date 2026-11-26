@@ -27,7 +27,7 @@ class ZipEntryReaderTest {
 
         val central = zip.copyOfRange(dir.centralOffset.toInt(), dir.eocdOffset.toInt())
         val parsed = mutableListOf<ZipEntry>()
-        ZipEntryReader.readCentralDirectory(central, dir.entryCount) { e, _, _, _ ->
+        ZipEntryReader.readCentralDirectory(central, dir.entryCount) { e, _, _, _, _ ->
             parsed.add(e)
         }
         // 名字（含 latin-1 非 ASCII）、尺寸、压缩方式
@@ -63,7 +63,7 @@ class ZipEntryReaderTest {
 
     @Test(expected = ZipIOException::class)
     fun wrongCentralSignatureThrows() {
-        ZipEntryReader.readCentralDirectory(ByteArray(64), 1) { _, _, _, _ -> }
+        ZipEntryReader.readCentralDirectory(ByteArray(64), 1) { _, _, _, _, _ -> }
     }
 
     @Test

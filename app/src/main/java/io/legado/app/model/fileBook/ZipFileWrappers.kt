@@ -4,11 +4,10 @@ import android.os.ParcelFileDescriptor
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
-import io.legado.app.help.AppWebDav
+import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.help.book.getRemoteUrl
-import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavException
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.parseToUri
@@ -25,11 +24,9 @@ object ZipFileWrappers {
         return runCatching {
             if (book.bookUrl.startsWith(BookType.webDavTag) || book.bookUrl.startsWith("http")) {
                 val url = book.getRemoteUrl() ?: book.bookUrl
-                val webdav = runCatching { WebDav.fromPath(url) }.getOrElse {
-                    AppWebDav.authorization?.let {
-                        WebDav(url, it)
-                    } ?: throw WebDavException("No Auth")
-                }
+                // 带 serverID 的路径按该服务器解析 (失败原样抛出); 只有无 serverID 才回落默认配置
+                val webdav = AppWebDavShared.webDavForPath(url)
+                    ?: throw WebDavException("No Auth")
                 var eocd = 0L
                 var central = 0L
                 var size = 0L

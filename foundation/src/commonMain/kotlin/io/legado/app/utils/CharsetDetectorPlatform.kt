@@ -12,3 +12,13 @@ package io.legado.app.utils
  * 仅 [EncodingDetect.getEncode] 内部调用, 不对外暴露。
  */
 internal expect fun detectCharsetName(bytes: ByteArray): String?
+
+/**
+ * ZIP 条目名旧编码探测 (只服务未置 UTF-8 标记的条目名, 见 [EncodingDetect.getZipNameEncode])。
+ *
+ * 与 [detectCharsetName] 分开: 条目名是文件名片段而非正文, 判定口径需与正文检测隔离
+ * (正文检测行为不因本函数改变)。
+ *
+ * @return 代码页名; 无结论时为 "UTF-8"
+ */
+internal expect fun detectZipNameCharset(bytes: ByteArray): String

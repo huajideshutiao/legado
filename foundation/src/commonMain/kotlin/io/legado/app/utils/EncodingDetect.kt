@@ -60,4 +60,11 @@ object EncodingDetect {
         val match = detectCharsetName(bytes)
         return match ?: "UTF-8"
     }
+
+    /**
+     * ZIP 条目名代码页 (只服务未置 UTF-8 标记的条目名)。
+     *
+     * 与 [getEncode] 分开的入口: 正文检测口径不受影响, 条目名需要日文代码页 (CP932) 的正确判定。
+     */
+    fun getZipNameEncode(bytes: ByteArray): String = detectZipNameCharset(bytes)
 }

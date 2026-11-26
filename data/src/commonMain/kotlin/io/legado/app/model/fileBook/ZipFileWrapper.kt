@@ -25,6 +25,15 @@ interface ZipFileWrapper {
     /** 打开条目内容流 (调用方负责 close); 条目缺失或解码失败返回 null。 */
     fun getInputStream(entry: ZipEntry): InputStream?
 
+    /**
+     * 条目的展示/保存名 (按包内代码页解码后的完整条目名)。
+     *
+     * 条目身份始终是 [ZipEntry.name] (原始名字字节的无损映射): 定位/读取一律用它,
+     * 本方法的结果只用于展示与落盘、查库。默认 null = 本端容器库返回的名字已是平台解码结果
+     * (Android libarchive / 桌面各格式库), 调用方回退到 [ZipEntry.name]。
+     */
+    fun displayName(entry: ZipEntry): String? = null
+
     /** 全部条目 (顺序即 zip 中央目录顺序)。 */
     fun entries(): List<ZipEntry>
 

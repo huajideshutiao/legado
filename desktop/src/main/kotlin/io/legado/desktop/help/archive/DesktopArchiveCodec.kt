@@ -97,6 +97,22 @@ internal object DesktopArchiveCodec : DesktopArchiveSupport {
         return result
     }
 
+    /**
+     * 从压缩包文件取 [path] 条目字节: 复用按文件打开的同一套格式分派, 只读命中条目。
+     *
+     * 非命中条目不缓冲内容 (7z/RAR/TAR 按库的流式遍历跳过), 内存不随包体积增长。
+     * 与字节版同口径: 首个同名条目被选中。
+     */
+    fun getByteArrayContent(archiveFile: File, path: String): ByteArray? {
+        var result: ByteArray? = null
+        forEachEntry(archiveFile) { entry ->
+            if (!entry.isDirectory && entry.name == path && result == null) {
+                result = entry.readBytes()
+            }
+        }
+        return result
+    }
+
     // ---------- 条目遍历 ----------
 
     /** 遍历中的单个条目 (统一 zip/7z/tar/rar 差异, [copyTo]/[readBytes] 只能消费一次)。 */

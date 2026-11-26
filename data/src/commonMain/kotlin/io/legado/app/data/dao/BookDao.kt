@@ -73,11 +73,18 @@ interface BookDao {
      *
      * 比对前先剔掉 origin 末尾的属性尾巴 (`,{"serverID":N}`, 仅自定义服务器才有):
      * 不剔的话“以包名结尾”在自定义服务器上永不命中, 已上架标记与点击全部失效。
+     *
+     * 尾名按字面相等比较, 且要求前一个字符是路径分隔符 (或整串就是该文件名):
+     * 模糊匹配会把文件名里的 `_`/`%` 当成通配符, 让 `test_1` 认领 `testA1`。
      */
     @Query(
         """select * from books where type & ${BookType.local} > 0 
         and (originName = :fileName or (origin != '${BookType.localTag}' and
-        substr(origin, 1, case when instr(origin, ',{') > 0 then instr(origin, ',{') - 1 else length(origin) end) like '%' || :fileName))
+        substr(substr(origin, 1, case when instr(origin, ',{') > 0 then instr(origin, ',{') - 1 else length(origin) end),
+        -length(:fileName)) = :fileName and
+        (length(substr(origin, 1, case when instr(origin, ',{') > 0 then instr(origin, ',{') - 1 else length(origin) end))
+        = length(:fileName) or substr(substr(origin, 1, case when instr(origin, ',{') > 0 then instr(origin, ',{') - 1 else length(origin) end),
+        -length(:fileName) - 1, 1) = '/')))
         order by (originName = :fileName) desc limit 1"""
     )
     suspend fun getBookByFile(fileName: String): Book?

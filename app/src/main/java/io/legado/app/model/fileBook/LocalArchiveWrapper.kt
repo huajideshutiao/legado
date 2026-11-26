@@ -11,7 +11,8 @@ class LocalArchiveWrapper(private val pfd: ParcelFileDescriptor) : ZipFileWrappe
     private var entriesMap: Map<String, ZipEntry>? = null
 
     private fun getEntriesMap(): Map<String, ZipEntry> {
-        return entriesMap ?: LibArchiveUtils.getFilesName(pfd, null)
+        // 过滤器必须非空: LibArchiveUtils 的空过滤器语义是"一条都不收"
+        return entriesMap ?: LibArchiveUtils.getFilesName(pfd) { FileBook.isBookFile(it) }
             .associateWith { ZipEntry(it, false) }
             .also { entriesMap = it }
     }

@@ -11,6 +11,9 @@ import io.legado.app.utils.IosSecurityScopedStorage
 import io.legado.app.utils.toInputStream
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import okio.FileSystem
+import okio.Path.Companion.toPath
+import okio.use
 
 /**
  * iOS 本地 cbz 的 [ZipFileWrapper]: 与 nativeMain [NativeZipFileWrapper] 同一套
@@ -50,20 +53,29 @@ internal class IosAuthorizedZipFileWrapper(private val path: String) : ZipFileWr
 
     override fun entries(): List<ZipEntry> = meta().values.map { it.entry }
 
+    /** 展示/保存名取共享核心已解码的结果; 条目身份仍是 [entry] 的原始名字键。 */
+    override fun displayName(entry: ZipEntry): String? = meta()[entry.name]?.entry?.displayName
+
     override fun close() {
         synchronized(lock) { runCatching { core.close() } }
     }
 
     private fun meta() = synchronized(lock) { core.ensureMeta() }
 
-    /** 单次区间读: 授权内整读文件后切片 (与 nativeMain 实现同策略, 不加第二套随机读逻辑)。 */
-    private fun readRange(offset: Long, length: Int): ByteArray =
-        IosSecurityScopedStorage.withAccess(path, DirUsage.BookTree) { target ->
-            val bytes = File(target).readBytes()
-            val from = offset.coerceIn(0L, bytes.size.toLong()).toInt()
-            val to = (from + length).coerceIn(from, bytes.size)
-            bytes.copyOfRange(from, to)
+    /**
+     * 单次区间读: 在授权协调块内用传入的 [target] 打开只读句柄, 只读该段字节。
+     *
+     * [target] 可能是协调器给的替代路径 (文件被移动后的新位置), 必须用它而不是原始 [path]。
+     * 句柄用 `use` 在协调块退出之前关闭 —— 授权只在块内有效, 出了块句柄不再可读。
+     */
+    private fun readRange(offset: Long, length: Int): ByteArray {
+        if (length <= 0) return ByteArray(0)
+        return IosSecurityScopedStorage.withAccess(path, DirUsage.BookTree) { target ->
+            FileSystem.SYSTEM.openReadOnly(target.toPath()).use { handle ->
+                handle.readRangeAt(offset, length)
+            }
         }
+    }
 }
 
 /**

@@ -314,7 +314,7 @@ class RemoteBookViewModelShared(
                 FileBook.listArchiveBookFiles(book, remoteBook.size)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                AppLog.put("读取压缩包条目失败\n${e.localizedMessage}", e, true)
+                AppLog.put("读取压缩包条目失败\n${e.message}", e, true)
                 onStartRead(book)
                 return@launch
             }
@@ -358,7 +358,7 @@ class RemoteBookViewModelShared(
             if (e is CancellationException) throw e
             needSaveDir = e.isSecurityException() || e is InvalidBooksDirException
             if (!needSaveDir) {
-                AppLog.put("导入压缩包书籍失败\n${e.localizedMessage ?: e}", e, true)
+                AppLog.put("导入压缩包书籍失败\n${e.message ?: e}", e, true)
                 return
             }
         }
@@ -369,7 +369,7 @@ class RemoteBookViewModelShared(
                 book = FileBook.importArchiveEntry(shelfBook, entryName, archiveSize)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                AppLog.put("导入压缩包书籍失败\n${e.localizedMessage ?: e}", e, true)
+                AppLog.put("导入压缩包书籍失败\n${e.message ?: e}", e, true)
                 return
             }
         }

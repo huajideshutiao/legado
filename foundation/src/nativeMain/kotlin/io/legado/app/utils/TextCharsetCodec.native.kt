@@ -8,6 +8,7 @@ import com.fleeksoft.charset.cs.euc.EUC_CN
 import com.fleeksoft.charset.cs.ext.Big5
 import com.fleeksoft.charset.cs.ext.GB18030
 import com.fleeksoft.charset.cs.ext.GBK
+import com.fleeksoft.charset.cs.ext.MS932
 import com.fleeksoft.charset.cs.iso.ISO_8859_1
 import com.fleeksoft.charset.cs.utf.UTF_16
 import com.fleeksoft.charset.cs.utf.UTF_16BE
@@ -28,6 +29,7 @@ import kotlin.math.ceil
 // UTF-32 族为本仓换包小改版, 其余来自 charset 依赖。
 private val GBK_CHARSET = GBK()
 private val BIG5_CHARSET = Big5()
+private val MS932_CHARSET = MS932()
 private val GB18030_CHARSET = GB18030.INSTANCE
 private val UTF32_CHARSET = Utf32()
 private val UTF32LE_CHARSET = Utf32LE()
@@ -70,6 +72,8 @@ actual fun textCharsetCodec(name: String): TextCharsetCodec {
         // OpenJDK 也只按实际实现给一个版本别名 (StandardCharsets.aliases_GB18030)
         "GB18030", "GB18030-2022" -> FleeksoftCharsetCodec("GB18030", GB18030_CHARSET)
         "BIG5", "CSBIG5" -> FleeksoftCharsetCodec("Big5", BIG5_CHARSET)
+        // Windows 日文代码页 (CP932): zip 条目名等遗留日文编码
+        "WINDOWS-31J", "MS932", "CP932" -> FleeksoftCharsetCodec("windows-31j", MS932_CHARSET)
         else -> throw NoStackTraceException("平台暂不支持 $name 字符集")
     }
 }

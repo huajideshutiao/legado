@@ -14,6 +14,9 @@ class ContentZipWrapper(private val pfd: ParcelFileDescriptor) : ZipFileWrapper 
     private var entriesMap: HashMap<String, ZipEntry>? = null
     private val entryOffsets = HashMap<String, Int>()
 
+    /** 原始名字键 → 解码后的展示名 (条目身份仍是原始键)。 */
+    private val displayNames = HashMap<String, String>()
+
     private fun seek(pos: Long) = Os.lseek(pfd.fileDescriptor, pos, OsConstants.SEEK_SET)
 
     private fun currentPosition() = Os.lseek(pfd.fileDescriptor, 0, OsConstants.SEEK_CUR)
@@ -47,6 +50,8 @@ class ContentZipWrapper(private val pfd: ParcelFileDescriptor) : ZipFileWrapper 
         val centralOffset = dir.centralOffset
 
         val entries = HashMap<String, ZipEntry>(count + count / 2)
+        // 名字解码所需: 原始名字字节 + 标记位 + extra (Unicode Path), 按中央目录顺序收集
+        val nameInfos = ArrayList<ZipCentralName>(count)
         seek(centralOffset)
         val ebs = ByteArray(ZipConstants.CENHDR)
 
@@ -55,6 +60,7 @@ class ContentZipWrapper(private val pfd: ParcelFileDescriptor) : ZipFileWrapper 
             if (ZipConstants.readLeInt(ebs, 0) != ZipConstants.CENSIG.toInt())
                 throw ZipException("Wrong Central Directory signature")
 
+            val flags = ZipConstants.readLeShort(ebs, ZipConstants.CENFLG)
             val method = ZipConstants.readLeShort(ebs, ZipConstants.CENHOW)
             val dostime = ZipConstants.readLeInt(ebs, ZipConstants.CENTIM)
             val csize = ZipConstants.readLeInt(ebs, ZipConstants.CENSIZ)
@@ -68,10 +74,9 @@ class ContentZipWrapper(private val pfd: ParcelFileDescriptor) : ZipFileWrapper 
             readFully(nameBytes)
             val name = String(nameBytes, Charsets.ISO_8859_1)
 
-            val skipLen = extraLen + commentLen
-            if (skipLen > 0) {
-                seek(currentPosition() + skipLen)
-            }
+            val extraBytes = if (extraLen > 0) ByteArray(extraLen).also { readFully(it) } else null
+            if (commentLen > 0) seek(currentPosition() + commentLen)
+            nameInfos.add(ZipCentralName(flags, nameBytes, extraBytes))
 
             entries[name] = ZipEntry(
                 name = name,
@@ -85,8 +90,26 @@ class ContentZipWrapper(private val pfd: ParcelFileDescriptor) : ZipFileWrapper 
             }
         }
 
+        // 整包只探测一次代码页, 再逐条目解码展示名 (与远端包同一套公共解码)
+        // 置 EFS 位的名字本就是 UTF-8, 不投入旧编码探测 (与共享核心的采样口径一致)
+        val legacyCharset = detectLegacyNameCharset(
+            nameInfos.mapNotNull { info ->
+                info.rawName.takeIf { info.flags and ZipConstants.CENFLG_EFS == 0 }
+            }
+        )
+        nameInfos.forEach { info ->
+            // 键用原始名字字节的 ISO-8859-1 映射, 与本类条目名 (同编码) 逐字节一致
+            displayNames[info.rawName.decodeLatin1()] =
+                decodeZipEntryName(info.rawName, info.flags, info.extra, legacyCharset)
+        }
+
         entriesMap = entries
         return entries
+    }
+
+    override fun displayName(entry: ZipEntry): String? {
+        readEntries()
+        return displayNames[entry.name]
     }
 
     override fun getEntry(name: String) = readEntries()[name]

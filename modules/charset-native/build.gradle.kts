@@ -49,6 +49,8 @@ val unpackCharsetExtSources = tasks.register<Sync>("unpackCharsetExtSources") {
         include(
             "nonJvmMain/com/fleeksoft/charset/cs/ext/GBK.kt",
             "nonJvmMain/com/fleeksoft/charset/cs/ext/Big5.kt",
+            // Windows 日文代码页 (CP932): zip 条目名的遗留日文编码解码
+            "nonJvmMain/com/fleeksoft/charset/cs/ext/MS932.kt",
         )
         into("charset-ext")
     }
@@ -60,6 +62,9 @@ val unpackCharsetExtSources = tasks.register<Sync>("unpackCharsetExtSources") {
         }
         check(File(destinationDir, "charset-ext/nonJvmMain/com/fleeksoft/charset/cs/ext/Big5.kt").isFile) {
             "unpackCharsetExtSources: 上游 charset-ext 源文件缺失 (Big5.kt), sources jar 结构可能已变化"
+        }
+        check(File(destinationDir, "charset-ext/nonJvmMain/com/fleeksoft/charset/cs/ext/MS932.kt").isFile) {
+            "unpackCharsetExtSources: 上游 charset-ext 源文件缺失 (MS932.kt), sources jar 结构可能已变化"
         }
     }
 }
