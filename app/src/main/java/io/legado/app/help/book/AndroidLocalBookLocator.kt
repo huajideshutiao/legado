@@ -107,6 +107,15 @@ class AndroidLocalBookLocator : LocalBookLocator {
     }
 
     /**
+     * 取压缩包子书对应的原压缩包引用: 在“书籍保存位置”里按 [Book.archiveName] 找同名包
+     * (与 [io.legado.app.help.book.getArchiveUri] 同一套定位, 供压缩包选读优先用本地副本)。
+     *
+     * 找不到/不是压缩包子书返回 null, 调用方回退到远程地址。
+     */
+    override fun getReadableArchiveRef(book: Book): String? =
+        runCatching { book.getArchiveUri()?.toString() }.getOrNull()
+
+    /**
      * 解析 bookUrl 为本地文件路径。
      *
      * - `file:///storage/.../book.txt` → Uri.path 转 File 绝对路径

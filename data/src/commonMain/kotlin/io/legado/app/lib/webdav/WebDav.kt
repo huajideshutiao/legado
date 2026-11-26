@@ -96,8 +96,15 @@ expect open class WebDav(
 
     /**
      * 按 Range 读取远程文件片段
+     *
+     * @param onBytes 非空时随响应体读取逐段回调 (本次已读字节, 本次响应总字节)
      */
-    fun readRange(offset: Long, length: Int, fileSize: Long = -1): ByteArray
+    fun readRange(
+        offset: Long,
+        length: Int,
+        fileSize: Long = -1,
+        onBytes: ((Long, Long) -> Unit)? = null
+    ): ByteArray
 
     companion object {
         /**

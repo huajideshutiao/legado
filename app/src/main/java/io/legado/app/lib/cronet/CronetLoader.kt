@@ -113,7 +113,7 @@ object CronetLoader : CronetEngine.Builder.LibraryLoader(), Cronet.LoaderInterfa
                         val fileSize = response.header("Content-Length")?.toLong() ?: -1L
                         if (fileSize <= 0) throw IOException("Failed to get file size")
                         val remoteZip = RemoteZipWrapper(
-                            { offset, length, fs -> webDav.readRange(offset, length, fs) },
+                            { offset, length, fs, _ -> webDav.readRange(offset, length, fs) },
                             "cronet.aar", fileSize
                         )
                         val entry = remoteZip.entries().asSequence().find {

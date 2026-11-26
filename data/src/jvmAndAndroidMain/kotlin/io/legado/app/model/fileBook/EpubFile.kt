@@ -170,7 +170,9 @@ class EpubFile(var book: Book) {
             }
 
         val wrapper = RemoteZipWrapper(
-            RangedSource { offset, length, fileSize -> webDav.readRange(offset, length, fileSize) },
+            RangedSource { offset, length, fileSize, onBytes ->
+                webDav.readRange(offset, length, fileSize, onBytes)
+            },
             book.originName, size, eocd, central, entryCount
         )
         remoteZipWrapper = wrapper

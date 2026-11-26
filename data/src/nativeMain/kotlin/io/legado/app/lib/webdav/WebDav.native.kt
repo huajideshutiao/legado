@@ -27,12 +27,14 @@ import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.http.withCharset
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.charsets.Charsets
+import io.ktor.utils.io.readAvailable
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -40,6 +42,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.EmptyCoroutineContext
 import io.legado.app.utils.File
+import okio.Buffer
 
 /**
  * WebDav 客户端 nativeMain actual 实现。
@@ -108,6 +111,9 @@ actual open class WebDav actual constructor(
                   <resourcetype />
                </prop>
             </propfind>"""
+
+        /** 区间读取的分块大小 (64KB): 复用一块缓冲区, 内存占用与文件体积无关 */
+        private const val RANGE_READ_BUFFER_SIZE = 64 * 1024
     }
 
     // 简单 replace 协议, 不做 OkHttp toHttpUrl() 级别的 URL 规范化
@@ -459,7 +465,12 @@ actual open class WebDav actual constructor(
      * 注: 本方法是同步 (非 suspend) 函数, 但 Ktor 必须 suspend; 用 [runBlockingInScope] 阻塞。
      * Kotlin/Native 主线程调用 runBlocking 可能 deadlock, 调用方需在后台线程使用。
      */
-    actual fun readRange(offset: Long, length: Int, fileSize: Long): ByteArray {
+    actual fun readRange(
+        offset: Long,
+        length: Int,
+        fileSize: Long,
+        onBytes: ((Long, Long) -> Unit)?
+    ): ByteArray {
         if (length <= 0) return ByteArray(0)
         if (fileSize in 1..offset) return ByteArray(0)
 
@@ -482,7 +493,22 @@ actual open class WebDav actual constructor(
             if (!resp.status.isSuccess()) {
                 throw WebDavException("HTTP request failed: ${resp.status.value}")
             }
-            resp.bodyAsBytes()
+            if (onBytes == null) return@runBlockingInScope resp.bodyAsBytes()
+            val total = resp.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: -1L
+            val channel = resp.bodyAsChannel()
+            val out = Buffer()
+            val buffer = ByteArray(RANGE_READ_BUFFER_SIZE)
+            var read = 0L
+            while (true) {
+                val n = channel.readAvailable(buffer, 0, buffer.size)
+                if (n == -1) break
+                if (n > 0) {
+                    out.write(buffer, 0, n)
+                    read += n
+                    onBytes(read, total)
+                }
+            }
+            out.readByteArray()
         }
     }
 

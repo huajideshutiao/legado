@@ -23,6 +23,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.getRealBookSort
 import io.legado.app.help.book.BookHelpShared
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isRemoteVideo
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.PreferenceProviders
@@ -430,8 +431,14 @@ fun BookshelfManageRoute(
 
     // 删除确认对话框 (单项/批量)
     deleteTarget?.let { target ->
+        // 单项仅本地书显示勾选 (对照原版), 远端视频书没有可删的本地源文件故排除;
+        // 批量恒显示 (原版语义), 视频书在删除时自己早退, 不改这里的显示口径
+        val showCheckbox = when (target) {
+            is DeleteTarget.Single -> target.book.isLocal && !target.book.isRemoteVideo
+            DeleteTarget.Selection -> true
+        }
         DeleteConfirmDialog(
-            showCheckbox = target.showCheckbox,
+            showCheckbox = showCheckbox,
             initialDeleteOriginal = platform.getDeleteBookOriginal(),
             onConfirm = { deleteOriginal ->
                 // 对照 app alertDelSelection / deleteBook: 持久化 deleteBookOriginal 偏好
@@ -726,11 +733,4 @@ private sealed class GroupSelectTarget {
 private sealed class DeleteTarget {
     data class Single(val book: Book) : DeleteTarget()
     object Selection : DeleteTarget()
-
-    // 对照 app: 单项删除仅本地书显示复选框, 批量删除始终显示
-    val showCheckbox: Boolean
-        get() = when (this) {
-            is Single -> book.isLocal
-            Selection -> true
-        }
 }

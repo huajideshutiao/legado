@@ -370,7 +370,7 @@ class NativeFileBookAccessor : FileBookAccessor {
     }
 
     /** 把 [ByteArray] 包装为 [RangedSource] (供 RemoteZipCore 就地解析内存 zip)。 */
-    private fun bytesRangedSource(bytes: ByteArray) = RangedSource { offset, length, _ ->
+    private fun bytesRangedSource(bytes: ByteArray) = RangedSource { offset, length, _, _ ->
         val start = offset.toInt().coerceAtLeast(0)
         val end = (start + length).coerceAtMost(bytes.size)
         if (start >= end) ByteArray(0) else bytes.copyOfRange(start, end)

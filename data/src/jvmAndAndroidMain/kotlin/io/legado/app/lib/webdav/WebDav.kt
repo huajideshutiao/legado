@@ -27,6 +27,7 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.intellij.lang.annotations.Language
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -89,6 +90,9 @@ actual open class WebDav actual constructor(
                   <resourcetype />
                </prop>
             </propfind>"""
+
+        /** 区间读取的分块大小 (64KB): 复用一块缓冲区, 内存占用与文件体积无关 */
+        private const val RANGE_READ_BUFFER_SIZE = 64 * 1024
     }
 
 
@@ -460,7 +464,12 @@ actual open class WebDav actual constructor(
     }
 
     @Throws(IOException::class)
-    actual fun readRange(offset: Long, length: Int, fileSize: Long): ByteArray {
+    actual fun readRange(
+        offset: Long,
+        length: Int,
+        fileSize: Long,
+        onBytes: ((Long, Long) -> Unit)?
+    ): ByteArray {
         if (length <= 0) return ByteArray(0)
         if (fileSize in 1..offset) return ByteArray(0)
 
@@ -484,7 +493,22 @@ actual open class WebDav actual constructor(
             if (!response.isSuccessful) {
                 throw IOException("HTTP request failed: ${response.code}")
             }
-            return response.body.bytes()
+            val body = response.body
+            if (onBytes == null) return body.bytes()
+            val total = body.contentLength()
+            val out = ByteArrayOutputStream(if (total in 1..Int.MAX_VALUE.toLong()) total.toInt() else length)
+            val buffer = ByteArray(RANGE_READ_BUFFER_SIZE)
+            var read = 0L
+            body.byteStream().use { input ->
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    read += n
+                    onBytes(read, total)
+                }
+            }
+            return out.toByteArray()
         }
     }
 

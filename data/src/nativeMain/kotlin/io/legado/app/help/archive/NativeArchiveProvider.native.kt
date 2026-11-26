@@ -224,7 +224,7 @@ object NativeArchiveProvider : ArchiveProvider {
         }
     }
 
-    private fun bytesRangedSource(bytes: ByteArray) = RangedSource { offset, length, _ ->
+    private fun bytesRangedSource(bytes: ByteArray) = RangedSource { offset, length, _, _ ->
         val start = offset.toInt().coerceAtLeast(0)
         val end = (start + length).coerceAtMost(bytes.size)
         if (start >= end) ByteArray(0) else bytes.copyOfRange(start, end)

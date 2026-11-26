@@ -8,6 +8,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.FileUtilsCommon
 import io.legado.app.help.book.BookHelpProviders
+import io.legado.app.help.glide.progress.reportImageProgress
 import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.EncodingDetect
 import io.legado.app.utils.File
@@ -66,7 +67,18 @@ class CbzFile(var book: Book) {
         }
 
         override fun getImage(book: Book, href: String) =
-            getEFile(book).zipFile?.run { getEntry(href)?.let { getInputStream(it) } }
+            getEFile(book).zipFile?.run {
+                getEntry(href)?.let { entry ->
+                    // 远程包内取图: 区间读取的字节按该图地址上报, 漫画页转圈环心得真实百分比
+                    if (this is RemoteZipWrapper) {
+                        getInputStream(entry) { read, total ->
+                            reportImageProgress(href, read, total, total > 0 && read >= total)
+                        }
+                    } else {
+                        getInputStream(entry)
+                    }
+                }
+            }
 
         override fun clear() = synchronized(lock) {
             eFile?.close(); eFile = null

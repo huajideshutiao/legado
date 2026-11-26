@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.video
 
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
@@ -12,6 +13,7 @@ import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.book.BookChapterLoader
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isNotShelf
+import io.legado.app.help.book.resolveWebDavPlayable
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.model.ReadTimeRecorder
@@ -707,10 +709,29 @@ class VideoPlayViewModelShared(
                     if (!book.isLocal) {
                         chapter.updateResourceUrl(content, inBookshelf = !book.isNotShelf)
                     }
+                    // 视频书的章节地址是 WebDav 引用: 换成播放器能直连的地址与凭据
+                    // (非 WebDav 引用原样使用, 不改其他本地书行为)
+                    val isWebDavRef = content.startsWith(BookType.webDavTag)
+                    val playable = if (isWebDavRef) resolveWebDavPlayable(content) else null
+                    if (isWebDavRef && playable == null) {
+                        if (stillCurrent()) {
+                            // 归一失败有三种原因 (服务器已删 / 凭据为空 / 地址转不成 http), 不归咎于凭据
+                            _loadState.value =
+                                ChapterLoadState.Error("加载失败: WebDav 地址或凭据不可用")
+                        }
+                        return@withContext
+                    }
                     // 解析视频源 (复用同包工具函数)。守卫与 finally 同口径:
                     // 本轮已被切章替换/被加载中切档/被换内容取消时不得再写 _videoUrl/_resolutions,
                     // 否则晚到的解析结果会把新一轮的选择覆盖回默认档
-                    parseVideoContent(content, source, index, currentJob, epoch)
+                    parseVideoContent(
+                        content = playable?.first ?: content,
+                        source = source,
+                        index = index,
+                        currentJob = currentJob,
+                        epoch = epoch,
+                        extraHeaders = playable?.second.orEmpty(),
+                    )
                     // 当前章就绪后再预解析前后各一章 (对标小说 contentLoadFinish → preDownload 的时机)
                     if (source != null && stillCurrent()) {
                         preloader.preload(
@@ -818,10 +839,11 @@ class VideoPlayViewModelShared(
         index: Int,
         currentJob: Job?,
         epoch: Int,
+        extraHeaders: Map<String, String> = emptyMap(),
     ) {
         // 早退省一次无谓解析 (权威校验在提交时再做一次, 见下)
         if (!isCurrentContent(epoch) || !loadGuard.isCurrentJob(index, currentJob)) return
-        val parsed = buildParsedVideo(content, source)
+        val parsed = buildParsedVideo(content, source, extraHeaders)
         loadGuard.withCurrentJob(index, currentJob) {
             if (!isCurrentContent(epoch)) return@withCurrentJob
             if (parsed.error != null) {
@@ -846,7 +868,11 @@ class VideoPlayViewModelShared(
     }
 
     /** 纯解析 (不碰共享状态): JSON / `name::url` 多分辨率 → 默认档 URL; 否则直链 / 内存 m3u8。 */
-    private fun buildParsedVideo(content: String, source: BookSource?): ParsedVideo {
+    private fun buildParsedVideo(
+        content: String,
+        source: BookSource?,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): ParsedVideo {
         val videoSource = parseVideoSource(content)
         if (videoSource != null && videoSource.resolutions.isNotEmpty()) {
             val resolution = videoSource.resolutions.getOrNull(videoSource.defaultIndex)
@@ -872,8 +898,13 @@ class VideoPlayViewModelShared(
         }
         // 直接 URL / 内存 m3u8
         val url = if (content.hasPlayableScheme()) {
-            // 可播直链: 用 AnalyzeUrlCore 包装 (带书源 header / cookie / charset)
-            AnalyzeUrlFactories.create(rawUrl = content, source = source)
+            // 可播直链: 用 AnalyzeUrlCore 包装 (带书源 header / cookie / charset);
+            // extraHeaders 是播放器必需的凭据 (WebDav 视频书), 不得被书源头覆盖
+            AnalyzeUrlFactories.create(
+                rawUrl = content,
+                source = source,
+                headerMapF = extraHeaders.ifEmpty { null },
+            )
         } else {
             // 内存 m3u8: 保留 fakeUrl + Referer 语义, 供 UI 层播放库接入时复用
             val (videoUrl, fakeUrl) = extractVideoUrlAndReferer(content)

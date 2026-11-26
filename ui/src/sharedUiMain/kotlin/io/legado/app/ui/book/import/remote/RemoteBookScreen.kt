@@ -68,13 +68,12 @@ import org.jetbrains.compose.resources.stringResource
  * [RemoteBookScreen]。
  *
  * 字段语义对照原 `RemoteBookActivity` 同名字段:
- * - [items] / [selected] / [refreshTick] / [path] / [loading] / [emptyMsgVisible] /
+ * - [items] / [selected] / [path] / [loading] / [emptyMsgVisible] /
  *   [searchKey] / [checkableCount] / [sortKeyState]: 与 Activity 同名字段一一对应
  */
 data class RemoteBookUiState<T : ImportFileItem>(
     val items: List<T>,
     val selected: Set<T>,
-    val refreshTick: Int,
     val path: String?,
     val loading: Boolean,
     val emptyMsgVisible: Boolean,
@@ -124,7 +123,6 @@ fun <T : ImportFileItem> RemoteBookScreen(
     state: RemoteBookUiState<T>,
     actions: RemoteBookUiActions<T>,
 ) {
-    state.refreshTick // 消费 tick：上架标记原地变更后强制重组
     ImportScaffold(
         path = state.path,
         loading = state.loading,

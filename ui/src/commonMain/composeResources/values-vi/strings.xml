@@ -719,7 +719,6 @@
     <string name="unsupport_archivefile_entry">Không thể tìm thấy các tệp được hỗ trợ trong kho lưu trữ</string>
     <string name="no_books_dir">Không có vị trí lưu sách nào được đặt!</string>
     <string name="no_book_found_bookshelf">Không tìm thấy sách trong tủ sách, nhập lại?</string>
-    <string name="archive_not_found">Không thể tìm thấy kho lưu trữ đã chọn, tiếp tục tải xuống?</string>
     <string name="agree">Đồng ý</string>
     <string name="refuse">Từ chối</string>
     <string name="create_folder">Tạo thư mục</string>

@@ -738,7 +738,6 @@
     <string name="unsupport_archivefile_entry">壓縮檔案內沒有支援的檔案</string>
     <string name="no_books_dir">沒有設定書籍儲存位置！</string>
     <string name="no_book_found_bookshelf">未在書架上找到所選書籍，是否重新匯入？</string>
-    <string name="archive_not_found">未能在書籍儲存目錄找到壓縮檔案，是否重新匯入？</string>
     <string name="agree">同意</string>
     <string name="refuse">拒絕</string>
     <string name="create_folder">建立資料夾</string>

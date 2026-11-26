@@ -552,12 +552,12 @@ private fun InfoOverflowMenu(
             val dismiss = { expanded = false }
             // 刷新: 等价下拉刷新 (onRefresh), 无下拉手势的端 (如桌面) 走此入口
             MenuItem(rememberString("refresh")) { dismiss(); actions.onRefresh() }
-            if (menu.isLocal) {
+            if (menu.isLocal && state.book?.isVideo != true) {
                 MenuItem(stringResource(Res.string.upload_to_remote)) {
                     dismiss(); actions.onUploadBook()
                 }
             }
-            if (menu.isWebDav) {
+            if (menu.isWebDav && state.book?.isVideo != true) {
                 MenuItem(stringResource(Res.string.download_to_local)) {
                     dismiss(); actions.onDownloadToLocal()
                 }

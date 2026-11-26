@@ -47,7 +47,6 @@ import io.legado.app.ui.root.AppOverlay
 import io.legado.app.ui.root.BookRef
 import io.legado.app.ui.root.DefaultDialogTransitionSpec
 import io.legado.app.ui.root.DialogTransitionSpec
-import io.legado.app.ui.root.ImportConfirmAction
 import io.legado.app.ui.root.ImportStageHost
 import io.legado.app.ui.root.confirmUnknownFile
 import io.legado.app.ui.root.PickedFile
@@ -671,64 +670,6 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
     override suspend fun openLocalFileWithSystem(path: String) {
         withContext(Dispatchers.Main) {
             presentShareSheet(listOf(NSURL.fileURLWithPath(path.removePrefix("file://"))))
-        }
-    }
-
-    // 对照 RemoteBookActivity.startRead 的 archive 分支: 在书籍保存目录里找已下载的压缩包,
-    // 找到就交文件关联分发链, 没找到就弹确认框由调用方重新下载后重试。
-    // native 端无"压缩包内选章阅读"UI, 与 NativeImportBook.openReader 同口径走
-    // FileAssociationDispatch 的直接导入链 (平台能力上限, 不假装与 app 端等价)
-    override fun startReadRemoteArchive(
-        fileName: String,
-        scope: CoroutineScope,
-        stages: ImportStageHost,
-        onNeedDownload: () -> Unit,
-    ) {
-        // 请求作用域持有本次阅读: 页面/调用方真退即停止分发
-        scope.launch {
-            // 与 NativeFileBookAccessor 的有效书籍保存目录同源 (用户在"书籍保存位置"选定);
-            // 选定目录在沙盒外, 存在性检查与分发全程在授权内
-            withContext(Dispatchers.IO) {
-                val path = effectiveBookSaveDir()?.let { "$it/$fileName" }
-                val exists = path?.let { candidate ->
-                    runCatching {
-                        withLocalDirAccess(candidate) { File(it).exists() }
-                    }.getOrDefault(false)
-                } ?: false
-                if (path != null && exists) {
-                    try {
-                        // 与 openImportFile 同一合同: 协调内只判定类型, 用户在协调外确认, 再重取地址分发
-                        val unknown = IosSecurityScopedStorage.withAccessAsync(path, DirUsage.BookTree) {
-                            FileAssociationDispatch.isUnknownFile(it)
-                        }
-                        val unknownName = path.substringAfterLast('/')
-                        if (unknown && !stages.confirmUnknownFile(
-                                title = syncGetString("draw"),
-                                message = "无法识别的文件: $unknownName\n是否按书籍文件尝试导入？",
-                                okText = syncGetString("ok"),
-                            )
-                        ) {
-                            return@withContext
-                        }
-                        IosSecurityScopedStorage.withAccessAsync(path, DirUsage.BookTree) { scopedPath ->
-                            FileAssociationDispatch.dispatch(scopedPath, onUnknownFile = { true })
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        AppLog.put("阅读压缩包失败: $path\n${e.message}", e)
-                        Toasters.get().toast(e.message ?: "没有访问权限")
-                    }
-                    return@withContext
-                }
-                // 缺包确认: 阶段归本页请求 (挂起等真回执, 不用 UIAlertController)
-                val action = stages.confirm(
-                    title = syncGetString("draw"),
-                    message = syncGetString("archive_not_found"),
-                    okText = syncGetString("ok"),
-                )
-                if (action == ImportConfirmAction.Ok) onNeedDownload()
-            }
         }
     }
 

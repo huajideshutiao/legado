@@ -9,12 +9,12 @@ import io.legado.app.help.book.addType
 import io.legado.app.help.book.archiveName
 import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.book.isArchive
+import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.fileBook.FileBook.isBookFile
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-
 /**
  * 远程书籍导入编排 (四端共用的唯一一份):
  * [importRemoteBook] / [importBook] / [mergeBook] / [downloadRemoteBook]。
@@ -28,6 +28,15 @@ import kotlinx.coroutines.currentCoroutineContext
  * 每个落盘入口拿到自己的授权时机, 无需各自再包一层导入编排。
  */
 object FileBookRemoteImportShared {
+
+    /**
+     * 远程条目的书籍来源串 (`webDav::` + 路径 + serverID 属性)。
+     *
+     * 导入与"未入架临时书"共用同一份拼装: 两边拼得不一样就会变成两条记录
+     * (未上架点播与正式入架的书对不上)。
+     */
+    fun remoteOrigin(path: String, serverID: Long?): String =
+        BookType.webDavTag + CustomUrl(path).putAttribute("serverID", serverID).toString()
 
     /**
      * 导入远程书籍 (对应 `FileBook.importRemoteBook`)。
@@ -45,9 +54,24 @@ object FileBookRemoteImportShared {
         val bookDao = AppDbProviders.get().bookDao
         // 本请求: 解包/落库/导入都挂在发起这次远程导入的协程上 (取消原样终结)
         val requestJob = currentCoroutineContext()[Job]
-        val origin = BookType.webDavTag + CustomUrl(path).putAttribute(
-            "serverID", serverID
-        ).toString()
+        val origin = remoteOrigin(path, serverID)
+
+        // 视频: 不下载 (动辄上百 MB 以上), 文件留在远端, 播放时现场取直链与凭据;
+        // 一集就是文件本身, 章节不落库
+        if (name.matches(AppPattern.videoFileRegex)) {
+            return importBook(
+                Book(
+                    bookUrl = origin,
+                    name = name.substringBeforeLast("."),
+                    author = "",
+                    originName = name,
+                    latestChapterTime = lastModify,
+                    order = bookDao.minOrder() - 1,
+                    origin = origin,
+                    type = BookType.video or BookType.local,
+                )
+            )
+        }
 
         suspend fun importAsImage(): Book {
             val bookUrl = if (downloadFile && size <= 30 * 1024 * 1024) {
@@ -93,7 +117,9 @@ object FileBookRemoteImportShared {
             name.endsWith(".epub", true) -> importAsEpub()
             name.endsWith(".zip", true) -> {
                 val remoteZip = RemoteZipWrapper(
-                    RangedSource { offset, length, fileSize -> webDav.readRange(offset, length, fileSize) },
+                    RangedSource { offset, length, fileSize, onBytes ->
+                        webDav.readRange(offset, length, fileSize, onBytes)
+                    },
                     name, size
                 )
                 val entries = remoteZip.entries().toList()
@@ -126,6 +152,73 @@ object FileBookRemoteImportShared {
                 save()
             }
         }
+    }
+
+    /**
+     * 列出压缩包里的书文件 (只读中央目录, 不下载整包)。
+     *
+     * @param archiveSize 包字节数 (目录列表已带, 不再单独问服务器)
+     * @return null = 包打不开 (定位不到/容器不支持/读取失败), 空列表 = 包能开但没有书文件
+     */
+    suspend fun listArchiveBookFiles(book: Book, archiveSize: Long): List<String>? {
+        val archive = archiveBook(book, archiveSize) ?: return null
+        val result = ZipFileWrapperFactoryProviders.get().create(archive) ?: return null
+        return try {
+            result.wrapper.entries()
+                .filter { !it.isDirectory && isBookFile(it.name) }
+                .map { it.name }
+        } finally {
+            result.wrapper.close()
+            runCatching { result.closeable?.close() }
+        }
+    }
+
+    /**
+     * 导入压缩包里的指定条目 (只取该条目字节, 不下载整包)。
+     *
+     * 产物落“书籍保存位置”并挂当前请求: 调用方取消即停。
+     */
+    suspend fun importArchiveEntry(book: Book, entryName: String, archiveSize: Long): Book? {
+        val archive = archiveBook(book, archiveSize) ?: return null
+        val result = ZipFileWrapperFactoryProviders.get().create(archive) ?: return null
+        val accessor = FileBookProviders.get()
+        try {
+            val entry = result.wrapper.getEntry(entryName) ?: return null
+            val inputStream = result.wrapper.getInputStream(entry) ?: return null
+            val parent = currentCoroutineContext()[Job]
+            val uriStr = accessor.saveBookFile(inputStream, entry.name, parent)
+            return accessor.importLocalFile(uriStr, parent).apply {
+                origin = archive.origin
+                addType(BookType.archive)
+                save()
+            }
+        } finally {
+            result.wrapper.close()
+            runCatching { result.closeable?.close() }
+        }
+    }
+
+    /**
+     * 把书架书换成“指向压缩包本身”的引用: 包位置优先用本地副本, 取不到再用来源地址。
+     *
+     * 本地副本由各端定位能力按包名找回 (与解包回退同一套目录与授权), 命中时选读不联网;
+     * 未命中时用 origin (远程导入的包地址) 走区间读, 不要求整包已下载。
+     * wordCount 清空: 它是图片书页数, 套到包上会误命中目录缓存。
+     */
+    private fun archiveBook(book: Book, archiveSize: Long): Book? {
+        // 只有“从压缩包解压来的书”才有原包可找
+        val localRef = if (book.isArchive) {
+            runCatching { LocalBookLocators.get().getReadableArchiveRef(book) }.getOrNull()
+        } else null
+        if (localRef != null) {
+            // 本地包大小由文件系统自己给, 传 0 让包工厂按本地文件解析
+            return book.copy(bookUrl = localRef, variable = null, wordCount = null)
+        }
+        val origin = book.origin
+        if (!origin.startsWith(BookType.webDavTag)) return null
+        if (archiveSize <= 0) return null
+        // 包大小沿用图片书那套 cbz 变量表达 (只带总量), 包工厂据此定位文件尾
+        return book.copy(bookUrl = origin, variable = "cbz:0,0,$archiveSize", wordCount = null)
     }
 
     /**

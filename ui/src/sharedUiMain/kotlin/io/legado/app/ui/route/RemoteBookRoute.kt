@@ -9,6 +9,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import io.legado.app.constant.AppConst.DEFAULT_WEBDAV_ID
+import io.legado.app.constant.AppPattern.videoFileRegex
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
@@ -88,7 +89,6 @@ fun RemoteBookRoute(
     val loading by shared.isLoading.collectAsState()
 
     var selected by remember { mutableStateOf<Set<RemoteBook>>(emptySet()) }
-    var refreshTick by remember { mutableStateOf(0) }
     var searchKey by remember { mutableStateOf("") }
     var sortKeyState by remember { mutableStateOf(RemoteBookSort.Default) }
 
@@ -177,11 +177,10 @@ fun RemoteBookRoute(
             selected = items.filter { isCheckable(it) }.toSet() - selected
         }
 
-        // 对照 app addSelectionToBookshelf: 导入完成后清空选中 + 刷新 tick
+        // 对照 app addSelectionToBookshelf: 导入完成后清空选中
         override fun onAddSelectionToBookshelf() {
             shared.addSelectionToBookshelf(selected) {
                 selected = emptySet()
-                refreshTick++
             }
         }
 
@@ -210,9 +209,16 @@ fun RemoteBookRoute(
             }
         }
 
-        // 对照 app onItemLongClick: 已上架书籍长按弹重新加入书架确认
+        // 对照 app onItemLongClick: 视频长按直接播 (未入架造临时书); 已上架书籍长按弹重新加入书架确认
         override fun onItemLongClick(item: RemoteBook) {
-            if (!item.isUpDir && item.isOnBookShelf) {
+            if (item.isUpDir || item.isDir) return
+            if (item.filename.matches(videoFileRegex)) {
+                shared.playVideo(item) { book ->
+                    navigator.push(AppRoute.VideoPlay(book.toRouteRef()))
+                }
+                return
+            }
+            if (item.isOnBookShelf) {
                 reAddTarget = item
             }
         }
@@ -221,7 +227,6 @@ fun RemoteBookRoute(
     val state = RemoteBookUiState(
         items = items,
         selected = selected,
-        refreshTick = refreshTick,
         path = path,
         loading = loading,
         emptyMsgVisible = emptyMsgVisible,

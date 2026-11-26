@@ -43,9 +43,14 @@ class RemoteZipWrapper(
 
     override fun close() = core.close()
 
-    override fun getInputStream(entry: ZipEntry): InputStream {
+    override fun getInputStream(entry: ZipEntry): InputStream = getInputStream(entry, null)
+
+    /**
+     * 读 entry 内容, [onBytes] 非空时按 (该 entry 已读字节, 该 entry 压缩字节总量) 回调进度。
+     */
+    fun getInputStream(entry: ZipEntry, onBytes: ((Long, Long) -> Unit)?): InputStream {
         val m = getMeta()[entry.name] ?: throw NoSuchElementException(entry.name)
-        val bytes = core.readDecompressed(m)
+        val bytes = core.readDecompressed(m, onBytes)
         return bytes.toInputStream()
     }
 }

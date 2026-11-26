@@ -55,6 +55,7 @@ import io.legado.app.help.book.bookshelfJson
 import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.book.effectiveBookSaveDir
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isRemoteVideo
 import io.legado.app.help.book.isWebFile
 import io.legado.app.help.book.toggleBookshelfCore
 import io.legado.app.help.config.AppConfig
@@ -880,13 +881,15 @@ class AndroidPlatformCapabilities(
 
     // 对照 BookInfoActivity.deleteBook: 删除确认弹窗 (本地书带"删除源文件"勾选)
     private fun deleteBook(book: Book, onComplete: (Boolean?) -> Unit) {
+        // 视频书的源文件在 WebDav 远端: 没有可删的本地文件, 不给勾选也不记偏好
+        val canDeleteOriginal = book.isLocal && !book.isRemoteVideo
         if (!AppConfig.bookInfoDeleteAlert) {
-            delBook(book, LocalConfig.deleteBookOriginal, onComplete)
+            delBook(book, canDeleteOriginal && LocalConfig.deleteBookOriginal, onComplete)
             return
         }
         activity.alert(title = androidAppString("draw"), message = androidAppString("sure_del")) {
             val deleteFile = mutableStateOf(LocalConfig.deleteBookOriginal)
-            if (book.isLocal) {
+            if (canDeleteOriginal) {
                 customView {
                     Row(
                         Modifier
@@ -909,8 +912,8 @@ class AndroidPlatformCapabilities(
                 }
             }
             yesButton {
-                if (book.isLocal) LocalConfig.deleteBookOriginal = deleteFile.value
-                delBook(book, LocalConfig.deleteBookOriginal, onComplete)
+                if (canDeleteOriginal) LocalConfig.deleteBookOriginal = deleteFile.value
+                delBook(book, canDeleteOriginal && deleteFile.value, onComplete)
             }
             noButton()
         }
@@ -1705,31 +1708,6 @@ class AndroidPlatformCapabilities(
                 withContext(IO) { appDb.bookDao.insert(book) }
             }
             AppNavigatorProviders.get().push(book.toReadRoute())
-        }
-    }
-
-    // 对照 RemoteBookActivity.startRead 的 archive 分支 + showRemoteBookDownloadAlert:
-    // 默认书籍目录里找已下载的压缩包, 没有就弹确认框由调用方重新下载后重试
-    override fun startReadRemoteArchive(
-        fileName: String,
-        scope: CoroutineScope,
-        stages: ImportStageHost,
-        onNeedDownload: () -> Unit,
-    ) {
-        val treeUri = AppConfig.defaultBookTreeUri
-        val archiveDoc = treeUri?.let { FileDoc.fromUri(it.toUri(), true).find(fileName) }
-        if (archiveDoc == null) {
-            // 缺包确认: 阶段归本页请求 (与 openArchiveBook 同一机制)
-            scope.launch {
-                val action = stages.confirm(
-                    title = androidAppString("draw"),
-                    message = androidAppString("archive_not_found"),
-                    okText = androidAppString("ok"),
-                )
-                if (action == ImportConfirmAction.Ok) onNeedDownload()
-            }
-        } else {
-            startRead(archiveDoc, scope, stages)
         }
     }
 

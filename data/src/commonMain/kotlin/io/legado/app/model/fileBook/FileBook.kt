@@ -8,6 +8,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.TocEmptyException
 import io.legado.app.help.book.ContentProcessorProviders
+import io.legado.app.help.book.isVideo
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
 import io.legado.app.lib.webdav.WebDav
@@ -68,7 +69,12 @@ object FileBook : BaseFileBook {
     // 注: Kotlin/Native 要求 override 与父声明的 @Throws 过滤器一致,
     // BaseFileBook.getChapterList 无 @Throws, 故此处不能单独标注 (仍会抛 TocEmptyException)。
     override fun getChapterList(book: Book): ArrayList<BookChapter> {
-        val chapters = book.getHandler().getChapterList(book)
+        // 视频书的一集就是它自己的文件: 没有可解析的文本/压缩包结构, 不得交文件解析器
+        val chapters = if (book.isLocal && book.isVideo) {
+            arrayListOf(BookChapter(url = book.bookUrl, title = book.name, bookUrl = book.bookUrl))
+        } else {
+            book.getHandler().getChapterList(book)
+        }
         if (chapters.isEmpty()) {
             throw TocEmptyException(appString(AppStringKey.chapter_list_empty))
         }
@@ -91,6 +97,8 @@ object FileBook : BaseFileBook {
     }
 
     override fun getContent(book: Book, chapter: BookChapter): String? {
+        // 视频书的章节地址即播放地址 (解析由播放侧归一)
+        if (book.isLocal && book.isVideo) return chapter.url
         return try {
             book.getHandler().getContent(book, chapter)
         } catch (e: Exception) {
@@ -155,6 +163,26 @@ object FileBook : BaseFileBook {
     ): Book = FileBookRemoteImportShared.importRemoteBook(
         webDav, serverID, name, path, size, lastModify, downloadFile
     )
+
+    /**
+     * 列出书架书对应的压缩包里的书文件 (只读中央目录, 不下载整包)。
+     *
+     * @param archiveSize 包字节数 (取目录列表已带的大小): 中央目录定位靠文件尾, 缺它只能从
+     *   文件头找 EOCD, 远程包必然找不到
+     * @return null = 包打不开 (定位不到/容器不支持/读取失败), 空列表 = 包能开但没有书文件
+     */
+    suspend fun listArchiveBookFiles(book: Book, archiveSize: Long): List<String>? =
+        FileBookRemoteImportShared.listArchiveBookFiles(book, archiveSize)
+
+    /**
+     * 导入书架书对应的压缩包里的指定条目 (按区间只取该条目字节)。
+     *
+     * 供“点开压缩包选读包内另一本”使用; 取不到包或条目时返回 null。
+     *
+     * @param archiveSize 包字节数 (取目录列表已带的大小)
+     */
+    suspend fun importArchiveEntry(book: Book, entryName: String, archiveSize: Long): Book? =
+        FileBookRemoteImportShared.importArchiveEntry(book, entryName, archiveSize)
 
     fun getCoverPath(bookUrl: String): String = accessor.getCoverPath(bookUrl)
 

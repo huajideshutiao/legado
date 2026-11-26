@@ -48,7 +48,6 @@ import io.legado.app.ui.root.AppRoute
 import io.legado.app.ui.root.BookRef
 import io.legado.app.ui.root.DefaultDialogTransitionSpec
 import io.legado.app.ui.root.DialogTransitionSpec
-import io.legado.app.ui.root.ImportConfirmAction
 import io.legado.app.ui.root.ImportStageHost
 import io.legado.app.ui.root.confirmUnknownFile
 import io.legado.app.ui.root.PickedFile
@@ -696,51 +695,6 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
     /** 不支持的格式: 下载后交系统程序打开 (桌面等价通道 openFileWithSystem)。 */
     override suspend fun openLocalFileWithSystem(path: String) {
         withContext(Dispatchers.Main) { openFileWithSystem(path) }
-    }
-
-    // 对照 RemoteBookActivity.startRead 的 archive 分支: 在书籍保存目录里找已下载的压缩包,
-    // 找到就交文件关联分发链 (与 NativeImportBook.openReader 同口径: 桌面无压缩包内选章 UI,
-    // 走 FileAssociationDispatch 的直接导入链), 没找到就弹确认框由调用方重新下载后重试
-    override fun startReadRemoteArchive(
-        fileName: String,
-        scope: CoroutineScope,
-        stages: ImportStageHost,
-        onNeedDownload: () -> Unit,
-    ) {
-        scope.launch(Dispatchers.IO) {
-            // 与 DesktopFileBookAccessor 的有效书籍保存目录同源 (用户在"书籍保存位置"选定)
-            val dir = effectiveBookSaveDir()
-            val path = dir?.let { File(it, fileName) }
-            if (path != null && path.isFile) {
-                // 压缩包存在时在请求作用域内直接分发 (与冷启动/拖放共用分发链),
-                // 不再投窗口队列: 页面真退即停
-                try {
-                    FileAssociationDispatch.dispatch(
-                        path.absolutePath,
-                        onUnknownFile = { name ->
-                        // 未知文件确认走本页阶段 (阶段归请求, 不在能力面弹宿主框)
-                        stages.confirmUnknownFile(
-                            title = syncGetString("draw"),
-                            message = "无法识别的文件: $name\n是否按书籍文件尝试导入？",
-                            okText = syncGetString("ok"),
-                        )
-                    },
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    AppLog.put("阅读压缩包失败: ${path.absolutePath}\n${e.message}", e, true)
-                }
-                return@launch
-            }
-            // 缺包确认: 阶段归本页请求 (挂起等真回执, 不用命令式窗口回调)
-            val action = stages.confirm(
-                title = syncGetString("draw"),
-                message = syncGetString("archive_not_found"),
-                okText = syncGetString("ok"),
-            )
-            if (action == ImportConfirmAction.Ok) onNeedDownload()
-        }
     }
 
     // ===== 书架管理: 导出 =====

@@ -13,8 +13,12 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.LocalBookSourceFileDeleteException
 import io.legado.app.help.RuleBigDataProviders
+import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.lib.webdav.Authorization
+import io.legado.app.lib.webdav.WebDav
+import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.script.JsEngines
 import io.legado.app.model.script.buildScriptBindings
@@ -23,6 +27,8 @@ import io.legado.app.utils.encodeStringMap
 import io.legado.app.utils.normalizeFileName
 import io.legado.app.utils.postEvent
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.math.min
 
@@ -82,6 +88,14 @@ val BaseBook.isLocal: Boolean
         return isType(BookType.local)
     }
 
+/**
+ * 源文件在 WebDav 远端的视频书 (不落本地文件, 一集就是远端那个文件)。
+ *
+ * 这类书不能当“本地文件”处理: 移出书架不删源文件、刷新不拉文件、详情页不下载。
+ */
+val BaseBook.isRemoteVideo: Boolean
+    get() = isVideo && origin.startsWith(BookType.webDavTag)
+
 val BaseBook.isLocalTxt: Boolean
     get() = isLocal && originName.endsWith(".txt", true)
 
@@ -99,7 +113,9 @@ val BaseBook.archiveName: String
         if (!isArchive) throw io.legado.app.exception.NoStackTraceException("Book is not deCompressed from archive")
         // local_book::archive.rar
         // webDav::https://...../archive.rar
-        return origin.substringAfter("::").substringAfterLast("/")
+        // 自定义服务器时来源串末尾还带 ,{"serverID":N} 属性尾巴: 不剔掉算出的包名与磁盘文件名
+        // 不符, 本地副本永远找不到 (与 BookDao.getBookByFile 的判据同一套剔除规则)
+        return CustomUrl(origin.substringAfter("::")).getUrl().substringAfterLast("/")
     }
 
 fun BaseBook.getRemoteUrl(): String? {
@@ -107,6 +123,36 @@ fun BaseBook.getRemoteUrl(): String? {
         return origin.substring(BookType.webDavTag.length)
     }
     return null
+}
+
+/**
+ * WebDav 书/文件引用 → 可交给播放器的 http 直链 + 认证头。
+ *
+ * 视频书不落本地文件: 章节地址就是 WebDav 引用 (`webDav::` + 路径 + serverID 属性),
+ * 播放前需在这里换成播放器能直连的地址与凭据。凭据按引用里的 serverID 现场取
+ * (默认坚果云没有 serverID), 不写进书籍记录。
+ *
+ * @return 直链 + 请求头; 非 WebDav 引用、服务器已不存在或未配置凭据时为 null
+ */
+suspend fun resolveWebDavPlayable(originUrl: String): Pair<String, Map<String, String>>? {
+    if (!originUrl.startsWith(BookType.webDavTag)) return null
+    val path = originUrl.substring(BookType.webDavTag.length)
+    val serverId = (CustomUrl(path).getAttr()["serverID"] as? Number)?.toLong()
+    val authorization = if (serverId != null) {
+        withContext(IoDispatcher) {
+            AppDbProviders.get().serverDao.get(serverId)?.getWebDavConfig()
+        }?.let { Authorization(it) }
+    } else {
+        // 默认服务器: 进程级缓存可能因启动那次认证失败而为空, 按需补一次
+        // (与 exportWebDav / syncBookProgressOnStartup 同一写法: 取消要重抛, 不得吞掉)
+        if (AppWebDavShared.authorization == null) {
+            runCatching { AppWebDavShared.upConfig() }
+            currentCoroutineContext().ensureActive()
+        }
+        AppWebDavShared.authorization
+    } ?: return null
+    val httpUrl = WebDav(path, authorization).httpUrl ?: return null
+    return httpUrl to mapOf(authorization.name to authorization.data)
 }
 
 fun BaseBook.setType(vararg types: Int) {
@@ -232,6 +278,9 @@ suspend fun Book.delBookCore(deleteOriginal: Boolean = false) {
     if (!isLocal) return
     // 库里的记录已删: 路径记忆只关缓存, 不碰文件 (与书架删除同一口径)
     LocalBookLocators.get().removeLocalPathCache(this)
+    // 远端视频书没有本地源文件也没有可清的正文/封面缓存 (正文从不落缓存、封面为空),
+    // 整段本地清理都不适用
+    if (isRemoteVideo) return
     try {
         FileBook.deleteBook(this, deleteOriginal)
     } catch (e: CancellationException) {

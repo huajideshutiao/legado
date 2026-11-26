@@ -30,6 +30,8 @@ import io.legado.app.ui.book.video.VideoPlayScreenModel
 import io.legado.app.ui.book.video.VideoPlayUiEvent
 import io.legado.app.ui.book.video.VideoPlayerHostContainer
 import io.legado.app.ui.book.video.VideoPlayerScreenContent
+import io.legado.app.ui.compose.component.AlertButton
+import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.component.OverflowMenu
 import io.legado.app.ui.compose.platform.AppBackHandler
 import io.legado.app.ui.compose.platform.AppShortcutHandler
@@ -55,7 +57,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
+import legado.ui.generated.resources.add_to_bookshelf
 import legado.ui.generated.resources.bookmark_add
+import legado.ui.generated.resources.cancel
+import legado.ui.generated.resources.check_add_bookshelf
 import legado.ui.generated.resources.copy_play_url
 import legado.ui.generated.resources.edit_book_source
 import legado.ui.generated.resources.full_screen
@@ -64,6 +69,7 @@ import legado.ui.generated.resources.in_favorites
 import legado.ui.generated.resources.log
 import legado.ui.generated.resources.login
 import legado.ui.generated.resources.out_favorites
+import legado.ui.generated.resources.ok
 import legado.ui.generated.resources.refresh
 import legado.ui.generated.resources.review
 import legado.ui.generated.resources.set_book_variable
@@ -201,15 +207,21 @@ fun VideoPlayRoute(
 
     // 返回栈由导航器统一管理; 对照 Activity onBackPressedDispatcher 返回逻辑
     // (系统级全屏与窗口内全屏互斥: 当前是哪种全屏就退哪种, 退全屏后下次 ESC 才 pop)
-    val onBack: () -> Unit = {
+    // 未入架书退出确认复用阅读页同一套: 同一开关、同一组文案、同样的入架/退出动作。
+    // 判定只有这一份: 标题栏返回钮与系统返回键/ESC/手势共用 (两套判定会漂移)
+    var showAddToShelfConfirm by remember { mutableStateOf(false) }
+    val backAction: () -> Unit = {
         val s = screenModel.state.value
         when {
             systemFullScreen -> screenModel.setSystemFullScreen(false)
             s.isFullScreen -> screenModel.setFullScreen(false)
+            !s.isDirect && screenModel.shared.curBook?.isNotShelf == true &&
+                AppConfigProviders.get().showAddToShelfAlert -> showAddToShelfConfirm = true
+
             else -> navigator.pop()
         }
     }
-    // 全屏时系统返回先退全屏 (对照 Activity onBackPressedDispatcher: isFullScreen -> applyFullScreen(false));
+    val onBack: () -> Unit = backAction
     // 两种全屏互斥, 同时只可能有一种激活; 非栈顶不拦截 (栈内页面全程留在 Composition)
     val backStack by navigator.backStack.collectAsState()
     val isTopEntry = backStack.lastOrNull()?.id == entry.id
@@ -275,13 +287,7 @@ fun VideoPlayRoute(
             }
         }
     }
-    AppBackHandler(enabled = isTopEntry && (state.isFullScreen || systemFullScreen)) {
-        val s = screenModel.state.value
-        when {
-            systemFullScreen -> screenModel.setSystemFullScreen(false)
-            s.isFullScreen -> screenModel.setFullScreen(false)
-        }
-    }
+    AppBackHandler(enabled = isTopEntry) { backAction() }
 
     // 视频页键盘快捷键 (方向键/空格): 走共享 AppShortcutHandler 快捷键栈分发。
     // 与音频页 AudioPlayRoute 同类问题一并收拢 (2026-08 用户实测: 原 handleMediaKeys
@@ -439,6 +445,25 @@ fun VideoPlayRoute(
 
     // 导入链用户选择阶段 (webFile 书点"上架"时的下载导入): 阶段归模型, 本组合只呈现
     ImportStageDialog(screenModel.importStages)
+
+    // 未入架书退出确认 (与阅读页同一套文案与开关): 确定=入架留在本页, 取消=退出
+    if (showAddToShelfConfirm) {
+        screenModel.shared.curBook?.let { curBook ->
+            AppAlertDialog(
+                onDismissRequest = { showAddToShelfConfirm = false },
+                title = stringResource(Res.string.add_to_bookshelf),
+                message = stringResource(Res.string.check_add_bookshelf, curBook.name),
+                okButton = AlertButton(stringResource(Res.string.ok)) {
+                    screenModel.onToggleShelf()
+                    showAddToShelfConfirm = false
+                },
+                cancelButton = AlertButton(stringResource(Res.string.cancel)) {
+                    showAddToShelfConfirm = false
+                    navigator.pop()
+                },
+            )
+        }
+    }
 
     // 日志对话框 (对照 TocRoute AppLogDialog)
     if (showLogDialog) {

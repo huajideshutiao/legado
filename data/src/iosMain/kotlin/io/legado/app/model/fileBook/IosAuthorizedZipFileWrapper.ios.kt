@@ -33,7 +33,7 @@ internal class IosAuthorizedZipFileWrapper(private val path: String) : ZipFileWr
         // 文件长度是文件系统调用: 外部目录需在授权内取 (之后每段区间读各自取租约)
         val size = IosSecurityScopedStorage.withAccess(path, DirUsage.BookTree) { File(it).length() }
         RemoteZipCore(
-            RangedSource { offset, length, _ -> readRange(offset, length) },
+            RangedSource { offset, length, _, _ -> readRange(offset, length) },
             file.name,
             size,
         )

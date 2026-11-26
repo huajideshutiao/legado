@@ -63,8 +63,8 @@ object DesktopZipFileWrapperFactory : ZipFileWrapperFactory {
             size = p.getOrNull(2)?.toLongOrNull() ?: 0L
         }
         val count = book.wordCount?.replace("页", "")?.toIntOrNull() ?: 0
-        val source = RangedSource { offset, length, fileSize ->
-            webdav.readRange(offset, length, fileSize)
+        val source = RangedSource { offset, length, fileSize, onBytes ->
+            webdav.readRange(offset, length, fileSize, onBytes)
         }
         val wrapper = if (eocd > 0 && central > 0 && count > 0) {
             RemoteZipWrapper(source, book.originName, size, eocd, central, count)

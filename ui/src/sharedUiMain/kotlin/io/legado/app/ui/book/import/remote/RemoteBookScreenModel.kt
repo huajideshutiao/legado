@@ -1,11 +1,13 @@
 package io.legado.app.ui.book.import.remote
 
 import io.legado.app.data.entities.Book
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.ui.root.AppRoute
 import io.legado.app.ui.root.ImportStageOwner
 import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.ensureBookSaveDirSelected
 import io.legado.app.ui.root.screenModelScope
+import io.legado.app.ui.root.toReadRoute
 import io.legado.app.ui.root.toRouteRef
 import kotlinx.coroutines.cancel
 import kotlinx.atomicfu.atomic
@@ -15,7 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 远程书籍页的宿主持有者 (按路由 entry 从 [io.legado.app.ui.root.ScreenModelStore] 取)。
@@ -52,14 +54,16 @@ class RemoteBookScreenModel : ScreenModel {
 
     val shared = RemoteBookViewModelShared(
         scope = businessScope,
-        // 已上架书点阅读: 交当前路由去 push (app 端 startReadBook / 桌面切 READER 路由同一语义)
+        // 已上架书点阅读: 交当前路由去 push (app 端 startReadBook / 桌面切 READER 路由同一语义)。
+        // 按书类型分流 (音/视频/图片/RSS/文本) 由 toReadRoute 统一给出 —— 远程书里
+        // 除文本外还有漫画与视频, 一律写死文本阅读路由会把它们送错页
         onStartRead = { book: Book ->
             val id = navSeq.incrementAndGet()
-            _pendingNavigation.update { it + (id to AppRoute.Reader(book.toRouteRef())) }
+            _pendingNavigation.update { it + (id to book.toRouteRef().toReadRoute()) }
         },
-        // 上架要落盘: 保存位置不可用时挂起等用户真选定 (取消即正常结束), 归本页请求
+        // 上架/导入要落盘: 保存位置不可用时挂起等用户真选定, 返回是否已可用 (取消即 false)
         onPermissionDenied = {
-            businessScope.launch {
+            withContext(mainDispatcher) {
                 ensureBookSaveDirSelected(currentCoroutineContext()[Job])
             }
         },

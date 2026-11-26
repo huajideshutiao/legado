@@ -66,6 +66,22 @@ interface BookDao {
     @Query("select * from books where originName = :fileName")
     suspend fun getBookByFileName(fileName: String): Book?
 
+    /**
+     * 按文件名取书架书籍: 本地书的文件名 (originName), 或远程压缩包内的书
+     * (其 origin 是压缩包地址, 以压缩包文件名结尾)。与 [hasFile] 同一判据, 保证
+     * "显示为已上架"的条目总能取到对应的书。同名时优先文件名完全相等的。
+     *
+     * 比对前先剔掉 origin 末尾的属性尾巴 (`,{"serverID":N}`, 仅自定义服务器才有):
+     * 不剔的话“以包名结尾”在自定义服务器上永不命中, 已上架标记与点击全部失效。
+     */
+    @Query(
+        """select * from books where type & ${BookType.local} > 0 
+        and (originName = :fileName or (origin != '${BookType.localTag}' and
+        substr(origin, 1, case when instr(origin, ',{') > 0 then instr(origin, ',{') - 1 else length(origin) end) like '%' || :fileName))
+        order by (originName = :fileName) desc limit 1"""
+    )
+    suspend fun getBookByFile(fileName: String): Book?
+
     @Query("SELECT * FROM books WHERE bookUrl = :bookUrl")
     suspend fun getBook(bookUrl: String): Book?
 
@@ -117,11 +133,8 @@ interface BookDao {
     @Query("select exists(select 1 from books where name = :name and author = :author)")
     suspend fun has(name: String, author: String): Boolean
 
-    @Query(
-        """select exists(select 1 from books where type & ${BookType.local} > 0 
-        and (originName = :fileName or (origin != '${BookType.localTag}' and origin like '%' || :fileName)))"""
-    )
-    suspend fun hasFile(fileName: String): Boolean
+    /** 书架上是否有该文件 ([getBookByFile] 同一判据, 保证显示与点击一致) */
+    suspend fun hasFile(fileName: String): Boolean = getBookByFile(fileName) != null
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(vararg book: Book)

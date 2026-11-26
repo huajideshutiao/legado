@@ -12,6 +12,7 @@ import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalTxt
 import io.legado.app.help.book.isNotShelf
+import io.legado.app.help.book.isRemoteVideo
 import io.legado.app.help.book.isWebFile
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.updateTo
@@ -285,8 +286,9 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
         isSearchBook: Boolean = false,
     ) {
         launchRefreshing {
-            // 对照 app 端 refreshBook 前置: 本地非漫画书拉 WebDav 远端更新, 其余同步书源名
-            if (book.isLocal && !book.isImage) {
+            // 对照 app 端 refreshBook 前置: 本地非漫画书拉 WebDav 远端更新, 其余同步书源名;
+            // 视频书不拉: 源文件是整部视频, 拉更新就是下载整份文件
+            if (book.isLocal && !book.isImage && !book.isRemoteVideo) {
                 val capabilities = PlatformCapabilityProviders.get()
                 try {
                     capabilities.refreshWebDavBook(book)

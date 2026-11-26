@@ -35,7 +35,7 @@ internal class NativeZipFileWrapper(private val filePath: String) : ZipFileWrapp
 
     private val core: RemoteZipCore by lazy {
         RemoteZipCore(
-            RangedSource { offset, length, _ -> readRange(offset, length) },
+            RangedSource { offset, length, _, _ -> readRange(offset, length) },
             file.name,
             file.length(),
         )
@@ -118,8 +118,8 @@ class NativeZipFileWrapperFactory : ZipFileWrapperFactory {
                 size = p.getOrNull(2)?.toLongOrNull() ?: 0L
             }
         val count = book.wordCount?.replace("页", "")?.toIntOrNull() ?: 0
-        val source = RangedSource { offset, length, fileSize ->
-            webDav.readRange(offset, length, fileSize)
+        val source = RangedSource { offset, length, fileSize, onBytes ->
+            webDav.readRange(offset, length, fileSize, onBytes)
         }
         val wrapper = if (eocd > 0 && central > 0 && count > 0) {
             RemoteZipWrapper(source, book.originName, size, eocd, central, count)

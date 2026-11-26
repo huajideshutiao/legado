@@ -48,7 +48,7 @@ object ZipTestFixtures {
 
     /** 内存假 RangedSource：截断到实际大小，模拟服务端 Range 语义 */
     fun sourceOf(bytes: ByteArray, readOffsets: MutableList<Long>? = null) =
-        RangedSource { offset, length, _ ->
+        RangedSource { offset, length, _, _ ->
             readOffsets?.add(offset)
             val start = offset.coerceAtLeast(0L).toInt()
             val end = minOf(bytes.size.toLong(), offset + length).toInt()

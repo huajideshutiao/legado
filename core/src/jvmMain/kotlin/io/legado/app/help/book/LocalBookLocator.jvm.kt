@@ -71,6 +71,16 @@ class JvmLocalBookLocator : LocalBookLocator {
     }
 
     /**
+     * 取压缩包子书对应的原压缩包引用: 在“书籍保存位置”里按 [Book.archiveName] 找同名包,
+     * 供压缩包选读优先用本地副本; 找不到或非压缩包子书返回 null (调用方回退到远程地址)。
+     */
+    override fun getReadableArchiveRef(book: Book): String? {
+        val name = runCatching { book.archiveName }.getOrNull() ?: return null
+        val dir = effectiveBookSaveDir()?.let { desktopResolveStoredRef(it).absolutePath } ?: return null
+        return File(dir, name).takeIf { it.isFile }?.absolutePath
+    }
+
+    /**
      * 解析 bookUrl 为本地文件路径 (委托 [desktopResolveStoredRef], 缓存的是解析后的绝对路径)。
      *
      * - `books/x.epub` (数据根下相对引用, saveBookFile 新格式) → `{数据根}/books/x.epub`

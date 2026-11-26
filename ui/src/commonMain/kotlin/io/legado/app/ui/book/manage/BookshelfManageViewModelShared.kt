@@ -8,6 +8,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isRemoteVideo
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.Coroutine
@@ -194,6 +195,8 @@ class BookshelfManageViewModelShared(
                 if (!book.isLocal) return@forEach
                 // 路径记忆只关缓存, 不碰文件 (删文件唯一走统一入口)
                 LocalBookLocators.get().removeLocalPathCache(book)
+                // 视频书的源文件在 WebDav 远端: 移出书架只删记录
+                if (book.isRemoteVideo) return@forEach
                 runCatching {
                     platform.deleteLocalBook(book, deleteOriginal)
                 }.onFailure { e ->

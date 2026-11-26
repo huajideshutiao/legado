@@ -3,12 +3,15 @@ package io.legado.app.ui.book.import.remote
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern.archiveFileRegex
 import io.legado.app.constant.AppPattern.bookFileRegex
+import io.legado.app.constant.AppPattern.videoFileRegex
+import io.legado.app.constant.BookType
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.exception.InvalidBooksDirException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDavShared
+import io.legado.app.help.book.isImage
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
@@ -18,9 +21,9 @@ import io.legado.app.lib.webdav.Authorization
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavFile
 import io.legado.app.model.fileBook.FileBook
+import io.legado.app.model.fileBook.FileBookRemoteImportShared
 import io.legado.app.model.remote.RemoteBook
 import io.legado.app.ui.root.ImportStageHost
-import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.isSecurityException
 import kotlinx.coroutines.CancellationException
@@ -30,6 +33,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import legado.ui.generated.resources.Res
+import legado.ui.generated.resources.start_read
+import legado.ui.generated.resources.unsupport_archivefile_entry
+import org.jetbrains.compose.resources.getString
 
 /**
  * 远程书籍 VM 共享核心 (KMP 版, commonMain)。
@@ -60,7 +67,7 @@ class RemoteBookViewModelShared(
     private val onStartRead: (Book) -> Unit = {},
     private val connectionProvider: RemoteBookConnectionProvider = DefaultRemoteBookConnectionProvider(),
     private val operations: RemoteBookOperations = DefaultRemoteBookOperations(),
-    private val onPermissionDenied: () -> Unit = {},
+    private val onPermissionDenied: suspend () -> Boolean = { false },
     /**
      * 本页的用户选择阶段 (压缩包缺包确认等): 只依赖 commonMain 的 [ImportStageHost] 接口,
      * 具体持有者是页面模型 ([io.legado.app.ui.book.import.remote.RemoteBookScreenModel])。
@@ -92,9 +99,6 @@ class RemoteBookViewModelShared(
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-
-    private val _refreshVersion = MutableStateFlow(0)
-    val refreshVersion: StateFlow<Int> = _refreshVersion.asStateFlow()
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
@@ -160,6 +164,7 @@ class RemoteBookViewModelShared(
                         file.isDir
                             || bookFileRegex.matches(file.displayName)
                             || archiveFileRegex.matches(file.displayName)
+                            || videoFileRegex.matches(file.displayName)
                     }
                     .map { RemoteBook.create(it) }
                 sourceItems = remoteBooks
@@ -209,23 +214,28 @@ class RemoteBookViewModelShared(
             try {
                 // 对照 app 端 addSelectionToBookshelf / addToBookShelfAgain: loading=true
                 _isLoading.value = true
+                // 上架标记落在列表元素本身: 调用方选中的是列表副本, 标在副本上页面不会变
                 selection.forEach { remoteBook ->
                     operations.importRemoteBook(
                         authorization = auth,
                         serverID = serverID,
                         remoteBook = remoteBook,
                     )
-                    remoteBook.isOnBookShelf = true
+                    sourceItems.firstOrNull { it.path == remoteBook.path }?.isOnBookShelf = true
                 }
-                publishItems()
-                _refreshVersion.value += 1
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 AppLog.put("导入出错\n${e.message}", e, true)
                 // 写入被拒 (SecurityException) 与保存位置未设置 (InvalidBooksDirException) 都交
-                // "去设置目录"出口: 本地目录落盘前先让用户选一个保存位置
-                if (e.isSecurityException() || e is InvalidBooksDirException) onPermissionDenied()
+                // "去设置目录"出口: 本地目录落盘前先让用户选一个保存位置, 选目录本身就是可见反馈
+                if (e.isSecurityException() || e is InvalidBooksDirException) {
+                    onPermissionDenied()
+                } else {
+                    Toasters.get().toast("导入出错:${e.localizedMessage ?: e}")
+                }
             } finally {
+                // 中途失败时前面已入库的条目同样要切成已上架, 故发布放在任何退出路径上都走
+                publishItems()
                 // 对照 app 端 callback 内 loading=false
                 _isLoading.value = false
                 withContext(mainDispatcher) { finally() }
@@ -234,29 +244,115 @@ class RemoteBookViewModelShared(
     }
 
     /**
+     * 视频条目的播放入口 (长按触发): 已入架取库里那本, 未入架造一本带未入架标记的临时书。
+     *
+     * 临时书不落库: 播放/目录全走既有未入架书链路 (章节不落库), 退出时由既有
+     * “未入架书退出确认” 弹框决定是否入架。
+     */
+    fun playVideo(remoteBook: RemoteBook, onBook: (Book) -> Unit) {
+        scope.launch(IoDispatcher) {
+            val book = appDb.bookDao.getBookByFileName(remoteBook.filename)
+                ?: videoTempBook(remoteBook)
+            withContext(mainDispatcher) { onBook(book) }
+        }
+    }
+
+    /** 未入架视频书 (不落库): 来源串与入架时的完全一致, 入架后不会变成另一本书。 */
+    private fun videoTempBook(remoteBook: RemoteBook): Book {
+        val origin = FileBookRemoteImportShared.remoteOrigin(remoteBook.path, serverID)
+        return Book(
+            bookUrl = origin,
+            name = remoteBook.filename.substringBeforeLast("."),
+            author = "",
+            originName = remoteBook.filename,
+            origin = origin,
+            latestChapterTime = remoteBook.lastModify,
+            totalChapterNum = 1,
+            type = BookType.video or BookType.local or BookType.notShelf,
+        )
+    }
+
+    /**
      * 开始阅读已上架书籍 (对照 app RemoteBookActivity.startRead)。
      *
-     * - 压缩包格式 (.zip/.rar/...) 交平台处理 (对照原版 defaultBookTreeUri 里找已下载的包 →
-     *   onArchiveFileClick 选章阅读; 找不到弹确认框, 确认后重新下载再试)
-     * - 普通格式 (txt/epub/pdf/cbz) 通过 bookDao.getBookByFileName 查找本地书籍,
-     *   找到则调 [onStartRead] 启动阅读
+     * - 图片书 (zip 漫画): 直接打开 —— 图就在包里按区间读, 不需看包内条目
+     * - 其他格式: 按文件名取书架书籍 (与列表“已上架”同一判据) 直接阅读
+     * - 压缩包 (非图片书): 先列包内书文件 (只读中央目录, 不下载整包), 再按原选章交互
+     *   打开 —— 一本直接开, 多本让用户选, 选中的那本未入库则导入后打开。包位置取书自己的
+     *   来源地址, 不要求包已下载到书籍目录
      *
-     * @param remoteBook 远程书籍条目 (须已上架, 否则 no-op)
+     * @param remoteBook 远程书籍条目
      */
     fun startRead(remoteBook: RemoteBook) {
         val filename = remoteBook.filename
-        if (archiveFileRegex.matches(filename)) {
-            PlatformCapabilityProviders.get().startReadRemoteArchive(filename, scope, stages) {
-                // 对照原版 showRemoteBookDownloadAlert 的 okButton: 下载完成后重试阅读
-                addSelectionToBookshelf(setOf(remoteBook)) { startRead(remoteBook) }
+        scope.launch(IoDispatcher) {
+            val book = appDb.bookDao.getBookByFile(filename)
+            // 图片书: 包内图按区间读, 不必解析包内条目
+            if (book != null && book.isImage) {
+                onStartRead(book)
+                return@launch
+            }
+            if (book != null && !archiveFileRegex.matches(filename)) {
+                onStartRead(book)
+                return@launch
+            }
+            if (book == null) return@launch
+            // 列清单失败与“包里确实没有书文件”是两件事: 前者如实报错, 不伪装成纯图片包
+            val names = try {
+                FileBook.listArchiveBookFiles(book, remoteBook.size)
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                AppLog.put("读取压缩包条目失败\n${e.localizedMessage}", e, true)
+                onStartRead(book)
+                return@launch
+            }
+            // null = 包打不开 (定位不到/容器不支持): 如实报错, 不当作“包里没有书文件”
+            if (names == null) {
+                AppLog.put("无法读取压缩包\n${remoteBook.filename}", NoStackTraceException("无法打开压缩包"), true)
+                onStartRead(book)
+                return@launch
+            }
+            when {
+                names.isEmpty() -> onStartRead(book)
+                names.size == 1 -> openArchiveEntry(book, names.first(), remoteBook.size)
+                else -> {
+                    val index = stages.choose(getString(Res.string.start_read), names)
+                        ?: return@launch
+                    names.getOrNull(index)?.let { openArchiveEntry(book, it, remoteBook.size) }
+                }
+            }
+        }
+    }
+
+    /**
+     * 打开包内某本书: 库里已有就直读, 否则导入该条目后读。
+     *
+     * 条目名即导入时落库的文件名, 按它取书与上架时的查库口径一致。
+     * 导入失败按上架链路的同一分类处理: 写入被拒 / 未设保存位置 → “去设置目录”出口,
+     * 其余如实提示 (不能把“没设目录”报成“包里没有支持的文件”)。
+     */
+    private suspend fun openArchiveEntry(shelfBook: Book, entryName: String, archiveSize: Long) {
+        appDb.bookDao.getBookByFileName(entryName)?.let {
+            onStartRead(it)
+            return
+        }
+        val imported = try {
+            FileBook.importArchiveEntry(shelfBook, entryName, archiveSize)
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            AppLog.put("导入压缩包书籍失败\n${e.localizedMessage}", e, true)
+            if (e.isSecurityException() || e is InvalidBooksDirException) {
+                // 选完保存位置后续跑本次导入 (与上架链路的“去设置目录”同一出口)
+                if (onPermissionDenied()) openArchiveEntry(shelfBook, entryName, archiveSize)
+            } else {
+                Toasters.get().toast("导入压缩包书籍失败:${e.localizedMessage ?: e}")
             }
             return
         }
-        scope.launch(IoDispatcher) {
-            val book = appDb.bookDao.getBookByFileName(filename)
-            if (book != null) {
-                onStartRead(book)
-            }
+        if (imported != null) {
+            onStartRead(imported)
+        } else {
+            Toasters.get().toast(getString(Res.string.unsupport_archivefile_entry))
         }
     }
 

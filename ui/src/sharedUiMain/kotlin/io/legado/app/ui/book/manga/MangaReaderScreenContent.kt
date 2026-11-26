@@ -1183,11 +1183,12 @@ private fun LazyItemScope.MangaPageCell(
     // 不设 onSizeChanged 兜底 —— 兜底会在 LOADING 时把占位高度误判为出图, 与平台上报互相
     // 覆写导致"转圈闪现/ERROR 被盖/高度 H↔内容 抖动" (桌面端"一直加载中"观感)
     var load by remember(url) { mutableStateOf(MangaCellState.LOADING) }
-    // 下载进度文本 (对照原版 MangaPageImageView.onProgress → 转圈内百分比; 原版布局初始文本为 "0%")。
-    // 初始即显示 0% (加载开始就有进度字, 不等到第一个进度回调)
-    var progress by remember(url) { mutableStateOf("0%") }
     // 重试计数: "重新加载"点击自增, 平台图片槽据此重试 (重试跳过内存缓存读但仍写回)
     var retryTick by remember(url) { mutableStateOf(0) }
+    // 下载进度文本 (对照原版 MangaPageImageView.onProgress → 转圈内百分比; 原版布局初始文本为 "0%")。
+    // 初始即显示 0% (加载开始就有进度字, 不等到第一个进度回调); 重试时归零,
+    // 与重新注册的进度监听同起算点
+    var progress by remember(url, retryTick) { mutableStateOf("0%") }
     val cellModifier = when {
         horizontal -> Modifier.fillParentMaxSize()
         load == MangaCellState.SUCCESS -> Modifier.fillMaxWidth()
