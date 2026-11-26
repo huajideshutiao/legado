@@ -33,7 +33,6 @@ import { handleImageRequest } from '../bridge/ImageBridgeHandler';
 import { initMediaBridge, handleMediaCommand, buildLaunchWantAgent } from '../bridge/MediaBridgeHandler';
 import { initTtsBridge, handleTtsCommand } from '../bridge/TtsBridgeHandler';
 import { handleCryptoRequest } from '../bridge/CryptoBridgeHandler';
-import { handleHttpRequest } from '../bridge/HttpBridgeHandler';
 import { initFilePickerBridge, handleFilePickerRequest, drainFilePickerRequests, invalidateFilePickerSource } from '../bridge/FilePickerBridgeHandler';
 import { initPasteboardBridge, handlePasteboardRequest } from '../bridge/PasteboardBridgeHandler';
 import { handleNetworkRequest } from '../bridge/NetworkBridgeHandler';
@@ -633,11 +632,9 @@ export default class EntryAbility extends UIAbility {
       legado.registerOhosProviders();
     }, '[Legado] KMP providers registered via napi', '[Legado] registerOhosProviders failed: ');
 
-    // 统一平台事件回送通道 (HTTP 下载进度 + 应用生命周期: ArkTS → Kotlin 单向推送, 单通道复用)。
+    // 统一平台事件回送通道 (应用生命周期: ArkTS → Kotlin 单向推送, 单通道复用)。
     // Kotlin 侧 OhosPlatformEventChannel (OhosNativeBridge.onPlatformEvent) 按 type 分发到
-    // OhosDownloadProgressEvents / OhosAppLifecycle; 事件方向恒为 ArkTS → Kotlin (同 mediaEvent
-    // 模式, 无 tsfn)。须在 registerHttpCallback 之前注入: HttpBridgeHandler 的 requestInStream
-    // 进度回调与 EntryAbility 生命周期回调都走此通道, 迟到只影响早期事件丢失 (warn 降级)。
+    // OhosAppLifecycle 等各事件消费方; 事件方向恒为 ArkTS → Kotlin (同 mediaEvent 模式, 无 tsfn)。
     registerSafely((): void => {
       initPlatformEvent((json: string): void => {
         legado.platformEvent(json);
@@ -806,7 +803,7 @@ export default class EntryAbility extends UIAbility {
       legado.registerOpenUrlCallback(handleOpenUrl);
     }, '[Legado] openUrl tsfn callback registered via napi', '[Legado] registerOpenUrlCallback failed: ');
 
-    // KP8+: 注册 FilePicker tsfn 回调 (KMP → ArkTS 跨线程 dispatch, 同 Image/Crypto/Http 模式)。
+    // KP8+: 注册 FilePicker tsfn 回调 (KMP → ArkTS 跨线程 dispatch, 同 Image/Crypto 模式)。
     // C++ 侧 (legado_napi.cpp RegisterFilePickerCallback) 创建 napi_threadsafe_function 包装此回调,
     // 并通过 @CName legado_register_file_picker_fn 把 dispatch 函数指针
     // 注入 Kotlin OhosNativeBridge.filePickerTsfn。此后 KMP 业务侧 OhosFilePicker.pickDocuments /
@@ -909,20 +906,7 @@ export default class EntryAbility extends UIAbility {
       });
     }, '[Legado] crypto tsfn callback registered via napi', '[Legado] registerCryptoCallback failed: ');
 
-    // Http tsfn 回调注册 (KMP → ArkTS 跨线程 dispatch, 同 Crypto 模式, 混合协议)
-    // KMP OhosNativeBridge.invokeHttpSync 发 HTTP 请求 (execute/cancel),
-    // ArkTS 侧 HttpBridgeHandler 调 @ohos.net.http 执行真实请求,
-    // 完成后调 legado.httpCallback(requestId, resultJson, body?) 回送结果唤醒 KMP 侧 CompletableDeferred
-    // (混合协议: 控制面 JSON + 数据面响应 body 裸字节 ArrayBuffer; 请求 body 同样裸传)。
-    registerSafely((): void => {
-      legado.registerHttpCallback((json: string, body: ArrayBuffer | undefined): void => {
-        handleHttpRequest(json, body, (requestId: number, resultJson: string, respBody: ArrayBuffer | undefined): void => {
-          legado.httpCallback(requestId, resultJson, respBody);
-        });
-      });
-    }, '[Legado] http tsfn callback registered via napi', '[Legado] registerHttpCallback failed: ');
-
-    // 后台 WebView tsfn 回调注册 (KMP → ArkTS 跨线程 dispatch, 同 Http 模式, 混合协议)
+    // 后台 WebView tsfn 回调注册 (KMP → ArkTS 跨线程 dispatch, 同 Image 模式, 混合协议)
     // KMP OhosNativeBridge.invokeWebViewSync(jsonControl, htmlRaw) 发后台抓取请求
     // (书源 webView/webViewGetSource 规则), 控制面 JSON 与数据面裸 html 双参数 dispatch 到
     // ArkTS 侧 WebViewBridgeHandler, 用隐藏 Web 组件 (Index.ets 挂载) 加载页面 + runJavaScript 取源码,

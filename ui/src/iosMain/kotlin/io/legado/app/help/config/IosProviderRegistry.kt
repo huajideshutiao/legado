@@ -18,6 +18,7 @@ import io.legado.app.help.crash.NativeCrashLogWriter
 import io.legado.app.help.file.registerIosAppFilesDir
 import io.legado.app.help.file.registerNativeFileDownloader
 import io.legado.app.help.http.registerIosBackstageWebView
+import io.legado.app.help.http.registerIosChallengeSolver
 import io.legado.app.help.image.IosImageOps
 import io.legado.app.help.image.NativeBitmapProvider
 import io.legado.app.help.image.registerIosBookImageLoader
@@ -253,6 +254,10 @@ fun registerIosProviders() {
     // 7.3 后台 WebView (隐藏 WKWebView 异步桥; sourceRegex 资源嗅探无等价能力仍抛
     // UnsupportedOperationException 让调用方 runCatching 回退 HTTP; 须在任何 webView 规则解析之前)
     registerIosBackstageWebView()
+
+    // 7.4 Cloudflare 挑战求解通道 (离屏 WKWebView 轮询引擎 cookie; 未注册时挑战响应交回调用方,
+    // 须在任何书源请求之前)
+    registerIosChallengeSolver()
 
     // 7.5 BitmapProvider (CbzFile/EpubFile 封面提取用, 委托 IosImageOps 的 UIImage 解码/编码)
     // 必须在任何封面提取调用之前 (BitmapProviders 未注册时 get() 抛 IllegalStateException)

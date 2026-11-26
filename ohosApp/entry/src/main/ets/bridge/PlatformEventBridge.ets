@@ -2,13 +2,11 @@
  * ArkTS 侧统一平台事件回送 (ArkTS → Kotlin, 单通道复用)。
  *
  * 与 mediaEvent/ttsEvent 同方向 (ArkTS → Kotlin 单向推送): 本模块持有事件回送回调
- * (EntryAbility 注入 legado.platformEvent), 各功能模块 (HttpBridgeHandler 的 HTTP 下载
- * 进度 / EntryAbility 的应用生命周期) 调 [emitHttpProgress] / [emitAppLifecycle] 推送统一
- * JSON 事件; Kotlin 侧 OhosPlatformEventChannel (OhosPlatformEvents.kt) 按 type 分发到
- * OhosDownloadProgressEvents / OhosAppLifecycle。
+ * (EntryAbility 注入 legado.platformEvent), 各功能模块 (EntryAbility 的应用生命周期等)
+ * 调 [emitAppLifecycle] 等推送统一 JSON 事件; Kotlin 侧 OhosPlatformEventChannel
+ * (OhosPlatformEvents.kt) 按 type 分发到各事件消费方。
  *
  * # 事件协议 (与 Kotlin OhosPlatformEventPayload 对齐)
- * - HTTP 下载进度: { type: 'httpProgress', url, bytesReceived, totalBytes, isComplete }
  * - 应用生命周期: { type: 'lifecycle', event: 'onForeground' | 'onBackground' }
  * - 系统深浅色: { type: 'colorMode', isDark }
  * - 音频设备变化: { type: 'audioDeviceChange', disconnected }
@@ -23,7 +21,7 @@
  * 后加的三类经 [emitPlatformEvent] 走同一通道 (不再各建一套回送函数)。
  *
  * # 线程
- * 回调在调用线程同步执行 (ArkTS 主线程 / @ohos.net.http 事件线程), 与 mediaEvent 同语义;
+ * 回调在调用线程同步执行 (ArkTS 主线程), 与 mediaEvent 同语义;
  * 回调未注入时打 warn 降级 (事件丢失, 不把异常抛给调用方)。
  */
 
@@ -40,41 +38,6 @@ let eventCallback: PlatformEventCallback | null = null;
  */
 export function initPlatformEvent(callback: PlatformEventCallback): void {
   eventCallback = callback;
-}
-
-/** HTTP 下载进度事件载荷 (与 Kotlin OhosPlatformEventPayload 对齐, type=httpProgress)。 */
-export interface HttpProgressEvent {
-  type: string;   // 'httpProgress'
-  url: string;
-  bytesReceived: number;
-  totalBytes: number;
-  isComplete: boolean;
-}
-
-/**
- * 推送 HTTP 下载进度事件。
- *
- * @param url 请求 url (Kotlin OhosDownloadProgressEvents 以去参后的 url 为 key 关联监听器)
- * @param bytesReceived 已接收字节数
- * @param totalBytes 总字节数 (<=0 表示未知: 分块传输无 Content-Length, 消费端按不确定进度处理)
- * @param isComplete 终态标记 (请求成功/失败/取消为 true; 之后不再有该 url 的事件,
- *   Kotlin 侧按 100% 回调并自动注销监听)
- */
-export function emitHttpProgress(
-  url: string, bytesReceived: number, totalBytes: number, isComplete: boolean
-): void {
-  if (eventCallback == null) {
-    console.warn('[PlatformEvent] callback not set, httpProgress event dropped: ' + url);
-    return;
-  }
-  const event: HttpProgressEvent = {
-    type: 'httpProgress', url, bytesReceived, totalBytes, isComplete
-  };
-  try {
-    eventCallback(JSON.stringify(event));
-  } catch (e) {
-    console.error('[PlatformEvent] httpProgress emit failed: ' + JSON.stringify(e) + ', url=' + url);
-  }
 }
 
 /** 应用生命周期事件载荷 (与 Kotlin OhosPlatformEventPayload 对齐, type=lifecycle)。 */
@@ -227,8 +190,8 @@ export type ExtraPlatformEvent =
  *
  * 为什么不让调用方各自建模块级回送函数: 事件回送回调只有本模块持有, 各功能模块
  * (MediaBridgeHandler 的音频设备断开/音频打断、SystemEventSources 的电话与网络) 只需
- * 构造自己的载荷对象, 序列化与降级日志统一在这里, 与 [emitHttpProgress] /
- * [emitAppLifecycle] / [emitColorMode] 三个专用函数同语义。
+ * 构造自己的载荷对象, 序列化与降级日志统一在这里, 与 [emitAppLifecycle] /
+ * [emitColorMode] 等专用函数同语义。
  *
  * 协议: Kotlin 侧 OhosPlatformEventPayload 按 `type` 分发, 未知字段与未知 type 均被忽略
  * (KS_JSON ignoreUnknownKeys), 故新增事件类型向后兼容。

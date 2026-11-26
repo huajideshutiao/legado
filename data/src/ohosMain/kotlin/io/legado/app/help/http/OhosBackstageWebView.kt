@@ -22,7 +22,7 @@ import kotlinx.serialization.encodeToString
  *
  * ```
  * KMP OhosBackstageWebViewHandle.getStrResponse
- *   → OhosNativeBridge.invokeWebViewSync(jsonControl, htmlRaw)   (阻塞 JS 引擎线程)
+ *   → OhosNativeBridge.invokeWebView(jsonControl, htmlRaw)   (挂起等待, deadlineMs 绝对截止)
  *   → tsfn dispatch (控制面 JSON + 数据面裸 html 双参数) → ArkTS 主线程 WebViewBridgeHandler
  *   → 隐藏 Web 组件 loadUrl/loadData + onPageEnd 后 runJavaScript 取源码
  *   → legado.webViewCallback(requestId, resultJson, bodyRaw)     (回送结果唤醒 Kotlin)
@@ -31,7 +31,7 @@ import kotlinx.serialization.encodeToString
  * # 混合协议 (大字符串不 JSON 转义)
  * 书源 webView 规则可能传大段 HTML (整章/整页, 数百 KB~数 MB)。若塞进 JSON payload,
  * KS_JSON 转义会膨胀体积 (引号/反斜杠/换行 → \\uXXXX 等) 且双端各多一次编解码拷贝。
- * 故 html 入参 (数据面) 作为 invokeWebViewSync 第二参数裸字符串直接经 napi 传递,
+ * 故 html 入参 (数据面) 作为 invokeWebView 第二参数裸字符串直接经 napi 传递,
  * 返回的源码同样作为 webViewCallback 第三参数裸字符串回传;
  * JSON 只承载控制面小字段 (url/tag/encode/headers/正则/js/delayTime/cookie 与 ok/url/cookie/error)。
  *
@@ -125,22 +125,20 @@ private class OhosBackstageWebViewHandle(
         )
         return withTimeout(AppConst.timeLimit) {
             withContext(IoDispatcher) {
-                // 阻塞等待 ArkTS 侧完成加载 + JS 执行 (桥内部超时 15s, 与 AppConst.timeLimit 一致)
-                val response = OhosNativeBridge.invokeWebViewSync(
+                // 挂起等待 ArkTS 侧完成加载 + JS 执行 (桥窗口经 deadlineMs 绝对截止下发,
+                // 与外层 AppConst.timeLimit 同值, 不重启预算)
+                val response = OhosNativeBridge.invokeWebView(
                     KS_JSON.encodeToString(payload),
                     htmlRaw = html,
                     timeoutMs = AppConst.timeLimit,
                 )
-                val result = response?.resultJson?.let {
-                    runCatching {
-                        KS_JSON.decodeFromString(
-                            WebViewResult.serializer(),
-                            it
-                        )
-                    }.getOrNull()
-                }
-                if (result == null) {
-                    throw NoStackTraceException("webView执行超时或无响应")
+                // 固定协议解码: 错误如实传播 (不吞成伪超时); 到期事实经 timedOut 以标准超时呈现
+                val result = KS_JSON.decodeFromString(
+                    WebViewResult.serializer(),
+                    response?.resultJson ?: throw NoStackTraceException("webView桥未注册 (tsfn 未连接)")
+                )
+                if (result.timedOut) {
+                    withTimeout(0) { }   // 真实截止到期: 标准库 TimeoutCancellationException 上抛
                 }
                 if (!result.ok) {
                     throw NoStackTraceException(

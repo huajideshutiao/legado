@@ -123,7 +123,7 @@ object IosPlatformServices : PlatformServices {
 
 private object IosFilePickerService : FilePickerService {
 
-    // suspend 选择器转同步 (模式同 KmpHttpTypes.ios.kt 的 KmpCall.execute):
+    // suspend 选择器转同步 (模式同 KmpHttpTypes.native.kt 的 KmpCall.execute):
     // 调用方均在 withContext(IoDispatcher) 内调用, 主线程调用会 deadlock
     override suspend fun pickFile(filter: FileFilter): String? =
         pickDocuments(filter.toUtis())?.firstOrNull()?.path

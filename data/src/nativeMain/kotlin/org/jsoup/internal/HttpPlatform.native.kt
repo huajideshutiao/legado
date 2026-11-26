@@ -18,12 +18,12 @@ import kotlin.time.Duration.Companion.milliseconds
  *
  * 与 jvm 的差异 (仅平台 API 替换):
  * - [urlEncodeForm]: form 编码规则同 URLEncoder (空格 '+', 其余 %XX), 按 charset 取字节;
- * - [buildPlatformClient]: 无 connectTimeout 等价配置 (builder 默认 15s), 重定向默认不跟随
- *   (Ktor Darwin / @ohos.net.http 均不自动重定向; jsoup 链上显式 followRedirects 由调用方控制,
- *   get/head/post 恒传 false, 与 native 默认一致), SSL 走系统信任库 (无 unsafe 模式,
- *   与整个 native HTTP 栈一致), 每次请求派生新 client (Ktor/ohos client 较重, 已知取舍);
+ * - [buildPlatformClient]: 无 connectTimeout 等价配置 (builder 默认 15s), followRedirects
+ *   按请求承接 (OkHttp 同名 builder 语义), SSL 走系统信任库 (无 unsafe 模式,
+ *   与整个 native HTTP 栈一致), 每次请求派生新 client (Ktor client 较重, 已知取舍);
  * - [buildMultipartBody]: 手动拼字节 (与 okhttp3.MultipartBody 结构对齐), 流字段全量读入内存;
- * - [decompressBody] 分端: iosMain 原样返回 (KmpResponse 构造时已解压), ohosMain okio 解压。
+ * - [decompressBody] 原样返回: [KmpResponse] 已按 Content-Encoding 解压, Curl 引擎解压后
+ *   连同 Content-Encoding/Length 头一并剥离, 这里再解压会二次解压。
  */
 internal actual fun urlEncodeForm(value: String, charset: String): String {
     val bytes = textCharsetCodec(charset).encode(value)
@@ -46,12 +46,16 @@ internal actual fun buildPlatformClient(
 ): KmpHttpClient {
     val builder = (shared?.newBuilder() ?: KmpHttpClientBuilder())
         .readTimeout(request.timeout().toLong().milliseconds)
+        .followRedirects(request.followRedirects())
     if (shared != null) {
         // jvm 端清掉共享 client 的 callTimeout(15s); native 端 0 = 未配置 → 默认 15s (尽力对齐)
         builder.callTimeout(Duration.ZERO)
     }
     return builder.build()
 }
+
+/** KmpResponse 已按 Content-Encoding 解压 (Curl 引擎解压后剥头), 原样返回防二次解压。 */
+internal actual fun decompressBody(bytes: ByteArray, contentEncoding: String?): ByteArray = bytes
 
 internal actual fun buildMultipartBody(
     data: Collection<Connection.KeyVal>,

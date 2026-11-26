@@ -4,7 +4,7 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
 /**
- * 字节级下载进度注册表 (iOS, 对照 jvmAndAndroid 的 [io.legado.app.help.glide.progress.ProgressManager]):
+ * 字节级下载进度注册表 (iOS/鸿蒙共用, 对照 jvmAndAndroid 的 [io.legado.app.help.glide.progress.ProgressManager]):
  * Ktor [io.ktor.client.plugins.onDownload] 回调按 url 分发到监听者 (漫画页转圈环心等)。
  *
  * 与 ProgressManager 的差异: 不缓存"已读字节"状态 (每次下载由 Kotlin 请求侧直接上报;

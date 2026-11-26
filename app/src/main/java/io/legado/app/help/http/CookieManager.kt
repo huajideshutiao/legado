@@ -57,9 +57,10 @@ object CookieManager {
 
         getSessionCookieMap(domain)?.let { map ->
             if (map.remove(key) != null) {
+                // 移除最后一项后旧串仍含已删 key: 清空会话缓存而非跳过回写
                 CookieStore.mapToCookie(map)?.let {
                     CacheManager.putMemory("${domain}_session_cookie", it)
-                }
+                } ?: CacheManager.deleteMemory("${domain}_session_cookie")
             }
         }
 

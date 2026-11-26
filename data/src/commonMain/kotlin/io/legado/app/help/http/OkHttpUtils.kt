@@ -1,34 +1,57 @@
 package io.legado.app.help.http
 
 import io.legado.app.utils.PercentCodec
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 import okio.IOException
-import kotlin.coroutines.resume
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resumeWithException
+import kotlin.time.TimeSource
 
 /**
  * OkHttp 工具扩展 (commonMain)。
  *
  * KP4 OkHttp 跨平台修复: 原直接 `import okhttp3.*`,
  * iOS/鸿蒙 target 无 OkHttp 变体编译失败; 现改用 [KmpHttpClient]/[KmpRequestBuilder]/[KmpResponse]
- * 等跨平台抽象 (jvmAndAndroidMain 经 typealias 等价 okhttp3.*; iOS/鸿蒙 由 nativeMain 用 Ktor 包装实现)。
- * jvm/android 行为与原实现完全一致 (零 diff)。
+ * 等跨平台抽象 (jvmAndAndroidMain 经 typealias 等价 okhttp3.*; iOS/鸿蒙由各自原生实现提供)。
  */
 
 suspend fun KmpHttpClient.newCallResponse(
     retry: Int = 0,
     builder: KmpRequestBuilder.() -> Unit
-): KmpResponse {
+): KmpResponse = newCallConsume(retry, builder) { it }
+
+/**
+ * [newCallResponse] 的消费变体: 最终响应读体在回调线程内读取 (见 [awaitConsume]);
+ * 每个 call 按同源截止 [SourceRequestDeadline] 剩余应用总超时, 无截止则沿用 client 配置;
+ * 已取消/截止过期不创建新 call。未成功且有重试额度的中间响应由 [awaitConsume] 关闭后重发。
+ */
+internal suspend fun <T> KmpHttpClient.newCallConsume(
+    retry: Int,
+    builder: KmpRequestBuilder.() -> Unit,
+    consume: (KmpResponse) -> T
+): T {
     val requestBuilder = KmpRequestBuilder()
     requestBuilder.apply(builder)
-    var response: KmpResponse? = null
+    val deadline = coroutineContext[SourceRequestDeadline]?.deadline
     for (i in 0..retry) {
-        response = newCall(requestBuilder.build()).await()
-        if (response.isSuccessful) {
-            return response
+        coroutineContext.ensureActive()
+        val remainingMillis = deadline?.let { (it - TimeSource.Monotonic.markNow()).inWholeMilliseconds }
+        val attempt: suspend () -> Result<T>? = {
+            val call = newCall(requestBuilder.build())
+            remainingMillis?.let { call.limitCallTimeout(it) }
+            call.awaitConsume { response ->
+                if (!response.isSuccessful && i < retry) {
+                    response.close()
+                    null
+                } else Result.success(consume(response))
+            }
         }
+        val consumed = if (remainingMillis == null) attempt() else withTimeout(remainingMillis) { attempt() }
+        if (consumed != null) return consumed.getOrThrow()
     }
-    return response!!
+    error("unreachable")
 }
 
 suspend fun KmpHttpClient.newCallResponseBody(
@@ -38,23 +61,42 @@ suspend fun KmpHttpClient.newCallResponseBody(
     return newCallResponse(retry, builder).body
 }
 
-suspend fun KmpCall.await(): KmpResponse = suspendCancellableCoroutine { block ->
+suspend fun KmpCall.await(): KmpResponse = awaitConsume { it }
 
-    block.invokeOnCancellation {
-        cancel()
+/**
+ * [await] 的消费变体: headers 到达后在回调线程内执行 [consume], 挂起方等消费完成才恢复;
+ * 读体期间取消经 invokeOnCancellation 的 [KmpCall.cancel] 关闭连接。已取消不消费;
+ * 已取消/丢弃的响应关闭, 不重复恢复。
+ */
+internal suspend inline fun <T> KmpCall.awaitConsume(crossinline consume: (KmpResponse) -> T): T =
+    suspendCancellableCoroutine { block ->
+
+        block.invokeOnCancellation {
+            cancel()
+        }
+
+        enqueue(object : KmpCallback {
+            override fun onFailure(call: KmpCall, e: IOException) {
+                if (block.isActive) block.resumeWithException(e)
+            }
+
+            override fun onResponse(call: KmpCall, response: KmpResponse) {
+                if (!block.isActive) {
+                    response.close()
+                    return
+                }
+                val result = try {
+                    consume(response)
+                } catch (e: Throwable) {
+                    response.close()
+                    if (block.isActive) block.resumeWithException(e)
+                    return
+                }
+                block.resume(result) { _, _, _ -> response.close() }
+            }
+        })
+
     }
-
-    enqueue(object : KmpCallback {
-        override fun onFailure(call: KmpCall, e: IOException) {
-            block.resumeWithException(e)
-        }
-
-        override fun onResponse(call: KmpCall, response: KmpResponse) {
-            block.resume(response)
-        }
-    })
-
-}
 
 fun KmpRequestBuilder.addHeaders(headers: Map<String, String>) {
     headers.forEach {

@@ -1,5 +1,7 @@
 package io.legado.desktop.help.webview.win
 
+import eu.kanade.tachiyomi.network.interceptor.COOKIE_CLEARANCE
+import eu.kanade.tachiyomi.network.interceptor.clearanceValue
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.exception.NoStackTraceException
@@ -22,7 +24,10 @@ import io.legado.desktop.help.webview.win.WindowsWebViewEngine.openWindow
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 /**
@@ -137,34 +142,56 @@ internal object WindowsWebViewEngine : DesktopWebViewEngineBase() {
 
     /**
      * 无头 CF 挑战求解: 复用 fetch 的会话创建/注入/导航路径, 主循环改为原生
-     * cookie 轮询 (cf_clearance 含 HttpOnly 时 document.cookie 读不到),
-     * 超时窗在本方法 withTimeout 保证 (不受 fetch 的 AppConst.timeLimit 限制)。
+     * cookie 轮询 (cf_clearance 含 HttpOnly 时 document.cookie 读不到);
+     * 引擎 cookie 库旧值作统一判定基线并定向清理, 超时窗在本方法 withTimeout 保证
+     * (不受 fetch 的 AppConst.timeLimit 限制)。
      */
     override suspend fun awaitChallengeCookies(
         url: String,
         headerMap: Map<String, String>?,
         delayTimeMs: Long,
         timeoutMs: Long,
+        cookieUrl: String,
         isSolved: (cookies: String) -> Boolean,
     ): String {
-        val instance = WebView2Instance.create(
-            visible = false,
-            title = "legado-cloudflare",
-            sniffResources = false,
-        ) ?: throw NoStackTraceException("WebView2 实例创建失败")
+        // 实例创建与注入/轮询共享同一超时预算 (不额外提前 20s); 取消丢弃已创建句柄时由 finally 清理
+        val instanceHolder = arrayOfNulls<WebView2Instance>(1)
+        var solvedCookies: String? = null
         try {
             return withTimeout<String>(timeoutMs) {
+                val instance = WebView2Instance.create(
+                    visible = false,
+                    title = "legado-cloudflare",
+                    sniffResources = false,
+                )?.also { instanceHolder[0] = it }
+                    ?: throw NoStackTraceException("WebView2 实例创建失败")
+                // 统一判定基线 = 引擎 cookie 库该 url 的真实旧 cf_clearance, 读出即定向清理
+                val old = clearanceValue(instance.cookies(cookieUrl, COOKIE_TIMEOUT_MS).orEmpty())
+                instance.deleteCookies(COOKIE_CLEARANCE, cookieUrl)
                 start(instance, WebViewFetchRequest(url = url, headerMap = headerMap, delayTime = delayTimeMs))
                 while (true) {
                     delay(delayTimeMs)
-                    val cookies = runCatching { instance.cookies(url, COOKIE_TIMEOUT_MS) }.getOrNull()
-                        ?: continue
-                    if (isSolved(cookies)) return@withTimeout cookies
+                    val cookies = instance.cookies(cookieUrl, COOKIE_TIMEOUT_MS) ?: continue
+                    val clearance = clearanceValue(cookies) ?: continue
+                    if (clearance != old && isSolved(cookies)) {
+                        coroutineContext.ensureActive()
+                        solvedCookies = cookies
+                        return@withTimeout cookies
+                    }
                 }
                 error("unreachable")
             }
         } finally {
-            instance.close()
+            instanceHolder[0]?.let { instance ->
+                try {
+                    withContext(NonCancellable) {
+                        instance.stopLoading()
+                        if (solvedCookies == null) instance.deleteCookies(COOKIE_CLEARANCE, cookieUrl)
+                    }
+                } finally {
+                    instance.close()
+                }
+            }
         }
     }
 

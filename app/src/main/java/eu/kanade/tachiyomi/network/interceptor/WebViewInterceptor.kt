@@ -16,8 +16,6 @@ import io.legado.app.help.http.setUserAgent
 import okhttp3.Headers
 import okhttp3.Request
 import java.util.Locale
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 abstract class WebViewInterceptor(
     private val context: Context,
@@ -59,10 +57,6 @@ abstract class WebViewInterceptor(
             }
             .groupBy(keySelector = { (name, _) -> name }) { (_, value) -> value }
             .mapValues { it.value.getOrNull(0).orEmpty() }
-    }
-
-    fun CountDownLatch.awaitChallengeWindow() {
-        await(CHALLENGE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
     }
 
     fun createWebView(request: Request): WebView {

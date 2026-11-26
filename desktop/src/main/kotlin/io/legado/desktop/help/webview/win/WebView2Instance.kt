@@ -13,8 +13,11 @@ import io.legado.app.constant.AppLog
 import io.legado.app.help.RssToolbarActions
 import io.legado.app.help.file.AppFilesDirs
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * RSS 虚拟主文档标记头名 (仅本地应答路径用): 每次明确加载的导航请求携带随机 token,
@@ -520,6 +523,29 @@ internal class WebView2Instance private constructor(
         }
     }
 
+    /** 删除目标 URL 可用的同名 cookie，等待 COM 调用完成。 */
+    suspend fun deleteCookies(name: String, url: String) {
+        check(WebView2Loop.runOnLoop { deleteCookiesOnLoop(name, url) } == true) {
+            "WebView2 cookie 删除失败"
+        }
+    }
+
+    suspend fun stopLoading() {
+        check(WebView2Loop.runOnLoop { !closed && vtbl(webview, Wv2.WV_STOP) == S_OK } == true) {
+            "WebView2 停止加载失败"
+        }
+    }
+
+    private fun deleteCookiesOnLoop(name: String, url: String): Boolean {
+        if (closed) return false
+        val manager = cookieManager() ?: return false
+        try {
+            return vtbl(manager, Wv2.COOKIE_MGR_DELETE_COOKIES, wide(name), wide(url)) == S_OK
+        } finally {
+            comRelease(manager)
+        }
+    }
+
     /** 调用方负责 Release。 */
     private fun cookieManager(): Pointer? {
         val webview2 = comQueryInterface(webview, IID_ICORE_WEBVIEW2_2) ?: return null
@@ -845,104 +871,144 @@ internal class WebView2Instance private constructor(
             // 可见的登录/校验窗口用默认设置); 两个用途各用一个环境, userDataFolder 不同
             val insecure = !visible
             val environment = WebView2Environment.get(insecure) ?: return null
-            val deferred = CompletableDeferred<Pair<WinDef.HWND, Pointer>?>()
-            WebView2Loop.post {
-                val hwnd = runCatching {
-                    WebView2Loop.createWindow(
-                        visible,
-                        title,
-                        bounds = if (visible) WebView2Loop.centeredBounds()
-                        else WebView2Loop.WindowBounds()
-                    )
-                }
-                    .onFailure { AppLog.put("WebView2 宿主窗口创建失败", it) }
-                    .getOrNull()
-                if (hwnd == null) {
-                    deferred.complete(null)
-                    return@post
-                }
-                val handler = ComHandler(object : ComInvokeResultCb {
-                    override fun callback(self: Pointer, errorCode: Int, result: Pointer?): Int {
-                        if (errorCode == S_OK && result != null) {
-                            vtbl(result, 1) // AddRef 长期持有
-                            deferred.complete(hwnd to result)
-                        } else {
-                            AppLog.put("WebView2 controller 创建失败 (HRESULT=${hex(errorCode)})")
-                            User32.INSTANCE.DestroyWindow(hwnd)
-                            deferred.complete(null)
+            val created = withTimeoutOrNull(CREATE_TIMEOUT_MS) {
+                suspendCancellableCoroutine<Pair<WinDef.HWND, Pointer>?> { cont ->
+                    WebView2Loop.post {
+                        if (!cont.isActive) return@post
+                        val hwnd = runCatching {
+                            WebView2Loop.createWindow(
+                                visible,
+                                title,
+                                bounds = if (visible) WebView2Loop.centeredBounds()
+                                else WebView2Loop.WindowBounds()
+                            )
                         }
-                        return S_OK
+                            .onFailure { AppLog.put("WebView2 宿主窗口创建失败", it) }
+                            .getOrNull()
+                        if (hwnd == null) {
+                            cont.resume(null)
+                            return@post
+                        }
+                        val handler = ComHandler(object : ComInvokeResultCb {
+                            override fun callback(self: Pointer, errorCode: Int, result: Pointer?): Int {
+                                if (errorCode == S_OK && result != null) {
+                                    vtbl(result, 1)
+                                    cont.resume(hwnd to result) { _, resource, _ ->
+                                        resource?.let { (window, nativeController) ->
+                                            WebView2Loop.post {
+                                                vtbl(nativeController, Wv2.CTRL_CLOSE)
+                                                comRelease(nativeController)
+                                                User32.INSTANCE.DestroyWindow(window)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    AppLog.put("WebView2 controller 创建失败 (HRESULT=${hex(errorCode)})")
+                                    User32.INSTANCE.DestroyWindow(hwnd)
+                                    cont.resume(null)
+                                }
+                                return S_OK
+                            }
+                        })
+                        vtbl(environment, Wv2.ENV_CREATE_CONTROLLER, hwnd.pointer, handler.pointer)
+                        handler.disown()
                     }
-                })
-                vtbl(environment, Wv2.ENV_CREATE_CONTROLLER, hwnd.pointer, handler.pointer)
-                handler.disown()
-            }
-            val created = withTimeoutOrNull(CREATE_TIMEOUT_MS) { deferred.await() }
-            val (hwnd, controller) = created ?: run {
+                }
+            } ?: run {
                 AppLog.put("WebView2 窗口/controller 创建超时或失败 (${CREATE_TIMEOUT_MS}ms)")
                 return null
             }
+            val (hwnd, controller) = created
 
-            return WebView2Loop.runOnLoop {
-                val webviewRef = PointerByReference()
-                if (vtbl(controller, Wv2.CTRL_GET_CORE_WEBVIEW2, webviewRef) != S_OK) {
-                    AppLog.put("WebView2 获取 CoreWebView2 失败")
-                    comRelease(controller)
-                    User32.INSTANCE.DestroyWindow(hwnd)
-                    return@runOnLoop null
-                }
-                WebView2Instance(hwnd, controller, webviewRef.value, environment).apply {
-                    toolbar = if (visible && toolbarSpec != null) {
-                        val client = WebView2Loop.clientRect(hwnd)
-                        WebView2Toolbar(
-                            hwnd,
-                            toolbarSpec.title,
-                            toolbarSpec.isLogin,
-                            toolbarSpec.saveResult,
-                            toolbarSpec.rssActions,
-                            toolbarSpec.sourceKey,
-                        ).also {
-                            // 2026-08-06 标准 ToolbarWindow32 控件: 创建子窗口 + 按钮 + 进度条
-                            it.create()
-                            it.resize(client.right)
+            return withTimeoutOrNull(CREATE_TIMEOUT_MS) {
+                suspendCancellableCoroutine<WebView2Instance?> { cont ->
+                    WebView2Loop.post {
+                        if (!cont.isActive) {
+                            vtbl(controller, Wv2.CTRL_CLOSE)
+                            comRelease(controller)
+                            User32.INSTANCE.DestroyWindow(hwnd)
+                            return@post
                         }
-                    } else null
-                    applyLayout()
-                    applyDefaultSettings()
-                    if (insecure) {
-                        // 解析页自动起播: 放行 AUTOPLAY 权限请求
-                        // (等价 Android mediaPlaybackRequiresUserGesture=false)
-                        bindAutoplayPermission()
-                        // 证书错误放行: 等价 Android SslErrorHandler.proceed()
-                        bindServerCertificateError()
-                    }
-                    bindEvents(sniffResources)
-                    WebView2Loop.hookWindow(hwnd) { message, wParam, lParam ->
-                        val t = toolbar
-                        when (message) {
-                            WinUser.WM_SIZE -> {
-                                // 同步工具栏/进度条尺寸 (标准控件由系统重绘, 无残留)
-                                val w = loword(lParam)
-                                t?.resize(w)
-                                applyLayout()
-                                false
-                            }
+                        var assembled: WebView2Instance? = null
+                        val instance = try {
+                            val webviewRef = PointerByReference()
+                            if (vtbl(controller, Wv2.CTRL_GET_CORE_WEBVIEW2, webviewRef) != S_OK) {
+                                AppLog.put("WebView2 获取 CoreWebView2 失败")
+                                comRelease(controller)
+                                User32.INSTANCE.DestroyWindow(hwnd)
+                                null
+                            } else {
+                                WebView2Instance(hwnd, controller, webviewRef.value, environment).also {
+                                    assembled = it
+                                }.apply {
+                                    toolbar = if (visible && toolbarSpec != null) {
+                                        val client = WebView2Loop.clientRect(hwnd)
+                                        WebView2Toolbar(
+                                            hwnd,
+                                            toolbarSpec.title,
+                                            toolbarSpec.isLogin,
+                                            toolbarSpec.saveResult,
+                                            toolbarSpec.rssActions,
+                                            toolbarSpec.sourceKey,
+                                        ).also {
+                                            // 2026-08-06 标准 ToolbarWindow32 控件: 创建子窗口 + 按钮 + 进度条
+                                            it.create()
+                                            it.resize(client.right)
+                                        }
+                                    } else null
+                                    applyLayout()
+                                    applyDefaultSettings()
+                                    if (insecure) {
+                                        // 解析页自动起播: 放行 AUTOPLAY 权限请求
+                                        // (等价 Android mediaPlaybackRequiresUserGesture=false)
+                                        bindAutoplayPermission()
+                                        // 证书错误放行: 等价 Android SslErrorHandler.proceed()
+                                        bindServerCertificateError()
+                                    }
+                                    bindEvents(sniffResources)
+                                    WebView2Loop.hookWindow(hwnd) { message, wParam, lParam ->
+                                        val t = toolbar
+                                        when (message) {
+                                            WinUser.WM_SIZE -> {
+                                                // 同步工具栏/进度条尺寸 (标准控件由系统重绘, 无残留)
+                                                val w = loword(lParam)
+                                                t?.resize(w)
+                                                applyLayout()
+                                                false
+                                            }
 
-                            // 标准 Button 控件按钮点击 (jna WinUser 未定义 WM_COMMAND, 自定义常量)
-                            WM_COMMAND -> {
-                                t?.onCommand(wParam, lParam) == true
-                            }
+                                            // 标准 Button 控件按钮点击 (jna WinUser 未定义 WM_COMMAND, 自定义常量)
+                                            WM_COMMAND -> {
+                                                t?.onCommand(wParam, lParam) == true
+                                            }
 
-                            // 关闭统一走 onWindowClose -> close(), 不让 DefWindowProc 直接销毁
-                            WinUser.WM_CLOSE -> {
-                                runCatching { onWindowClose?.invoke() }
-                                true
-                            }
+                                            // 关闭统一走 onWindowClose -> close(), 不让 DefWindowProc 直接销毁
+                                            WinUser.WM_CLOSE -> {
+                                                runCatching { onWindowClose?.invoke() }
+                                                true
+                                            }
 
-                            else -> false
+                                            else -> false
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (error: Throwable) {
+                            val resource = assembled
+                            if (resource != null) resource.close() else {
+                                vtbl(controller, Wv2.CTRL_CLOSE)
+                                comRelease(controller)
+                                User32.INSTANCE.DestroyWindow(hwnd)
+                            }
+                            cont.resumeWithException(error)
+                            return@post
                         }
+                        cont.resume(instance) { _, resource, _ -> resource?.close() }
                     }
                 }
+            } ?: run {
+                AppLog.put("WebView2 实例装配超时或失败 (${CREATE_TIMEOUT_MS}ms)")
+                null
             }
         }
     }

@@ -120,7 +120,6 @@ internal object GtkLibs {
         fun g_main_context_wakeup(context: Pointer?)
         fun g_idle_add(function: GSourceFunc, data: Pointer?): Int
         fun g_source_remove(source: Int): Int
-        fun g_list_next(list: Pointer): Pointer?
         fun g_list_free(list: Pointer)
         fun g_list_length(list: Pointer): Int
     }
@@ -352,24 +351,26 @@ internal object GtkLibs {
             error: GErrorRef?,
         ): Int
 
+        fun webkit_cookie_manager_delete_cookie(
+            manager: Pointer,
+            cookie: Pointer,
+            cancellable: Pointer?,
+            callback: AsyncReadyCallback?,
+            userData: Pointer?,
+        )
+
+        fun webkit_cookie_manager_delete_cookie_finish(
+            manager: Pointer,
+            res: Pointer,
+            error: GErrorRef?,
+        ): Int
+
         fun webkit_cookie_manager_set_accept_policy(manager: Pointer, policy: Int)
         fun webkit_cookie_manager_set_persistent_storage(
             manager: Pointer,
             filename: String,
             storageManager: Int,
         )
-
-        // --- WebKitCookie (2.40 起 opaque, 仅用 getter) ---
-        fun webkit_cookie_new(
-            name: String,
-            value: String,
-            domain: String,
-            path: String,
-            expires: Double,
-        ): Pointer
-
-        fun webkit_cookie_get_name(cookie: Pointer): String
-        fun webkit_cookie_get_value(cookie: Pointer): String
 
         // --- WebKitWebResource ---
         fun webkit_web_resource_get_uri(resource: Pointer): String?
@@ -417,11 +418,24 @@ internal object GtkLibs {
     // ==================== libsoup 3 (libsoup-3.0.so.0) ====================
 
     /**
-     * libsoup3 请求头读写 (只绑最老稳定符号)。
+     * libsoup3 (SoupCookie 构造/读取/释放 + 请求头读写; WebKitCookieManager 的 cookie 实际是
+     * SoupCookie, libsoup3 是 webkit2gtk-4.1 必要依赖)。
      * `webkit_uri_request_get_http_headers` 返回的 SoupMessageHeaders 由 request 拥有,
-     * 不需 unref; 写入用 replace/append 直接改其内容。
+     * 不需 unref; 写入用 replace/append 直接改其内容。soup_cookie_new max_age: -1 = session。
      */
     interface Soup3 : Library {
+        fun soup_cookie_new(
+            name: String,
+            value: String,
+            domain: String,
+            path: String,
+            maxAge: Int,
+        ): Pointer
+
+        fun soup_cookie_get_name(cookie: Pointer): String
+        fun soup_cookie_get_value(cookie: Pointer): String
+        fun soup_cookie_free(cookie: Pointer)
+
         fun soup_message_headers_get_one(headers: Pointer, name: String): String?
         fun soup_message_headers_get_list(headers: Pointer, name: String): String?
         fun soup_message_headers_replace(headers: Pointer, name: String, value: String)

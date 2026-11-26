@@ -154,7 +154,7 @@ actual fun KmpRequestBuilder.postMultipart(type: String?, form: Map<String, Any>
     }
     endBytes.copyInto(bodyBytes, destinationOffset = offset)
 
-    // 用 commonMain 工厂方法构造 body (ios/ohos 各自 actual 内部用 NativeKmp*/OhosKmp* 包装),
+    // 用 commonMain 工厂方法构造 body (native actual 内部用 NativeKmp* 包装),
     // contentType 设为 multipart/form-data; boundary=...
     val contentTypeStr = (type ?: "multipart/form-data") + "; boundary=$boundary"
     val requestBody = bodyBytes.toKmpRequestBody(contentTypeStr.toKmpMediaType())

@@ -328,10 +328,7 @@ class OhosHttpTtsPlayer : HttpTtsPlayer, OhosNativeBridge.MediaEventListener {
         }
     }
 
-    /**
-     * 通过鸿蒙原生 HTTP provider 下载。底层由 KmpHttpTypes.ohos.kt 经 napi 调用
-     * `@ohos.net.http`，避免依赖没有 ohosArm64 变体的 Ktor。
-     */
+    /** 通过原生共享 HTTP 客户端下载完整响应体。 */
     private suspend fun downloadBytes(url: String, headers: Map<String, String>): ByteArray {
         val request = KmpRequestBuilder()
             .url(url)

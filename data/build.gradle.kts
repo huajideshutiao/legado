@@ -467,6 +467,9 @@ kotlin {
                     // EpubParser 全链只被 nativeMain 消费: 依赖声明在此, Android/desktop
                     // 不解析; ohos 配置经 OhosTargetConventionPlugin 替换为 :modules:epub4kmp-ohos
                     implementation(libs.epub4kmp.core)
+                    // CF 挑战根 URL/host 提取复用 Ktor Url (两端各自已带同库: ios 3.5.2 /
+                    // ohos 3.3.3 fork); 禁止手写 substring 解析 (丢端口/IPv6 方括号)
+                    implementation(libs.ktor.client.core)
                 }
             }
         } else null
@@ -476,7 +479,6 @@ kotlin {
                 dependsOn(nativeMain!!)
                 dependencies {
                     implementation(libs.androidx.sqlite.framework)
-                    implementation(libs.ktor.client.core)
                     implementation(libs.ktor.client.darwin)
                 }
                 // 非 mac: nskeyvalueobserving cinterop (需 Xcode sysroot) 无法生成,
@@ -517,8 +519,7 @@ kotlin {
             val ohosMain = maybeCreate("ohosMain").apply {
                 dependsOn(nativeMain!!)
                 dependencies {
-                    implementation(libs.ktor.client.core)
-                    implementation(libs.ktor.client.cio)
+                    implementation(libs.ktor.client.curl)
                 }
             }
             maybeCreate("ohosArm64Main").apply {

@@ -17,15 +17,17 @@ interface DesktopChallengeEngine {
     fun isAvailable(): Boolean
 
     /**
-     * 离屏加载 url 并轮询浏览器 cookie (注入 CookieStore 既有 cookie 后导航):
-     * [isSolved] 命中即返回命中时该 url 的完整 cookie 串; 超过 [timeoutMs] 抛异常
-     * (调用方按绕过失败处理)。挑战页自动重导航属正常流程, 实现不得中断轮询。
+     * 离屏加载 url 并轮询引擎 cookie 库: 引擎实现负责解前读引擎库该 url 的旧 cf_clearance
+     * 作统一判定基线并定向清理 (业务层 cf_clearance 由调用方先清), 失败/取消收尾清本轮
+     * 引擎侧凭证; [isSolved] 命中且与基线不同即返回命中时完整 cookie 串; 超过 [timeoutMs]
+     * 抛异常 (调用方按绕过失败处理); 挑战页自动重导航属正常流程, 实现不得中断轮询。
      */
     suspend fun awaitChallengeCookies(
         url: String,
         headerMap: Map<String, String>?,
         delayTimeMs: Long = 1000L,
         timeoutMs: Long,
+        cookieUrl: String = url,
         isSolved: (cookies: String) -> Boolean,
     ): String
 }

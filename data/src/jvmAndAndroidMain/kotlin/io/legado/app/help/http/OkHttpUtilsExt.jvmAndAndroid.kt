@@ -12,14 +12,18 @@ import okio.buffer
 import okio.source
 import java.io.File
 import java.nio.charset.Charset
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * OkHttp 工具扩展 actual 实现 (jvmAndAndroidMain)。
  *
  * 原为 jvmAndAndroidMain 端独立 fun, AnalyzeUrlCore 下沉 commonMain 后提升为 actual。
  *
- * - [newCallStrResponse]: 依赖 [text] (Charset), 委托 newCallResponse + body.text()
+ * - [newCallStrResponse]: 依赖 [text] (Charset), 委托 newCallConsume + body.text(),
+ *   读体在 awaitConsume 回调内完成, 取消可经 call.cancel 中断
+ * - [limitCallTimeout]: 复用真实 OkHttp Call.timeout(), 按更短原则设置剩余总超时
  * - [text]: 依赖 java.nio.charset.Charset + EncodingDetect (icu4j)
  * - [decompressed]: 依赖 java.util.zip.ZipInputStream + RealResponseBody
  * - [postMultipart]: 依赖 java.io.File + asRequestBody;零字段时只发结束分隔行
@@ -31,10 +35,21 @@ import java.util.zip.ZipInputStream
 actual suspend fun KmpHttpClient.newCallStrResponse(
     retry: Int,
     builder: KmpRequestBuilder.() -> Unit
-): StrResponse {
-    return newCallResponse(retry, builder).let {
-        StrResponse(it, it.body.text())
-    }
+): StrResponse = newCallConsume(retry, builder) { StrResponse(it, it.body.text()) }
+
+/**
+ * 剩余预算只收紧 timeout (call.timeout() 构造时预置 client callTimeout, 0=不限);
+ * 另设绝对 deadlineNanoTime: AsyncCall 排队后才 timeout.enter, 绝对截止使排队耗时也计入
+ * 书源截止; 已有更短/更早配置不扩大。
+ */
+internal actual fun KmpCall.limitCallTimeout(timeoutMillis: Long) {
+    val remainingNanos = timeoutMillis.milliseconds.inWholeNanoseconds
+    val timeout = timeout()
+    val timeoutNanos = timeout.timeoutNanos()
+    timeout.timeout(if (timeoutNanos > 0) minOf(timeoutNanos, remainingNanos) else remainingNanos, TimeUnit.NANOSECONDS)
+    val deadlineNanos = System.nanoTime() + remainingNanos
+    if (timeout.hasDeadline()) timeout.deadlineNanoTime(minOf(timeout.deadlineNanoTime(), deadlineNanos))
+    else timeout.deadlineNanoTime(deadlineNanos)
 }
 
 actual fun KmpResponseBody.text(encode: String?): String {

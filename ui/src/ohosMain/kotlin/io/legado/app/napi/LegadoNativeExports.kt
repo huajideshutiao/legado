@@ -98,7 +98,7 @@ object LegadoNativeExports {
     }
 
     /**
-     * 二进制混合协议 dispatch 公共包装 (Http/Image 桥): 控制面 JSON + 数据面裸字节 → C++。
+     * 二进制混合协议 dispatch 公共包装 (Image/PDF 桥): 控制面 JSON + 数据面裸字节 → C++。
      *
      * 字节用 [usePinned] 零拷贝直传 (pinned 期间调用 [dispatch], C++ 侧同步 malloc 深拷贝后返回,
      * 故 pinned 块内安全); 无字节面时传 null 指针 + 长度 0。
@@ -781,73 +781,13 @@ object LegadoNativeExports {
         OhosNativeBridge.onCryptoResult(requestId, result.toKString())
     }
 
-    // ===== Http tsfn 注入 + ArkTS → Kotlin 结果回调 (KP8+, 同 Image/Crypto 模式) =====
-
-    /**
-     * 注入 http dispatch 函数指针 (由 legado_napi.cpp RegisterHttpCallback 调用)。
-     *
-     * 同 [registerImageFn]/[registerCryptoFn], 注入到 [OhosNativeBridge.httpTsfn],
-     * 使 KMP [OhosNativeBridge.invokeHttpSync] 能跨线程 dispatch HTTP 请求到 ArkTS。
-     * ArkTS HttpBridgeHandler 处理完成后通过 [httpCallback] (@CName legado_http_callback) 回送结果。
-     *
-     * # 混合协议 (JSON + 裸字节, 同 WebView 桥思路)
-     * [dispatch] 接收控制面 JSON (requestId/action/payload) + 数据面裸字节 (请求 body)。
-     * 字节经 usePinned 零拷贝直传 C++ (ohos_http_dispatch 内 malloc 深拷贝, 因 tsfn 异步投递
-     * 原指针生命周期不可控), C++ 用 napi_create_external_arraybuffer 包成 ArrayBuffer 传给 ArkTS,
-     * 不经 base64 (避免 33% 体积膨胀 + 双端编解码拷贝), 二进制保真。
-     *
-     * @param dispatch C++ tsfn dispatch 入口 (`ohos_http_dispatch`),
-     *   类型 `void(*)(const char*, const void*, size_t)` (JSON + 裸字节 + 长度)
-     */
-    @CName("legado_register_http_fn")
-    fun registerHttpFn(dispatch: CPointer<CFunction<(CPointer<ByteVar>, COpaquePointer?, ULong) -> Unit>>) {
-        OhosNativeBridge.registerHttpFn { json, bytes ->
-            dispatchBinary(dispatch, json, bytes)
-        }
-    }
-
-    /**
-     * ArkTS → Kotlin HTTP 请求结果回调 (由 legado_napi.cpp HttpCallback 调用, 混合协议)。
-     *
-     * 调用链: `ArkTS httpCallback(requestId, resultJson, body?)` → napi (legado_napi.cpp HttpCallback) →
-     * dlsym("legado_http_callback") → 本函数 → [OhosNativeBridge.onHttpResult] →
-     * 唤醒 [OhosNativeBridge.invokeHttpSync] 中阻塞的 CompletableDeferred。
-     *
-     * # 跨语言传递
-     * - [requestId]: 64 位整数, 与 [OhosNativeBridge.invokeHttpSync] 生成的 requestId 一致
-     * - [result]: 控制面结果 JSON (HttpResponsePayload, 不含 body):
-     *   - 成功: `{ ok: true, code: <int>, message: "<string>", headers: [...] }`
-     *   - 失败: `{ ok: false, error: "<string>" }`
-     * - [bytes]: 数据面响应 body 裸字节 (C++ 用 napi_get_arraybuffer_info 零拷贝取
-     *   ArrayBuffer 数据指针; 无 body 时为 null)
-     * - [bytesLen]: [bytes] 长度 (无 body 时为 0)
-     *
-     * @param requestId 请求 ID (与 invokeHttpSync 生成的 requestId 对应)
-     * @param result ArkTS 返回的控制面结果 JSON 字符串 (UTF-8 C 字符串)
-     * @param bytes ArkTS 返回的数据面响应 body 指针 (ArrayBuffer data, 无 body 时为 null)
-     * @param bytesLen 数据面字节长度 (无 body 时为 0)
-     */
-    @CName("legado_http_callback")
-    fun httpCallback(
-        requestId: Long,
-        result: CPointer<ByteVar>,
-        bytes: COpaquePointer?,
-        bytesLen: ULong
-    ) {
-        OhosNativeBridge.onHttpResult(
-            requestId,
-            result.toKString(),
-            bytes.toByteArrayOrNull(bytesLen)
-        )
-    }
-
-    // ===== WebView tsfn 注入 + ArkTS → Kotlin 结果回调 (同 Http/Image 模式) =====
+    // ===== WebView tsfn 注入 + ArkTS → Kotlin 结果回调 (同 Image/Crypto 模式) =====
 
     /**
      * 注入 webView dispatch 函数指针 (由 legado_napi.cpp RegisterWebViewCallback 调用)。
      *
-     * 同 [registerHttpFn], 注入到 [OhosNativeBridge.webViewTsfn],
-     * 使 KMP [OhosNativeBridge.invokeWebViewSync] 能跨线程 dispatch 后台 WebView 请求到 ArkTS。
+     * 同 [registerImageFn], 注入到 [OhosNativeBridge.webViewTsfn],
+     * 使 KMP [OhosNativeBridge.invokeWebView] 能跨线程 dispatch 后台 WebView 请求到 ArkTS。
      * ArkTS WebViewBridgeHandler 用隐藏 Web 组件加载页面 + 执行 JS 取源码,
      * 完成后通过 [webViewCallback] (@CName legado_webview_callback) 回送结果。
      *
@@ -872,16 +812,16 @@ object LegadoNativeExports {
      *
      * 调用链: `ArkTS webViewCallback(requestId, resultJson, bodyRaw)` → napi (legado_napi.cpp WebViewCallback) →
      * dlsym("legado_webview_callback") → 本函数 → [OhosNativeBridge.onWebViewResult] →
-     * 唤醒 [OhosNativeBridge.invokeWebViewSync] 中阻塞的 CompletableDeferred。
+     * 唤醒 [OhosNativeBridge.invokeWebView] 中阻塞的 CompletableDeferred。
      *
      * # 跨语言传递
-     * - [requestId]: 64 位整数, 与 [OhosNativeBridge.invokeWebViewSync] 生成的 requestId 一致
+     * - [requestId]: 64 位整数, 与 [OhosNativeBridge.invokeWebView] 生成的 requestId 一致
      * - [result]: 控制面结果 JSON (WebViewResult 格式, 不含 body):
      *   - 成功: `{ ok: true, url, cookie? }`
      *   - 失败: `{ ok: false, error }`
      * - [body]: 数据面裸源码/命中 URL (不经 JSON 转义, UTF-8 C 字符串, 失败时为空串)
      *
-     * @param requestId 请求 ID (与 invokeWebViewSync 生成的 requestId 对应)
+     * @param requestId 请求 ID (与 invokeWebView 生成的 requestId 对应)
      * @param result ArkTS 返回的控制面结果 JSON 字符串 (UTF-8 C 字符串)
      * @param body ArkTS 返回的数据面裸源码字符串 (UTF-8 C 字符串)
      */
@@ -941,13 +881,11 @@ object LegadoNativeExports {
      *
      * 调用链: `ArkTS platformEvent(eventJson)` → napi (legado_napi.cpp PlatformEvent) →
      * dlsym("legado_platform_event") → 本函数 → [OhosNativeBridge.onPlatformEvent] →
-     * OhosPlatformEventChannel 按 type 分发到 [OhosDownloadProgressEvents] / [OhosAppLifecycle]。
+     * OhosPlatformEventChannel 按 type 分发到 [OhosAppLifecycle] 等各事件消费方。
      *
-     * 两个事件源 (HTTP 下载进度 / 应用生命周期) 共用一个通道与一个 @CName 符号,
-     * 避免每个功能各建一套 C++ tsfn / napi 入口。
+     * 各事件源共用一个通道与一个 @CName 符号, 避免每个功能各建一套 C++ tsfn / napi 入口。
      *
      * @param event 事件 JSON (UTF-8 C 字符串):
-     *   - HTTP 下载进度: `{"type":"httpProgress","url":"...","bytesReceived":123,"totalBytes":456,"isComplete":false}`
      *   - 应用生命周期: `{"type":"lifecycle","event":"onForeground"|"onBackground"}`
      */
     @CName("legado_platform_event")
@@ -999,12 +937,12 @@ object LegadoNativeExports {
         }
     }
 
-    // ===== FilePicker tsfn 注入 + ArkTS → Kotlin 结果回调 (KP8+, 同 Image/Crypto/Http 模式) =====
+    // ===== FilePicker tsfn 注入 + ArkTS → Kotlin 结果回调 (KP8+, 同 Image/Crypto 模式) =====
 
     /**
      * 注入 filePicker dispatch 函数指针 (由 legado_napi.cpp RegisterFilePickerCallback 调用)。
      *
-     * 同 [registerImageFn]/[registerCryptoFn]/[registerHttpFn], 注入到 [OhosNativeBridge.filePickerTsfn],
+     * 同 [registerImageFn]/[registerCryptoFn], 注入到 [OhosNativeBridge.filePickerTsfn],
      * 使 KMP [OhosNativeBridge.invokeFilePickerSync] 能跨线程 dispatch 文件选择请求到 ArkTS。
      * ArkTS FilePickerBridgeHandler 处理完成后通过 [filePickerCallback] (@CName legado_file_picker_callback) 回送结果。
      *

@@ -393,53 +393,14 @@ export interface LegadoNativeBridge {
    */
   cryptoCallback(requestId: number, result: string): void;
 
-  // ===== Http tsfn 回调注册 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image/Crypto 模式) =====
-
-  /**
-   * 注册 Http 回调 (KMP → ArkTS 跨线程 dispatch, HTTP 请求, 混合协议)。
-   *
-   * C++ 侧创建 napi_threadsafe_function 包装 [callback], 并通过 @CName legado_register_http_fn
-   * 把 dispatch 函数指针注入 Kotlin OhosNativeBridge.httpTsfn。此后 KMP 调用
-   * OhosNativeBridge.invokeHttpSync 时, JSON 请求跨线程 dispatch 到此 [callback],
-   * 由 ArkTS 调 @ohos.net.http (http.createHttp().request)。
-   * 处理完成后通过 [httpCallback] 回送结果给 Kotlin。
-   *
-   * # 混合协议 (KP9+, 同 WebView 桥思路)
-   * 请求 body 字节由 C++ 用 napi external ArrayBuffer 零拷贝包装, 作为第二参数 [body] 传入
-   * (无 body 时为 undefined); 控制面小字段 (url/method/headers/超时/代理) 留在 JSON。
-   *
-   * @param callback 接收 (json, body?): json 为请求 JSON `{ requestId, action, payload }`:
-   *   - action='execute': payload=`{ url, method, headers, contentType?, timeoutMs }` (不含 body)
-   *                       + body=请求体 ArrayBuffer → http.createHttp().request(url, options, cb),
-   *                       回送 HttpResponsePayload (控制面) + 响应 body (httpCallback 第三参)
-   *   - action='cancel':  payload=空 → 销毁对应 httpRequest, 回送 `{ ok: true }`
-   */
-  registerHttpCallback(callback: (json: string, body: ArrayBuffer | undefined) => void): void;
-
-  /**
-   * Http 请求结果回调 (ArkTS → Kotlin, 混合协议)。
-   *
-   * ArkTS 侧处理完 execute/cancel 后, 通过此方法把结果
-   * 回送给 Kotlin, 唤醒 OhosNativeBridge.invokeHttpSync 中阻塞的 CompletableDeferred。
-   *
-   * @param requestId 请求 ID (与 invokeHttpSync 生成的 requestId 对应)
-   * @param result 控制面结果 JSON:
-   *   - execute 成功: `{ ok: true, code: <int>, message: '<string>', headers: [...] }`
-   *     (响应 body 走 [body] 裸参, 不经 base64)
-   *   - 失败: `{ ok: false, error: '<string>' }`
-   *   - cancel: `{ ok: true }`
-   * @param body 数据面响应 body 裸字节 (二进制保真; 无 body 时可省略)
-   */
-  httpCallback(requestId: number, result: string, body?: ArrayBuffer): void;
-
   /**
    * 统一平台事件推送 (ArkTS → Kotlin 单向, 单通道复用)。
    *
    * C++ 侧经 dlsym("legado_platform_event") 转发到 Kotlin OhosNativeBridge.onPlatformEvent,
-   * 由 OhosPlatformEventChannel 按 type 分发 (httpProgress → OhosDownloadProgressEvents,
-   * lifecycle → OhosAppLifecycle)。事件方向恒为 ArkTS → Kotlin, 无 tsfn。
+   * 由 OhosPlatformEventChannel 按 type 分发 (lifecycle → OhosAppLifecycle,
+   * colorMode → NativeSystemTheme 等)。事件方向恒为 ArkTS → Kotlin, 无 tsfn。
    *
-   * @param event 事件 JSON `{ type: 'httpProgress' | 'lifecycle' | ... | 'notificationAction' | 'continuousTaskCancel', ... }`
+   * @param event 事件 JSON `{ type: 'lifecycle' | 'colorMode' | ... | 'notificationAction' | 'continuousTaskCancel', ... }`
    */
   platformEvent(event: string): void;
 

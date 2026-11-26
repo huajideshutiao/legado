@@ -211,9 +211,8 @@ class OhosAudioPlayCommander : NowPlayingSessionHost() {
      * 最终名用不声称格式的 `.audio`: 直链音频的容器格式不定 (mp3/m4a/flac 皆有), 而桥侧按 fd
      * 装源 (`MediaBridgeHandler.ets`: `player.url = 'fd://' + fd`), 不靠扩展名判格式。
      *
-     * 内存口径: 这一端拿不到流 —— ArkTS 侧把 dataReceive 的分段拼成完整 ArrayBuffer 后才回送
-     * Kotlin (`HttpBridgeHandler.ets` 的 dataEnd → concatChunks), 响应体到 Kotlin 时已整份驻留,
-     * byteStream() 只是它的包装; 故落盘即整份写, 不为内存另加缓冲层。
+     * 内存口径: 这一端拿不到流 —— 响应体到 Kotlin 时已整份驻留, byteStream() 只是它的包装;
+     * 故落盘即整份写, 不为内存另加缓冲层。
      *
      * 写不进/改名失败抛异常, 由 [fallbackToDownload] 的既有失败路径收尾; 临时件由契约在写失败与
      * 改名失败两条退出路径上删掉, 进程被强杀留下的那份随 [AUDIO_CACHE_DIR] 整目录回收。

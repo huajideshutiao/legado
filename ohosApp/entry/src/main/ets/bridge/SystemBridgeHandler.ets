@@ -23,7 +23,7 @@ import { UIContext } from '@ohos.arkui.UIContext';
  *   [handleOpenUrl] → context.startAbility(Want.uri=url)
  *
  * # 设计说明
- * - 与 ImageBridgeHandler / CryptoBridgeHandler / HttpBridgeHandler 不同, 本 handler 是
+ * - 与 ImageBridgeHandler / CryptoBridgeHandler 不同, 本 handler 是
  *   fire-and-forget (无 requestId, 无结果回送), 与 Toast/Notification 同模式。
  * - showToast 之前在 EntryAbility.ets 内联实现 (registerToastCallback 回调内), 现抽出至此 handler
  *   统一管理 system 桥接 (与 ImageBridge 等保持一致结构, 便于维护)。

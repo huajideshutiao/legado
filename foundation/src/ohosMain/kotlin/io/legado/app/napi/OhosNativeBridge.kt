@@ -9,13 +9,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.utils.KS_JSON
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -47,10 +52,10 @@ typealias OhosTsfnCallbackGen = (String, Long, Long) -> Unit
 typealias OhosWebViewTsfnCallback = (jsonControl: String, htmlRaw: String) -> Unit
 
 /**
- * Http/Image 桥专用 tsfn 回调类型 (混合协议): 控制面 JSON + 数据面裸字节。
+ * Image/PDF 桥专用 tsfn 回调类型 (混合协议): 控制面 JSON + 数据面裸字节。
  *
- * 与 [OhosWebViewTsfnCallback] (裸 html 字符串) 同思路, 但 HTTP 请求/响应 body 与图片字节是
- * **任意二进制** (下载场景可能是图片/压缩包等), 不能走 UTF-8 字符串保真, 故用 napi ArrayBuffer:
+ * 与 [OhosWebViewTsfnCallback] (裸 html 字符串) 同思路, 但图片/PDF 字节是
+ * **任意二进制** (下载场景可能是压缩包等), 不能走 UTF-8 字符串保真, 故用 napi ArrayBuffer:
  * C++ tsfn call-js 回调把 [bytes] 用 napi_create_external_arraybuffer 包装成 ArrayBuffer
  * 作为第二参数传给 ArkTS 回调, 不经 base64 (避免 33% 体积膨胀 + 双端编解码拷贝)。
  *
@@ -60,12 +65,12 @@ typealias OhosWebViewTsfnCallback = (jsonControl: String, htmlRaw: String) -> Un
 typealias OhosBinaryTsfnCallback = (jsonControl: String, bytes: ByteArray?) -> Unit
 
 /**
- * Http/Image 同步桥统一响应 (混合协议): 控制面 JSON + 数据面裸字节。
+ * Image/PDF 同步桥统一响应 (混合协议): 控制面 JSON + 数据面裸字节。
  * ArkTS → Kotlin 经 @CName legado_xxx_callback(requestId, resultJson, arrayBuffer) 回传,
  * C++ 用 napi_get_arraybuffer_info 零拷贝取 ArrayBuffer 数据指针, Kotlin 侧拷入 ByteArray。
  *
  * @param json 控制面结果 JSON (ok/error 等小字段, 不含大字节)
- * @param bytes 数据面裸字节 (HTTP 响应 body / encode 的 packed 图片; 无字节面时为 null)
+ * @param bytes 数据面裸字节 (encode 的 packed 图片/PDF 字节; 无字节面时为 null)
  */
 data class OhosBinaryBridgeResponse(
     val json: String,
@@ -1074,114 +1079,9 @@ object OhosNativeBridge {
      */
     fun isCryptoBridgeReady(): Boolean = synchronized(lock) { cryptoTsfn != null }
 
-    // ===== Http 同步桥 (tsfn + callback, 混合协议: 控制面 JSON + 数据面裸字节, KP8+) =====
-    // KmpHttpClient 的 newCall/execute 是同步接口, 但 ArkTS @ohos.net.http 只能通过 napi 桥接异步调用。
-    // 采用与 Image/Crypto 完全一致的 "tsfn 发请求 + @CName 回调返回结果" 的同步等待模式,
-    // 传输为混合协议 (同 WebView 桥思路, 大字节面改走 napi 裸参数):
-    //
-    // 请求侧 (Kotlin → ArkTS):
-    //   - 控制面: HttpBridgeRequest(requestId, action, payload) JSON (url/method/headers/timeout 等小字段);
-    //   - 数据面: 请求 body 字节作为 tsfn 回调第二参数 napi ArrayBuffer 裸传
-    //     (不经 base64, 避免 33% 膨胀 + 双端编解码拷贝; body 是任意二进制, ArrayBuffer 保真);
-    // 结果侧 (ArkTS → Kotlin):
-    //   - 控制面: resultJson ({ok,code,message,headers} / {ok:false,error}, 不含 body);
-    //   - 数据面: 响应 body 作为 legado.httpCallback 第三参数 ArrayBuffer 回传。
-    //
-    // 调用链 (以 execute 为例):
-    // KMP OhosKmpCall.execute
-    //   → invokeHttpSync("execute", json, bodyBytes)
-    //   → 生成 requestId, 存入 httpPendingRequests (CompletableDeferred<OhosBinaryBridgeResponse>)
-    //   → httpTsfn(requestJson, bodyBytes)  (fire-and-forget, dispatch 到 ArkTS 主线程)
-    //   → runBlocking { deferred.await() }  (阻塞等待结果)
-    //   → [ArkTS 主线程] HttpBridgeHandler.handleHttpRequest(requestJson, bodyArrayBuffer)
-    //   → http.createHttp().request(url, options, callback)
-    //   → legado.httpCallback(requestId, resultJson, bodyArrayBuffer)  (napi → @CName legado_http_callback)
-    //   → onHttpResult(requestId, resultJson, bodyBytes) → deferred.complete(OhosBinaryBridgeResponse)
-    //   → runBlocking 返回, OhosKmpCall 解析响应
-
-    /** http threadsafe_function 引用 (Kotlin → ArkTS 发送 HTTP 请求, 混合协议双参)。 */
-    @Volatile
-    private var httpTsfn: OhosBinaryTsfnCallback? = null
-
-    /** 待响应的 http 同步请求 Map<requestId, CompletableDeferred<OhosBinaryBridgeResponse>>。 */
-    private val httpPendingRequests =
-        mutableMapOf<Long, CompletableDeferred<OhosBinaryBridgeResponse>>()
-
-    /** http 请求自增 ID (原子性由 [lock] 保护)。 */
-    private var httpRequestCounter = 0L
-
-    /** 注入 http tsfn (由 legado_napi.cpp registerHttpCallback 调用)。 */
-    fun registerHttpFn(tsfn: OhosBinaryTsfnCallback) {
-        synchronized(lock) {
-            httpTsfn = tsfn
-        }
-    }
-
-    /**
-     * http 请求结果回调 (由 ArkTS 侧调 @CName legado_http_callback 触发, 混合协议)。
-     * ArkTS 完成 HTTP 请求后, 把控制面结果 JSON 与数据面响应 body 分两路推送给 Kotlin,
-     * 唤醒 [invokeHttpSync] 中阻塞的 CompletableDeferred。
-     *
-     * @param requestId 对应 [invokeHttpSync] 生成的请求 ID
-     * @param resultJson 控制面结果 JSON (含 ok/code/message/headers 或 ok/error, 不含 body)
-     * @param bodyBytes 数据面响应 body 字节 (二进制保真; 无 body 时为 null)
-     */
-    fun onHttpResult(requestId: Long, resultJson: String, bodyBytes: ByteArray? = null) {
-        val deferred = synchronized(lock) { httpPendingRequests.remove(requestId) }
-        deferred?.complete(OhosBinaryBridgeResponse(resultJson, bodyBytes))
-    }
-
-    /**
-     * 同步调用 http 操作 (阻塞等待 ArkTS 返回结果, 混合协议)。
-     *
-     * @param action 操作类型: "execute" / "cancel"
-     * @param payloadJson 操作参数 JSON (由调用方序列化, 控制面小字段: url/method/headers/超时/代理;
-     *   不含 body, body 字节改走 [bodyBytes] 裸参数)
-     * @param bodyBytes 数据面请求 body 字节 (napi ArrayBuffer 裸传; 无 body 时传 null)
-     * @param timeoutMs 超时毫秒 (默认 60s, HTTP 请求可能较慢)
-     * @return ArkTS 返回的 [OhosBinaryBridgeResponse] (控制面 JSON + 数据面响应 body);
-     *         tsfn 未注册或超时返回 null (调用方抛异常)
-     */
-    fun invokeHttpSync(
-        action: String,
-        payloadJson: String,
-        bodyBytes: ByteArray? = null,
-        timeoutMs: Long = 60000L,
-    ): OhosBinaryBridgeResponse? {
-        val requestId = synchronized(lock) { ++httpRequestCounter }
-        val deferred = CompletableDeferred<OhosBinaryBridgeResponse>()
-        synchronized(lock) { httpPendingRequests[requestId] = deferred }
-
-        val requestJson = KS_JSON.encodeToString(
-            HttpBridgeRequest(requestId = requestId, action = action, payload = payloadJson)
-        )
-        val tsfn = synchronized(lock) { httpTsfn }
-        if (tsfn == null) {
-            // 降级: tsfn 未注册 (napi 未接入阶段), 移除 pending 请求返回 null
-            synchronized(lock) { httpPendingRequests.remove(requestId) }
-            return null
-        }
-        runCatching { tsfn(requestJson, bodyBytes) }.onFailure {
-            // tsfn 调用失败 (module 卸载 / 线程异常), 移除 pending 请求返回 null
-            synchronized(lock) { httpPendingRequests.remove(requestId) }
-            return null
-        }
-
-        // 阻塞等待 ArkTS 回调 (JS 引擎线程阻塞, ArkTS 主线程回调 complete, 不同线程无死锁)
-        val result = runBlocking { withTimeoutOrNull(timeoutMs) { deferred.await() } }
-        synchronized(lock) { httpPendingRequests.remove(requestId) }
-        return result
-    }
-
-    /**
-     * 检查 http 桥是否已就绪 (tsfn 已注入)。
-     * KmpHttpClientBuilder.build 据此判断走真实 @ohos.net.http 实现还是抛异常。
-     */
-    fun isHttpBridgeReady(): Boolean = synchronized(lock) { httpTsfn != null }
-
     // ===== WebView 同步桥 (tsfn + callback, 混合协议: 控制面 JSON + 数据面裸字符串) =====
     // 后台 WebView (书源 webView/webViewGetSource 规则) 在 ArkTS 侧用隐藏 Web 组件承载
-    // (K/N 无法直接实例化 ArkUI Web 组件), 采用与 Image/Http 一致的
+    // (K/N 无法直接实例化 ArkUI Web 组件), 采用与 Image/Crypto 一致的
     // "tsfn 发请求 + @CName 回调返回结果" 的同步等待模式, 但传输格式为混合协议:
     //
     // 请求侧 (Kotlin → ArkTS):
@@ -1241,43 +1141,78 @@ object OhosNativeBridge {
     }
 
     /**
-     * 同步调用后台 WebView 请求 (阻塞等待 ArkTS 返回结果, 混合协议)。
-     *
-     * @param jsonControl 控制面 JSON (WebViewRequestPayload, 不含 html 字段)
-     * @param htmlRaw 数据面裸 HTML 入参 (null/空串表示无 html, 走 url 加载)
-     * @param timeoutMs 超时毫秒 (默认 [io.legado.app.constant.AppConst.timeLimit] 15s)
-     * @return ArkTS 返回的 [WebViewBridgeResponse] (控制面 JSON + 裸源码);
-     *         tsfn 未注册或超时返回 null (调用方抛明确异常)
+     * 挂起版 webView 桥 (suspend 链真实入口): 最外层窗口从函数入口起算 (发送前计时, 绝对截止
+     * deadlineMs 随请求下发), 到期以真实 TimeoutCancellationException 传播并按原 requestId
+     * 发 cancel 控制帧清登记; 取消同理; 迟到回执自然丢弃。
      */
+    suspend fun invokeWebView(
+        jsonControl: String,
+        htmlRaw: String?,
+        timeoutMs: Long,
+        action: String = "request",
+    ): WebViewBridgeResponse? {
+        currentCoroutineContext().ensureActive()   // 已取消不再 dispatch 新任务
+        val requestId = synchronized(lock) { ++webViewRequestCounter }
+        val deferred = CompletableDeferred<WebViewBridgeResponse>()
+        // 绝对截止在函数入口定格并全程同值 (登记/排队耗时已计入; 父截止同样已限定, 不重开);
+        // ArkTS 收消息即按 Date.now 比对, 队列等待不重启预算
+        val deadlineMs = systemCurrentTimeMillis() + timeoutMs
+        try {
+            // 唯一窗口覆盖登记/dispatch/等待全程; 本层到期以真实 TimeoutCancellationException
+            // 传播 (6A: 总截止先到必须走超时, 不转 CF 失败/成功), 不吞归属
+            return withTimeout(timeoutMs) {
+                synchronized(lock) { webViewPendingRequests[requestId] = deferred }
+                try {
+                    val requestJson = KS_JSON.encodeToString(
+                        WebViewBridgeRequest(
+                            requestId = requestId,
+                            action = action,
+                            payload = jsonControl,
+                            deadlineMs = deadlineMs,
+                        )
+                    )
+                    val tsfn = synchronized(lock) { webViewTsfn }
+                        ?: return@withTimeout null   // tsfn 未注册 (宿主未接入 WebViewBridgeHandler)
+                    tsfn(requestJson, htmlRaw ?: "")
+                    deferred.await()
+                } finally {
+                    synchronized(lock) { webViewPendingRequests.remove(requestId) }
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            sendWebViewCancel(requestId)   // 本层窗口到期: 原 requestId 撤销后原样上抛
+            throw e
+        } catch (e: CancellationException) {
+            sendWebViewCancel(requestId)   // 调用方取消: 撤销已 dispatch 的请求
+            throw e
+        }
+    }
+
+    private fun sendWebViewCancel(requestId: Long) {
+        val tsfn = synchronized(lock) { webViewTsfn } ?: return
+        runCatching {
+            tsfn(
+                KS_JSON.encodeToString(
+                    WebViewBridgeRequest(requestId = requestId, action = "cancel", payload = "{\"requestId\":$requestId}")
+                ),
+                "",
+            )
+        }
+    }
+
+    /** 同步等待版 (非协程调用方): [invokeWebView] 的 runBlocking 委托。 */
     fun invokeWebViewSync(
         jsonControl: String,
         htmlRaw: String?,
-        timeoutMs: Long = 15000L
-    ): WebViewBridgeResponse? {
-        val requestId = synchronized(lock) { ++webViewRequestCounter }
-        val deferred = CompletableDeferred<WebViewBridgeResponse>()
-        synchronized(lock) { webViewPendingRequests[requestId] = deferred }
-
-        val requestJson = KS_JSON.encodeToString(
-            WebViewBridgeRequest(requestId = requestId, action = "request", payload = jsonControl)
-        )
-        val tsfn = synchronized(lock) { webViewTsfn }
-        if (tsfn == null) {
-            // 降级: tsfn 未注册 (宿主未接入 WebViewBridgeHandler), 移除 pending 请求返回 null
-            synchronized(lock) { webViewPendingRequests.remove(requestId) }
-            return null
+        timeoutMs: Long = 15000L,
+        action: String = "request"
+    ): WebViewBridgeResponse? = runBlocking {
+        try {
+            invokeWebView(jsonControl, htmlRaw, timeoutMs, action)
+        } catch (e: TimeoutCancellationException) {
+            // 同步层契约: 本层窗口到期返回 null (真实超时归属只在 suspend 链传播)
+            null
         }
-        // html 裸传: 空串等价无 html (ArkTS 侧按 length==0 判定), C 边界不出现 null 指针
-        runCatching { tsfn(requestJson, htmlRaw ?: "") }.onFailure {
-            // tsfn 调用失败 (module 卸载 / 线程异常), 移除 pending 请求返回 null
-            synchronized(lock) { webViewPendingRequests.remove(requestId) }
-            return null
-        }
-
-        // 阻塞等待 ArkTS 回调 (JS 引擎线程阻塞, ArkTS 主线程回调 complete, 不同线程无死锁)
-        val result = runBlocking { withTimeoutOrNull(timeoutMs) { deferred.await() } }
-        synchronized(lock) { webViewPendingRequests.remove(requestId) }
-        return result
     }
 
     /**
@@ -1353,7 +1288,7 @@ object OhosNativeBridge {
     // ===== 统一平台事件桥 (ArkTS → Kotlin 单向推送, 单通道复用) =====
     // 与 mediaEvent/ttsEvent 同方向: ArkTS 侧经 legado.platformEvent(eventJson)
     // (napi → @CName legado_platform_event) 推送统一 JSON 事件, 本入口解析 type 后
-    // 分发到 OhosDownloadProgressEvents (HTTP 下载进度) / OhosAppLifecycle (应用生命周期)。
+    // 分发到 OhosAppLifecycle (应用生命周期) 等各事件消费方。
     // 两个功能共用一个通道与一个 @CName 符号, 避免每个功能各建一套桥。
 
     /**
@@ -1376,11 +1311,9 @@ object OhosNativeBridge {
      * 平台事件回调 (由 ArkTS 侧调 legado.platformEvent 触发, 经 @CName legado_platform_event 转发)。
      *
      * 事件协议与解析见上层 [io.legado.app.napi.OhosPlatformEventChannel] (OhosPlatformEvents.kt):
-     * - HTTP 下载进度: `{type:"httpProgress", url, bytesReceived, totalBytes, isComplete}`
      * - 应用生命周期: `{type:"lifecycle", event:"onForeground"|"onBackground"}`
      *
      * 监听 API:
-     * - HTTP 进度: [io.legado.app.napi.OhosDownloadProgressEvents.addListener]/[removeListener] (同 ProgressManager 形)
      * - 生命周期: [io.legado.app.ui.root.AppForegroundState.isForeground] (全局前后台状态流)
      *
      * 执行线程: ArkTS 主线程直推 (无跨线程 dispatch); 解析/分发失败静默丢弃 (事件通道尽力而为)。
@@ -1720,7 +1653,7 @@ object OhosNativeBridge {
     /** 检查 dialog 桥是否已就绪 (请求走 window tsfn, 故与 [isWindowBridgeReady] 同判据)。 */
     fun isDialogBridgeReady(): Boolean = isWindowBridgeReady()
 
-    // ===== FilePicker 同步桥 (tsfn + callback, KP8+, 同 Image/Crypto/Http 模式) =====
+    // ===== FilePicker 同步桥 (tsfn + callback, KP8+, 同 Image/Crypto 模式) =====
     // 文件选择 (pickDocuments/pickDocumentContent) 是同步接口, 但 ArkTS @ohos.file.picker.DocumentViewPicker
     // 与 @ohos.file.fs 只能通过 napi 桥接异步调用。采用与 Image 完全一致的
     // "tsfn 发请求 + @CName 回调返回结果" 的同步等待模式:
@@ -2442,20 +2375,13 @@ object OhosNativeBridge {
         val payload: String,
     )
 
-    /** http 桥请求 payload (Kotlin → ArkTS, 同 ImageBridgeRequest 结构, action=execute/cancel)。 */
-    @Serializable
-    private data class HttpBridgeRequest(
-        val requestId: Long,
-        val action: String,
-        val payload: String,
-    )
-
-    /** webView 桥请求 payload (Kotlin → ArkTS, 同 HttpBridgeRequest 结构, action=request)。 */
+    /** webView 桥请求 payload (Kotlin → ArkTS, action=request)。 */
     @Serializable
     private data class WebViewBridgeRequest(
         val requestId: Long,
         val action: String,
         val payload: String,
+        val deadlineMs: Long? = null,
     )
 
     /**
@@ -2479,6 +2405,15 @@ object OhosNativeBridge {
         val delayTime: Long = 1000L,
         /** 加载前注入的业务层 cookie ("k1=v1; k2=v2")。 */
         val cookie: String? = null,
+        /** 挑战求解窗 (action="solveChallenge" 专用, 与 ArkTS 侧轮询超时同值; request 不传)。 */
+        val timeoutMs: Long? = null,
+        /**
+         * 原始实际请求 URL (cf 过期/读取的目标 URL; 缺省用 [url])。挑战求解时与
+         * [clearanceCookies] 配套, ArkTS 不复刻域/路径枚举逻辑。
+         */
+        val cookieUrl: String? = null,
+        /** 预生成的完整 cf 过期 Set-Cookie 串列表 (Kotlin 侧 expiredClearanceCookies 产物)。 */
+        val clearanceCookies: List<String> = emptyList(),
     )
 
     /** 请求头单项 (Kotlin → ArkTS)。 */
@@ -2500,6 +2435,8 @@ object OhosNativeBridge {
         val url: String? = null,
         val cookie: String? = null,
         val error: String? = null,
+        /** 真实绝对截止到期 (ArkTS 侧按 deadlineMs 的 Date.now 比对); 取消与明确业务错误不设。 */
+        val timedOut: Boolean = false,
     )
 
     /**

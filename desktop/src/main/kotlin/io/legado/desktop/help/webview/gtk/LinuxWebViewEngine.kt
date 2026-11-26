@@ -19,10 +19,15 @@ import io.legado.desktop.help.webview.gtk.GtkLibs.WEBKIT_LOAD_FINISHED
 import io.legado.desktop.help.webview.gtk.GtkLibs.WEBKIT_LOAD_REDIRECTED
 import io.legado.desktop.help.webview.gtk.GtkLibs.WEBKIT_LOAD_STARTED
 import io.legado.desktop.help.webview.gtk.LinuxWebViewEngine.fetch
+import eu.kanade.tachiyomi.network.interceptor.COOKIE_CLEARANCE
+import eu.kanade.tachiyomi.network.interceptor.clearanceValue
 import io.legado.desktop.help.webview.injectWebViewCookies
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -158,21 +163,32 @@ internal object LinuxWebViewEngine : DesktopWebViewEngineBase() {
 
     /**
      * 无头 CF 挑战求解: 复用 runHtml 的注入/导航路径, 主循环改为原生 cookie 轮询
-     * (WebKitCookieManager, 含 HttpOnly), 超时窗在本方法 withTimeout 保证
-     * (不受 fetch 的 AppConst.timeLimit 限制)。
+     * (WebKitCookieManager, 含 HttpOnly); 引擎 cookie 库旧值作统一判定基线并定向清理,
+     * 超时窗在本方法 withTimeout 保证 (不受 fetch 的 AppConst.timeLimit 限制)。
      */
     override suspend fun awaitChallengeCookies(
         url: String,
         headerMap: Map<String, String>?,
         delayTimeMs: Long,
         timeoutMs: Long,
+        cookieUrl: String,
         isSolved: (cookies: String) -> Boolean,
     ): String {
         if (!isAvailable()) throw NoStackTraceException("WebKitGTK 引擎不可用")
-        val session = GtkLoop.await { GtkSession.create(visible = false) }
-            ?: throw NoStackTraceException("WebKitGTK 会话创建失败")
+        // 会话创建与注入/轮询共享同一超时预算 (不额外提前 20s); 取消丢弃已创建句柄时由 finally 清理
+        val sessionHolder = arrayOfNulls<GtkSession>(1)
+        var solvedCookies: String? = null
         try {
             return withTimeout<String>(timeoutMs) {
+                // 可取消创建: call 取消后迟到的会话立即 destroy, 不再发页面
+                val session = GtkLoop.awaitCancellable(
+                    block = { GtkSession.create(visible = false) },
+                    release = { GtkLoop.post { it.destroy() } },
+                )?.also { sessionHolder[0] = it }
+                    ?: throw NoStackTraceException("WebKitGTK 会话创建失败")
+                // 统一判定基线 = 引擎 cookie 库该 url 的真实旧 cf_clearance, 读出即定向清理
+                val old = clearanceValue(GtkLoop.await { session.cookies(cookieUrl, COOKIE_TIMEOUT_MS) }.orEmpty())
+                GtkLoop.await { session.deleteCookies(COOKIE_CLEARANCE, cookieUrl, COOKIE_TIMEOUT_MS) }
                 val request = WebViewFetchRequest(url = url, headerMap = headerMap, delayTime = delayTimeMs)
                 injectWebViewCookies(request.url, platformLabel) { domain, cookie ->
                     GtkLoop.await { session.addCookies(domain, cookie, COOKIE_TIMEOUT_MS) }
@@ -180,13 +196,29 @@ internal object LinuxWebViewEngine : DesktopWebViewEngineBase() {
                 GtkLoop.await { session.start(request) }
                 while (true) {
                     delay(delayTimeMs)
-                    val cookies = GtkLoop.await { session.cookies(url, COOKIE_TIMEOUT_MS) } ?: continue
-                    if (isSolved(cookies)) return@withTimeout cookies
+                    val cookies = GtkLoop.await { session.cookies(cookieUrl, COOKIE_TIMEOUT_MS) } ?: continue
+                    val clearance = clearanceValue(cookies) ?: continue
+                    if (clearance != old && isSolved(cookies)) {
+                        coroutineContext.ensureActive()
+                        solvedCookies = cookies
+                        return@withTimeout cookies
+                    }
                 }
                 error("unreachable")
             }
         } finally {
-            GtkLoop.post { session.destroy() }
+            sessionHolder[0]?.let { session ->
+                try {
+                    withContext(NonCancellable) {
+                        GtkLoop.await { session.stopLoading() }
+                        if (solvedCookies == null) {
+                            GtkLoop.await { session.deleteCookies(COOKIE_CLEARANCE, cookieUrl, COOKIE_TIMEOUT_MS) }
+                        }
+                    }
+                } finally {
+                    GtkLoop.post { session.destroy() }
+                }
+            }
         }
     }
 

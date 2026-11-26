@@ -36,7 +36,7 @@
       },
       // 网络访问 (normal 级, system_grant 安装即授予), 与 Android 端
       // AndroidManifest 的 android.permission.INTERNET 对齐;
-      // 未申报时 @ohos.net.http 全部请求失败 (HttpBridgeHandler 经它发真实请求)。
+      // 未申报时全部网络请求失败 (Ktor 引擎经它发起真实请求)。
       {
         "name": "ohos.permission.INTERNET"
       },

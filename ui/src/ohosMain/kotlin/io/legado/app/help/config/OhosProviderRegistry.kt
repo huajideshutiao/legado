@@ -23,6 +23,7 @@ import io.legado.app.help.image.NativeBitmapProvider
 import io.legado.app.help.image.OhosImageOps
 import io.legado.app.help.image.registerOhosBookImageLoader
 import io.legado.app.help.http.registerDefaultOhosCookieStoreProvider
+import io.legado.app.help.http.registerOhosNativeChallengeSolver
 import io.legado.app.help.http.registerOhosBackstageWebView
 import io.legado.app.help.http.registerNativeHttpProvider
 import io.legado.app.help.http.registerSharedCookieJarBridge
@@ -270,6 +271,10 @@ fun registerOhosProviders() {
     // 6.3 后台 WebView (隐藏 Web 组件 napi 桥; 桥未就绪时抛明确失败信息让规则层 runCatching;
     // 须在任何 webView 规则解析之前)
     registerOhosBackstageWebView()
+
+    // 6.3.5 CF 挑战求解通道 (复用 webView 桥, action="solveChallenge"; 与后台 WebView 同一
+    // 隐藏 Web 组件队列互斥串行; 桥未就绪时 isAvailable false, 挑战响应交回调用方)
+    registerOhosNativeChallengeSolver()
 
     // 6.5 BitmapProvider (CbzFile/EpubFile 封面提取用, 委托 OhosImageOps 的 PixelMap 解码/编码)
     // 必须在任何封面提取调用之前 (BitmapProviders 未注册时 get() 抛 IllegalStateException)

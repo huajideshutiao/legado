@@ -7,9 +7,12 @@ import webview from '@ohos.web.webview';
 import legado from 'liblegado_napi.so';
 import {
   initWebViewBridge,
+  releaseWebViewBridge,
   handlePageEnd,
   handleErrorReceive,
   handleInterceptRequest,
+  handleBackgroundControllerAttached,
+  releaseBackgroundWebRecord,
   // 前台 Web (可见 Web 组件) 页面事件入口 —— 由 Index.ets 的 LegadoForegroundWeb 组件调用;
   // 命令入口 handleForegroundWebRequest 不在此调用, 它是 EntryAbility 注册的 tsfn 回调实参
   // (legado.registerWebControllerCallback), 见交付报告的「需在 EntryAbility 侧补的清单」。
@@ -274,14 +277,56 @@ function LegadoForegroundWebBuilder(param: object) {
 }
 
 /**
+ * 后台隐藏 Web 组件: 每个后台请求 (requestId) 一个短命实例, 页面生命周期只为该请求;
+ * 控制器就绪后交桥启动加载, 事件均带 requestId+controller 身份上送, 迟到事件不会串请求。
+ */
+@Component
+struct LegadoBackgroundWeb {
+  /** 后台请求身份 (桥记录键; ForEach 以 id.toString 为 key, 新请求必新组件)。 */
+  requestId: number = 0;
+
+  /** 本组件自己的控制器 (每实例独立)。 */
+  private bgController: webview.WebviewController = new webview.WebviewController();
+
+  aboutToDisappear(): void {
+    // 停止加载并解除本实例控制器身份 (记录已终结时桥侧无操作)
+    releaseBackgroundWebRecord(this.requestId, this.bgController);
+  }
+
+  build() {
+    Web({ src: 'about:blank', controller: this.bgController })
+      // visibility(Hidden) 不入渲染但仍执行网络与 JS; 尺寸 1vp 避免 0 尺寸组件被销毁
+      .visibility(Visibility.Hidden)
+      .width(1)
+      .height(1)
+      // JS 取源码与 DOM storage (Turnstile) 都必须打开; 官方文档: 二者未显式调用均默认关闭
+      .javaScriptAccess(true)
+      .domStorageAccess(true)
+      // 控制器就绪 (ArkWeb 官方生命周期回调) 后才交桥启动加载; 记录已取消则不加载直接停
+      .onControllerAttached((): void => {
+        handleBackgroundControllerAttached(this.requestId, this.bgController);
+      })
+      .onPageEnd((event: OnPageEndEvent): void => {
+        handlePageEnd(this.requestId, this.bgController, event.url);
+      })
+      .onErrorReceive((event: OnErrorReceiveEvent): void => {
+        handleErrorReceive(this.requestId, this.bgController, event.error.getErrorInfo());
+      })
+      .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse | undefined => {
+        return handleInterceptRequest(this.requestId, this.bgController, event);
+      })
+  }
+}
+
+/**
  * Legado 鸿蒙 Compose 入口。
  *
  * `@cpf-kmp-cmp/compose` 会依据 lib 中的 backend id 使用 FusionRendererCompose，
  * 把 Compose 绘制接入 ArkUI RenderNode；本页只负责控制器与完整生命周期转发。
  *
- * 隐藏 Web 组件: 书源 webView/webViewGetSource 规则的后台抓取承载 (K/N 无法实例化
- * ArkUI Web 组件, 由本页挂载一个隐藏 Web + WebviewController, WebViewBridgeHandler 驱动,
- * 见 bridge/WebViewBridgeHandler.ets)。
+ * 隐藏 Web 组件: 书源 webView/webViewGetSource 规则与 CF 挑战求解的后台承载 (K/N 无法实例化
+ * ArkUI Web 组件; 本页按桥推送的挂载 id 数组 ForEach 创建短命隐藏组件 LegadoBackgroundWeb,
+ * WebViewBridgeHandler 驱动, 见 bridge/WebViewBridgeHandler.ets)。
  *
  * 前台 Web 组件: 用户可见的网页窗口承载 (书源登录/网页验证回传/RSS 网页阅读/内嵌浏览器),
  * 由 Kotlin OhosWebViewSlot 经 ArkUIView2(name="legadoForegroundWeb") 混排, 对应的 interop
@@ -291,14 +336,16 @@ function LegadoForegroundWebBuilder(param: object) {
 @Component
 struct Index {
   private controller: ArkUIViewController | undefined = undefined;
-  private webController: webview.WebviewController = new webview.WebviewController();
-  @State private webSrc: string = 'about:blank';
+  // 后台请求挂载列表 (桥推送; ForEach 按需创建/卸载短命隐藏组件, 不再有单一常驻隐藏 Web)
+  @State private backgroundWebIds: number[] = [];
   @State private errorMessage: string = 'Compose controller is not ready';
 
   aboutToAppear(): void {
     try {
-      // 隐藏 Web 组件控制器注入 (须在首次 handleWebViewRequest 之前)
-      initWebViewBridge(this.webController);
+      // 后台 Web 桥注入: 桥推送"需挂载的后台请求 id 数组"变化, ForEach 按需创建/卸载隐藏组件
+      initWebViewBridge((ids: number[]): void => {
+        this.backgroundWebIds = ids;
+      });
       // Markdown 查看器桥注入 (K/N MarkdownContent 的 tsfn 渲染请求 + 链接回送事件)。
       // 独立 try: 失败不应阻断 Compose 控制器创建 (仅 Markdown 内容不渲染)。
       try {
@@ -378,21 +425,11 @@ struct Index {
       } else {
         Text(this.errorMessage)
       }
-      // 后台 WebView: 隐藏组件承载书源 webView 规则 (加载 + runJavaScript 取源码)
-      // visibility(Hidden) 不入渲染但仍执行网络请求与 JS; 尺寸 1vp 避免 0 尺寸组件被销毁
-      Web({ src: this.webSrc, controller: this.webController })
-        .visibility(Visibility.Hidden)
-        .width(1)
-        .height(1)
-        .onPageEnd((event: OnPageEndEvent): void => {
-          handlePageEnd();
-        })
-        .onErrorReceive((event: OnErrorReceiveEvent): void => {
-          handleErrorReceive(event.error.getErrorInfo());
-        })
-        .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse | undefined => {
-          return handleInterceptRequest(event);
-        })
+      // 后台 WebView: 每 requestId 一个短命隐藏组件承载书源 webView 规则/CF 挑战
+      // (加载 + runJavaScript 取源码 / 轮询凭证; 普通请求仍单 activeNormal 页串行)
+      ForEach(this.backgroundWebIds, (requestId: number) => {
+        LegadoBackgroundWeb({ requestId: requestId })
+      }, (requestId: number) => requestId.toString())
     }
     .width('100%')
     .height('100%')
@@ -400,6 +437,11 @@ struct Index {
 
   onPageHide(): void {
     this.controller?.onPageHide();
+  }
+
+  aboutToDisappear(): void {
+    // 本页卸载: 解绑后台桥挂载回调并按取消撤销现存后台请求, 防 mountNotify 闭包持有已卸载页面
+    releaseWebViewBridge();
   }
 
   onPageShow(): void {

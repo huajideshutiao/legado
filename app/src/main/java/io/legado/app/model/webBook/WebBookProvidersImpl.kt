@@ -604,7 +604,7 @@ private class BookSourceChallengeCookieResolver : ChallengeCookieResolver {
     override fun remove(url: HttpUrl, cookieNames: List<String>?, maxAge: Int): Int {
         val removed = webkitCookieJar.remove(url, cookieNames, maxAge)
         cookieNames?.forEach {
-            runCatching { CookieStore.removeCookie(url.toString(), it) }
+            CookieStore.removeCookie(url.toString(), it)
         }
         return removed
     }

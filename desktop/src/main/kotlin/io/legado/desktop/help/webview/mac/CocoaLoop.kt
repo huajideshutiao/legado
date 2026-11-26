@@ -3,9 +3,11 @@ package io.legado.desktop.help.webview.mac
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import kotlinx.coroutines.future.await
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CompletableFuture
 import javax.swing.SwingUtilities
+import kotlin.coroutines.resumeWithException
 
 /**
  * Cocoa 主线程投递: AWT 应用的 EDT 即 AppKit 主线程 (AWT 启动时初始化 NSApplication),
@@ -40,4 +42,22 @@ internal object CocoaLoop {
         }
         return withTimeout(AppConst.timeLimit) { future.await() }
     }
+
+    /** 创建结果未交给调用方时，在主线程释放资源。 */
+    suspend fun <T : Any> awaitCancellable(block: () -> T?, release: (T) -> Unit): T? =
+        suspendCancellableCoroutine { cont ->
+            SwingUtilities.invokeLater {
+                ObjC.withAutoreleasePool {
+                    if (cont.isActive) {
+                        val value = try {
+                            block()
+                        } catch (error: Throwable) {
+                            cont.resumeWithException(error)
+                            return@withAutoreleasePool
+                        }
+                        cont.resume(value) { _, resource, _ -> resource?.let(release) }
+                    }
+                }
+            }
+        }
 }

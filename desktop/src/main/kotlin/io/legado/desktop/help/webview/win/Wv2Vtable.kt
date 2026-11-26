@@ -104,6 +104,8 @@ internal object Wv2 {
     const val COOKIE_MGR_CREATE_COOKIE = 3
     const val COOKIE_MGR_GET_COOKIES = 5
     const val COOKIE_MGR_ADD_OR_UPDATE_COOKIE = 6
+    const val COOKIE_MGR_DELETE_COOKIES = 8
+    const val WV_STOP = 43
 
     // ICoreWebView2CookieList
     const val COOKIE_LIST_GET_COUNT = 3

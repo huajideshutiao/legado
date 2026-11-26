@@ -21,10 +21,11 @@ class DesktopWebViewChallengeEngine : DesktopChallengeEngine {
         headerMap: Map<String, String>?,
         delayTimeMs: Long,
         timeoutMs: Long,
+        cookieUrl: String,
         isSolved: (cookies: String) -> Boolean,
     ): String {
         val engine = DesktopWebViewEngines.get()
             ?: throw NoStackTraceException("无可用内嵌浏览器引擎")
-        return engine.awaitChallengeCookies(url, headerMap, delayTimeMs, timeoutMs, isSolved)
+        return engine.awaitChallengeCookies(url, headerMap, delayTimeMs, timeoutMs, cookieUrl, isSolved)
     }
 }

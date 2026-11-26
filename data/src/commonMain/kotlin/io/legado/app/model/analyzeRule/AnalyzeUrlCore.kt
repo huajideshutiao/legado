@@ -24,7 +24,7 @@ import io.legado.app.help.http.addHeaders
 import io.legado.app.help.http.cookieJarHeader
 import io.legado.app.help.http.get
 import io.legado.app.help.http.mergeCookies
-import io.legado.app.help.http.newCallResponse
+import io.legado.app.help.http.newCallConsume
 import io.legado.app.help.http.newCallStrResponse
 import io.legado.app.help.http.postForm
 import io.legado.app.help.http.postJson
@@ -32,6 +32,7 @@ import io.legado.app.help.http.postMultipart
 import io.legado.app.help.http.tagKmp
 import io.legado.app.help.http.toKmpMediaType
 import io.legado.app.help.http.toKmpRequestBody
+import io.legado.app.help.http.withSourceRequestTimeout
 import io.legado.app.help.source.SourceCacheProviders
 import io.legado.app.help.source.SourceDebugLoggers
 import io.legado.app.help.source.SourceNetworkProviders
@@ -349,16 +350,18 @@ open class AnalyzeUrlCore(
         allowWebView: Boolean = true,
     ): StrResponse {
         getByteArrayIfDataUri()?.let { return StrResponse(url, it.toHexString()) }
-        concurrentRateLimiter.withLimit {
-            setCookie()
-            try {
-                return if (option?.useWebView == true && allowWebView) {
-                    getWebViewResponse(jsStr, sourceRegex)
-                } else {
-                    getOkHttpStrResponse()
+        return withSourceOperationTimeout {
+            concurrentRateLimiter.withLimit {
+                setCookie()
+                try {
+                    if (option?.useWebView == true && allowWebView) {
+                        getWebViewResponse(jsStr, sourceRegex)
+                    } else {
+                        getOkHttpStrResponse()
+                    }
+                } finally {
+                    saveCookie()
                 }
-            } finally {
-                saveCookie()
             }
         }
     }
@@ -451,30 +454,44 @@ open class AnalyzeUrlCore(
     /**
      * 访问网站,返回Response
      */
-    suspend fun getResponseAwait(): KmpResponse = concurrentRateLimiter.withLimit {
-        setCookie()
-        try {
-            getClient().newCallResponse(option?.retry ?: 0) {
-                addHeaders(headerMap)
-                tagKmp(String::class, rawUrl)
-                configureRequest()
+    suspend fun getResponseAwait(): KmpResponse =
+        withSourceOperationTimeout { sourceResponseCall { it } }
+
+    /**
+     * 书源请求公共路径: 限流排队/setCookie/统一请求配置/saveCookie, 最终响应体由 [consume]
+     * 在回调内读取 (取消可中断), raw 响应本身不关闭交调用方。
+     */
+    private suspend fun <T> sourceResponseCall(consume: (KmpResponse) -> T): T =
+        concurrentRateLimiter.withLimit {
+            setCookie()
+            try {
+                getClient().newCallConsume(option?.retry ?: 0, {
+                    addHeaders(headerMap)
+                    tagKmp(String::class, rawUrl)
+                    configureRequest()
+                }, consume)
+            } finally {
+                saveCookie()
             }
-        } finally {
-            saveCookie()
         }
-    }
+
+    /**
+     * 一次书源操作的总剩余预算: 显式 callTimeout 在 1..timeLimit 内则保留,
+     * 未设/0(不限)/超上限收口为 timeLimit (15s)。
+     */
+    private suspend fun <T> withSourceOperationTimeout(block: suspend () -> T): T =
+        withSourceRequestTimeout(callTimeout?.takeIf { it in 1..timeLimit } ?: timeLimit, block)
 
     private fun getClient(): KmpHttpClient {
         val client = OkHttpProxyClientProviders.get().getProxyClient(proxy)
         if (readTimeout == null && callTimeout == null) return client
         return client.newBuilder().apply {
-            // OkHttp 5.3.2 提供 KotlinDuration 重载 (kotlin.time.Duration), commonMain 可见,
-            // 替代原 readTimeout(Long, TimeUnit.MILLISECONDS) / callTimeout(Long, TimeUnit.MILLISECONDS) JVM-only API
+            // call 整体上限收口到书源操作上限 timeLimit; 显式 callTimeout 更短则保留
             readTimeout?.let {
                 readTimeout(it.milliseconds)
-                callTimeout((max(timeLimit, it) * 2).milliseconds)
+                callTimeout(timeLimit.milliseconds)
             }
-            callTimeout?.let { callTimeout(it.milliseconds) }
+            callTimeout?.let { callTimeout(it.coerceAtMost(timeLimit).milliseconds) }
         }.build()
     }
 
@@ -491,17 +508,8 @@ open class AnalyzeUrlCore(
     /**
      * 访问网站,返回ByteArray
      */
-    suspend fun getByteArrayAwait(): ByteArray = getByteArrayIfDataUri() ?: run {
-        // KP4 修复: commonMain 没有 kotlin.io.use 扩展函数 (JVM-only),
-        // 用 try-finally 替代 getResponseAwait().use { ... } 保证 response 关闭。
-        // 原 okio.Buffer().use { source.readAll(it); it.readByteArray() } 等价于 ResponseBody.bytes(),
-        // 改用 body.bytes() 避免在 commonMain 直接 import okio.Buffer (iOS/鸿蒙无 okio native variant)
-        val response = getResponseAwait()
-        try {
-            response.body.bytes()
-        } finally {
-            response.close()
-        }
+    suspend fun getByteArrayAwait(): ByteArray = getByteArrayIfDataUri() ?: withSourceOperationTimeout {
+        sourceResponseCall { response -> response.body.bytes().also { response.close() } }
     }
 
     fun getByteArray(): ByteArray = runBlockingInScope(coroutineContext) { getByteArrayAwait() }
@@ -518,22 +526,24 @@ open class AnalyzeUrlCore(
      * 上传文件
      */
     suspend fun upload(fileName: String, file: Any, contentType: String): StrResponse {
-        return OkHttpProxyClientProviders.get().getProxyClient(proxy).newCallStrResponse(option?.retry ?: 0) {
-            url(urlNoQuery)
-            // 对齐原版 GSON.fromJsonObject<HashMap<String, Any>>(option?.body).getOrNull()!! 的 fail-loud:
-            // body 缺失/格式错时直接抛，让书源作者立刻发现，不能静默丢参数发出空表单。
-            @Suppress("UNCHECKED_CAST")
-            val bodyMap = (decodeAnyMapOrNull(option?.body)
-                ?: throw NoStackTraceException(
-                    "上传规则 body 解析失败, 需为 JSON 对象: ${option?.body?.take(120) ?: "null"}"
-                )) as MutableMap<String, Any>
-            bodyMap.forEach { (k, v) ->
-                if (v.toString() == "fileRequest") {
-                    bodyMap[k] =
-                        mapOf("fileName" to fileName, "file" to file, "contentType" to contentType)
+        return withSourceOperationTimeout {
+            OkHttpProxyClientProviders.get().getProxyClient(proxy).newCallStrResponse(option?.retry ?: 0) {
+                url(urlNoQuery)
+                // 对齐原版 GSON.fromJsonObject<HashMap<String, Any>>(option?.body).getOrNull()!! 的 fail-loud:
+                // body 缺失/格式错时直接抛，让书源作者立刻发现，不能静默丢参数发出空表单。
+                @Suppress("UNCHECKED_CAST")
+                val bodyMap = (decodeAnyMapOrNull(option?.body)
+                    ?: throw NoStackTraceException(
+                        "上传规则 body 解析失败, 需为 JSON 对象: ${option?.body?.take(120) ?: "null"}"
+                    )) as MutableMap<String, Any>
+                bodyMap.forEach { (k, v) ->
+                    if (v.toString() == "fileRequest") {
+                        bodyMap[k] =
+                            mapOf("fileName" to fileName, "file" to file, "contentType" to contentType)
+                    }
                 }
+                postMultipart(type, bodyMap)
             }
-            postMultipart(type, bodyMap)
         }
     }
 

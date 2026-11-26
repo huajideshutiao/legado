@@ -8,7 +8,7 @@ import androidx.compose.ui.Modifier
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.coroutine.IoDispatcher
-import io.legado.app.napi.OhosDownloadProgressEvents
+import io.legado.app.help.http.DownloadProgressRegistry
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
 import io.legado.app.ui.book.manga.entities.MangaCellState
 import io.legado.app.ui.book.manga.render.MangaSkiaImage
@@ -18,7 +18,7 @@ import io.legado.app.ui.root.PlatformServiceProviders
 import kotlinx.coroutines.withContext
 
 // 鸿蒙漫画阅读平台能力: 图片流复用 shared 提取器, 渲染走 Skia 三端共用的 MangaSkiaImage
-// (本端只负责把 OhosDownloadProgressEvents 的下载进度接到转圈环心)
+// (本端只负责把 DownloadProgressRegistry 的下载进度接到转圈环心, 与 iOS 同一注册表)
 object OhosMangaReaderPlatform : MangaReaderScreenModel.Platform {
 
     @Composable
@@ -36,10 +36,10 @@ object OhosMangaReaderPlatform : MangaReaderScreenModel.Platform {
     ) {
         val currentOnProgress by rememberUpdatedState(onProgress)
         DisposableEffect(url) {
-            OhosDownloadProgressEvents.addListener(url) { _, _, bytesRead, totalBytes ->
-                currentOnProgress(mangaProgressText(bytesRead, totalBytes))
+            val remove = DownloadProgressRegistry.addListener(url) { bytes, total ->
+                currentOnProgress(mangaProgressText(bytes, total ?: 0L))
             }
-            onDispose { OhosDownloadProgressEvents.removeListener(url) }
+            onDispose { remove() }
         }
         MangaSkiaImage(
             url = url,

@@ -42,17 +42,18 @@ interface DesktopWebViewEngine {
 
     /**
      * 无头 Cloudflare 挑战求解 (离屏, 复用同一浏览器会话; 语义对照 Android
-     * CloudflareInterceptor.resolveWithWebView, 30s 挑战窗由本方法超时保证):
-     * 注入 CookieStore 既有 cookie → 加载 url (UA 按 headerMap 对齐) → 每
-     * [delayTimeMs] 轮询浏览器 cookie (原生 cookie API, 含 HttpOnly), [isSolved]
-     * 命中即返回命中时该 url 的完整 cookie 串; 超过 [timeoutMs] 抛异常。
-     * 挑战页自动重导航属正常流程, 不得中断轮询。
+     * CloudflareInterceptor.resolveWithWebView): 引擎库旧值作统一判定基线并定向清理,
+     * 失败/取消收尾清本轮凭证; 读取/判定限定目标 url 实际范围。注入 CookieStore 既有
+     * cookie → 加载 url (UA 按 headerMap 对齐) → 每 [delayTimeMs] 轮询引擎库
+     * (原生 cookie API, 含 HttpOnly), [isSolved] 命中且与基线不同即返回该 url
+     * 的完整 cookie 串; 超过 [timeoutMs] 抛异常。挑战页自动重导航属正常流程, 不得中断轮询。
      */
     suspend fun awaitChallengeCookies(
         url: String,
         headerMap: Map<String, String>?,
         delayTimeMs: Long = 1000L,
         timeoutMs: Long,
+        cookieUrl: String = url,
         isSolved: (cookies: String) -> Boolean,
     ): String
 

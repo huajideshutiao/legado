@@ -46,9 +46,12 @@ class AndroidCookieJar : CookieJar, ChallengeCookieResolver {
         }
 
         return cookies.split(";")
-            .map { it.substringBefore("=") }
+            .map { it.substringBefore("=").trim() }
+            .filter { it.isNotEmpty() }
             .filterNames()
-            .onEach { manager.setCookie(urlString, "$it=;Max-Age=$maxAge") }
+            // 显式 Path=/: setCookie 缺省 path 取 RFC 6265 default-path (请求路径目录),
+            // 与挑战凭证的 Path=/ 不一致会漏删; 平台无逐 cookie 属性读取接口
+            .onEach { manager.setCookie(urlString, "$it=; Max-Age=$maxAge; Path=/") }
             .count()
     }
 }

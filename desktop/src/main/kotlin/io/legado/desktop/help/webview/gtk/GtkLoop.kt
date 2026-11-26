@@ -8,12 +8,14 @@ import io.legado.desktop.help.webview.gtk.GtkLibs.GErrorRef
 import io.legado.desktop.help.webview.gtk.GtkLoop.await
 import io.legado.desktop.help.webview.gtk.GtkLoop.post
 import kotlinx.coroutines.future.await
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resumeWithException
 
 /**
  * 专用 GTK 线程 + GLib 主循环 (模式同 Windows 的 [io.legado.desktop.help.webview.win.WebView2Loop])。
@@ -194,6 +196,22 @@ internal object GtkLoop {
         }
         return withTimeout(AppConst.timeLimit) { future.await() }
     }
+
+    /** 创建结果未交给调用方时，由 [release] 投递回 GTK 线程释放。 */
+    suspend fun <T : Any> awaitCancellable(block: () -> T?, release: (T) -> Unit): T? =
+        suspendCancellableCoroutine { cont ->
+            post {
+                if (cont.isActive) {
+                    val value = try {
+                        block()
+                    } catch (error: Throwable) {
+                        cont.resumeWithException(error)
+                        return@post
+                    }
+                    cont.resume(value) { _, resource, _ -> resource?.let(release) }
+                }
+            }
+        }
 
     // ==================== GTK 线程内同步等待异步回调的驱动工具 ====================
 

@@ -11,9 +11,8 @@ import kotlinx.atomicfu.locks.synchronized
  * commonMain 中 [OkHttpClientProviders] / [OkHttpProxyClientProviders] 是 provider 注入容器,
  * 桌面端注册 [io.legado.desktop.http.DesktopHttpProvider] (okhttp3.OkHttpClient), Android 端注册
  * app 端 okHttpClient 单例 (含 Cronet/Glide/cookieJar)。两端 target 都没有 OkHttp 变体
- * (OkHttp 仅发布 common + android + jvm), 但 KmpHttpTypes.ios.kt / KmpHttpTypes.ohos.kt 已包装出
- * 等价的 [KmpHttpClient] (iOS: Ktor Darwin engine; 鸿蒙: napi 桥接 @ohos.net.http, 经
- * OhosNativeBridge.invokeHttpSync dispatch 到 ArkTS 主线程)。本类把它注册到两个容器,
+ * (OkHttp 仅发布 common + android + jvm), 但 KmpHttpTypes.native.kt 已包装出
+ * 等价的 [KmpHttpClient] (iOS: Ktor Darwin engine; 鸿蒙: Ktor Curl ohos fork)。本类把它注册到两个容器,
  * 让 commonMain 的 [AnalyzeUrlCore] / BookCover / OkHttpUtils 等取到可用客户端。
  *
  * # 与桌面端 DesktopHttpProvider 的区别 (两端同款)
@@ -33,7 +32,7 @@ import kotlinx.atomicfu.locks.synchronized
 class NativeHttpProvider : OkHttpClientProvider, OkHttpProxyClientProvider {
 
     /**
-     * [KmpHttpClient] 单例 (iOS Ktor Darwin engine / 鸿蒙 @ohos.net.http napi 桥接)。
+     * [KmpHttpClient] 单例 (iOS Ktor Darwin engine / 鸿蒙 Ktor Curl ohos fork)。
      *
      * lazy 构造: 首次访问时调 [KmpHttpClientBuilder.build]。
      * 与桌面端 `DesktopHttpProvider.okHttpClient` by lazy 行为一致。
@@ -49,10 +48,10 @@ class NativeHttpProvider : OkHttpClientProvider, OkHttpProxyClientProvider {
     /**
      * 取代理客户端 — 解析代理串并构造代理客户端 (与 Android HttpHelper.getProxyClient 同正则/语义)。
      *
-     * - http/https 代理: 经 [buildNativeProxyClient] 走各端实现 (iOS Darwin engine; 鸿蒙
-     *   @ohos.net.http HttpProxy, API 12+ 原生带账号密码);
-     * - socks4/socks5: 两端引擎都不支持 SOCKS, 回退主 client 直连
-     *   (与 Android 行为差异: Android 会构造 SOCKS 代理, 已说明)。
+     * - http/https 代理: 经 [buildNativeProxyClient] 走各端实现 (iOS Darwin engine +
+     *   Proxy-Authorization 请求头; 鸿蒙 Curl CURLOPT_PROXY + 账号密码随 proxy URL userinfo);
+     * - socks4/socks5: 维持 provider 现状回退主 client 直连 (Curl 引擎虽支持 SOCKS, 接入
+     *   不在本次范围, 与 Android 行为差异同前)。
      *
      * 代理串格式非法时抛异常 (与 Android 对非法格式 fail-loud 一致, 避免用户配置的代理被静默绕过)。
      */
@@ -123,8 +122,8 @@ internal expect fun buildNativeProxyClient(
  * - CookieJarBridge (cookieJarHeader 桥接) 经 registerSharedCookieJarBridge 注册 commonMain
  *   SharedCookieJarBridge (在 registerIosProviders / registerOhosProviders 中调用)。
  *
- * 能力范围: 本栈不挂 Cloudflare 挑战拦截 (只有 Android 与桌面挂), 两端遇到挑战把挑战响应
- * 交回调用方, 由用户在登录窗人工完成。
+ * 能力范围: 本栈经 NativeChallenge 挂 Cloudflare 挑战处理 (求解通道 NativeChallengeSolver
+ * 由宿主启动注册, 未注册时挑战响应交回调用方)。
  */
 fun registerNativeHttpProvider() {
     val provider = NativeHttpProvider()

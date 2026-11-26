@@ -54,7 +54,7 @@
  * - registerTtsCallback(cb): void           → 同 Toast, 注入 ohos_tts_dispatch 到 ttsTsfn
  * - ttsEvent(event): void                   → ArkTS → Kotlin TTS 事件 (dlsym legado_tts_event)
  *
- * 统一平台事件 (ArkTS → Kotlin 单向推送, HTTP 下载进度 + 应用生命周期, 同 mediaEvent 模式):
+ * 统一平台事件 (ArkTS → Kotlin 单向推送, 应用生命周期等, 同 mediaEvent 模式):
  * - platformEvent(event: string): void      → ArkTS → Kotlin 统一事件 (dlsym legado_platform_event)
  *
  * Crypto tsfn 回调注册 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image 模式: encrypt/decrypt/sign/verify):
@@ -65,7 +65,7 @@
  * - registerOpenUrlCallback(cb): void       → 同 Toast, 注入 ohos_open_url_dispatch 到 openUrlTsfn
  *                                            (无 openUrlCallback: openUrl 无需返回结果, 与 Toast 同模式)
  *
- * FilePicker tsfn 回调注册 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image/Crypto/Http 模式: pickDocuments/pickDocumentContent):
+ * FilePicker tsfn 回调注册 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image/Crypto 模式: pickDocuments/pickDocumentContent):
  * - registerFilePickerCallback(cb): void    → 同 Image, 注入 ohos_file_picker_dispatch 到 filePickerTsfn
  * - filePickerCallback(requestId, result): void → ArkTS → Kotlin filePicker 结果 (dlsym legado_file_picker_callback)
  *
@@ -114,7 +114,7 @@ typedef void (*legado_int64_cstr_void_fn)(int64_t, const char*);
 
 typedef void (*legado_int64_cstr_cstr_void_fn)(int64_t, const char *, const char *);
 
-// 二进制混合协议 (KP9+: Http/Image 大字节面裸传, napi ArrayBuffer, 同 WebView 混合协议思路):
+// 二进制混合协议 (KP9+: Image 大字节面裸传, napi ArrayBuffer, 同 WebView 混合协议思路):
 // - 注册函数注入的 dispatch 入口: 控制面 JSON + 数据面裸字节指针 + 长度
 //   (Kotlin usePinned 零拷贝直传, C++ malloc 深拷贝后经 tsfn 异步投递)
 // - ArkTS → Kotlin 回调: requestId + 控制面 JSON + 数据面裸字节指针 + 长度
@@ -213,16 +213,10 @@ static legado_cstr_void_fn g_tts_event = nullptr;
 static legado_register_dispatch_fn g_register_crypto_fn = nullptr;
 static legado_int64_cstr_void_fn g_crypto_callback = nullptr;
 
-// dlsym 加载的函数指针 - Http tsfn 注入 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image/Crypto 模式, execute/cancel)
-// Http 桥 KP9+ 升级为二进制混合协议 (JSON + 裸字节), 用 legado_register_bin_dispatch_fn /
-// legado_int64_cstr_bin_void_fn
-static legado_register_bin_dispatch_fn g_register_http_fn = nullptr;
-static legado_int64_cstr_bin_void_fn g_http_callback = nullptr;
-
 // dlsym 加载的函数指针 - OpenUrl tsfn 注入 (KP8+ 新增, 同 Toast 模式, fire-and-forget dispatch)
 static legado_register_dispatch_fn g_register_open_url_fn = nullptr;
 
-// dlsym 加载的函数指针 - FilePicker tsfn 注入 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image/Crypto/Http 模式, pickDocuments/pickDocumentContent)
+// dlsym 加载的函数指针 - FilePicker tsfn 注入 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image/Crypto 模式, pickDocuments/pickDocumentContent)
 static legado_register_dispatch_fn g_register_file_picker_fn = nullptr;
 static legado_int64_cstr_void_fn g_file_picker_callback = nullptr;
 
@@ -272,19 +266,18 @@ static legado_register_dispatch_fn g_register_window_fn = nullptr;
 static legado_register_dispatch_fn g_register_markdown_fn = nullptr;
 static legado_cstr_void_fn g_markdown_event = nullptr;
 
-// dlsym 加载的函数指针 - 统一平台事件 ArkTS → Kotlin 回调 (HTTP 下载进度 + 应用生命周期, 同 mediaEvent 模式)
-// ArkTS 侧经 legado.platformEvent(eventJson) 推送统一 JSON 事件 (type=httpProgress|lifecycle),
+// dlsym 加载的函数指针 - 统一平台事件 ArkTS → Kotlin 回调 (应用生命周期等, 同 mediaEvent 模式)
+// ArkTS 侧经 legado.platformEvent(eventJson) 推送统一 JSON 事件 (各事件 type 见 PlatformEventBridge.ets),
 // 本符号转发到 Kotlin OhosNativeBridge.onPlatformEvent → OhosPlatformEventChannel 分发。
 static legado_cstr_void_fn g_platform_event = nullptr;
 
-// Toast/Notification/Image/Media/TTS/Crypto/Http/OpenUrl/FilePicker/Pasteboard threadsafe_function 引用 (C++ 侧持有, ArkTS registerXxxCallback 时创建)
+// Toast/Notification/Image/Media/TTS/Crypto/OpenUrl/FilePicker/Pasteboard threadsafe_function 引用 (C++ 侧持有, ArkTS registerXxxCallback 时创建)
 static napi_threadsafe_function g_toast_tsfn = nullptr;
 static napi_threadsafe_function g_notification_tsfn = nullptr;
 static napi_threadsafe_function g_image_tsfn = nullptr;
 static napi_threadsafe_function g_media_tsfn = nullptr;
 static napi_threadsafe_function g_tts_tsfn = nullptr;
 static napi_threadsafe_function g_crypto_tsfn = nullptr;
-static napi_threadsafe_function g_http_tsfn = nullptr;
 static napi_threadsafe_function g_open_url_tsfn = nullptr;
 static napi_threadsafe_function g_file_picker_tsfn = nullptr;
 static napi_threadsafe_function g_pasteboard_tsfn = nullptr;
@@ -500,14 +493,10 @@ static bool load_legado_shared() {
     g_register_crypto_fn = (legado_register_dispatch_fn)dlsym(g_legado_so, "legado_register_crypto_fn");
     g_crypto_callback = (legado_int64_cstr_void_fn)dlsym(g_legado_so, "legado_crypto_callback");
 
-    // 解析 @CName 导出符号 - Http tsfn 注入 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image/Crypto 模式)
-    g_register_http_fn = (legado_register_bin_dispatch_fn) dlsym(g_legado_so, "legado_register_http_fn");
-    g_http_callback = (legado_int64_cstr_bin_void_fn) dlsym(g_legado_so, "legado_http_callback");
-
     // 解析 @CName 导出符号 - OpenUrl tsfn 注入 (KP8+ 新增, 同 Toast 模式, fire-and-forget dispatch)
     g_register_open_url_fn = (legado_register_dispatch_fn)dlsym(g_legado_so, "legado_register_open_url_fn");
 
-    // 解析 @CName 导出符号 - FilePicker tsfn 注入 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image/Crypto/Http 模式)
+    // 解析 @CName 导出符号 - FilePicker tsfn 注入 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image/Crypto 模式)
     g_register_file_picker_fn = (legado_register_dispatch_fn)dlsym(g_legado_so, "legado_register_file_picker_fn");
     g_register_file_picker_gen_fn = (legado_register_dispatch_gen_fn)dlsym(g_legado_so, "legado_register_file_picker_gen_fn");
     g_file_picker_callback = (legado_int64_cstr_void_fn)dlsym(g_legado_so, "legado_file_picker_callback");
@@ -557,10 +546,10 @@ static bool load_legado_shared() {
     g_register_markdown_fn = (legado_register_dispatch_fn) dlsym(g_legado_so, "legado_register_markdown_fn");
     g_markdown_event = (legado_cstr_void_fn) dlsym(g_legado_so, "legado_markdown_event");
 
-    // 解析 @CName 导出符号 - 统一平台事件 (HTTP 下载进度 + 应用生命周期, ArkTS → Kotlin)
+    // 解析 @CName 导出符号 - 统一平台事件 (应用生命周期等, ArkTS → Kotlin)
     g_platform_event = (legado_cstr_void_fn) dlsym(g_legado_so, "legado_platform_event");
 
-    OH_LOG_INFO(LOG_APP, "liblegado_shared.so loaded, symbols resolved (KP5: + bookshelfList/searchBook/loadChapter/chapterList/importBookSource; KP7+: + registerFileDir/registerCacheDir/registerToastFn/registerNotificationFn; KP8+: + registerImageFn/registerMediaFn/imageCallback/mediaEvent/registerTtsFn/ttsEvent/registerCryptoFn/cryptoCallback/registerHttpFn/httpCallback/registerOpenUrlFn/registerFilePickerFn/filePickerCallback/registerPasteboardFn/pasteboardCallback)");
+    OH_LOG_INFO(LOG_APP, "liblegado_shared.so loaded, symbols resolved (KP5: + bookshelfList/searchBook/loadChapter/chapterList/importBookSource; KP7+: + registerFileDir/registerCacheDir/registerToastFn/registerNotificationFn; KP8+: + registerImageFn/registerMediaFn/imageCallback/mediaEvent/registerTtsFn/ttsEvent/registerCryptoFn/cryptoCallback/registerOpenUrlFn/registerFilePickerFn/filePickerCallback/registerPasteboardFn/pasteboardCallback)");
     return true;
 }
 
@@ -1127,7 +1116,7 @@ static void WindowCallJs(napi_env env, napi_value js_cb, void *context, void *da
 }
 
 // ============ Register*Callback 通用宏 ============
-// 19 个注册函数 (Window/Toast/Notification/Markdown/Image/Media/Tts/Crypto/Http/WebView/WebController/OpenUrl/
+// 18 个注册函数 (Window/Toast/Notification/Markdown/Image/Media/Tts/Crypto/WebView/WebController/OpenUrl/
 // FilePicker/Pasteboard/Network/Battery/Share/Keyboard/Permission) 结构完全同构:
 // 校验 argc → 释放旧 tsfn (并结束旧通道上等待中的请求) → napi_create_threadsafe_function
 // 包装 ArkTS callback (XxxCallJs) → 存入 g_xxx_tsfn → 经 g_register_xxx_fn 把 dispatch
@@ -1285,9 +1274,9 @@ REGISTER_TSFN_CALLBACK(Markdown, MarkdownCallJs, g_markdown_tsfn, g_register_mar
     kNoChannelNotify,
     "registerMarkdownCallback: legado_register_markdown_fn not resolved, tsfn 仅 C++ 侧持有 (KMP MarkdownContent 内容将不渲染)")
 
-// ============ 二进制混合协议 tsfn 传输基建 (KP9+: Http/Image 大字节面裸传, napi ArrayBuffer) ============
-// 与 WebView 混合协议 (双裸字符串) 同思路: 控制面 JSON 走字符串, 大字节数据面 (HTTP body /
-// 图片字节) 走 napi ArrayBuffer 裸传, 不经 base64 (避免 33% 体积膨胀 + 双端编解码拷贝),
+// ============ 二进制混合协议 tsfn 传输基建 (KP9+: Image 大字节面裸传, napi ArrayBuffer) ============
+// 与 WebView 混合协议 (双裸字符串) 同思路: 控制面 JSON 走字符串, 大字节数据面 (图片
+// 字节) 走 napi ArrayBuffer 裸传, 不经 base64 (避免 33% 体积膨胀 + 双端编解码拷贝),
 // 二进制保真。
 // 生命周期: Kotlin 侧 usePinned 零拷贝直传 → ohos_xxx_dispatch malloc 深拷贝 (tsfn 异步投递,
 // 原指针生命周期不可控) → call-js 回调 (ArkTS 主线程) 把 bytes 用 external ArrayBuffer 包装
@@ -1682,8 +1671,8 @@ static napi_value TtsEvent(napi_env env, napi_callback_info info) {
 }
 
 // napi 包装: platformEvent(event: string): void
-// ArkTS → Kotlin 统一平台事件回调: HTTP 下载进度 (HttpBridgeHandler requestInStream
-// dataReceive) 与 UIAbility 生命周期 (onForeground/onBackground) 共用一个通道。
+// ArkTS → Kotlin 统一平台事件回调: UIAbility 生命周期 (onForeground/onBackground) 等
+// 各事件源共用一个通道。
 // 与 mediaEvent/ttsEvent 同模式 (单 JSON 字符串, dlsym @CName, 无 tsfn):
 // 事件方向恒为 ArkTS → Kotlin, 无需 KMP → ArkTS 反向 dispatch。
 static napi_value PlatformEvent(napi_env env, napi_callback_info info) {
@@ -1782,73 +1771,8 @@ static napi_value CryptoCallback(napi_env env, napi_callback_info info) {
     return ret;
 }
 
-// ============ Http tsfn 接线 (KP8+ 新增, 二进制混合协议: 控制面 JSON + 数据面裸字节) ============
-// 设计与 Image 一致 (KP9+ 升级):
-// - KMP 通过 OhosNativeBridge.invokeHttpSync 发 execute/cancel 请求
-// - 请求经 C++ ohos_http_dispatch(json, body, bodyLen) → napi_call_threadsafe_function →
-//   ArkTS 主线程回调 (body 为请求体字节, napi external ArrayBuffer 零拷贝包装)
-// - ArkTS HttpBridgeHandler 调 @ohos.net.http 执行真实请求
-// - 完成后通过 httpCallback(requestId, resultJson, bodyArrayBuffer) (napi → @CName) 回送结果给 Kotlin
-//   (resultJson 为控制面小字段, body 为响应体裸字节)
-
-// C++ dispatch 入口: 由 Kotlin lambda (注入到 OhosNativeBridge.httpTsfn) 调用
-// 混合协议双参: 控制面 JSON + 数据面裸字节 (请求 body, 可为 null)
-extern "C" void ohos_http_dispatch(const char *json, const void *bytes, size_t bytes_len) {
-    DispatchBinaryCommon(g_http_tsfn, json, bytes, bytes_len);
-}
-
-// tsfn call-js 回调: 在 ArkTS 主线程执行, 把 data (JSON + 裸字节) 包成
-// (napi string, napi ArrayBuffer|undefined) 后调用 ArkTS 回调
-static void HttpCallJs(napi_env env, napi_value js_cb, void* /*context*/, void* data) {
-    CallJsWithBinary(env, js_cb, data);
-}
-
-// napi 包装: registerHttpCallback(callback: (json: string, body?: ArrayBuffer) => void): void
-// ArkTS 注册 http 回调; C++ 创建 tsfn, 通过 legado_register_http_fn 注入 ohos_http_dispatch 到 Kotlin
-// (混合协议: 第二参数 body 为请求体字节的 external ArrayBuffer, 无 body 时 undefined)
-REGISTER_TSFN_CALLBACK(Http, HttpCallJs, g_http_tsfn, g_register_http_fn, ohos_http_dispatch,
-    kNoChannelNotify,
-    "registerHttpCallback: legado_register_http_fn not resolved (KMP invokeHttpSync 将降级)")
-
-// napi 包装: httpCallback(requestId: number, result: string, body?: ArrayBuffer): void
-// ArkTS → Kotlin HTTP 请求结果回调 (execute 完成后调用, 混合协议)
-static napi_value HttpCallback(napi_env env, napi_callback_info info) {
-    size_t argc = 3;
-    napi_value args[3] = {nullptr};
-    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-
-    // args[0]: requestId (number, int64)
-    int64_t request_id = 0;
-    napi_get_value_int64(env, args[0], &request_id);
-
-    // args[1]: resultJson (string, 控制面: 不含 body 的结果 JSON)
-    size_t str_len = 0;
-    napi_get_value_string_utf8(env, args[1], nullptr, 0, &str_len);
-    char* buf = new char[str_len + 1];
-    napi_get_value_string_utf8(env, args[1], buf, str_len + 1, &str_len);
-
-    // args[2]: body (ArrayBuffer, 数据面: 响应 body 裸字节; 无 body 时 undefined)
-    // napi_get_arraybuffer_info 零拷贝取数据指针, 调用期间 ArrayBuffer 由 JS 引擎持有, 生命周期安全
-    const void *bytes = nullptr;
-    size_t bytes_len = 0;
-    bool is_ab = false;
-    if (argc >= 3 && args[2] != nullptr &&
-            napi_is_arraybuffer(env, args[2], &is_ab) == napi_ok && is_ab) {
-        napi_get_arraybuffer_info(env, args[2], (void **) &bytes, &bytes_len);
-    }
-
-    if (load_legado_shared() && g_http_callback != nullptr) {
-        g_http_callback(request_id, buf, bytes, bytes_len);
-    }
-    delete[] buf;
-
-    napi_value ret;
-    napi_get_undefined(env, &ret);
-    return ret;
-}
-
 // ============ WebView tsfn 接线 (混合协议: 控制面 JSON + 数据面裸字符串) ============
-// 设计与 Http/Image 一致, 但传输为混合协议, 避免大段 HTML 的 JSON 转义膨胀 + 双端编解码拷贝:
+// 设计与 Image 一致, 但传输为混合协议, 避免大段 HTML 的 JSON 转义膨胀 + 双端编解码拷贝:
 // - KMP 通过 OhosNativeBridge.invokeWebViewSync(jsonControl, htmlRaw) 发后台 WebView 抓取请求 (书源 webView 规则)
 // - 请求经 C++ ohos_webview_dispatch(json, html) → napi_call_threadsafe_function → ArkTS 主线程回调
 //   (tsfn data 携带两个字符串: 控制面 JSON + 数据面裸 html, 均不经 JSON 转义)
@@ -2034,7 +1958,7 @@ static napi_value WebControllerCallback(napi_env env, napi_callback_info info) {
 // - KMP 通过 OhosNativeBridge.openUrl 发 URL 打开请求
 // - 请求经 C++ ohos_open_url_dispatch → napi_call_threadsafe_function → ArkTS 主线程回调
 // - ArkTS SystemBridgeHandler.handleOpenUrl 调 context.startAbility(Want.uri=url) 打开 URL
-// 注: 与 Image/Crypto/Http 的 "tsfn + @CName callback" 模式不同, openUrl 无需返回结果,
+// 注: 与 Image/Crypto 的 "tsfn + @CName callback" 模式不同, openUrl 无需返回结果,
 //     故不注册 legado_open_url_callback (与 Toast 不注册 legado_toast_callback 同理)。
 
 // C++ dispatch 入口: 由 Kotlin lambda (注入到 OhosNativeBridge.openUrlTsfn) 调用
@@ -2073,8 +1997,8 @@ REGISTER_TSFN_CALLBACK(OpenUrl, OpenUrlCallJs, g_open_url_tsfn, g_register_open_
     kNoChannelNotify,
     "registerOpenUrlCallback: legado_register_open_url_fn not resolved (KMP openUrl 将降级 println)")
 
-// ============ FilePicker tsfn 接线 (KP8+ 新增, 同 Image/Crypto/Http 模式: tsfn 发请求 + @CName 回调返回结果) ============
-// 设计与 Image/Crypto/Http 完全一致:
+// ============ FilePicker tsfn 接线 (KP8+ 新增, 同 Image/Crypto 模式: tsfn 发请求 + @CName 回调返回结果) ============
+// 设计与 Image/Crypto 完全一致:
 // - KMP 通过 OhosNativeBridge.invokeFilePickerSync 发 pickDocuments/pickDocumentContent 请求
 // - 请求经 C++ ohos_file_picker_dispatch → napi_call_threadsafe_function → ArkTS 主线程回调
 // - ArkTS FilePickerBridgeHandler 调 @ohos.file.picker.DocumentViewPicker / @ohos.file.fs 执行真实操作
@@ -2665,17 +2589,14 @@ androidx_compose_ui_arkui_init(env, exports
         {"mediaEvent", nullptr, MediaEvent, nullptr, nullptr, nullptr, napi_default, nullptr},
         // TTS ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image/Media 模式)
         {"ttsEvent", nullptr, TtsEvent, nullptr, nullptr, nullptr, napi_default, nullptr},
-            // 统一平台事件 (HTTP 下载进度 + 应用生命周期, ArkTS → Kotlin 单向推送, 同 mediaEvent 模式)
+            // 统一平台事件 (应用生命周期等, ArkTS → Kotlin 单向推送, 同 mediaEvent 模式)
             {"platformEvent", nullptr, PlatformEvent, nullptr, nullptr, nullptr, napi_default, nullptr},
         // Crypto tsfn 回调注册 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image 模式)
         {"registerCryptoCallback", nullptr, RegisterCryptoCallback, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"cryptoCallback", nullptr, CryptoCallback, nullptr, nullptr, nullptr, napi_default, nullptr},
-        // Http tsfn 回调注册 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image/Crypto 模式)
-        {"registerHttpCallback", nullptr, RegisterHttpCallback, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"httpCallback", nullptr, HttpCallback, nullptr, nullptr, nullptr, napi_default, nullptr},
         // OpenUrl tsfn 回调注册 (KP8+ 新增, 同 Toast 模式, fire-and-forget dispatch)
         {"registerOpenUrlCallback", nullptr, RegisterOpenUrlCallback, nullptr, nullptr, nullptr, napi_default, nullptr},
-        // FilePicker tsfn 回调注册 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image/Crypto/Http 模式)
+        // FilePicker tsfn 回调注册 + ArkTS → Kotlin 回调 (KP8+ 新增, 同 Image/Crypto 模式)
         {"registerFilePickerCallback", nullptr, RegisterFilePickerCallback, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"invalidateFilePickerSource", nullptr, InvalidateFilePickerSource, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"invalidateAllSources", nullptr, InvalidateAllSources, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -2686,7 +2607,7 @@ androidx_compose_ui_arkui_init(env, exports
         // Network tsfn 回调注册 + ArkTS → Kotlin 回调 (同 Pasteboard 模式, query)
         {"registerNetworkCallback", nullptr, RegisterNetworkCallback, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"networkCallback", nullptr, NetworkCallback, nullptr, nullptr, nullptr, napi_default, nullptr},
-            // WebView tsfn 回调注册 + ArkTS → Kotlin 回调 (后台 WebView 抓取, 同 Http/Image 模式)
+            // WebView tsfn 回调注册 + ArkTS → Kotlin 回调 (后台 WebView 抓取, 同 Image 模式)
             {"registerWebViewCallback", nullptr, RegisterWebViewCallback, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"webViewCallback", nullptr, WebViewCallback, nullptr, nullptr, nullptr, napi_default, nullptr},
             // 前台 Web 控制器 tsfn 回调注册 + ArkTS → Kotlin 结果/事件回调 (可见 Web 组件, 单 JSON 协议)

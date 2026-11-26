@@ -17,8 +17,9 @@ import webview from '@ohos.web.webview';
  * ```
  * {
  *   "requestId": <number>,
- *   "action": "request",
- *   "payload": "<JSON string, WebViewRequestPayload 不含 html>"
+ *   "action": "request" | "solveChallenge" | "cancel",
+ *   "payload": "<JSON string, WebViewRequestPayload 不含 html>",
+ *   "deadlineMs": <number>?   // 绝对截止 epoch ms (与 Date.now 同钟; 新发送必填, cancel 可缺省)
  * }
  * ```
  * - 参数 2 (htmlRaw, 裸字符串): 直接加载的 HTML 内容 (与 url 二选一, 空串=无)
@@ -33,30 +34,37 @@ import webview from '@ohos.web.webview';
  *   "overrideUrlRegex": "<string>?",  // URL 重定向嗅探正则 (命中即返回该 URL)
  *   "js": "<string>?",                // 页面加载后执行的 JS (为空走 document.documentElement.outerHTML)
  *   "delayTime": <number>,            // JS 执行延迟毫秒 (默认 1000)
- *   "cookie": "<string>?"             // 加载前注入的业务层 cookie ("k1=v1; k2=v2")
+ *   "cookie": "<string>?",            // 加载前注入的业务层 cookie ("k1=v1; k2=v2")
+ *   "timeoutMs": <number>?            // 挑战求解窗 (action="solveChallenge" 专用; request 不传)
  * }
  *
  * ## 响应 (ArkTS → Kotlin, 由 legado.webViewCallback 三参数推送)
  * - 参数 1 (resultJson, JSON 控制面):
  *   - 成功: `{ ok: true, url: "<finalUrl>", cookie: "<k=v; ...>" }`
+ *   - 挑战求解命中: `{ ok: true, cookie: "<k=v; ...>" }` (cookie 串回传后由 Kotlin 写回 CookieStore)
  *   - 命中嗅探: `{ ok: true, url: "<原始url>" }`
- *   - 失败: `{ ok: false, error: "<原因>" }`
+ *   - 失败: `{ ok: false, error: "<原因>" }` (实际 deadline 到期另带 timedOut: true;
+ *     取消与普通业务错误不置该字段)
  * - 参数 2 (bodyRaw, 裸字符串): 源码 HTML / 命中 URL (失败或空结果时为空串)
  *
  * # 设计说明
- * - 隐藏 Web 组件单实例, 请求 FIFO 串行 (书源 webView 调用本就低频, 且 Web 组件复用更省资源);
- * - 语义对齐 iOS IosBackstageWebView: onPageEnd 先到提前执行 JS, 否则等到 delayTime;
- *   JS 取不到结果按 30 次 × 1s 重试, 总超时 15s (AppConst.timeLimit);
- * - onInterceptRequest 拦截全部子资源请求 (比 iOS WKWebView 只拦主框架能力强),
- *   命中 sourceRegex/overrideUrlRegex 立即回传命中 URL 并吞掉该请求;
- * - cookie: 加载前 WebCookieManager.configCookieSync 注入, 成功后 fetchCookieSync 回传 (有 tag 由 Kotlin 落库);
- * - 未就绪 (Index.ets 未挂 Web / controller 未注入) 时回送明确错误, Kotlin 侧转为规则错误而非崩溃。
+ * - 每 requestId 一个短命隐藏 Web 组件 (Index.ets 按挂载 id 数组 ForEach 创建/卸载),
+ *   迟到事件按 requestId+controller 身份核对丢弃;
+ * - 普通网页请求 FIFO 串行 (单 activeNormal 页); 挑战求解不入普通 FIFO, 各自独立临时页
+ *   并行 (每 host 去重在 native 层);
+ * - 超时/取消从发送时起算: 根 deadlineMs 绝对截止, 登记即定时, 过期不派挂载、排队不重获;
+ * - onPageEnd 先到提前执行 JS, 否则等 delayTime; JS 空结果按 1s×30 重试到原 deadline;
+ * - onInterceptRequest 拦截全部子资源请求, 命中 sourceRegex/overrideUrlRegex 回传并吞掉;
+ * - cookie: 加载前 configCookieSync 注入, 成功后 fetchCookieSync 回传 (有 tag 由 Kotlin 落库);
+ * - 未初始化时回送明确错误, Kotlin 侧转为规则错误而非崩溃。
  */
 
 interface WebViewBridgeRequest {
   requestId: number;
   action: string;
   payload: string;
+  /** 绝对截止 epoch ms (与 Date.now 同设备系统时钟; Kotlin 新发送必填, 旧 wrapper 缺省回退接收时 + timeoutMs)。 */
+  deadlineMs?: number;
 }
 
 interface WebViewHeader {
@@ -74,6 +82,13 @@ interface WebViewRequestPayload {
   js?: string;
   delayTime?: number;
   cookie?: string;
+  /** 原始实际挑战请求 URL (非 GET 求解页为站根; 凭证读取/清理按它; 未传回退 payload.url)。 */
+  cookieUrl?: string;
+  /** solveChallenge 必填非空: Kotlin 生成的完整 cf_clearance 过期 Set-Cookie 串列表
+   *  (含适用 domain/path/HttpOnly, 本层只逐条执行); 缺失回参数契约错误。 */
+  clearanceCookies?: string[];
+  /** 挑战求解窗毫秒 (action="solveChallenge" 专用, 与 Kotlin WebViewRequestPayload.timeoutMs 对齐)。 */
+  timeoutMs?: number;
 }
 
 interface WebViewResult {
@@ -81,44 +96,70 @@ interface WebViewResult {
   url?: string;
   cookie?: string;
   error?: string;
-}
-
-interface PendingRequest {
-  requestId: number;
-  callback: WebViewCallback;
-  payload: WebViewRequestPayload;
-  /** 数据面裸 html 入参 (空串=无, 走 url 加载)。 */
-  htmlRaw: string;
+  /** 实际 deadline 到期标记 (取消与普通业务错误不置; Kotlin 按此抛标准超时而非 CF 失败)。 */
+  timedOut?: boolean;
 }
 
 // 由 EntryAbility 注入的结果回送函数类型 (内部调 legado.webViewCallback, 混合协议三参数)
 export type WebViewCallback = (requestId: number, resultJson: string, bodyRaw: string) => void;
 
-// ===== 模块级状态 (隐藏 Web 组件单实例, 请求串行) =====
+/**
+ * 后台请求记录 (身份 requestId): 一条记录对应一个短命隐藏 Web 组件, 全部状态按记录隔离,
+ * 迟到回调按记录与 controller 身份核对丢弃。
+ */
+class BackgroundRequest {
+  requestId: number;
+  callback: WebViewCallback;
+  payload: WebViewRequestPayload;
+  /** 数据面裸 html 入参 (空串=无, 走 url 加载)。 */
+  htmlRaw: string;
+  /** 请求类型 ('request' 抓取 | 'solveChallenge' CF 挑战求解, 决定加载与凭证分支)。 */
+  action: string;
+  /** 绝对截止 epoch ms (根 deadlineMs, 旧 wrapper 回退接收时 + timeoutMs); 计时从登记起不重置。 */
+  deadline: number;
+  /** 挑战凭证读取/清理 url (取 payload.cookieUrl, 未传回退 payload.url)。 */
+  cookieUrl: string = '';
+  /** CF 基线 cf_clearance (startChallenge 读一次)。 */
+  oldClearance: string | null = null;
+  /** 已起跑 (入挂载列表; 未起跑取消只移队列, 不创建组件)。 */
+  started: boolean = false;
+  /** 终态已回送 (单次完成防护)。 */
+  finished: boolean = false;
+  /** 本请求隐藏组件的控制器 (onControllerAttached 注入, 卸载解除)。 */
+  controller?: webview.WebviewController;
+  /** onErrorReceive 主框架错误信息 (非空则快速失败)。 */
+  pageError: string | null = null;
+  /** 已执行的 JS 重试次数。 */
+  jsRetryCount: number = 0;
+  /** 三个定时器都归属本记录: 绝对截止 / JS 重试 / 挑战轮询。 */
+  deadlineTimer?: number;
+  jsRetryTimer?: number;
+  pollTimer?: number;
 
-/** 隐藏 Web 组件控制器 (Index.ets aboutToAppear 注入)。 */
-let webController: webview.WebviewController | undefined;
+  constructor(requestId: number, callback: WebViewCallback, payload: WebViewRequestPayload,
+    htmlRaw: string, action: string, deadline: number) {
+    this.requestId = requestId;
+    this.callback = callback;
+    this.payload = payload;
+    this.htmlRaw = htmlRaw;
+    this.action = action;
+    this.deadline = deadline;
+  }
+}
 
-/** 等待队列 (同一时刻只处理一个请求)。 */
-const queue: PendingRequest[] = [];
+// ===== 模块级状态 (后台多记录; 挂载 id 数组驱动 Index.ets ForEach 创建/卸载隐藏组件) =====
 
-/** 当前处理中的请求 (null = 空闲)。 */
-let active: PendingRequest | null = null;
+/** 后台请求记录表 (身份 requestId; 排队与进行中统一在此)。 */
+const backgroundRecords: Map<number, BackgroundRequest> = new Map();
 
-/** 当前请求的开始时间 (等 delayTime 用)。 */
-let activeStartTime = 0;
+/** 普通网页请求 FIFO (只存 id; solveChallenge 不入队, 各自独立临时页并行)。 */
+const normalQueue: number[] = [];
 
-/** 当前请求的绝对截止时间 (15s, 对齐 AppConst.timeLimit)。 */
-let activeDeadline = 0;
+/** 当前占用普通 FIFO 串行页的请求 id (undefined = 空闲)。 */
+let activeNormalId: number | undefined = undefined;
 
-/** onErrorReceive 主框架错误信息 (非空则快速失败)。 */
-let pageError: string | null = null;
-
-/** JS 重试定时器 (30 次 × 1s)。 */
-let jsRetryTimer: number | undefined;
-
-/** 已执行的 JS 重试次数。 */
-let jsRetryCount = 0;
+/** Index.ets 注入的挂载列表变化回调 (数组变化触发 ForEach 创建/卸载隐藏组件)。 */
+let mountNotify: ((ids: number[]) => void) | undefined = undefined;
 
 const DEFAULT_JS = 'document.documentElement.outerHTML';
 const MAX_JS_RETRY = 30;
@@ -126,13 +167,22 @@ const JS_RETRY_INTERVAL_MS = 1000;
 const DEFAULT_TIMEOUT_MS = 15000;
 
 /**
- * 初始化 WebView 桥 (由 Index.ets aboutToAppear 调用, 注入隐藏 Web 组件控制器)。
+ * 初始化 WebView 桥 (由 Index.ets aboutToAppear 调用, 注入挂载列表变化回调)。
  *
- * @param controller 隐藏 Web 组件的 WebviewController (与 Index.ets 的 Web 组件绑定)
+ * @param notifyMountIds 需挂载的后台请求 id 数组变化回调 (Index.ets 写 @State 驱动 ForEach
+ *   创建/卸载隐藏组件; 完成/取消移出数组即卸载)
  */
-export function initWebViewBridge(controller: webview.WebviewController): void {
-  webController = controller;
-  console.info('[WebViewBridge] controller injected');
+export function initWebViewBridge(notifyMountIds: (ids: number[]) => void): void {
+  mountNotify = notifyMountIds;
+}
+
+/** Index 页面卸载: 解绑挂载回调并按取消撤销现存后台请求 (清记录/定时器/挂载),
+ * 防 mountNotify 闭包持有已卸载页面。 */
+export function releaseWebViewBridge(): void {
+  mountNotify = undefined;
+  backgroundRecords.forEach((record) => {
+    cancelBackgroundRequest(record.requestId);
+  });
 }
 
 /**
@@ -150,7 +200,11 @@ export function handleWebViewRequest(requestJson: string, htmlRaw: string, callb
     console.error('[WebViewBridge] parse request failed: ' + requestJson);
     return;
   }
-  if (req.action !== 'request') {
+  if (req.action === 'cancel') {
+    cancelBackgroundRequest(req.requestId);
+    return;
+  }
+  if (req.action !== 'request' && req.action !== 'solveChallenge') {
     const resp: WebViewResult = { ok: false, error: 'unknown action: ' + req.action };
     callback(req.requestId, JSON.stringify(resp), '');
     return;
@@ -168,68 +222,209 @@ export function handleWebViewRequest(requestJson: string, htmlRaw: string, callb
     callback(req.requestId, JSON.stringify(resp), '');
     return;
   }
-  if (webController == null) {
-    // 隐藏 Web 组件未挂载 (Index.ets 未初始化): 明确错误而非静默失败
+  if (mountNotify == undefined) {
+    // 桥未初始化 (Index.ets 未调用 initWebViewBridge): 明确错误而非静默失败
     const resp: WebViewResult = {
       ok: false,
-      error: '鸿蒙端后台WebView不可用: 隐藏 Web 组件未挂载 (Index.ets 未调用 initWebViewBridge)'
+      error: '鸿蒙端后台WebView不可用: initWebViewBridge 未注入挂载回调'
     };
     callback(req.requestId, JSON.stringify(resp), '');
     return;
   }
-  queue.push({ requestId: req.requestId, callback: callback, payload: payload, htmlRaw: htmlRaw });
-  if (active == null) {
-    processNext();
+  if (req.action === 'solveChallenge' && (payload.clearanceCookies == null || payload.clearanceCookies.length === 0)) {
+    // 无过期串无法精准清本轮凭证, 明确参数契约错误而非回退硬编码 Path=/ 盲清
+    const resp: WebViewResult = { ok: false, error: 'solveChallenge 缺少 clearanceCookies 参数' };
+    callback(req.requestId, JSON.stringify(resp), '');
+    return;
+  }
+  const timeoutMs = (payload.timeoutMs != null && payload.timeoutMs > 0) ? payload.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const deadline = (req.deadlineMs != null && req.deadlineMs > 0) ? req.deadlineMs : Date.now() + timeoutMs;
+  if (deadline <= Date.now()) {
+    // 过期请求直接明确超时, 不登记不派挂载
+    const resp: WebViewResult = { ok: false, error: '请求超时', timedOut: true };
+    callback(req.requestId, JSON.stringify(resp), '');
+    return;
+  }
+  const record = new BackgroundRequest(req.requestId, callback, payload, htmlRaw, req.action, deadline);
+  backgroundRecords.set(record.requestId, record);
+  armDeadlineTimer(record);
+  if (record.action === 'solveChallenge') {
+    startChallenge(record);
+  } else {
+    normalQueue.push(record.requestId);
+    processNextNormal();
   }
 }
 
-// ===== 请求处理 (串行) =====
+// ===== 请求处理 (普通 FIFO 串行 + 挑战求解独立临时页并行) =====
 
-function processNext(): void {
-  if (active != null || queue.length === 0) {
+/** 普通 FIFO 出队起跑: 单 activeNormal 页; 队列项超时/取消已被记录定时器/取消路径移除。 */
+function processNextNormal(): void {
+  if (activeNormalId != undefined || normalQueue.length === 0) {
     return;
   }
-  const req = queue.shift();
-  if (req == null) {
+  const id = normalQueue.shift();
+  if (id == undefined) {
     return;
   }
-  active = req;
-  activeStartTime = Date.now();
-  activeDeadline = activeStartTime + DEFAULT_TIMEOUT_MS;
-  pageError = null;
-  jsRetryCount = 0;
-  clearJsRetryTimer();
-  startLoad(req.payload, req.htmlRaw);
+  const record = backgroundRecords.get(id);
+  if (record == null) {
+    return;
+  }
+  record.started = true;
+  activeNormalId = id;
+  notifyMountChanged();
 }
 
-/** 启动页面加载: cookie 注入 → UA → loadUrl / loadData。 */
-function startLoad(payload: WebViewRequestPayload, htmlRaw: string): void {
-  const controller = webController;
-  if (controller == null) {
-    completeActive({ ok: false, error: 'webController 未注入' }, '');
+/** 挂载列表 = 已起跑未终结的记录; 数组变化通知 Index.ets ForEach 创建/卸载隐藏组件。 */
+function notifyMountChanged(): void {
+  if (mountNotify == undefined) {
     return;
   }
-  // 1. cookie 注入 (对齐安卓全局 CookieManager 的隐式共享)
-  if (payload.cookie != null && payload.cookie.length > 0) {
-    const cookieUrl = (payload.url != null && payload.url.length > 0) ? payload.url : 'about:blank';
-    const parts = payload.cookie.split(';');
-    for (const part of parts) {
-      const kv = part.trim();
-      if (kv.length === 0) {
-        continue;
-      }
-      try {
-        // WebCookieManager 全为静态方法; setCookie 自 API 11 废弃, 用 configCookieSync
-        webview.WebCookieManager.configCookieSync(cookieUrl, kv);
-      } catch (e) {
-        console.error('[WebViewBridge] setCookie failed: ' + JSON.stringify(e));
+  const ids: number[] = [];
+  backgroundRecords.forEach((record) => {
+    if (record.started) {
+      ids.push(record.requestId);
+    }
+  });
+  mountNotify(ids);
+}
+
+/** 隐藏组件控制器就绪 (onControllerAttached, 带身份): 记录已终结则不加载直接停;
+ * 绑定后先查绝对截止 (过期直接超时终结, 避免排队事件顺序造成超时后又加载), 再启动加载。 */
+export function handleBackgroundControllerAttached(requestId: number,
+  controller: webview.WebviewController): void {
+  const record = backgroundRecords.get(requestId);
+  if (record == null || record.finished) {
+    try {
+      controller.stopLoading();
+    } catch (e) {
+      // 组件正随挂载列表卸载
+    }
+    return;
+  }
+  record.controller = controller;
+  if (expireIfPastDeadline(record)) {
+    return;
+  }
+  if (record.action === 'solveChallenge') {
+    startChallengeLoad(record);
+  } else {
+    startLoad(record, controller);
+  }
+}
+
+/** 组件卸载 (aboutToDisappear, 带身份): 记录仍在则按取消终结一次 (清记录/定时器/挂载并回执);
+ * 已终结记录不在表中, 直接无操作。 */
+export function releaseBackgroundWebRecord(requestId: number, controller: webview.WebviewController): void {
+  const record = backgroundRecords.get(requestId);
+  if (record == null || record.controller !== controller) {
+    return;
+  }
+  finalizeRecord(record, { ok: false, error: '请求已取消' }, '');
+}
+
+/** 绝对截止定时器: 登记时按 deadline 设置, 到点经 expireIfPastDeadline 终结。 */
+function armDeadlineTimer(record: BackgroundRequest): void {
+  record.deadlineTimer = setTimeout((): void => {
+    record.deadlineTimer = undefined;
+    if (record.finished) {
+      return;
+    }
+    expireIfPastDeadline(record);
+  }, Math.max(0, record.deadline - Date.now()));
+}
+
+/** 完成/起跑前查绝对截止: 已过期立即按超时终结 (timedOut: true) 并返回 true,
+ * 不等 deadline 定时器稍后调度。 */
+function expireIfPastDeadline(record: BackgroundRequest): boolean {
+  if (Date.now() < record.deadline) {
+    return false;
+  }
+  finalizeRecord(record,
+    { ok: false, error: record.action === 'solveChallenge' ? '挑战求解超时' : '请求超时', timedOut: true }, '');
+  return true;
+}
+
+/** cancel action (原 requestId): 未起跑只移队列/记录, 起跑则停加载+挑战清 cf; 迟到取消无记录不回调。 */
+function cancelBackgroundRequest(requestId: number): void {
+  const record = backgroundRecords.get(requestId);
+  if (record == null) {
+    return;
+  }
+  finalizeRecord(record, { ok: false, error: '请求已取消' }, '');
+}
+
+/** 控制器就绪后启动页面加载: cookie 注入 → UA → loadUrl / loadData。 */
+function startLoad(record: BackgroundRequest, controller: webview.WebviewController): void {
+  const payload = record.payload;
+  // 1. cookie 注入 + 2. UA 对齐 (普通加载失败仅记 log 继续, 旧语义不变)
+  injectCookies(payload.url, payload.cookie);
+  applyUserAgent(controller, payload.headers);
+  // 3. 加载 (html 优先, 与 iOS loadHTMLString 语义一致)
+  try {
+    if (record.htmlRaw.length > 0) {
+      controller.loadData(record.htmlRaw, 'text/html', payload.encode ?? 'utf-8', payload.url);
+    } else if (payload.url != null && payload.url.length > 0) {
+      const headers = toWebHeaders(payload.headers);
+      if (headers.length > 0) {
+        controller.loadUrl(payload.url, headers);
+      } else {
+        controller.loadUrl(payload.url);
       }
     }
+  } catch (e) {
+    finalizeRecord(record, { ok: false, error: 'loadUrl/loadData failed: ' + JSON.stringify(e) }, '');
+    return;
   }
-  // 2. UA (headers 里带 User-Agent 则设置, 否则重置为系统默认)
+  // 4. 兜底定时器: 到 delayTime 后若页面未完成也尝试跑 JS
+  const delay = (payload.delayTime != null && payload.delayTime > 0) ? payload.delayTime : 1000;
+  record.jsRetryTimer = setTimeout(() => {
+    record.jsRetryTimer = undefined;
+    maybeRunJs(record);
+  }, delay);
+}
+
+/** headers 协议形态 → webview.WebHeader[] (抓取与挑战共用)。 */
+function toWebHeaders(headers?: WebViewHeader[]): webview.WebHeader[] {
+  const result: webview.WebHeader[] = [];
+  if (headers != null) {
+    for (const h of headers) {
+      result.push({ headerKey: h.name, headerValue: h.value });
+    }
+  }
+  return result;
+}
+
+/** 注入业务层 cookie (configCookieSync 逐条; setCookie 自 API 11 废弃)。
+ * 返回是否全部成功 (失败已记 log); 普通加载忽略返回, 挑战求解失败即提前结束不盲等。 */
+function injectCookies(url?: string, cookie?: string): boolean {
+  if (cookie == null || cookie.length === 0) {
+    return true;
+  }
+  const cookieUrl = (url != null && url.length > 0) ? url : 'about:blank';
+  const parts = cookie.split(';');
+  for (const part of parts) {
+    const kv = part.trim();
+    if (kv.length === 0) {
+      continue;
+    }
+    try {
+      webview.WebCookieManager.configCookieSync(cookieUrl, kv);
+    } catch (e) {
+      console.error('[WebViewBridge] setCookie failed: ' + JSON.stringify(e));
+      return false;
+    }
+  }
+  return true;
+}
+
+/** UA 对齐: headers 带 User-Agent 则设置, 否则重置系统默认 (cf_clearance 绑定 UA)。
+ * 返回是否成功 (失败已记 log); 普通加载忽略返回, 挑战求解失败即提前结束不盲等。 */
+function applyUserAgent(controller: webview.WebviewController, headers?: WebViewHeader[]): boolean {
   let ua: string | undefined;
-  if (payload.headers != null) {
-    for (const h of payload.headers) {
+  if (headers != null) {
+    for (const h of headers) {
       if (h.name.toLowerCase() === 'user-agent') {
         ua = h.value;
         break;
@@ -240,127 +435,230 @@ function startLoad(payload: WebViewRequestPayload, htmlRaw: string): void {
     controller.setCustomUserAgent(ua ?? '');
   } catch (e) {
     console.error('[WebViewBridge] setCustomUserAgent failed: ' + JSON.stringify(e));
+    return false;
   }
-  // 3. 加载 (html 优先, 与 iOS loadHTMLString 语义一致)
-  try {
-    if (htmlRaw.length > 0) {
-      controller.loadData(htmlRaw, 'text/html', payload.encode ?? 'utf-8', payload.url);
-    } else if (payload.url != null && payload.url.length > 0) {
-      if (payload.headers != null && payload.headers.length > 0) {
-        const headers: webview.WebHeader[] = [];
-        for (const h of payload.headers) {
-          headers.push({ headerKey: h.name, headerValue: h.value });
-        }
-        controller.loadUrl(payload.url, headers);
-      } else {
-        controller.loadUrl(payload.url);
-      }
+  return true;
+}
+
+/** 从 "; name=value; ..." 串提取 cf_clearance 值 (与 Kotlin clearanceValue 同语义)。 */
+function clearanceOf(cookieStr: string): string | null {
+  const parts = cookieStr.split(';');
+  for (const pair of parts) {
+    const index = pair.indexOf('=');
+    if (index > 0 && pair.substring(0, index).trim() === 'cf_clearance') {
+      return pair.substring(index + 1).trim();
     }
-  } catch (e) {
-    completeActive({ ok: false, error: 'loadUrl/loadData failed: ' + JSON.stringify(e) }, '');
+  }
+  return null;
+}
+
+/**
+ * 起跑挑战求解 (action="solveChallenge"): 注入业务层 cookie → 读 cookieUrl 真实旧
+ * cf_clearance 作判定基线 → 逐条执行过期 Set-Cookie 串定向过期 → 起跑派挂载; 基线读取/
+ * 过期配置/轮询读取真实失败均直接回错误提前结束, 不盲等。加载与轮询在控制器就绪后
+ * (startChallengeLoad); 不依赖页面事件, 需人工交互的挑战由登记起的 deadline 定时器放弃。
+ */
+function startChallenge(record: BackgroundRequest): void {
+  const cookieUrl = record.payload.cookieUrl ?? record.payload.url ?? '';
+  record.cookieUrl = cookieUrl;
+  if (!injectCookies(cookieUrl, record.payload.cookie)) {
+    finalizeRecord(record, { ok: false, error: '注入cookie失败' }, '');
     return;
   }
-  // 4. 兜底定时器: 到 delayTime 后若页面未完成也尝试跑 JS (对齐 iOS "等 delayTime" 语义)
-  const delay = (payload.delayTime != null && payload.delayTime > 0) ? payload.delayTime : 1000;
-  jsRetryTimer = setTimeout(() => {
-    jsRetryTimer = undefined;
-    maybeRunJs();
+  let oldClearance: string | null;
+  try {
+    oldClearance = clearanceOf(webview.WebCookieManager.fetchCookieSync(cookieUrl) ?? '');
+  } catch (e) {
+    finalizeRecord(record, { ok: false, error: '读取cookie基线失败: ' + JSON.stringify(e) }, '');
+    return;
+  }
+  record.oldClearance = oldClearance;
+  if (!expireClearanceCookies(cookieUrl, record.payload.clearanceCookies)) {
+    finalizeRecord(record, { ok: false, error: '过期cf_clearance失败' }, '');
+    return;
+  }
+  record.started = true;
+  notifyMountChanged();
+}
+
+/** 控制器就绪后: UA 对齐 (cf_clearance 绑定 UA) → loadUrl → 进入轮询。 */
+function startChallengeLoad(record: BackgroundRequest): void {
+  const controller = record.controller;
+  if (controller == undefined) {
+    return;
+  }
+  if (!applyUserAgent(controller, record.payload.headers)) {
+    finalizeRecord(record, { ok: false, error: '设置User-Agent失败' }, '');
+    return;
+  }
+  try {
+    const headers = toWebHeaders(record.payload.headers);
+    if (headers.length > 0) {
+      controller.loadUrl(record.payload.url ?? '', headers);
+    } else {
+      controller.loadUrl(record.payload.url ?? '');
+    }
+  } catch (e) {
+    finalizeRecord(record, { ok: false, error: 'loadUrl failed: ' + JSON.stringify(e) }, '');
+    return;
+  }
+  pollChallengeCookie(record);
+}
+
+/** 逐条执行过期 Set-Cookie 串定向过期 cf_clearance (三参 configCookieSync API11+ value 带
+ * HttpOnly 才能覆盖; 相同 host/path/name 才替换, 其余 cookie 不动); 配置失败返回 false。 */
+function expireClearanceCookies(cookieUrl: string, clearanceCookies?: string[]): boolean {
+  if (clearanceCookies == null) {
+    return false;
+  }
+  for (const value of clearanceCookies) {
+    try {
+      webview.WebCookieManager.configCookieSync(cookieUrl, value);
+    } catch (e) {
+      console.error('[WebViewBridge] expire cf_clearance failed: ' + JSON.stringify(e));
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 按 delayTime 间隔轮询挑战 cookie (读 cookieUrl): 新 cf_clearance != 基线即命中回传完整
+ * cookie 串; 读取真实失败回错误不盲等; 截止由登记起的 deadline 定时器统一收敛。 */
+function pollChallengeCookie(record: BackgroundRequest): void {
+  const delay = (record.payload.delayTime != null && record.payload.delayTime > 0)
+    ? record.payload.delayTime : 1000;
+  record.pollTimer = setTimeout((): void => {
+    record.pollTimer = undefined;
+    if (record.finished || expireIfPastDeadline(record)) {
+      return;
+    }
+    let cookieStr: string;
+    try {
+      cookieStr = webview.WebCookieManager.fetchCookieSync(record.cookieUrl) ?? '';
+    } catch (e) {
+      finalizeRecord(record, { ok: false, error: '读取cookie失败: ' + JSON.stringify(e) }, '');
+      return;
+    }
+    const clearance = clearanceOf(cookieStr);
+    if (clearance != null && clearance !== record.oldClearance) {
+      finalizeRecord(record, { ok: true, cookie: cookieStr }, '');
+      return;
+    }
+    pollChallengeCookie(record);
   }, delay);
 }
 
-/** onPageEnd 回调 (Index.ets Web 组件事件, 先到提前跑 JS)。 */
-export function handlePageEnd(): void {
-  maybeRunJs();
-}
-
-/** onErrorReceive 回调 (主框架加载失败, 快速失败)。 */
-export function handleErrorReceive(errorInfo: string): void {
-  if (active == null) {
+/** onPageEnd 回调 (Index.ets 隐藏组件事件, 带 requestId+controller+url 身份; 先到提前跑 JS)。 */
+export function handlePageEnd(requestId: number, controller: webview.WebviewController, url: string): void {
+  const record = backgroundRecords.get(requestId);
+  if (record == null || record.finished || record.controller !== controller) {
     return;
   }
-  pageError = errorInfo;
-  maybeRunJs();
+  // 目标为真实 URL 时忽略 about:blank 事件 (组件起载空页, 真实导航尚未完成);
+  // 合法 about:blank 请求 (无 baseURL 的 html 加载或显式目标) 保留
+  if (url === 'about:blank' && record.payload.url != null && record.payload.url.length > 0
+    && record.payload.url !== 'about:blank') {
+    return;
+  }
+  maybeRunJs(record);
+}
+
+/** onErrorReceive 回调 (主框架加载失败, 快速失败); 挑战求解不依赖页面事件, 事件不干预轮询。 */
+export function handleErrorReceive(requestId: number, controller: webview.WebviewController,
+  errorInfo: string): void {
+  const record = backgroundRecords.get(requestId);
+  if (record == null || record.finished || record.controller !== controller || record.action !== 'request') {
+    return;
+  }
+  record.pageError = errorInfo;
+  maybeRunJs(record);
 }
 
 /** 到 delayTime (或 onPageEnd 先到) 后执行 JS; 页面未完成也照跑 (与 iOS 等 delayTime 语义一致)。 */
-function maybeRunJs(): void {
-  if (active == null) {
+function maybeRunJs(record: BackgroundRequest): void {
+  if (record.finished || record.action !== 'request') {
     return;
   }
-  if (pageError != null) {
-    completeActive({ ok: false, error: 'webView页面加载失败: ' + pageError }, '');
+  if (record.pageError != null) {
+    finalizeRecord(record, { ok: false, error: 'webView页面加载失败: ' + record.pageError }, '');
     return;
   }
-  runJsOnce();
+  if (expireIfPastDeadline(record)) {
+    return;
+  }
+  runJsOnce(record);
 }
 
-/** 执行一次 JS 取源码; 结果为空按 1s 间隔重试 (对齐 iOS 30 次 × 1s)。 */
-function runJsOnce(): void {
-  if (active == null) {
+/** 执行一次 JS 取源码; 结果为空按 1s 间隔重试; 异步回调按记录身份与绝对截止核对。 */
+function runJsOnce(record: BackgroundRequest): void {
+  if (record.finished) {
     return;
   }
   // 清掉未触发的 delayTime 兜底定时器, 避免与重试定时器并发执行 JS
-  clearJsRetryTimer();
-  const controller = webController;
-  if (controller == null) {
-    completeActive({ ok: false, error: 'webController 未注入' }, '');
+  clearJsRetryTimer(record);
+  const controller = record.controller;
+  if (controller == undefined) {
+    finalizeRecord(record, { ok: false, error: 'webController 未注入' }, '');
     return;
   }
-  const payload = active.payload;
+  const payload = record.payload;
   const script = (payload.js != null && payload.js.length > 0) ? payload.js : DEFAULT_JS;
   try {
     controller.runJavaScript(script, (error: Error, result: string) => {
-      if (active == null) {
+      if (record.finished || backgroundRecords.get(record.requestId) !== record) {
+        return;
+      }
+      if (expireIfPastDeadline(record)) {
         return;
       }
       if (error != null) {
-        // JS 执行异常: 视为空结果继续重试 (与 iOS error != null → null 一致)
-        retryOrTimeout();
+        // JS 执行异常: 视为空结果继续重试
+        retryOrTimeout(record);
         return;
       }
       const body = result ?? '';
       if (body.length > 0 && body !== 'null') {
-        completeActive({
+        finalizeRecord(record, {
           ok: true,
           url: controller.getUrl(),
-          cookie: readActiveCookie(),
+          cookie: readActiveCookie(controller),
         }, body);
         return;
       }
-      retryOrTimeout();
+      retryOrTimeout(record);
     });
   } catch (e) {
-    completeActive({ ok: false, error: 'runJavaScript failed: ' + JSON.stringify(e) }, '');
+    finalizeRecord(record, { ok: false, error: 'runJavaScript failed: ' + JSON.stringify(e) }, '');
   }
 }
 
-/** JS 结果为空: 未超时则 1s 后重试, 超时则报错。 */
-function retryOrTimeout(): void {
-  if (active == null) {
+/** JS 结果为空: 未超时则 1s 后重试; 到截止报超时 (timedOut: true), 重试次数耗尽报错 (非截止超时)。 */
+function retryOrTimeout(record: BackgroundRequest): void {
+  if (record.finished) {
     return;
   }
-  if (Date.now() >= activeDeadline || jsRetryCount >= MAX_JS_RETRY) {
-    completeActive({ ok: false, error: 'js执行超时' }, '');
+  if (Date.now() >= record.deadline) {
+    finalizeRecord(record, { ok: false, error: 'js执行超时', timedOut: true }, '');
     return;
   }
-  jsRetryCount++;
-  clearJsRetryTimer();
-  jsRetryTimer = setTimeout(() => {
-    jsRetryTimer = undefined;
-    if (pageError != null) {
-      completeActive({ ok: false, error: 'webView页面加载失败: ' + pageError }, '');
+  if (record.jsRetryCount >= MAX_JS_RETRY) {
+    finalizeRecord(record, { ok: false, error: 'js执行超时' }, '');
+    return;
+  }
+  record.jsRetryCount++;
+  clearJsRetryTimer(record);
+  record.jsRetryTimer = setTimeout(() => {
+    record.jsRetryTimer = undefined;
+    if (record.pageError != null) {
+      finalizeRecord(record, { ok: false, error: 'webView页面加载失败: ' + record.pageError }, '');
       return;
     }
-    runJsOnce();
+    runJsOnce(record);
   }, JS_RETRY_INTERVAL_MS);
 }
 
-/** 读取当前页面的 cookie (回传 Kotlin, 有 tag 才落库)。 */
-function readActiveCookie(): string {
-  const controller = webController;
-  if (controller == null) {
-    return '';
-  }
+/** 读取指定控制器当前页面的 cookie (回传 Kotlin, 有 tag 才落库)。 */
+function readActiveCookie(controller: webview.WebviewController): string {
   try {
     const url = controller.getUrl();
     if (url.length === 0) {
@@ -379,11 +677,16 @@ function readActiveCookie(): string {
  * 注: OnInterceptRequestEvent/WebResourceRequest/WebResourceResponse 是 ArkUI 全局声明
  * (component/web.d.ts), 不属于 @ohos.web.webview 命名空间。
  */
-export function handleInterceptRequest(event: OnInterceptRequestEvent): WebResourceResponse | undefined {
-  if (active == null) {
+export function handleInterceptRequest(requestId: number, controller: webview.WebviewController,
+  event: OnInterceptRequestEvent): WebResourceResponse | undefined {
+  const record = backgroundRecords.get(requestId);
+  if (record == null || record.finished || record.controller !== controller) {
     return undefined;
   }
-  const payload = active.payload;
+  if (expireIfPastDeadline(record)) {
+    return undefined;
+  }
+  const payload = record.payload;
   const target: string = event.request.getRequestUrl();
   if (target.length === 0) {
     return undefined;
@@ -391,13 +694,13 @@ export function handleInterceptRequest(event: OnInterceptRequestEvent): WebResou
   try {
     if (payload.overrideUrlRegex != null && payload.overrideUrlRegex.length > 0) {
       if (new RegExp(payload.overrideUrlRegex).test(target)) {
-        completeActive({ ok: true, url: payload.url ?? target }, target);
+        finalizeRecord(record, { ok: true, url: payload.url ?? target }, target);
         return emptyResponse();
       }
     }
     if (payload.sourceRegex != null && payload.sourceRegex.length > 0) {
       if (new RegExp(payload.sourceRegex).test(target)) {
-        completeActive({ ok: true, url: payload.url ?? target }, target);
+        finalizeRecord(record, { ok: true, url: payload.url ?? target }, target);
         return emptyResponse();
       }
     }
@@ -420,26 +723,73 @@ function emptyResponse(): WebResourceResponse {
   return resp;
 }
 
-/** 完成当前请求并处理下一个 (清状态 + 回送结果, 混合协议: JSON 控制面 + 裸 bodyRaw 数据面)。 */
-function completeActive(result: WebViewResult, bodyRaw: string): void {
-  const req = active;
-  active = null;
-  clearJsRetryTimer();
-  pageError = null;
-  if (req != null) {
-    try {
-      req.callback(req.requestId, JSON.stringify(result), bodyRaw);
-    } catch (e) {
-      console.error('[WebViewBridge] callback failed: ' + JSON.stringify(e));
+/** 终结记录: 停加载/清定时器/失败挑战清本轮 cf → 移记录/通知挂载列表 → 回送 → 普通下一项。 */
+function finalizeRecord(record: BackgroundRequest, result: WebViewResult, bodyRaw: string): void {
+  if (record.finished) {
+    return;
+  }
+  record.finished = true;
+  stopRecordLoading(record);
+  clearJsRetryTimer(record);
+  clearPollTimer(record);
+  clearDeadlineTimer(record);
+  if (record.action === 'solveChallenge' && !result.ok) {
+    // 失败/超时/取消统一在此清本轮 cf; 清理失败叠加真实原因并保留 timedOut 事实,
+    // 仍释放记录与挂载 (已超时不能被伪成 CF 失败)
+    if (!expireClearanceCookies(record.cookieUrl, record.payload.clearanceCookies)) {
+      result = { ok: false, error: '清理cf_clearance失败: ' + (result.error ?? ''), timedOut: result.timedOut };
     }
   }
-  processNext();
+  const wasActiveNormal = activeNormalId === record.requestId;
+  if (wasActiveNormal) {
+    activeNormalId = undefined;
+  }
+  if (!record.started) {
+    const index = normalQueue.indexOf(record.requestId);
+    if (index >= 0) {
+      normalQueue.splice(index, 1);
+    }
+  }
+  backgroundRecords.delete(record.requestId);
+  notifyMountChanged();
+  try {
+    record.callback(record.requestId, JSON.stringify(result), bodyRaw);
+  } catch (e) {
+    console.error('[WebViewBridge] callback failed: ' + JSON.stringify(e));
+  }
+  if (wasActiveNormal) {
+    processNextNormal();
+  }
 }
 
-function clearJsRetryTimer(): void {
-  if (jsRetryTimer !== undefined) {
-    clearTimeout(jsRetryTimer);
-    jsRetryTimer = undefined;
+function clearJsRetryTimer(record: BackgroundRequest): void {
+  if (record.jsRetryTimer != undefined) {
+    clearTimeout(record.jsRetryTimer);
+    record.jsRetryTimer = undefined;
+  }
+}
+
+function clearPollTimer(record: BackgroundRequest): void {
+  if (record.pollTimer != undefined) {
+    clearTimeout(record.pollTimer);
+    record.pollTimer = undefined;
+  }
+}
+
+function clearDeadlineTimer(record: BackgroundRequest): void {
+  if (record.deadlineTimer != undefined) {
+    clearTimeout(record.deadlineTimer);
+    record.deadlineTimer = undefined;
+  }
+}
+
+function stopRecordLoading(record: BackgroundRequest): void {
+  if (record.controller != undefined) {
+    try {
+      record.controller.stopLoading();
+    } catch (e) {
+      // 组件可能正随挂载列表卸载
+    }
   }
 }
 
