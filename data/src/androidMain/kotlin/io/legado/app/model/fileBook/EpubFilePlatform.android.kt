@@ -69,13 +69,9 @@ actual class LocalEpubResource actual constructor(book: Book) {
     private fun openBookPfd(book: Book): ParcelFileDescriptor? {
         if (book.bookUrl.startsWith(BookType.webDavTag)) {
             val webDavUrl = book.getRemoteUrl()!!
-            val webdav = runCatching {
-                WebDav.fromPath(webDavUrl)
-            }.getOrElse {
-                AppWebDavShared.authorization?.let { auth ->
-                    WebDav(webDavUrl, auth)
-                } ?: throw WebDavException("Unexpected defaultBookWebDav")
-            }
+            // 带 serverID 的路径按该服务器解析 (失败原样抛出); 只有无 serverID 才回落默认配置
+            val webdav = AppWebDavShared.webDavForPath(webDavUrl)
+                ?: throw WebDavException("Unexpected defaultBookWebDav")
             val size = runBlocking { webdav.getWebDavFile()?.size } ?: 0L
             val context = epubApplicationContext
                 ?: error("epubApplicationContext not registered for webDav book: ${book.bookUrl}")

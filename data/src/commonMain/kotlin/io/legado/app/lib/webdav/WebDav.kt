@@ -1,6 +1,7 @@
 package io.legado.app.lib.webdav
 
 import io.legado.app.utils.InputStream
+import okio.BufferedSource
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -16,10 +17,17 @@ import kotlin.coroutines.cancellation.CancellationException
  * - [downloadInputStream] 返回类型用 `io.legado.app.utils.InputStream` (项目 expect
  *   abstract class, jvmAndAndroidMain actual typealias 到 java.io.InputStream)。
  * - `DEFAULT_CONTENT_TYPE` 提升为 top-level `const val`, 供 expect 默认参数引用。
+ *
+ * **认证方式**:
+ * - `WebDav(path, authorization)`: 固定认证, 行为与原先一致
+ * - `WebDav(path, authorization, authProvider)`: 配置绑定客户端 —— 每次真实发送 (含重定向各跳)
+ *   按本次实际请求 URL 向 [WebDavAuthProvider] 取当前凭据, 先删掉继承的旧认证头再写唯一新头;
+ *   取不到 (URL 不在当前配置范围) 则不发请求, 不回退旧认证。实际请求 URL 不变。
  */
 expect open class WebDav(
     path: String,
-    authorization: Authorization
+    authorization: Authorization,
+    authProvider: WebDavAuthProvider? = null
 ) {
 
     val path: String
@@ -97,13 +105,14 @@ expect open class WebDav(
     /**
      * 按 Range 读取远程文件片段
      *
-     * @param onBytes 非空时随响应体读取逐段回调 (本次已读字节, 本次响应总字节)
+     * @param onBytes 非空时随响应体读取逐段回调 (本次已读字节, 本次响应总字节, 已读字节的窥视源);
+     *   窥视源只读不消费, 供调用方解析首读响应自身的头部, 原响应读完即失效
      */
     fun readRange(
         offset: Long,
         length: Int,
         fileSize: Long = -1,
-        onBytes: ((Long, Long) -> Unit)? = null
+        onBytes: ((Long, Long, BufferedSource) -> Unit)? = null
     ): ByteArray
 
     companion object {

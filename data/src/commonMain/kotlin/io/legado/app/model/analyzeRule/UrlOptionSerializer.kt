@@ -2,6 +2,7 @@ package io.legado.app.model.analyzeRule
 
 import io.legado.app.utils.AnyMapSerializer
 import io.legado.app.utils.KS_JSON
+import io.legado.app.utils.NonFallbackDecodeException
 import io.legado.app.utils.parseToJsonElementLenient
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
@@ -117,7 +118,7 @@ object UrlOptionSerializer : KSerializer<AnalyzeUrlCore.UrlOption> {
             webJs = obj.flexString("webJs")
             js = obj.flexString("js")
             retry = obj.flexNumber("retry")?.toInt()
-            serverID = obj.flexNumber("serverID")?.toLong()
+            serverID = obj.parseServerId()
             webViewDelayTime = obj.flexNumber("webViewDelayTime")?.toLong()
             useWebView = obj.flexBool("webView")
             body = obj["body"]?.let { el ->
@@ -154,6 +155,22 @@ object UrlOptionSerializer : KSerializer<AnalyzeUrlCore.UrlOption> {
                 }
             }
         }
+    }
+
+    /**
+     * serverID: key 缺失才为 null; key 存在但取不到严格整数时显式失败。
+     *
+     * 坏值若当 null 处理会被下游当成"没指定服务器"而回落默认配置, 把默认账号发到别人的地址。
+     * 分数、溢出、字符串非整数、null 与对象/数组都算非法; 抛出 [NonFallbackDecodeException]
+     * 使严格与宽松两路容错都原样上抛, 不会退化成缺键。
+     */
+    private fun JsonObject.parseServerId(): Long? {
+        if (!containsKey("serverID")) return null
+        val element = this["serverID"]
+        val value = (element as? JsonPrimitive)
+            ?.takeIf { it !is JsonNull }
+            ?.let { if (it.isString) it.content.toLongOrNull() else it.longOrNull }
+        return value ?: throw NonFallbackDecodeException("serverID 不是有效整数: $element")
     }
 
     // 复刻原 Gson jsonDeserializer 中的 flexString/flexNumber/flexBool helper

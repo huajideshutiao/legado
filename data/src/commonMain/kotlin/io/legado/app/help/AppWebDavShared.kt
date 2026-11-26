@@ -20,6 +20,8 @@ import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.book.requireBookSaveDir
 import io.legado.app.model.fileBook.FileBookProviders
 import io.legado.app.model.fileBook.androidSaveRef
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import io.legado.app.model.remote.RemoteBook
 import io.legado.app.model.remote.uploadLocalBook
 import io.legado.app.help.config.AppConfigProviders
@@ -32,11 +34,16 @@ import io.legado.app.help.storage.BackupShared
 import io.legado.app.help.storage.DataStorageProviders
 import io.legado.app.lib.webdav.Authorization
 import io.legado.app.lib.webdav.WebDav
+import io.legado.app.lib.webdav.WebDavAuthProvider
 import io.legado.app.lib.webdav.WebDavException
 import io.legado.app.lib.webdav.WebDavFile
+import io.legado.app.lib.webdav.isRequestUrlInScope
+import io.legado.app.model.analyzeRule.AnalyzeUrlCore
 import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.GSON
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.isJson
 import io.legado.app.utils.isNetworkAvailable
@@ -44,8 +51,13 @@ import io.legado.app.utils.normalizeFileName
 import io.legado.app.utils.replaceReservedChar
 import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.utils.toJson
+import io.legado.app.ui.root.screenModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -97,8 +109,208 @@ object AppWebDavShared {
     var authorization: Authorization? = null
         private set
 
+    /**
+     * 凭据重建专用作用域: 进程级, 不归任何一个页面的生命周期。
+     *
+     * 重建要发 PROPFIND 并建 4 个目录, 而配置页在退页动画跑完、
+     * ScreenModelStore.retain 落定后就会取消它的作用域: 挂页面作用域会被抢断,
+     * 而旧凭据已清空, 各读远端书的路径会静默失效。
+     */
+    private val reloadScope = screenModelScope("WebDav 凭据重建", Dispatchers.Default)
+
+    /**
+     * 重建串行化。
+     *
+     * [upConfig] 先读偏好、末尾写回 [authorization]。串行后最后一次重建读到的必定是最新偏好,
+     * 不会被先启动、后完成的旧配置覆盖。
+     */
+    private val reloadMutex = Mutex()
+
+    /** WebDav 配置批次的窄锁: 恢复写入与 [configSnapshot] 读取共用, 不涉及其它偏好。 */
+    private val configBatchLock = SynchronizedObject()
+
     /** 配置是否就绪 (账号 + 密码均非空且 [upConfig] 成功)。 */
     val isOk: Boolean get() = authorization != null
+
+    /**
+     * 配置绑定客户端的动态认证: 每次真实发送按本次实际请求 URL 取当前凭据。
+     *
+     * 只放行落在当前根地址范围内的请求 (见 [isRequestUrlInScope]); 不在范围内返回 null,
+     * 客户端据此不发请求。凭据与范围都来自同一次配置快照, 配置变更后新请求自动用新配置。
+     */
+    private val dynamicAuth = WebDavAuthProvider { requestUrl ->
+        // 根地址/账号/密码取自同一次配置快照: 凭据与校验范围必须同源, 否则改配置期间会
+        // 拿上一份配置的凭据去请求新配置的地址
+        val snapshot = configSnapshot()
+        when {
+            snapshot.account.isEmpty() || snapshot.password.isEmpty() -> null
+            !isRequestUrlInScope(snapshot.rootUrl, requestUrl) -> null
+            else -> Authorization(snapshot.account, snapshot.password)
+        }
+    }
+
+    /** 供其他模块构造配置绑定客户端时注入 (自定义服务器的固定认证不用它)。 */
+    val authProvider: WebDavAuthProvider get() = dynamicAuth
+
+    /**
+     * 构造客户端: 显式传入的凭据 (自定义服务器) 固定使用; 未传则配置绑定 —— 每次真实发送按
+     * 当前配置快照取凭据, 不用缓存的全局 [authorization] 直接发送。
+     */
+    private fun configBoundWebDav(
+        url: String,
+        auth: Authorization?,
+        authProvider: WebDavAuthProvider? = null,
+    ): WebDav = when {
+        // 显式凭据 + provider: 默认配置实例, 实际发送按 provider 覆盖
+        auth != null && authProvider != null -> WebDav(url, auth, authProvider)
+        // 显式凭据 (自定义服务器): 固定认证
+        auth != null -> WebDav(url, auth)
+        // 未传凭据: 配置绑定客户端, 每次真实发送按当前配置快照取凭据
+        else -> WebDav(
+            url,
+            authorization ?: throw NoStackTraceException("webDav没有配置"),
+            dynamicAuth
+        )
+    }
+
+    /**
+     * 默认配置绑定的客户端 (未配置账号密码时为 null)。
+     *
+     * 供"由路径解析不出 serverID"的调用方使用 (http 协议的书/EPUB/CBZ 等): 实际发送时按当前
+     * 配置快照取凭据并校验范围, 不用构造时那份固定 Authorization 直接发送。
+     */
+    fun webDavForDefaultConfig(url: String): WebDav? =
+        authorization?.let { WebDav(url, it, dynamicAuth) }
+
+    /**
+     * 按路径取客户端。
+     *
+     * 路径带 serverID 时必须按该服务器解析: 记录缺失、配置损坏、解析失败一律沿原异常失败,
+     * 不降级到默认配置的凭据 (否则会把默认账号发到别人的服务器上)。只有确实没有 serverID
+     * 的路径才回落默认配置 (未配置账号密码时为 null)。
+     */
+    fun webDavForPath(path: String): WebDav? =
+        if (AnalyzeUrlCore(path).serverID != null) WebDav.fromPath(path)
+        else webDavForDefaultConfig(path)
+
+    /**
+     * 一次配置快照 (账号 + 密码 + 根地址)。
+     *
+     * 校验要发网络请求, 期间用户可能又改了配置: 结果只对读到的那份配置有效,
+     * 迟到的结果不得覆盖或清除更新配置的凭据。
+     */
+    private class ConfigSnapshot(val account: String, val password: String, val rootUrl: String) {
+        /** 仍是最新配置: 用同一种一次读取重新取一份快照逐项比对。 */
+        val isCurrent: Boolean
+            get() {
+                val now = configSnapshot()
+                return now.account == account && now.password == password && now.rootUrl == rootUrl
+            }
+    }
+
+    /**
+     * 一次配置快照: 账号、密码、地址、子目录取自同一次偏好全量读取, 据此拼出根地址。
+     *
+     * 分次读取会拼出从未同时存在的组合 (上一份配置的凭据 + 这一份配置的地址), 那样的客户端
+     * 会把一份配置的账号密码发到另一份配置的地址上。
+     */
+    private fun configSnapshot(): ConfigSnapshot = withConfigBatch {
+        val prefs = PreferenceProviders.get().getAll()
+        val dir = prefs.prefString(PreferKey.webDavDir, "legado").trim()
+        ConfigSnapshot(
+            account = prefs.prefString(PreferKey.webDavAccount),
+            password = prefs.prefString(PreferKey.webDavPassword),
+            rootUrl = buildRootWebDavUrl(prefs.prefString(PreferKey.webDavUrl), dir),
+        )
+    }
+
+    /**
+     * 以 WebDav 配置批次为单位执行 [block]: 恢复写入与配置快照读取共用这把窄锁。
+     *
+     * 只覆盖 WebDav 这几项配置, 不涉及其它偏好的写操作。
+     */
+    fun <T> withConfigBatch(block: () -> T): T = synchronized(configBatchLock, block)
+
+    /**
+     * 偏好值转字符串。各端存储类型不同: 安卓/桌面/iOS 为字符串, 鸿蒙端为 JSON 基元。
+     *
+     * JSON 基元取 [JsonPrimitive.content] (不带引号与转义的原文, 与鸿蒙端自身读取一致);
+     * 其 toString() 对字符串会加双引号, 用于取值会把地址/账号/密码变成带引号的内容。
+     * 数字/布尔同样取 content, 即真实字面值。键不存在 (含存成 JSON null) 时用默认值。
+     */
+    private fun Map<String, *>.prefString(key: String, default: String = ""): String =
+        when (val value = this[key]) {
+            null -> default
+            is String -> value
+            is JsonPrimitive -> if (value is JsonNull) default else value.content
+            else -> value.toString()
+        }
+
+    /** 认证校验失败 + 失败所属的配置快照 (调用方据此判断这次失败是否仍然相关)。 */
+    private class AuthCheckFailure(val snapshot: ConfigSnapshot, val error: Throwable)
+
+    /**
+     * 配置变更后重建凭据。
+     *
+     * 账号/密码/地址/子目录被修改后必须调: [authorization] 只在重建成功时赋值,
+     * 不重建就会继续用旧凭据发请求 (表现为改完密码后持续 401, 直到进程重启)。
+     *
+     * 只清不建会造出新问题: 有不少读远端书的路径是「取不到凭据就静默跳过」
+     * (Epub / 包工厂 / 导出), 它们不会自己补认证。所以这里直接重建,
+     * 让调用方不需要关心「现在是空窗口」。
+     *
+     * 配置编辑只校验凭据, 不建目录: 目录由正常取用路径 ([upConfig]) 确保。
+     * 校验失败不改动已保存的密码 (用户可能只是改了地址或断网), 只把原因交给调用方提示。
+     * 取消仍照常向上抛。
+     *
+     * @return 认证校验失败 (带本次读取的配置快照); 成功或未配置账号密码时为 null
+     */
+    private suspend fun reloadAuthorization(): AuthCheckFailure? {
+        authorization = null
+        val snapshot = configSnapshot()
+        if (snapshot.account.isEmpty() || snapshot.password.isEmpty()) return null
+        val mAuthorization = Authorization(snapshot.account, snapshot.password)
+        val error = runCatching { checkCredentials(snapshot.rootUrl, mAuthorization) }
+            .exceptionOrNull()
+        // 取消必须照原样向上抛, 不能当成「重建失败」返回给调用方
+        currentCoroutineContext().ensureActive()
+        if (error is CancellationException) throw error
+        if (error != null) return AuthCheckFailure(snapshot, error)
+        // 迟到的结果: 配置已换, 不发布这份凭据 (下一次重建读最新配置)
+        if (!snapshot.isCurrent) return null
+        authorization = mAuthorization
+        return null
+    }
+
+    /**
+     * 只校验认证、不创建目录 (备份恢复前用)。
+     *
+     * 恢复只需要一份可用凭据去列/下载备份; 建目录是配置变更后的副作用, 不该由只读入口触发。
+     * 复用 [reloadAuthorization] 的校验与发布条件: 失败时凭据保持为空, 校验成功且快照仍是
+     * 当前配置才发布, 取消原样抛出。
+     */
+    @Throws(WebDavException::class, CancellationException::class)
+    suspend fun checkAuthorization() {
+        reloadMutex.withLock { reloadAuthorization() }?.let { throw it.error }
+    }
+
+    /**
+     * 配置变更后重建凭据 (非挂起入口, 归本对象自己的进程级作用域)。
+     *
+     * 配置页在退页动画后就被取消, 重建必须活过页面; 这里用 [reloadScope],
+     * 不再让每个页面各自建作用域 (那会随多次进出设置页泄漏)。
+     *
+     * @param onFailure 失败回调 (四端 Toaster 自带线程切换, 无需自己切主线程)
+     */
+    fun reloadAuthorizationInBackground(onFailure: ((Throwable) -> Unit)? = null) {
+        reloadScope.launch {
+            val failure = reloadMutex.withLock { reloadAuthorization() } ?: return@launch
+            // 过期失败静默: 这次校验针对的配置已被改掉, 对新配置报错会误导 (新配置可能还没填完)
+            if (!failure.snapshot.isCurrent) return@launch
+            AppLog.put("WebDav 凭据重建失败\n${failure.error.message}", failure.error)
+            onFailure?.invoke(failure.error)
+        }
+    }
 
     /** 是否使用坚果云 (用于特殊兼容, 例如坚果云的 PROPFIND 限制)。 */
     val isJianGuoYun: Boolean get() = rootWebDavUrl.startsWith(DEFAULT_WEB_DAV_URL, true)
@@ -123,56 +335,55 @@ object AppWebDavShared {
      * public: app 端 [io.legado.app.help.AppWebDav] 委托本属性, 消除双份拼接逻辑。
      */
     val rootWebDavUrl: String
-        get() {
-            val configUrl = AppConfigProviders.get().webDavUrl
-            var url = if (configUrl.isEmpty()) DEFAULT_WEB_DAV_URL else configUrl
-            if (!url.endsWith("/")) url = "$url/"
-            PreferenceProviders.get().getString(PreferKey.webDavDir, "legado")
-                .trim()
-                .takeIf { it.isNotEmpty() }
-                ?.let { url = "${url}${it}/" }
-            return url
-        }
+        get() = buildRootWebDavUrl(
+            AppConfigProviders.get().webDavUrl,
+            PreferenceProviders.get().getString(PreferKey.webDavDir, "legado").trim(),
+        )
+
+    /** 根地址拼装 (默认地址 / 补单个尾斜杠 / 追加子目录); 实时值与配置快照共用这一套语义。 */
+    private fun buildRootWebDavUrl(configUrl: String, dir: String): String {
+        var url = if (configUrl.isEmpty()) DEFAULT_WEB_DAV_URL else configUrl
+        if (!url.endsWith("/")) url = "$url/"
+        if (dir.isNotEmpty()) url = "$url$dir/"
+        return url
+    }
 
     /**
-     * 刷新配置 + 校验认证 + 创建根目录。
+     * 刷新配置 + 校验认证 + 确保子目录存在。
      *
      * 与 app 端 [io.legado.app.help.AppWebDav.upConfig] 行为一致:
      * - account / password 任一为空直接跳过 (authorization = null)
      * - 校验失败抛 [WebDavException] (由调用方 toast, 与原版 checkAuthorization 内 toast 等价)
-     * - 校验成功创建 root / bookProgress / exports / bg 4 个子目录
+     * - 校验成功确保 root / bookProgress / exports / bg 4 个子目录存在
+     *
+     * 账号/密码/根地址在开始时取一次快照: 建目录要发多次请求, 期间配置被改
+     * 就不发布这份凭据 (否则迟到的旧凭据会压掉新配置)。
      */
     @Throws(WebDavException::class, CancellationException::class)
     suspend fun upConfig() {
         authorization = null
-        val account = AppConfigProviders.get().webDavAccount
-        val password = AppConfigProviders.get().webDavPassword
-        if (account.isEmpty() || password.isEmpty()) return
-        val mAuthorization = Authorization(account, password)
-        checkAuthorization(mAuthorization)
-        try {
-            WebDav(rootWebDavUrl, mAuthorization).makeAsDir()
-            WebDav(bookProgressUrl, mAuthorization).makeAsDir()
-            WebDav(exportsWebDavUrl, mAuthorization).makeAsDir()
-            WebDav(bgWebDavUrl, mAuthorization).makeAsDir()
-            authorization = mAuthorization
-        } catch (e: Exception) {
-            currentCoroutineContext().ensureActive()
-            AppLog.put("WebDav upConfig 失败\n${e.message}", e)
-            throw e
-        }
+        val snapshot = configSnapshot()
+        if (snapshot.account.isEmpty() || snapshot.password.isEmpty()) return
+        val mAuthorization = Authorization(snapshot.account, snapshot.password)
+        checkCredentials(snapshot.rootUrl, mAuthorization)
+        // 四个目录逐个确保, 不因前一个失败而跳过后面的。失败与凭据本身无关 (断网/无权限等), 不报错。
+        val rootUrl = snapshot.rootUrl
+        listOf(rootUrl, "$rootUrl$PROGRESS_SUB_DIR", "$rootUrl$EXPORTS_SUB_DIR", "$rootUrl$BG_SUB_DIR")
+            .forEach { WebDav(it, mAuthorization).makeAsDir() }
+        if (!snapshot.isCurrent) return
+        authorization = mAuthorization
     }
 
     /**
      * 校验用户名密码是否有效。
      *
-     * 校验失败会清空 webDavPassword (避免持续使用错误密码), 并抛 [WebDavException],
-     * 文案走 [appString] 与 app 端 R.string.webdav_application_authorization_error 一致。
+     * 校验失败只抛 [WebDavException] (文案走 [appString], 与 app 端
+     * R.string.webdav_application_authorization_error 一致), 不改动已保存的配置:
+     * 401 也可能来自临时断网/地址写错, 清掉密码会让用户丢失已填好的凭据。
      */
     @Throws(WebDavException::class, CancellationException::class)
-    private suspend fun checkAuthorization(authorization: Authorization) {
-        if (!WebDav(rootWebDavUrl, authorization).check()) {
-            PreferenceProviders.get().remove(PreferKey.webDavPassword)
+    private suspend fun checkCredentials(rootUrl: String, authorization: Authorization) {
+        if (!WebDav(rootUrl, authorization).check()) {
             throw WebDavException(appString(AppStringKey.webdav_application_authorization_error))
         }
     }
@@ -186,7 +397,7 @@ object AppWebDavShared {
     suspend fun getBackupNames(): ArrayList<String> {
         val names = arrayListOf<String>()
         authorization?.let { auth ->
-            val files = WebDav(rootWebDavUrl, auth).listFiles()
+            val files = WebDav(rootWebDavUrl, auth, dynamicAuth).listFiles()
                 .sortedWith { o1, o2 -> AlphanumComparator.compare(o1.displayName, o2.displayName) }
                 .reversed()
             files.forEach { webDav ->
@@ -207,7 +418,7 @@ object AppWebDavShared {
     @Throws(WebDavException::class, CancellationException::class)
     suspend fun restoreWebDav(name: String) {
         val auth = authorization ?: return
-        val webDav = WebDav(rootWebDavUrl + name, auth)
+        val webDav = WebDav(rootWebDavUrl + name, auth, dynamicAuth)
         webDav.downloadTo(BackupShared.zipFilePath, true)
         BackupFileOps.delete(BackupShared.backupPath)
         BackupFileOps.unZipToPath(BackupShared.zipFilePath, BackupShared.backupPath)
@@ -218,7 +429,7 @@ object AppWebDavShared {
     suspend fun hasBackUp(backUpName: String): Boolean {
         val auth = authorization ?: return false
         val url = "$rootWebDavUrl$backUpName"
-        return WebDav(url, auth).exists()
+        return WebDav(url, auth, dynamicAuth).exists()
     }
 
     /**
@@ -229,7 +440,7 @@ object AppWebDavShared {
     suspend fun lastBackUp(): Result<WebDavFile?> = kotlin.runCatching {
         val auth = authorization ?: return@runCatching null
         var lastBackupFile: WebDavFile? = null
-        WebDav(rootWebDavUrl, auth).listFiles().reversed().forEach { webDavFile ->
+        WebDav(rootWebDavUrl, auth, dynamicAuth).listFiles().reversed().forEach { webDavFile ->
             if (webDavFile.displayName.startsWith("backup")) {
                 if (lastBackupFile == null || webDavFile.lastModify > lastBackupFile.lastModify) {
                     lastBackupFile = webDavFile
@@ -250,7 +461,7 @@ object AppWebDavShared {
         if (!isNetworkAvailable()) return
         authorization?.let { auth ->
             val putUrl = "$rootWebDavUrl$fileName"
-            WebDav(putUrl, auth).upload(BackupShared.zipFilePath)
+            WebDav(putUrl, auth, dynamicAuth).upload(BackupShared.zipFilePath)
         }
     }
 
@@ -265,13 +476,13 @@ object AppWebDavShared {
     @Throws(Exception::class)
     suspend fun upBgs(paths: List<String> = allPicBgPaths()) {
         val auth = authorization ?: return
-        val remoteNames = WebDav(bgWebDavUrl, auth).listFiles()
+        val remoteNames = WebDav(bgWebDavUrl, auth, dynamicAuth).listFiles()
             .map { it.displayName }
             .toSet()
         paths.forEach { path ->
             val name = path.substringAfterLast('/').substringAfterLast('\\')
             if (name !in remoteNames && BackupFileOps.exists(path)) {
-                WebDav("$bgWebDavUrl$name", auth).upload(path)
+                WebDav("$bgWebDavUrl$name", auth, dynamicAuth).upload(path)
             }
         }
     }
@@ -303,7 +514,7 @@ object AppWebDavShared {
         }
         val auth = authorization ?: return
         try {
-            WebDav(exportsWebDavUrl + fileName, auth).upload(localPath, "text/plain")
+            WebDav(exportsWebDavUrl + fileName, auth, dynamicAuth).upload(localPath, "text/plain")
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             AppLog.put("WebDav导出失败\n${e.message}", e, true)
@@ -319,18 +530,19 @@ object AppWebDavShared {
      *
      * @param book 书籍实体 (须为本地书, 否则上传会失败报错)
      * @param serverID 远程服务器 ID (默认 null, 与 app 端 defaultBookWebDav 一致)
-     * @param auth 目标 WebDav 凭据; 不传则用共享层当前配置 (自定义服务器须显式传入,
-     *   否则会误传到默认坚果云)。
+     * @param auth 目标 WebDav 凭据; 不传则用配置绑定客户端 (每次真实发送按当前配置快照取凭据,
+     *   自定义服务器须显式传入, 否则会误传到默认坚果云)。
      */
     @Throws(Exception::class)
     suspend fun uploadBook(
         book: Book,
         serverID: Long? = null,
-        auth: Authorization? = authorization,
+        auth: Authorization? = null,
     ) {
-        val serverAuth = auth ?: throw NoStackTraceException("webDav没有配置")
         val putUrl = "$exportsWebDavUrl${book.originName}"
-        val webDav = WebDav(putUrl, serverAuth)
+        // 显式传入的凭据 (自定义服务器) 固定使用; 未传则走配置绑定客户端, 每次真实发送
+        // 按当前配置快照取凭据, 不用缓存的全局 Authorization 直接发送
+        val webDav = configBoundWebDav(putUrl, auth)
         val localPath = LocalBookLocators.get().getLocalPath(book)
         if (localPath != null) {
             webDav.upload(localPath)
@@ -380,18 +592,19 @@ object AppWebDavShared {
     /**
      * 读取远端书籍条目元数据 (对照 app 端 RemoteBookWebDav.getRemoteBook)。
      *
-     * @param auth 目标 WebDav 凭据; 不传则用共享层当前配置 (自定义服务器须显式传入,
-     *   否则会误传到默认坚果云)
+     * @param auth 目标 WebDav 凭据; 不传则用配置绑定客户端 (每次真实发送按当前配置快照取凭据,
+     *   自定义服务器须显式传入, 否则会误传到默认坚果云)
      * @return 远端不存在时为 null
      */
     @Throws(NoStackTraceException::class, CancellationException::class)
     suspend fun getRemoteBook(
         remoteBookUrl: String,
-        auth: Authorization? = authorization,
+        auth: Authorization? = null,
+        authProvider: WebDavAuthProvider? = null,
     ): RemoteBook? {
-        val serverAuth = auth ?: throw NoStackTraceException("webDav没有配置")
         if (!isNetworkAvailable()) throw NoStackTraceException("网络不可用")
-        val webDavFile = WebDav(remoteBookUrl, serverAuth).getWebDavFile() ?: return null
+        val webDav = configBoundWebDav(remoteBookUrl, auth, authProvider)
+        val webDavFile = webDav.getWebDavFile() ?: return null
         return RemoteBook.create(webDavFile)
     }
 
@@ -403,18 +616,18 @@ object AppWebDavShared {
      * `saveBookFile(inputStream, fileName)`: native 端那个重载会把整份文件读进内存, 大文件会吃满内存。
      *
      * @param remoteBook 远端条目 ([getRemoteBook] 的返回值)
-     * @param auth 目标 WebDav 凭据; 不传则用共享层当前配置 (自定义服务器须显式传入)
+     * @param auth 目标 WebDav 凭据; 不传则用配置绑定客户端 (自定义服务器须显式传入)
      * @return 保存后的文件引用 (各端 accessor 决定: SAF 为 `content://`, 其余为路径/存储引用)
      */
     @Throws(Exception::class)
     suspend fun downloadRemoteBook(
         remoteBook: RemoteBook,
-        auth: Authorization? = authorization,
+        auth: Authorization? = null,
+        authProvider: WebDavAuthProvider? = null,
     ): String {
         checkBookSaveDir()
         if (!isNetworkAvailable()) throw NoStackTraceException("网络不可用")
-        val serverAuth = auth ?: throw NoStackTraceException("webDav没有配置")
-        val webDav = WebDav(remoteBook.path, serverAuth)
+        val webDav = configBoundWebDav(remoteBook.path, auth, authProvider)
         return FileBookProviders.get().saveBookFileFromWebDav(webDav, remoteBook.filename)
     }
 
@@ -425,22 +638,23 @@ object AppWebDavShared {
      * 保存引用转 `bookUrl` 走 [androidSaveRef] (平台分类: SAF 的 `content://` 原样保留,
      * 其余取文件路径), 对照 app 端 `if (uri.isContentScheme()) uri.toString() else uri.path!!`。
      *
-     * @param auth 目标 WebDav 凭据; 不传则用共享层当前配置
+     * @param auth 目标 WebDav 凭据; 不传则用配置绑定客户端 (每次真实发送按当前配置快照取凭据)
      */
     @Throws(Exception::class)
     suspend fun refreshWebDavBook(
         book: Book,
-        auth: Authorization? = authorization,
+        auth: Authorization? = null,
+        authProvider: WebDavAuthProvider? = null,
     ) {
         val remoteUrl = book.getRemoteUrl() ?: return
-        val remoteBook = getRemoteBook(remoteUrl, auth)
+        val remoteBook = getRemoteBook(remoteUrl, auth, authProvider)
         if (remoteBook == null) {
             // 远端已删: 退回纯本地书 (保留已下载的本地文件)
             book.origin = BookType.localTag
             return
         }
         if (remoteBook.lastModify > book.lastCheckTime) {
-            val savedRef = downloadRemoteBook(remoteBook, auth)
+            val savedRef = downloadRemoteBook(remoteBook, auth, authProvider)
             book.bookUrl = androidSaveRef(savedRef)
             book.lastCheckTime = remoteBook.lastModify
         }
@@ -465,7 +679,7 @@ object AppWebDavShared {
             val bookProgress = BookProgress(book)
             val json = GSON.toJson(bookProgress)
             val url = getProgressUrl(book.name, book.author)
-            WebDav(url, auth).upload(json.encodeToByteArray(), "application/json")
+            WebDav(url, auth, dynamicAuth).upload(json.encodeToByteArray(), "application/json")
             book.syncTime = systemCurrentTimeMillis()
             onSuccess?.invoke()
         } catch (e: Exception) {
@@ -484,7 +698,7 @@ object AppWebDavShared {
             if (!isNetworkAvailable()) return
             val json = GSON.toJson(bookProgress)
             val url = getProgressUrl(bookProgress.name, bookProgress.author)
-            WebDav(url, auth).upload(json.encodeToByteArray(), "application/json")
+            WebDav(url, auth, dynamicAuth).upload(json.encodeToByteArray(), "application/json")
             onSuccess?.invoke()
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
@@ -511,7 +725,7 @@ object AppWebDavShared {
         val url = getProgressUrl(book.name, book.author)
         kotlin.runCatching {
             val auth = authorization ?: return null
-            WebDav(url, auth).download().let { byteArray ->
+            WebDav(url, auth, dynamicAuth).download().let { byteArray ->
                 val json = byteArray.decodeToString()
                 if (json.isJson()) {
                     return GSON.fromJsonObject<BookProgress>(json).getOrNull()
@@ -570,7 +784,7 @@ object AppWebDavShared {
         val auth = authorization ?: return
         // 断网静默 return (对照 app 端原版 AppWebDav.downloadAllBookProgress)
         if (!isNetworkAvailable()) return
-        val bookProgressFiles = WebDav(bookProgressUrl, auth).listFiles()
+        val bookProgressFiles = WebDav(bookProgressUrl, auth, dynamicAuth).listFiles()
         val map = hashMapOf<String, WebDavFile>()
         bookProgressFiles.forEach { map[it.displayName] = it }
         AppDbProviders.get().bookDao.all().forEach { book ->

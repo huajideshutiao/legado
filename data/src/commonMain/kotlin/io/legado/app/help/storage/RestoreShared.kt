@@ -20,6 +20,7 @@ import io.legado.app.data.entities.Server
 import io.legado.app.data.entities.SourceFilterRule
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.data.entities.toBookSource
+import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.DirectLinkUploadStoreProviders
 import io.legado.app.help.HomeTabHelpShared
 import io.legado.app.help.PinnedExploreHelp
@@ -63,6 +64,14 @@ import kotlinx.serialization.decodeFromString
 object RestoreShared {
 
     private const val TAG = "Restore"
+
+    /** WebDav 配置项: 恢复时作为一批提交, 与配置快照读取共用同一把窄锁。 */
+    private val WEB_DAV_CONFIG_KEYS = setOf(
+        PreferKey.webDavUrl,
+        PreferKey.webDavDir,
+        PreferKey.webDavAccount,
+        PreferKey.webDavPassword,
+    )
 
     /** 互斥锁, 防止并发恢复 (与原版 mutex 同语义)。 */
     private val mutex = Mutex()
@@ -279,20 +288,12 @@ object RestoreShared {
                 hooks.readLegacyConfig(path)?.let { configMap.putAll(it) }
             }
             val prefs = PreferenceProviders.get()
+            // WebDav 四项作为一批提交: 与配置快照读取共用同一把窄锁, 避免快照读到半批配置
+            val webDavValues = configMap.filterKeys { it in WEB_DAV_CONFIG_KEYS }
             configMap.forEach { (key, value) ->
+                if (key in WEB_DAV_CONFIG_KEYS) return@forEach
                 if (key != "useZhLayout" && BackupConfigShared.keyIsNotIgnore(key)) {
                     when (key) {
-                        PreferKey.webDavPassword -> {
-                            runCatching { aes.decryptStr(value.toString()) }
-                                .getOrNull()?.let { prefs.putString(key, it) }
-                                ?: run {
-                                    // 解密失败: 若当前 webDavPassword 也为空, 用密文兜底
-                                    if (prefs.getString(PreferKey.webDavPassword, "").isBlank()) {
-                                        prefs.putString(key, value.toString())
-                                    }
-                                }
-                        }
-
                         // 真身在 filesDir JSON 文件: 恢复直接写回文件 (writeText 自带失败兜底)
                         HomeTabHelpShared.PREF_KEY ->
                             FilesJsonStore.writeText(HomeTabHelpShared.FILE_NAME, value.toString())
@@ -311,6 +312,32 @@ object RestoreShared {
                                     tag = TAG
                                 )
                             }
+                    }
+                }
+            }
+            if (webDavValues.isNotEmpty()) {
+                AppWebDavShared.withConfigBatch {
+                    webDavValues.forEach { (key, value) ->
+                        if (!BackupConfigShared.keyIsNotIgnore(key)) return@forEach
+                        if (key == PreferKey.webDavPassword) {
+                            runCatching { aes.decryptStr(value.toString()) }
+                                .getOrNull()?.let { prefs.putString(key, it) }
+                                ?: run {
+                                    // 解密失败: 若当前 webDavPassword 也为空, 用密文兜底
+                                    if (prefs.getString(PreferKey.webDavPassword, "").isBlank()) {
+                                        prefs.putString(key, value.toString())
+                                    }
+                                }
+                        } else {
+                            runCatching { putPrefByType(prefs, key, value) }
+                                .onFailure {
+                                    AppLog.put(
+                                        "恢复配置项失败, 已跳过: $key\n${it.message}",
+                                        it,
+                                        tag = TAG
+                                    )
+                                }
+                        }
                     }
                 }
             }
@@ -367,6 +394,12 @@ object RestoreShared {
         }
 
         // 6. 宿主 UI 钩子 (app 端: toast 成功 + 图标切换 + 日夜间应用)
+        // 配置 (含 WebDav 账号密码/地址) 刚被整批覆盖: 旧凭据必须重建,
+        // 否则恢复后仍用旧凭据请求。恢复已成功, 认证失败只记日志不打断;
+        // 重建放后台入口: 挂在本流程的页面作用域上会在用户退页时被抢断
+        AppWebDavShared.reloadAuthorizationInBackground {
+            AppLog.put("恢复后 WebDav 凭据重建失败\n${it.message}", it, tag = TAG)
+        }
         hooks.onRestoreFinished()
     }
 

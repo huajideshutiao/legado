@@ -62,6 +62,7 @@ fun BackupConfigScreen(
     onWebDavRestore: () -> Unit,
     onWebDavRestoreLong: () -> Unit,
     onRestoreIgnore: () -> Unit,
+    onWebDavConfigChanged: () -> Unit,
     editDialogWidthFraction: Float = 1f,
 ) {
     // syncBookProgress -> syncBookProgressPlus 依赖联动（复刻 android:dependency）
@@ -93,6 +94,7 @@ fun BackupConfigScreen(
     val titleAutoCheckNewBackup = stringResource(Res.string.auto_check_new_backup_t)
     val summaryAutoCheckNewBackup = stringResource(Res.string.auto_check_new_backup_s)
 
+    // 配置项变更后重建凭据: 由页面模型转到不随本页取消的专用作用域执行
     AppTheme {
         PreferenceScreen {
             preferenceCategory(titleWebDavSet)
@@ -102,12 +104,14 @@ fun BackupConfigScreen(
                 title = titleWebDavUrl,
                 summary = webDavUrlSummary,
                 widthFraction = editDialogWidthFraction,
+                onValueChange = { onWebDavConfigChanged() },
             )
             editTextPreference(
                 prefKey = PreferKey.webDavAccount,
                 title = titleWebDavAccount,
                 summary = webDavAccountSummary,
                 widthFraction = editDialogWidthFraction,
+                onValueChange = { onWebDavConfigChanged() },
             )
             editTextPreference(
                 prefKey = PreferKey.webDavPassword,
@@ -115,6 +119,7 @@ fun BackupConfigScreen(
                 summary = webDavPasswordSummary,
                 isPassword = true,
                 widthFraction = editDialogWidthFraction,
+                onValueChange = { onWebDavConfigChanged() },
             )
             editTextPreference(
                 prefKey = PreferKey.webDavDir,
@@ -123,6 +128,7 @@ fun BackupConfigScreen(
                 // 复刻 setOnBindEditTextListener 预填 AppConfig.webDavDir（默认 "legado"）
                 defaultValue = AppConfigProviders.get().webDavDir,
                 widthFraction = editDialogWidthFraction,
+                onValueChange = { onWebDavConfigChanged() },
             )
             editTextPreference(
                 prefKey = PreferKey.webDavDeviceName,

@@ -17,7 +17,8 @@ expect class WebDavFile(
     size: Long,
     contentType: String,
     resourceType: String,
-    lastModify: Long
+    lastModify: Long,
+    authProvider: WebDavAuthProvider? = null
 ) : WebDav {
 
     val displayName: String

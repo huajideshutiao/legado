@@ -294,6 +294,14 @@ fun <T> decodeOrNull(
 }
 
 /**
+ * 解析失败但不可降级为 null 的失败: 字段存在却非法, 数据本身不可用。
+ *
+ * 与"JSON 格式不规范、宽松解析可救回"不同, 吞成 null 会让调用方把"值非法"误当成"未提供该字段"
+ * (例如坏 serverID 被当成没指定服务器而回落默认配置)。双栈容错对该类型原样上抛。
+ */
+class NonFallbackDecodeException(message: String) : SerializationException(message)
+
+/**
  * 严格/宽松双栈对象解析, 复刻 `GSONStrict.fromJsonObject<T>(json).getOrNull() ?: GSON.fromJsonObject<T>(json).getOrNull()` 语义。
  *
  * 先严格, 失败降级到宽松 (并触发 [logFallbackToLenient]), 对齐原 AnalyzeUrlCore 中 UrlOption 解析模式。
@@ -311,6 +319,8 @@ fun <T> decodeWithFallbackOrNull(
     if (json.isNullOrEmpty()) return null
     val strict = try {
         KS_JSON_STRICT.decodeFromString(deserializer, json)
+    } catch (e: NonFallbackDecodeException) {
+        throw e
     } catch (_: Exception) {
         null
     }
@@ -319,6 +329,8 @@ fun <T> decodeWithFallbackOrNull(
         decodeFromStringLenient(deserializer, json).also {
             logFallbackToLenient?.invoke()
         }
+    } catch (e: NonFallbackDecodeException) {
+        throw e
     } catch (_: Exception) {
         null
     }

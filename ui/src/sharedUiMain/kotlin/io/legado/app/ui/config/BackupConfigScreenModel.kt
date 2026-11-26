@@ -1,5 +1,7 @@
 package io.legado.app.ui.config
 
+import io.legado.app.help.AppWebDavShared
+import io.legado.app.help.toast.Toasters
 import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.screenModelScope
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +56,9 @@ sealed interface BackupConfigUiEvent {
     object Restore : BackupConfigUiEvent
     object RestoreFromLocal : BackupConfigUiEvent
     object RestoreIgnore : BackupConfigUiEvent
+
+    /** WebDav 配置项 (地址/账号/密码/子目录) 已变更: 重建凭据。 */
+    object WebDavConfigChanged : BackupConfigUiEvent
 }
 
 // ===== ScreenModel =====
@@ -109,6 +114,15 @@ class BackupConfigScreenModel(
             BackupConfigUiEvent.Restore -> onRestore()
             BackupConfigUiEvent.RestoreFromLocal -> onRestoreFromLocal()
             BackupConfigUiEvent.RestoreIgnore -> onRestoreIgnore()
+            // 重建归凭据持有者自己的进程级作用域: 挂本页作用域会在退页动画后取消,
+            // 让凭据停在已清空且未重建的状态
+            BackupConfigUiEvent.WebDavConfigChanged ->
+                // 回调只在"这次校验针对的配置仍是当前配置"时才被调用 (过期失败已由持有者静默),
+                // 故这里不必再读当前配置判断: 直接提示本次校验的结论。
+                // 401 不区分账号错还是密码错, 文案要盖住两种; 密码不会被清空, 不能那样说。
+                AppWebDavShared.reloadAuthorizationInBackground {
+                    Toasters.get().toast("WebDav 认证失败，请核对账号与密码")
+                }
         }
     }
 

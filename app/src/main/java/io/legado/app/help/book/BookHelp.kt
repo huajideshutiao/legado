@@ -196,13 +196,9 @@ object BookHelp {
                 return null
             }
             val webDavUrl = book.getRemoteUrl()!!
-            val webdav = kotlin.runCatching {
-                io.legado.app.lib.webdav.WebDav.fromPath(webDavUrl)
-            }.getOrElse {
-                io.legado.app.help.AppWebDav.authorization?.let { auth ->
-                    io.legado.app.lib.webdav.WebDav(webDavUrl, auth)
-                } ?: throw io.legado.app.lib.webdav.WebDavException("Unexpected defaultBookWebDav")
-            }
+            // 带 serverID 的路径按该服务器解析 (失败原样抛出); 只有无 serverID 才回落默认配置
+            val webdav = io.legado.app.help.AppWebDavShared.webDavForPath(webDavUrl)
+                ?: throw io.legado.app.lib.webdav.WebDavException("Unexpected defaultBookWebDav")
             val size = kotlinx.coroutines.runBlocking { webdav.getWebDavFile()?.size } ?: 0L
             val storageManager =
                 App.instance.getSystemService(android.os.storage.StorageManager::class.java)

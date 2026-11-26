@@ -15,7 +15,6 @@ import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.coroutine.printStackTraceOnDebug
 import io.legado.app.help.coroutine.runBlockingInScope
-import io.legado.app.lib.webdav.WebDav
 import io.legado.app.utils.File
 import io.legado.app.utils.InputStream
 import io.legado.app.utils.MD5Utils
@@ -157,14 +156,10 @@ class EpubFile(var book: Book) {
      */
     private fun readEpubRemote(): EpubBook? {
         val url = book.getRemoteUrl() ?: book.bookUrl
-        // webDav 协议从 URL 解析 serverID 构造; http 协议无 serverID, 回退到 AppWebDavShared.authorization
-        val webDav = runCatching {
-            WebDav.fromPath(url)
-        }.getOrElse {
-            AppWebDavShared.authorization?.let { auth -> WebDav(url, auth) } ?: run {
-                AppLog.put("Epub: WebDav 未配置, 无法加载远程 epub. url: $url")
-                return null
-            }
+        // 带 serverID 的路径按该服务器解析 (失败原样抛出); 只有无 serverID 才回落默认配置
+        val webDav = AppWebDavShared.webDavForPath(url) ?: run {
+            AppLog.put("Epub: WebDav 未配置, 无法加载远程 epub. url: $url")
+            return null
         }
         val cachePath = getEpubCachePath(book.bookUrl)
         val cacheFile = File(cachePath)

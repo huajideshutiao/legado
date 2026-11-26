@@ -107,7 +107,8 @@ object AppWebDav {
         // shared 成功后, 若有认证信息则初始化 RemoteBookWebDav (Android 专属)
         AppWebDavShared.authorization?.let { auth ->
             val rootBooksUrl = "${rootWebDavUrl}books/"
-            defaultBookWebDav = RemoteBookWebDav(rootBooksUrl, auth)
+            // 该实例长生命周期存活于整个进程: 必须带默认配置 provider, 否则改密码后它一直用旧密码
+            defaultBookWebDav = RemoteBookWebDav(rootBooksUrl, auth, authProvider = AppWebDavShared.authProvider)
         }
     }
 
@@ -165,7 +166,8 @@ object AppWebDav {
             AppWebDavShared.authorization?.let {
                 // 如果导出的本地文件存在,开始上传
                 val putUrl = exportsWebDavUrl + fileName
-                WebDav(putUrl, it).upload(byteArray, "text/plain")
+                // 导出目录属于默认配置: 实际发送按当前配置快照取凭据
+                WebDav(putUrl, it, AppWebDavShared.authProvider).upload(byteArray, "text/plain")
             }
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
@@ -179,7 +181,8 @@ object AppWebDav {
             AppWebDavShared.authorization?.let {
                 // 如果导出的本地文件存在,开始上传
                 val putUrl = exportsWebDavUrl + fileName
-                WebDav(putUrl, it).upload(uri, "text/plain")
+                // 导出目录属于默认配置: 实际发送按当前配置快照取凭据
+                WebDav(putUrl, it, AppWebDavShared.authProvider).upload(uri, "text/plain")
             }
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()

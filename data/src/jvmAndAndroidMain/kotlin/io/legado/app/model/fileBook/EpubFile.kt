@@ -14,7 +14,6 @@ import io.legado.app.lib.epublib.domain.TOCReference
 import io.legado.app.lib.epublib.epub.EpubReader
 import io.legado.app.lib.epublib.epub.ResourcesLoader
 import io.legado.app.lib.epublib.util.zip.ZipFileWrapper
-import io.legado.app.lib.webdav.WebDav
 import io.legado.app.utils.HtmlFormatter
 import io.legado.app.utils.encodeURI
 import io.legado.app.utils.isDataUrl
@@ -147,14 +146,8 @@ class EpubFile(var book: Book) {
      */
     private fun readEpubRemote(): EpubBook? {
         val url = book.getRemoteUrl() ?: book.bookUrl
-        val webDav = runCatching {
-            WebDav.fromPath(url)
-        }.getOrElse {
-            // 原 app 端用 io.legado.app.help.AppWebDav.authorization, shared 端等价物为 AppWebDavShared
-            AppWebDavShared.authorization?.let { auth ->
-                WebDav(url, auth)
-            } ?: return null
-        }
+        // 带 serverID 的路径按该服务器解析 (失败原样抛出); 只有无 serverID 才回落默认配置
+        val webDav = AppWebDavShared.webDavForPath(url) ?: return null
 
         var size = 0L
         var eocd = 0L

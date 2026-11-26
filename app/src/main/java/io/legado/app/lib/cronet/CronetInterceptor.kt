@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.annotation.Keep
 import io.legado.app.help.http.CookieJarBridgeHolder
 import io.legado.app.help.http.cookieJarHeader
+import io.legado.app.lib.webdav.WebDavRequestTag
 import io.legado.app.utils.printOnDebug
 import okhttp3.Call
 import okhttp3.CookieJar
@@ -24,6 +25,11 @@ class CronetInterceptor(private val cookieJar: CookieJar) : Interceptor {
             throw IOException("Canceled")
         }
         val original: Request = chain.request()
+        // WebDav 请求由 OkHttp 自己处理重定向: 每一跳都要重新校验认证范围并取该跳凭据,
+        // Cronet 在引擎内部发下一跳会绕过这条校验, 故这里直接放行给 OkHttp
+        if (original.tag(WebDavRequestTag::class.java) != null) {
+            return chain.proceed(original)
+        }
         //Cronet未初始化
         if (!CronetLoader.install() || cronetEngine == null) {
             return chain.proceed(original)

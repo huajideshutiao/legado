@@ -23,8 +23,9 @@ actual class WebDavFile actual constructor(
     actual val size: Long,
     actual val contentType: String,
     actual val resourceType: String,
-    actual val lastModify: Long
-) : WebDav(urlStr, authorization) {
+    actual val lastModify: Long,
+    authProvider: WebDavAuthProvider?
+) : WebDav(urlStr, authorization, authProvider) {
 
     actual val isDir by lazy {
         isDir(contentType, resourceType)
