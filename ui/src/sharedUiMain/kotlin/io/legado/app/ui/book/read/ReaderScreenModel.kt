@@ -873,21 +873,29 @@ class ReaderScreenModel(
     private fun clearPendingLocate() =
         readBook.progressGate().withLockBlocking { clearPendingLocateLocked() }
 
-    /** 只在本目标仍是当前 pending 时清除: token 校验与清除在同一门禁内。 */
+    /** 只在本目标仍是当前 pending 时消费: token 校验与消费在同一门禁内。 */
     private fun clearPendingLocateIf(token: Long, selectionVersion: Long) =
         readBook.progressGate().withLockBlocking {
             if (pendingLocateToken.value == token &&
                 viewModel.chapterSelectionVersion == selectionVersion
             ) {
-                clearPendingLocateLocked()
+                consumePendingLocateLocked()
             }
         }
 
-    private fun clearPendingLocateLocked() {
+    /**
+     * 成功接纳: 清待定位字段但保留最新 token, 本请求的邻章预热仍按同一身份核准;
+     * 真正的新请求/撤销由 [clearPendingLocateLocked] 推进 token。
+     */
+    private fun consumePendingLocateLocked() {
         pendingLocateIndex = null
         pendingLocatePos = 0
         pendingLocateUrl = null
         pendingLocateSelectionVersion = 0L
+    }
+
+    private fun clearPendingLocateLocked() {
+        consumePendingLocateLocked()
         // token 单调递增, 不复用: 旧 async accepted 不会误清新 pending。
         pendingLocateToken.incrementAndGet()
     }
@@ -936,8 +944,8 @@ class ReaderScreenModel(
 
     /**
      * 目录发布点补施加待定位: 先把 index 冻成当前目录 URL, 再由 VM 在目录就绪后按 URL
-     * 重定位并等待真实正文接纳。返回 true 表示已发起装载, 调用方不得再用同一 pending
-     * 按裸 index 装载。
+     * 重定位并等待真实正文接纳。返回 true 表示本次 pending 已处理 (已发起装载或已被
+     * 更新请求取代/已接纳), 调用方不得再用同一 pending 按裸 index 装载。
      */
     private fun applyPendingLocate(): Boolean {
         val target = resolvePendingLocate() ?: return false
@@ -951,12 +959,13 @@ class ReaderScreenModel(
             // 与原同书 route 跳章一致: 清 active URL 前先固定旧位置快照, 否则 saveRead 无票可用。
             saveCurrentBookProgress()
         }
-        val started = viewModel.openChapterByUrl(
+        viewModel.openChapterByUrl(
             chapterUrl = target.url,
             indexHint = target.index,
             durChapterPos = target.pos,
             expectedSelectionVersion = target.selectionVersion,
             routeTargetValid = { pendingLocateToken.value == target.token },
+            routePendingValid = { pendingLocateIndex != null },
             onAccepted = {
                 // VM 装载任务在默认调度器上完成; pending 字段归 Main, 清除条件在门禁内复核。
                 scope.launch(mainDispatcher) {
@@ -964,7 +973,8 @@ class ReaderScreenModel(
                 }
             },
         )
-        return started
+        // 登记被拒 (目标已被更新请求取代/已接纳) 也不得回退到旧 index 装载。
+        return true
     }
     // endregion
 
@@ -1076,9 +1086,8 @@ class ReaderScreenModel(
                 if (!pendingApplied) {
                     val locateIndex = request.chapterIndex ?: target.durChapterIndex
                     val locatePos = request.chapterPos
-                    if (locateIndex != null &&
-                        (readBook.durChapterIndexValue != locateIndex ||
-                            (locatePos != null && readBook.durChapterPosValue != locatePos))
+                    if (readBook.durChapterIndexValue != locateIndex ||
+                        (locatePos != null && readBook.durChapterPosValue != locatePos)
                     ) {
                         readBook.saveCurrentBookProgress()
                     }

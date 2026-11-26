@@ -1086,7 +1086,7 @@ class MangaReaderViewModelShared(
                 tocUpdater !== expectedUpdater ||
                 tocRequestSeq.value != expectedSeq ||
                 ownerPublished?.bookUrl != book.bookUrl ||
-                ownerPublished?.origin != book.origin ||
+                ownerPublished.origin != book.origin ||
                 publishedContentKey != ownerPublished ||
                 _generation.value != ownerGeneration
             ) {
