@@ -33,6 +33,22 @@ class AndroidAuthorizedFileBookAccessor(
         return delegate.getHandler(book)
     }
 
+    // 目录书访问同样只放行书籍用途选定的目录 (子文档引用经树文档 id 归属匹配)
+    override fun listDirChildren(dirRef: String): List<DirEntry>? {
+        AndroidDirAuthorizations.ensureBookFileUsage(dirRef)
+        return delegate.listDirChildren(dirRef)
+    }
+
+    override fun openLocalFileRef(ref: String): InputStream? {
+        AndroidDirAuthorizations.ensureBookFileUsage(ref)
+        return delegate.openLocalFileRef(ref)
+    }
+
+    override fun findSidecarRef(mediaRef: String, suffix: String): String? {
+        AndroidDirAuthorizations.ensureBookFileUsage(mediaRef)
+        return delegate.findSidecarRef(mediaRef, suffix)
+    }
+
     override fun deleteBook(book: Book, deleteOriginal: Boolean) {
         // 只有删原文件要校验: 章节缓存与封面在应用私有区
         if (deleteOriginal) AndroidDirAuthorizations.ensureBookFileUsage(book)

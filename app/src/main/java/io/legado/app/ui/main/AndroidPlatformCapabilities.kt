@@ -11,17 +11,6 @@ import android.os.Build
 import android.provider.Settings
 import android.view.RoundedCorner
 import android.view.ViewConfiguration
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material.Text
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.ViewModel
@@ -54,8 +43,6 @@ import io.legado.app.help.book.delBookCore
 import io.legado.app.help.book.bookshelfJson
 import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.book.effectiveBookSaveDir
-import io.legado.app.help.book.isLocal
-import io.legado.app.help.book.isRemoteVideo
 import io.legado.app.help.book.isWebFile
 import io.legado.app.help.book.toggleBookshelfCore
 import io.legado.app.help.config.AppConfig
@@ -86,18 +73,15 @@ import io.legado.app.ui.book.import.local.ImportBookShared
 import io.legado.app.ui.book.import.local.ImportBookViewModel
 import io.legado.app.ui.book.info.WebFileFlowTexts
 import io.legado.app.ui.book.info.runWebFileReadFlow
+import io.legado.app.ui.book.manage.canDeleteLocalSourceFile
 import io.legado.app.ui.book.manage.reportLocalBookSourceFileDeleteFailure
 import io.legado.app.ui.book.read.config.FontItem
 import io.legado.app.ui.book.read.config.saveFontBytesToInternalDir
 import io.legado.app.ui.book.source.BookSourceSort
 import io.legado.app.ui.book.source.manage.BookSourceViewModel
 import io.legado.app.ui.book.source.manage.selectedSourcesJson
-import io.legado.app.ui.compose.component.AppCheckbox
 import io.legado.app.ui.compose.dialogs.alert
 import io.legado.app.ui.compose.dialogs.selector
-import io.legado.app.ui.compose.platform.rememberString
-import io.legado.app.ui.compose.theme.AppTheme
-import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.config.MODE_EDIT_CONFIG
 import io.legado.app.ui.config.MODE_EDIT_PREFS
 import io.legado.app.ui.config.MODE_NEW_CONFIG
@@ -843,7 +827,9 @@ class AndroidPlatformCapabilities(
         chapters: List<BookChapter>?,
     ) {
         if (inBookshelf) {
-            deleteBook(book, onComplete)
+            // 视频页等无确认框的调用方: 只下架不删源 (与 SharedPlatformCapabilities 同语义);
+            // 详情/阅读/音频页的删源确认统一走 startShelfDelete 的共享确认框
+            delBook(book, false, onComplete)
         } else if (book.isWebFile) {
             // webFile: 下载导入 (候选/确认框由共享阶段呈现), 导入完成后标记已上架
             handleWebFileRead(book, scope, onWaitDialog, stages) { onComplete(true) }
@@ -862,61 +848,19 @@ class AndroidPlatformCapabilities(
         }
     }
 
-    // 对照 BookInfoActivity.deleteBook: 下架确认框由本能力面弹 (系统 alert), 勾选值也由它自己取
-    override fun confirmsDeleteBookInCapability(): Boolean = true
+    // 下架确认框/勾选值统一由共享 startShelfDelete 流程处理; 本能力面只执行删除
 
     /**
-     * 下架走本能力面自己的流程: 系统 alert 问一句 → 删记录 → 清正文缓存 + 封面图片缓存 →
-     * 按勾选删本地书源文件 (见 [deleteBook] / [delBook])。
+     * 下架: 删记录 + 清缓存/封面 + 按共享确认传入的 [deleteOriginal] 删本地源文件。
      *
-     * 调用方传来的 [deleteOriginal] 不使用: 弹框后的勾选值才是准的 (初始值同样取自偏好)。
+     * 媒体/漫画目录书与远端视频没有可删的本地源文件意图, 即使调用方传 true 也按 false 执行。
      */
     override fun deleteBookshelfBook(
         book: Book,
-        @Suppress("UNUSED_PARAMETER") deleteOriginal: Boolean,
+        deleteOriginal: Boolean,
         onComplete: (Boolean?) -> Unit,
     ) {
-        deleteBook(book, onComplete)
-    }
-
-    // 对照 BookInfoActivity.deleteBook: 删除确认弹窗 (本地书带"删除源文件"勾选)
-    private fun deleteBook(book: Book, onComplete: (Boolean?) -> Unit) {
-        // 视频书的源文件在 WebDav 远端: 没有可删的本地文件, 不给勾选也不记偏好
-        val canDeleteOriginal = book.isLocal && !book.isRemoteVideo
-        if (!AppConfig.bookInfoDeleteAlert) {
-            delBook(book, canDeleteOriginal && LocalConfig.deleteBookOriginal, onComplete)
-            return
-        }
-        activity.alert(title = androidAppString("draw"), message = androidAppString("sure_del")) {
-            val deleteFile = mutableStateOf(LocalConfig.deleteBookOriginal)
-            if (canDeleteOriginal) {
-                customView {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .toggleable(
-                                value = deleteFile.value,
-                                role = Role.Checkbox,
-                                onValueChange = { deleteFile.value = it },
-                            )
-                            .padding(vertical = DesignTokens.spacingDefault),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacingMd),
-                    ) {
-                        AppCheckbox(checked = deleteFile.value, onCheckedChange = null)
-                        Text(
-                            rememberString("delete_book_file"),
-                            color = AppTheme.colors.primaryText
-                        )
-                    }
-                }
-            }
-            yesButton {
-                if (canDeleteOriginal) LocalConfig.deleteBookOriginal = deleteFile.value
-                delBook(book, canDeleteOriginal && deleteFile.value, onComplete)
-            }
-            noButton()
-        }
+        delBook(book, deleteOriginal && book.canDeleteLocalSourceFile(), onComplete)
     }
 
     // 对照 BookInfoViewModel.delBook (BaseReadViewModel): 删章节/DB + 清缓存 + 本地书删原文件

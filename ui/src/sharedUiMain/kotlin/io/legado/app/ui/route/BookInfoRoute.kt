@@ -239,7 +239,7 @@ fun BookInfoRoute(
         }
     }
 
-    // 下架确认框待决请求 (确认框由本页弹时写入, 用户选完清空); 自带确认框的 Android 端不写入
+    // 下架确认框待决请求 (共享确认框: 当前四端统一由本页弹, 用户选完清空)
     var shelfDeleteRequest by remember { mutableStateOf<ShelfDeleteRequest?>(null) }
 
     // 书架结果: null=下架成功 (书已删, 返回), true=已上架, false=失败
@@ -350,10 +350,14 @@ fun BookInfoRoute(
             PlatformCapabilityProviders.get().shareText("[$json]")
         }
 
-        // 刷新: 重新拉取书籍信息 + 目录
+        // 刷新: 用户显式下拉/菜单刷新目录书时重扫
         override fun onRefresh() {
             screenModel.refresh(
-                state.book ?: book, screenModel.bookSource, errorLoadTocLabel, isSearchBook = isSearchBook
+                state.book ?: book,
+                screenModel.bookSource,
+                errorLoadTocLabel,
+                isSearchBook = isSearchBook,
+                forceMediaDirReload = true,
             )
         }
 
@@ -495,7 +499,7 @@ fun BookInfoRoute(
             )
         }
 
-        // 书架: 上架/下架, 委托平台 (下架按两端分工: 确认框由能力面或本页弹)
+        // 书架: 上架/下架, 委托平台 (下架确认统一走共享 startShelfDelete, 不再由能力面弹系统 alert)
         override fun onShelfClick() {
             val b = state.book ?: book
             val platform = PlatformCapabilityProviders.get()
@@ -511,7 +515,7 @@ fun BookInfoRoute(
                 )
                 return
             }
-            // 下架: 确认框与勾选值按端分工 (见 startShelfDelete)
+            // 下架: 共享确认框 + 勾选值 (见 startShelfDelete)
             shelfDeleteRequest = startShelfDelete(b, onShelfResult)
         }
 
@@ -884,7 +888,7 @@ fun BookInfoRoute(
         )
     }
 
-    // 下架确认框 (对照原版 BookInfoActivity.deleteBook 的 alert; 本地书带"删除源文件"勾选)
+    // 下架确认框统一走共享组件 (可删源的本地书带"删除源文件"勾选, 媒体目录/远端书不带)
     ShelfDeleteConfirmDialog(
         request = shelfDeleteRequest,
         onConfirm = { target, deleteOriginal ->

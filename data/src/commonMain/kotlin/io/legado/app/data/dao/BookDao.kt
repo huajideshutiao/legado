@@ -165,6 +165,10 @@ interface BookDao {
     @Query("update books set durChapterIndex = :index, durChapterPos = :pos where bookUrl = :bookUrl")
     suspend fun upDurChapter(bookUrl: String, index: Int, pos: Int)
 
+    /** 目录重扫后当前章按地址映射换了序号: 只 PATCH 序号, 标题随 [updateTocInfo] 一并写入。 */
+    @Query("update books set durChapterIndex = :index where bookUrl = :bookUrl")
+    suspend fun upDurChapterIndex(bookUrl: String, index: Int)
+
     /**
      * 仅 PATCH 进度字段, 避免阅读/播放界面退出时的整行 update 冲掉后台
      * updateToc/refreshBookInfo 写入的最新元数据.

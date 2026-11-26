@@ -420,7 +420,7 @@ fun ReaderRoute(
     // 弹框/toast 文案在组合期预取 (onBack 非 @Composable 不能 stringResource)。
     val readAloudPauseText = stringResource(Res.string.read_aloud_pause)
     val currentBook by screenModel.viewModel.book.collectAsState()
-    // 取消入架时的移出确认 (本地书带"删除源文件"勾选, 与详情页下架共用同一套)
+    // 取消入架时的移出确认 (可删源本地书带勾选, 与详情页下架共用同一套)
     var shelfDeleteRequest by remember { mutableStateOf<ShelfDeleteRequest?>(null) }
     // 取消入架: 本地书先按需选是否删源文件再移出; 网文与远端视频书没有可删的本地源文件, 只移出记录
     val removeFromShelfAndExit: (Book) -> Unit = { target ->
@@ -1332,7 +1332,7 @@ fun ReaderRoute(
     }
     // endregion
 
-    // 移出书架确认框 (本地书带"删除源文件"勾选)
+    // 移出书架确认框 (可删源本地书带"删除源文件"勾选)
     ShelfDeleteConfirmDialog(
         request = shelfDeleteRequest,
         onConfirm = { target, deleteOriginal ->

@@ -10,6 +10,19 @@ import io.legado.app.exception.EmptyFileException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
+import io.legado.app.utils.systemCurrentTimeMillis
+
+/**
+ * 本地目录书的内容类型 (选择目录后由用户选定)。
+ */
+enum class LocalMediaDirType {
+    /** 音视频目录: 一级子目录为卷, 媒体文件为章节 */
+    video,
+    audio,
+
+    /** 漫画目录: 一级子目录为章节, 其中图片为页 */
+    comic,
+}
 
 /**
  * 本地文件导入的判型 → 构造 Book → 落库 (四端唯一一份, 对应原 `FileBook.importLocalFile(FileDoc)`).
@@ -30,6 +43,42 @@ import io.legado.app.help.i18n.appString
  * 授权装饰器包住整个 [importLocalFile] 调用, 探测与解包都发生在租约有效期内。
  */
 object FileBookLocalImportShared {
+
+    /**
+     * 导入本地目录为媒体/漫画目录书 (直接引用目录, 不复制媒体文件)。
+     *
+     * 目录引用本身就是书籍地址 ([Book.bookUrl]): Android 为 SAF 树 URI (持久授权),
+     * iOS/鸿蒙/桌面为绝对路径 (前两端的 BookTree 目录授权由目录选择入口登记);
+     * 章节/页面在每次目录遍历时现场列举, 不落盘副本。
+     *
+     * @param dirRef 用户选定的目录引用
+     * @param dirType 目录内容类型 (视频/音频/漫画)
+     */
+    suspend fun importLocalMediaDir(
+        dirRef: String,
+        dirType: LocalMediaDirType,
+    ): Book {
+        val accessor = FileBookProviders.get()
+        val name = accessor.dirDisplayName(dirRef)?.takeIf { it.isNotBlank() }
+            ?: throw NoStackTraceException("无法读取目录: $dirRef")
+        val type = when (dirType) {
+            LocalMediaDirType.video -> BookType.video or BookType.local or BookType.mediaDir
+            LocalMediaDirType.audio -> BookType.audio or BookType.local or BookType.mediaDir
+            LocalMediaDirType.comic -> BookType.image or BookType.local or BookType.mediaDir
+        }
+        return FileBookRemoteImportShared.importBook(
+            Book(
+                bookUrl = dirRef,
+                name = name,
+                author = "",
+                originName = name,
+                latestChapterTime = systemCurrentTimeMillis(),
+                order = AppDbProviders.get().bookDao.minOrder() - 1,
+                origin = dirRef,
+                type = type,
+            )
+        )
+    }
 
     /**
      * @param accessor 平台文件原语 (条目名不可读时由其实现报错)

@@ -82,6 +82,22 @@ class OhosAuthorizedFileBookAccessor(
     override fun getHandler(book: Book): BaseFileBook =
         withActivation(book) { delegate.getHandler(book) }
 
+    /** 目录列举与目录书读取: 目录在应用容器外时先激活同用途持久授权。 */
+    override fun listDirChildren(dirRef: String): List<DirEntry>? {
+        val path = delegate.resolveLocalFile(dirRef).path
+        return withActivation(path) { delegate.listDirChildren(dirRef) }
+    }
+
+    override fun openLocalFileRef(ref: String): InputStream? {
+        val path = delegate.resolveLocalFile(ref).path
+        return withActivation(path) { delegate.openLocalFileRef(ref) }
+    }
+
+    override fun findSidecarRef(mediaRef: String, suffix: String): String? {
+        val path = delegate.resolveLocalFile(mediaRef).path
+        return withActivation(path) { delegate.findSidecarRef(mediaRef, suffix) }
+    }
+
     override fun importLocalFile(uriStr: String): Book =
         // 源文件 (可能在别的授权目录, 含导入页浏览到的文件) 与解出书籍的落地目录 ("书籍保存位置")
         // 都要激活授权 (同属书籍文件用途); 落地目录只有压缩包分支会写 (由 delegate 内部调

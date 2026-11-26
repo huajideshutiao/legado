@@ -4,11 +4,13 @@ import kotlinx.coroutines.Job
 
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
+import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.TocEmptyException
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isType
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
@@ -63,7 +65,11 @@ object FileBook : BaseFileBook {
 
     private val accessor get() = FileBookProviders.get()
 
-    fun Book.getHandler(): BaseFileBook = accessor.getHandler(this)
+    /** 本地媒体/漫画目录书: 源是一整个目录, 章节/页面按目录引用现场列举。 */
+    private fun Book.isMediaDir(): Boolean = isLocal && isType(BookType.mediaDir)
+
+    fun Book.getHandler(): BaseFileBook =
+        if (isMediaDir()) MediaDirFileBook else accessor.getHandler(this)
 
     fun isBookFile(fileName: String): Boolean = AppPattern.bookFileRegex.matches(fileName)
 
@@ -71,7 +77,8 @@ object FileBook : BaseFileBook {
     // BaseFileBook.getChapterList 无 @Throws, 故此处不能单独标注 (仍会抛 TocEmptyException)。
     override fun getChapterList(book: Book): ArrayList<BookChapter> {
         // 视频书的一集就是它自己的文件: 没有可解析的文本/压缩包结构, 不得交文件解析器
-        val chapters = if (book.isLocal && book.isVideo) {
+        // (目录书按目录引用列举章节, 不落单文件特例)
+        val chapters = if (book.isLocal && book.isVideo && !book.isMediaDir()) {
             arrayListOf(BookChapter(url = book.bookUrl, title = book.name, bookUrl = book.bookUrl))
         } else {
             book.getHandler().getChapterList(book)
@@ -98,8 +105,8 @@ object FileBook : BaseFileBook {
     }
 
     override fun getContent(book: Book, chapter: BookChapter): String? {
-        // 视频书的章节地址即播放地址 (解析由播放侧归一)
-        if (book.isLocal && book.isVideo) return chapter.url
+        // 视频书的章节地址即播放地址 (解析由播放侧归一; 目录书走目录解析, 卷章无正文)
+        if (book.isLocal && book.isVideo && !book.isMediaDir()) return chapter.url
         return try {
             book.getHandler().getContent(book, chapter)
         } catch (e: Exception) {
@@ -124,6 +131,12 @@ object FileBook : BaseFileBook {
 
     fun importLocalFile(uriStr: String, parent: Job? = null): Book =
         accessor.importLocalFile(uriStr, parent)
+
+    /** 导入本地媒体/漫画目录 (目录引用即 bookUrl, 不复制媒体文件)。 */
+    suspend fun importLocalMediaDir(
+        dirRef: String,
+        dirType: LocalMediaDirType,
+    ): Book = FileBookLocalImportShared.importLocalMediaDir(dirRef, dirType)
 
     fun deleteBook(book: Book, deleteOriginal: Boolean) =
         accessor.deleteBook(book, deleteOriginal)

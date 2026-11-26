@@ -3,6 +3,7 @@ package io.legado.app.model.fileBook
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.net.toUri
+import androidx.documentfile.provider.DocumentFile
 import io.legado.app.App
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.BookType
@@ -160,6 +161,78 @@ object FileBookAccessorImpl : FileBookAccessor {
             book.isLocal && (originName.endsWith(".cbz") || originName.endsWith(".zip") && book.isImage) -> CbzFile
             else -> TextFile
         }
+    }
+
+    /**
+     * 目录书章节遍历: 列 SAF 目录一级子项。
+     *
+     * 根是用户选的树 URI, 子目录是 `buildDocumentUriUsingTree` 给出的文档 URI; 两者都能用
+     * `getDocumentId + buildChildDocumentsUriUsingTree` 继续列举 (见 `FileDocIo.list`)。
+     */
+    override fun listDirChildren(dirRef: String): List<DirEntry>? {
+        val doc = dirDoc(dirRef) ?: return null
+        if (!doc.isDir) return null
+        return doc.list()?.map { child ->
+            DirEntry(
+                name = child.name,
+                isDir = child.isDir,
+                ref = child.uri.toString(),
+                size = child.size,
+                lastModified = child.lastModified,
+            )
+        }
+    }
+
+    /** SAF 树 URI 的显示名取文档 id 末段 (`primary:Books/Comics` → `Comics`)。 */
+    override fun dirDisplayName(dirRef: String): String? {
+        val uri = dirRef.toUri()
+        if (!uri.isContentScheme()) return File(uri.path ?: return null).name
+        // 目录选择返回的是树 URI, getDocumentId 只接受 document URI; 先按文档取, 失败再按树取根文档 id
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }
+            .recoverCatching { DocumentsContract.getTreeDocumentId(uri) }
+            .getOrNull() ?: return null
+        return docId.trimEnd('/').substringAfterLast('/').takeIf { it.isNotBlank() }
+    }
+
+    override fun openLocalFileRef(ref: String): InputStream? =
+        FileDoc.fromUri(ref.toUri(), false).openInputStream().getOrNull()
+
+    /**
+     * 同目录侧车 (如 .lrc): SAF 侧按文档 id 推父文档再列同级; 普通路径直接拼同级文件名。
+     */
+    override fun findSidecarRef(mediaRef: String, suffix: String): String? {
+        val uri = mediaRef.toUri()
+        if (!uri.isContentScheme()) {
+            val media = File(uri.path ?: return null)
+            val sibling = File(
+                media.parentFile ?: return null,
+                "${media.nameWithoutExtension}.$suffix",
+            )
+            return sibling.takeIf { it.isFile }?.let { Uri.fromFile(it).toString() }
+        }
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+        val parentId = docId.substringBeforeLast('/', "")
+        if (parentId.isEmpty()) return null
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(uri, parentId)
+        val targetName = "${docId.substringAfterLast('/').substringBeforeLast('.')}.$suffix"
+        val siblings = runCatching {
+            dirDoc(parentUri.toString())?.list()
+        }.getOrNull() ?: return null
+        return siblings.firstOrNull { !it.isDir && it.name.equals(targetName, ignoreCase = true) }
+            ?.uri?.toString()
+    }
+
+    /**
+     * 目录引用 → FileDoc: 树 URI 走 [FileDoc.fromDir] (AndroidX 只认树根);
+     * `.../document/<id>` 子目录必须按单文档打开并保留自身 document id 与真实目录标志,
+     * 否则会退回树根、列成根目录内容。
+     */
+    private fun dirDoc(dirRef: String): FileDoc? {
+        val uri = dirRef.toUri()
+        if (uri.isContentScheme() && uri.pathSegments.any { it == "document" }) {
+            return DocumentFile.fromSingleUri(App.instance, uri)?.let { FileDoc.fromDocumentFile(it) }
+        }
+        return FileDoc.fromDir(uri)
     }
 
     /** 导入压缩包内的书籍 (原 `FileBook.importFromArchive`)。Uri 传 String 形式。 */

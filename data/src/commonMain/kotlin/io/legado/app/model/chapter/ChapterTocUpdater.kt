@@ -6,6 +6,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.BookStorageProviders
+import io.legado.app.help.book.ChapterTocSync
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.systemCurrentTimeMillis
@@ -84,6 +85,9 @@ class ChapterTocUpdater(
                     val chapters = WebBook.getChapterListAwait(bookSource, book).getOrThrow()
                     currentCoroutineContext().ensureActive()
                     if (chapters.size <= chapterSize) return@runCatching
+                    // 目录替换前: 按章节地址旧→新映射回填进度, 在线音视频同步迁移章节缓存/清孤儿
+                    ChapterTocSync.applyTocChange(book, oldBook, chapters)
+                    val indexMoved = book.durChapterIndex != oldBook.durChapterIndex
                     val bookDao = AppDbProviders.get().bookDao
                     if (oldBook.bookUrl == book.bookUrl) {
                         // 只 PATCH 目录相关列: book 是联网前拍的快照, 整行 update 会把期间
@@ -97,6 +101,9 @@ class ChapterTocUpdater(
                             book.latestChapterTime,
                             book.durChapterTitle,
                         )
+                        // 映射真的换了当前章序号才 PATCH 序号: 未变化时不动进度列, 避免
+                        // 冲掉联网期间阅读/播放界面写入的进度
+                        if (indexMoved) bookDao.upDurChapterIndex(book.bookUrl, book.durChapterIndex)
                     } else {
                         bookDao.replace(oldBook, book)
                         BookStorageProviders.get().updateCacheFolder(oldBook, book)

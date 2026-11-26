@@ -310,6 +310,7 @@
     <string name="custom_export">Custom Export</string>
     <string name="filter_book_type">Filter by Type</string>
     <string name="import_file_name">Imported-file name</string>
+    <string name="import_media_dir">Import media/comic folder</string>
     <string name="local_book">Local books</string>
     <string name="menu_download_after">Download the chapter after</string>
     <string name="menu_download_all">Download all chapter</string>

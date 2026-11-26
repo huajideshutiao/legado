@@ -103,6 +103,42 @@ class IosAuthorizedFileBookAccessor(
         return LeasedFileBook(delegate.getHandler(book), path)
     }
 
+    /** 目录列举与目录书读取: 目录可能在应用容器外, 整次列举/打开包一层 BookTree 租约。 */
+    override fun listDirChildren(dirRef: String): List<DirEntry>? {
+        val path = delegate.resolveLocalFile(dirRef).path
+        return IosSecurityScopedStorage.withAccess(path, DirUsage.BookTree) { scopedPath ->
+            delegate.listDirChildren("file://" + scopedPath)
+        }
+    }
+
+    override fun openLocalFileRef(ref: String): InputStream? {
+        val path = delegate.resolveLocalFile(ref).path
+        val lease = IosSecurityScopedStorage.acquireLease(path, DirUsage.BookTree)
+        val stream = try {
+            IosSecurityScopedStorage.withAccess(path, DirUsage.BookTree) { scopedPath ->
+                delegate.openLocalFileRef("file://" + scopedPath)
+            }
+        } catch (e: Throwable) {
+            lease.close()
+            throw e
+        }
+        // 流由调用方消费: 租约随流 close 释放 (与 getBookInputStream 同契约)
+        return stream?.let { LeaseHoldingInputStream(it, lease) } ?: run {
+            lease.close()
+            null
+        }
+    }
+
+    override fun findSidecarRef(mediaRef: String, suffix: String): String? {
+        val mediaPath = delegate.resolveLocalFile(mediaRef).path
+        val parentPath = File(mediaPath).parent ?: return null
+        val mediaName = File(mediaPath).name.substringBeforeLast('.')
+        return IosSecurityScopedStorage.withAccess(parentPath, DirUsage.BookTree) { scopedParent ->
+            val sibling = File(scopedParent, "$mediaName.$suffix")
+            sibling.takeIf { it.isFile }?.let { "file://" + it.path }
+        }
+    }
+
     override fun importLocalFile(uriStr: String): Book {
         // 源文件 (可能在别的授权目录) 与解出书籍的落地目录 ("书籍保存位置") 都要持租约;
         // 落地目录只有压缩包分支会写 (由 delegate 内部调 saveBookFile), 未设置保存位置时

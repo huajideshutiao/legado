@@ -9,6 +9,20 @@ import io.legado.app.utils.InputStream
 import kotlin.concurrent.Volatile
 
 /**
+ * 目录书目录项 (一级子项)。
+ *
+ * [ref] 为平台可访问、可播放的引用: Android 是 SAF 文档 content:// 地址 (持久树授权覆盖),
+ * 其余端是 `file://` + 绝对路径。目录项自身也用同一形态回填, 递归列举直接把它传回 [FileBookAccessor.listDirChildren]。
+ */
+data class DirEntry(
+    val name: String,
+    val isDir: Boolean,
+    val ref: String,
+    val size: Long,
+    val lastModified: Long,
+)
+
+/**
  * FileBook / BaseFileBook 跨平台只读访问接口。
  *
  * app 端 [io.legado.app.model.fileBook.FileBook] 与 [BaseFileBook] 重 Android 依赖
@@ -170,6 +184,32 @@ interface FileBookAccessor {
 
     /** 从文件名分析书名与作者 (对应 `FileBook.analyzeNameAuthor`, 原 private 方法)。 */
     fun analyzeNameAuthor(fileName: String): Pair<String, String>
+
+    /**
+     * 列出本地目录一级子项 (目录书章节遍历用)。
+     *
+     * 与 [getBookInputStream] 等普通书文件入口分开: 目录书访问按目录引用走, 不放宽普通文件定位。
+     * 外部目录 (iOS security-scoped / 鸿蒙持久授权) 的具体授权由各端实现自己包在这一次列举里。
+     *
+     * @return null = 目录不可读 (不存在/授权失效/不是目录)
+     */
+    fun listDirChildren(dirRef: String): List<DirEntry>? = null
+
+    /** 目录显示名 (目录书书名)。默认按路径末段取, Android SAF 由实现覆写。 */
+    fun dirDisplayName(dirRef: String): String? =
+        dirRef.trimEnd('/').substringAfterLast('/').takeIf { it.isNotBlank() }
+
+    /** 打开目录书里的文件引用 (漫画页/媒体文件), 引用形态同 [DirEntry.ref]。 */
+    fun openLocalFileRef(ref: String): InputStream? = null
+
+    /**
+     * 同目录同名侧车文件 (如音频的 `.lrc`) 的引用。
+     *
+     * @param mediaRef 章节媒体文件引用 (形态同 [DirEntry.ref])
+     * @param suffix 侧车后缀 (不带点)
+     * @return 与 [mediaRef] 同形态的引用; 不存在返回 null
+     */
+    fun findSidecarRef(mediaRef: String, suffix: String): String? = null
 
     /**
      * 获取合法的文件后缀 (对应 `UrlUtil.getSuffix(name)`)。

@@ -272,7 +272,7 @@ fun AudioPlayRoute(
 
     // 退出加书架确认弹窗 (对照 Activity.finish: !inBookshelf 时弹确认)
     var showAddToShelfDialog by remember { mutableStateOf(false) }
-    // 不放入书架时的移出确认 (本地书带"删除源文件"勾选, 与详情页下架共用同一套)
+    // 不放入书架时的移出确认 (可删源本地书带勾选, 与详情页下架共用同一套)
     var shelfDeleteRequest by remember { mutableStateOf<ShelfDeleteRequest?>(null) }
     // 移出完成: 退出音频页 (完成之后才出栈)
     val exitAfterRemove: (Boolean?) -> Unit = {
@@ -698,7 +698,7 @@ fun AudioPlayRoute(
         )
     }
 
-    // 移出书架确认框 (本地书带"删除源文件"勾选)
+    // 移出书架确认框 (可删源本地书带"删除源文件"勾选)
     ShelfDeleteConfirmDialog(
         request = shelfDeleteRequest,
         onConfirm = { target, deleteOriginal ->

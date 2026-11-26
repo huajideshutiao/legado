@@ -373,9 +373,14 @@ object BookHelpShared {
         book.isLocalTxt ||
             (bookChapter.isVolume && bookChapter.url.startsWith(bookChapter.title))
 
-    /** getChapterFiles 前置分支: 本地 txt / 本地视频 / 本地音频书无章节缓存文件 (对照 app 端 BookHelp.getChapterFiles)。 */
+    /**
+     * getChapterFiles 前置分支: 本地 txt / 视频 / 音频书无章节缓存文件。
+     *
+     * 只对本地书短路: 在线音视频书的章节媒体/歌词缓存就在缓存目录顶层 (目录刷新时需要
+     * 列出它们做迁移与孤儿清理)。
+     */
     fun shouldSkipChapterFiles(book: Book): Boolean =
-        book.isLocalTxt || (book.isLocal && (book.isVideo || book.isAudio))
+        book.isLocal && (book.isLocalTxt || book.isVideo || book.isAudio)
 
     /**
      * 章节媒体本体已缓存 (白名单后缀 + 同章节 base name); 歌词单独不算已缓存。

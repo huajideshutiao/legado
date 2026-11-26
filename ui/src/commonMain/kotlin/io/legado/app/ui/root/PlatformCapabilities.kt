@@ -1,5 +1,6 @@
 package io.legado.app.ui.root
 
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.constant.SourceType
@@ -17,6 +18,7 @@ import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.toast.Toasters
 import io.legado.app.model.fileBook.FileBook
+import io.legado.app.model.fileBook.LocalMediaDirType
 import io.legado.app.ui.book.import.ImportFileItem
 import io.legado.app.ui.book.read.config.FontItem
 import io.legado.app.ui.book.source.BookSourceSort
@@ -28,9 +30,11 @@ import io.legado.app.utils.FlowBus
 import io.legado.app.utils.encodeURI
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.web.WebServerManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -270,6 +274,45 @@ interface PlatformCapabilities {
         unsupported("导入所选书籍")
     }
 
+    /**
+     * 选择目录并导入为本地媒体/漫画目录书。
+     *
+     * 目录经既有“书籍目录”选择器 ([pickBookTreeUri]) 选定, 该入口同时登记目录授权
+     * (Android SAF 持久树权限 / iOS、鸿蒙 BookTree 授权 / 桌面绝对路径), 重启后可直接访问;
+     * 目录本身只被引用, 不复制其中任何媒体文件。
+     *
+     * @param type 用户选定的目录内容类型 (视频/音频/漫画)
+     * @param scope 发起本次导入的页面请求作用域, 目录选择与导入随它取消
+     */
+    fun importLocalMediaDir(
+        type: LocalMediaDirType,
+        scope: CoroutineScope,
+    ) {
+        scope.launch {
+            val parent = currentCoroutineContext()[Job]
+            val dirRef = try {
+                awaitBookTreeUriSelection(parent)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("选择目录失败\n${e.message}", e)
+                Toasters.get().toast("选择目录失败")
+                return@launch
+            } ?: return@launch
+            try {
+                val book = withContext(IoDispatcher) {
+                    FileBook.importLocalMediaDir(dirRef, type)
+                }
+                Toasters.get().toast("已导入目录书：${book.name}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("导入目录书失败\n${e.message}", e)
+                Toasters.get().toast("导入目录书失败\n${e.message}")
+            }
+        }
+    }
+
     /** 更新搜索过滤关键字 (对照 onSearchTextChange / viewModel.updateCallBackFlow) */
     fun updateImportBookFilter(key: String) = unsupported("筛选导入书籍")
 
@@ -360,22 +403,22 @@ interface PlatformCapabilities {
     }
 
     /**
-     * 下架确认框 (对照原版 `BookInfoActivity.deleteBook` 的 alert) 是否由本能力面自己弹。
+     * 下架确认框是否由能力面自己弹 (历史钩子)。
      *
-     * true = 调用方直接把下架交给 [deleteBookshelfBook], 确认框与"删除源文件"勾选值都由能力面
-     *   自己处理 (安卓的系统 alert);
-     * false (默认) = 调用方先弹确认框 (本地书带"删除源文件"勾选), 再把勾选值交给 [deleteBookshelfBook]。
+     * 当前四端统一 false: 详情/阅读/音频/书架管理都由共享 [io.legado.app.ui.book.manage.startShelfDelete]
+     * 弹确认, 勾选值再交 [deleteBookshelfBook]; 能力面不再自己弹系统 alert (避免双弹窗)。
+     * true = 调用方直接把下架交给 [deleteBookshelfBook], 确认框与"删除源文件"勾选值由能力面处理。
      */
     fun confirmsDeleteBookInCapability(): Boolean = false
 
     /**
-     * 下架书目 (对照原版 `BaseReadViewModel.delBook`): 删章节 + 删记录 + 按 [deleteOriginal]
+     * 下架唯一执行入口 (对照原版 `BaseReadViewModel.delBook`): 删章节 + 删记录 + 按 [deleteOriginal]
      * 删本地书源文件; 不勾选时只下架、不碰文件 (onComplete: null=下架成功, false=失败)。
      *
-     * [onComplete] 在主线程回调 (调用方在其中做导航返回/状态派发); 实现内部在 IO 上删库/删文件。
+     * 媒体/漫画目录书与远端引用没有可删的本地源文件意图: 实现必须按共享门禁过滤, 即使收到
+     * deleteOriginal=true 也只移记录并清应用缓存/封面。
      *
-     * 默认实现忽略 [deleteOriginal] 委托 [toggleBookshelf]: 确认框由能力面自己弹的端
-     * (见 [confirmsDeleteBookInCapability]) 由它自己的下架流程取勾选值。
+     * [onComplete] 在主线程回调 (调用方在其中做导航返回/状态派发); 实现内部在 IO 上删库/删文件。
      */
     fun deleteBookshelfBook(
         book: Book,

@@ -310,6 +310,7 @@
     <string name="custom_export">自定义导出</string>
     <string name="filter_book_type">按类型筛选</string>
     <string name="import_file_name">导入文件名</string>
+    <string name="import_media_dir">导入媒体/漫画目录</string>
     <string name="local_book">本地书籍</string>
     <string name="menu_download_after">下载之后章节</string>
     <string name="menu_download_all">下载全部章节</string>

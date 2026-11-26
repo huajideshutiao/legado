@@ -9,6 +9,7 @@ import io.legado.app.constant.AppPattern
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.toast.Toasters
+import io.legado.app.model.fileBook.LocalMediaDirType
 import io.legado.app.ui.book.import.ImportFileItem
 import io.legado.app.ui.book.import.local.ImportBookScreen
 import io.legado.app.ui.book.import.local.ImportBookScreenModel
@@ -24,6 +25,12 @@ import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.ScreenModelStore
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import legado.ui.generated.resources.Res
+import legado.ui.generated.resources.audio
+import legado.ui.generated.resources.book_type_comic
+import legado.ui.generated.resources.explore_style_video
+import legado.ui.generated.resources.import_media_dir
+import org.jetbrains.compose.resources.getString
 
 /**
  * 导入本地书籍 shared 路由入口。
@@ -89,6 +96,25 @@ fun ImportBookRoute(
 
         override fun onPickFolder() {
             platform.pickImportFolder()
+        }
+
+        // 目录书: 先定内容类型 (视频/音频/漫画), 再经既有“书籍目录”选择器选定目录并直接引用导入
+        override fun onImportMediaDir() {
+            scope.launch {
+                val title = getString(Res.string.import_media_dir)
+                val kinds = listOf(
+                    getString(Res.string.explore_style_video),
+                    getString(Res.string.audio),
+                    getString(Res.string.book_type_comic),
+                )
+                val selected = screenModel.importStages.choose(title, kinds) ?: return@launch
+                val type = when (selected) {
+                    0 -> LocalMediaDirType.video
+                    1 -> LocalMediaDirType.audio
+                    else -> LocalMediaDirType.comic
+                }
+                platform.importLocalMediaDir(type, scope)
+            }
         }
 
         // 选文件导入: 面板多选 → 应用侧按扩展名复核 (面板过滤只是收敛可选范围) → 直接上架,

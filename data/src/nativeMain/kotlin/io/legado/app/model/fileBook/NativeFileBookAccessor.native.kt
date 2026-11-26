@@ -83,6 +83,38 @@ class NativeFileBookAccessor : FileBookAccessor {
         }
     }
 
+    /**
+     * 目录书章节遍历: 列本地目录一级子项。
+     *
+     * 目录引用可能是裸路径或 `file://` 引用 (子目录引用由本方法给出), 统一经 [resolveLocalFile]
+     * 解析; 子项引用统一为 `file://` + 绝对路径 (与章节地址同形态, 播放器可直接使用)。
+     */
+    override fun listDirChildren(dirRef: String): List<DirEntry>? {
+        val dir = resolveLocalFile(dirRef)
+        if (!dir.isDirectory) return null
+        return dir.listFiles()?.map { child ->
+            DirEntry(
+                name = child.name,
+                isDir = child.isDirectory,
+                ref = "file://" + child.absolutePath,
+                size = if (child.isDirectory) 0L else child.length(),
+                lastModified = child.lastModified(),
+            )
+        }
+    }
+
+    override fun openLocalFileRef(ref: String): InputStream? =
+        runCatching { resolveLocalFile(ref).inputStream() }.getOrNull()
+
+    override fun findSidecarRef(mediaRef: String, suffix: String): String? {
+        val media = resolveLocalFile(mediaRef)
+        val sibling = File(
+            media.parentFile ?: return null,
+            "${media.name.substringBeforeLast('.')}.$suffix",
+        )
+        return sibling.takeIf { it.isFile }?.let { "file://" + it.absolutePath }
+    }
+
     // 本端读文件不走网络: 没有可归属失败回退的远端下载/解包, [parent] 不收 (签名与接口一致)
     override fun getBookInputStream(book: Book, parent: Job?): InputStream {
         // 流式打开 (不整书读入内存); 调用方负责 close。

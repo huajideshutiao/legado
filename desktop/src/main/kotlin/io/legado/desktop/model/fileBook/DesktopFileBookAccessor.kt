@@ -32,6 +32,7 @@ import io.legado.app.model.analyzeRule.AnalyzeUrlCore
 import io.legado.app.model.fileBook.BaseFileBook
 import io.legado.app.model.fileBook.BookNameAuthorAnalyzer
 import io.legado.app.model.fileBook.CbzFile
+import io.legado.app.model.fileBook.DirEntry
 import io.legado.app.model.fileBook.EpubFile
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.fileBook.FileBookAccessor
@@ -125,6 +126,39 @@ class DesktopFileBookAccessor(
             book.isLocal && (originName.endsWith(".cbz") || originName.endsWith(".zip") && book.isImage) -> CbzFile
             else -> TextFile
         }
+    }
+
+    /**
+     * 目录书章节遍历: 列本地目录一级子项。
+     *
+     * 目录引用可能是裸路径或 `file:` URI (子目录引用由本方法给出), 统一经
+     * [resolveLocalBookFile] 解析; 子项引用用 `File.toURI()` 给出, 播放器/图片读取可直接用。
+     */
+    override fun listDirChildren(dirRef: String): List<DirEntry>? {
+        val dir = resolveLocalBookFile(dirRef)
+        if (!dir.isDirectory) return null
+        return dir.listFiles()?.map { child ->
+            DirEntry(
+                name = child.name,
+                isDir = child.isDirectory,
+                ref = child.toURI().toString(),
+                size = if (child.isDirectory) 0L else child.length(),
+                lastModified = child.lastModified(),
+            )
+        }
+    }
+
+    override fun openLocalFileRef(ref: String): InputStream? =
+        runCatching { resolveLocalBookFile(ref).inputStream() }.getOrNull()
+
+    /** Windows 路径用 `\\` 分隔, 默认按 `/` 取末段会把整条路径当书名。 */
+    override fun dirDisplayName(dirRef: String): String? =
+        resolveLocalBookFile(dirRef).name.takeIf { it.isNotBlank() }
+
+    override fun findSidecarRef(mediaRef: String, suffix: String): String? {
+        val media = resolveLocalBookFile(mediaRef)
+        val sibling = File(media.parentFile ?: return null, "${media.nameWithoutExtension}.$suffix")
+        return sibling.takeIf { it.isFile }?.toURI()?.toString()
     }
 
     /**

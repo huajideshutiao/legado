@@ -27,6 +27,7 @@ import legado.ui.generated.resources.ic_baseline_sort_24
 import legado.ui.generated.resources.ic_folder_open
 import legado.ui.generated.resources.ic_import
 import legado.ui.generated.resources.import_file_name
+import legado.ui.generated.resources.import_media_dir
 import legado.ui.generated.resources.local_book
 import legado.ui.generated.resources.scan_folder
 import legado.ui.generated.resources.screen
@@ -60,6 +61,7 @@ import org.jetbrains.compose.resources.stringResource
  *   - sort_by_time            (按时间排序)
  *   - scan_folder             (扫描目录)
  *   - import_file_name        (文件名导入 js)
+ *   - import_media_dir        (导入媒体/漫画目录)
  *
  * L3 不可下沉项: 无 (纯 Compose + 共享组件)
  */
@@ -102,6 +104,9 @@ interface ImportBookUiActions<T : ImportFileItem> {
     fun onBack()
     fun onUpSearchKey(key: String)
     fun onPickFolder()
+
+    /** 选择目录并导入为视频/音频/漫画目录书 (直接引用目录, 不扫书文件)。 */
+    fun onImportMediaDir()
 
     /** 直接选书文件导入 (系统面板多选, 不经列表勾选) */
     fun onPickFiles()
@@ -226,6 +231,9 @@ private fun <T : ImportFileItem> ImportBookActions(
     OverflowMenu { dismiss ->
         ImportMenuItem(stringResource(Res.string.scan_folder)) {
             dismiss(); actions.onScanFolder()
+        }
+        ImportMenuItem(stringResource(Res.string.import_media_dir)) {
+            dismiss(); actions.onImportMediaDir()
         }
         ImportMenuItem(stringResource(Res.string.import_file_name)) {
             dismiss(); actions.onAlertImportFileName()

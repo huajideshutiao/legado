@@ -8,8 +8,6 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.help.book.isLocal
-import io.legado.app.help.book.isMediaDirBook
-import io.legado.app.help.book.isRemoteRefBook
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.Coroutine
@@ -198,9 +196,9 @@ class BookshelfManageViewModelShared(
                 if (!book.isLocal) return@forEach
                 // 路径记忆只关缓存, 不碰文件 (删文件唯一走统一入口)
                 LocalBookLocators.get().removeLocalPathCache(book)
-                // 源不删: 目录书与远端引用书只清应用缓存/封面, 源文件不在可删范围
-                val deleteOriginalBook = deleteOriginal &&
-                    !book.isMediaDirBook && !book.isRemoteRefBook
+                // 批量勾选是整体意图, 执行时逐本过滤: 源不在本机或整本是一个目录的书
+                // 只清应用缓存/封面, 绝不把 deleteOriginal=true 传给目录源或远端引用
+                val deleteOriginalBook = deleteOriginal && book.canDeleteLocalSourceFile()
                 runCatching {
                     platform.deleteLocalBook(book, deleteOriginalBook)
                 }.onFailure { e ->

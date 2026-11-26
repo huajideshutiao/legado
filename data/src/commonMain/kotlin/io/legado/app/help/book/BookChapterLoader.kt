@@ -214,6 +214,9 @@ object BookChapterLoader {
             throw e
         }
 
+        // 目录替换前: 按章节地址旧→新映射回填进度, 在线音视频同步迁移章节缓存/清孤儿
+        ChapterTocSync.applyTocChange(book, oldBook, list)
+
         if (!book.isNotShelf && list.isNotEmpty()) {
             runCatching {
                 withContext(IoDispatcher) {
