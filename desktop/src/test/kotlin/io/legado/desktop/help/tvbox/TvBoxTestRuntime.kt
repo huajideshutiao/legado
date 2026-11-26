@@ -21,7 +21,8 @@ object TvBoxTestRuntime {
     fun bootstrap() {
         if (booted) return
         booted = true
-        System.setProperty("java.awt.headless", "true")
+        // 不设 java.awt.headless: 单测 JVM 保持 headful 才与桌面 App 实况一致, 且同 JVM 的
+        // WebView2 可见窗口用例会被 headless 破坏; 真正的无头入口由 ServerMode 自行设置。
         registerJvmDebugState(true)
         DesktopCore.initRuntimeEnvironment(dataRoot, null)
         DesktopCore.registerCoreProviders()
