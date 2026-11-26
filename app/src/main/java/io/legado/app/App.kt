@@ -298,7 +298,8 @@ class App : Application() {
         // app 端通过 callback 把下载完成事件回放到活动阅读实例)
         CacheBook.registerCallback()
         registerAndroidPreferenceProvider()
-        // 莫奈取色自动跟随:开关仍开着则冷启动补挂壁纸颜色监听 (只挂监听不派生, 8 键已持久化);
+        // 莫奈取色开关: 开着则冷启动补挂壁纸颜色监听, 并按当前壁纸校正派生色层
+        // (应用不在运行期间换过壁纸时派生色仍是旧壁纸的);
         // 必须在 registerAndroidPreferenceProvider 之后 (恢复判定读跟随开关 pref)
         MonetColorExtract.restoreListenerIfNeeded(this)
         // 手动改色出口: 主题定制对话框提交色值前通知安卓拆掉跟随机关 (桌面/iOS/鸿蒙无该机制, 不注册)

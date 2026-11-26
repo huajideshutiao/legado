@@ -6,7 +6,7 @@ import io.legado.app.lib.theme.MonetColorExtract
 /**
  * 安卓端 [ManualThemeColorChangeProvider]: 用户手动改色即拆掉"跟随壁纸"机关。
  *
- * 跟随壁纸时系统挂着壁纸颜色监听, 壁纸一变就重写日/夜八个颜色 pref; 手动改色不拆机关的话,
+ * 跟随壁纸时系统挂着壁纸颜色监听, 壁纸一变就重写派生色层; 手动改色不拆机关的话,
  * 用户刚定的颜色会在下一次壁纸变化时被拽回壁纸色 (对照 legadoT WallpaperSeed 的护栏)。
  */
 private class AndroidManualThemeColorChangeProvider(

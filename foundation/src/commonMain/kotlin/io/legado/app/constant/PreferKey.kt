@@ -216,8 +216,11 @@ object PreferKey {
     const val bgImageN = "backgroundImageNight"
     const val bgImageNBlurring = "backgroundImageNightBlurring"
 
-    // 莫奈取色自动跟随壁纸开关 (Android 12+): 行为模式开关, 非主题色/背景图载荷, 不入 themePrefKeys
+    // 莫奈取色开关 (Android 12+): 开启时主题读取优先用 monetColorPalette 派生色层, 用户主题色八键不被改写
     const val monetWallpaperFollow = "monetWallpaperFollow"
+
+    // 本机壁纸派生色层 (日/夜各三色打包): 随时可重建的运行数据, 不随备份迁移
+    const val monetColorPalette = "monetColorPalette"
     const val showReadTitleAddition = "showReadTitleAddition"
     const val contentSelectSpeakMod = "contentReadAloudMod"
 

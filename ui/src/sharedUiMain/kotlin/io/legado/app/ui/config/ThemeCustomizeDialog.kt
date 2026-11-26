@@ -42,6 +42,7 @@ import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.ManualThemeColorChangeProviders
+import io.legado.app.help.config.MonetColorPalette
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.config.ThemeConfigData
 import io.legado.app.help.config.ThemeConfigProviders
@@ -578,10 +579,12 @@ private fun ColorRow(label: String, color: Int, onClick: () -> Unit) {
 }
 
 /**
- * 读日/夜自定义色 pref, 未设置 (0) 回落默认色。
+ * 读日/夜自定义色 pref, 未设置 (0) 回落默认色; 莫奈取色开启时取当前生效的壁纸派生色,
+ * 保证对话框里看到的就是屏幕当前色 (保存即断开跟随并沿用这套色)。
  */
 private fun readCustomColors(prefs: io.legado.app.help.config.PreferenceProvider, isNight: Boolean):
     Triple<Int, Int, Int> {
+    MonetColorPalette.readOrNull(isNight)?.let { return it }
     val (defAccent, defBg, defBbg) = defaultColors(isNight)
     val accent = prefs.getInt(if (isNight) PreferKey.cNAccent else PreferKey.cAccent)
         .let { if (it == 0) defAccent else it }

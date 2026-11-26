@@ -1366,11 +1366,16 @@ class AndroidPlatformCapabilities(
     override val monetColorExtractSupported: Boolean
         get() = MonetColorExtract.isSupported()
 
-    // 一键取当前壁纸主色派生日/夜主题色; 取不到时 toast 且不改任何状态 (含主题 pref/刷新)
+    // 一键取当前壁纸主色派生日/夜派生色层; 取不到时 toast 且不改任何状态 (含派生色层/刷新)
     override fun applyMonetColorFromWallpaper() {
         MonetColorExtract.applyFromWallpaper(activity) {
             activity.toastOnUi(androidAppString("monet_color_extract_failed"))
         }
+    }
+
+    // 关闭跟随: 注销监听 + 清派生色层, 主题回落到用户主题色 (由既有刷新管线重算)
+    override fun disableMonetColorFollow() {
+        MonetColorExtract.disableFollow(activity)
     }
 
     // 换桌面图标 (对照 master ThemeConfigFragment: launcherIcon -> LauncherIconHelp.changeIcon):

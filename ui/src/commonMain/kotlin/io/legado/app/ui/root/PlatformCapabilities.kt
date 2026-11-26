@@ -862,11 +862,13 @@ interface PlatformCapabilities {
     val monetColorExtractSupported: Boolean get() = false
 
     /**
-     * 一键取当前系统壁纸主色作种子, 派生日/夜两组色板写入 8 个主题色 pref 并走既有刷新管线
-     * 生效 (对照 ThemeCustomizeDialog.saveToPrefs 的写键+applyThemeMode)。壁纸取不到时 toast
-     * 提示且不改任何状态。
+     * 打开莫奈取色: 读当前系统壁纸主色作种子, 派生日/夜两组色板写入派生色层并走既有刷新管线
+     * 生效, 同时注册壁纸变化监听。读色在后台线程, 壁纸取不到时 toast 提示且不改任何状态。
      */
     fun applyMonetColorFromWallpaper() = unsupported("莫奈取色")
+
+    /** 关闭莫奈取色: 注销壁纸监听并清派生色层, 主题立即回落到用户主题色 */
+    fun disableMonetColorFollow() = unsupported("莫奈取色")
 
     // 换桌面图标平台能力 (对照 app 端 LauncherIconHelp.changeIcon: 多 LAUNCHER 组件运行时切换)。
     // Android 端 setComponentEnabledSetting 实现; iOS 端 setAlternateIconName 实现;

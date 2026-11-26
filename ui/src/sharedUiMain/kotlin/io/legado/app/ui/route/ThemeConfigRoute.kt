@@ -32,6 +32,7 @@ import io.legado.app.ui.compose.component.AppDropdownField
 import io.legado.app.ui.compose.component.AppSlider
 import io.legado.app.ui.compose.component.AppTitleBar
 import io.legado.app.ui.compose.platform.LocalEventBusProvider
+import io.legado.app.ui.compose.preference.rememberPrefState
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.config.ThemeConfigScreen
@@ -95,6 +96,11 @@ fun ThemeConfigRoute(
     var showSearchLayoutPicker by remember { mutableStateOf(false) }
     var showSourceEditMaxLinePicker by remember { mutableStateOf(false) }
 
+    // 莫奈取色开关态: 持久化跟随标记为唯一真源 (手动改色/选预设断开时同步变关)
+    val monetColorFollow by rememberPrefState(PreferKey.monetWallpaperFollow) {
+        it.getBoolean(PreferKey.monetWallpaperFollow, false)
+    }
+
     val screenModel = screenModelStore.getOrCreateTyped(entry) {
         ThemeConfigScreenModel(
             onBookshelfLayout = {
@@ -113,8 +119,12 @@ fun ThemeConfigRoute(
             onCustomizeNightTheme = {
                 PlatformCapabilityProviders.get().showCustomizeNightThemeDialog()
             },
-            onMonetColorExtract = {
-                PlatformCapabilityProviders.get().applyMonetColorFromWallpaper()
+            onMonetColorFollow = { enabled ->
+                if (enabled) {
+                    PlatformCapabilityProviders.get().applyMonetColorFromWallpaper()
+                } else {
+                    PlatformCapabilityProviders.get().disableMonetColorFollow()
+                }
             },
             onFontScale = { showFontScalePicker = true },
             onSourceEditMaxLine = { showSourceEditMaxLinePicker = true },
@@ -163,7 +173,8 @@ fun ThemeConfigRoute(
             onThemeList = { screenModel.dispatch(ThemeConfigUiEvent.ThemeList) },
             onCustomizeDayTheme = { screenModel.dispatch(ThemeConfigUiEvent.CustomizeDayTheme) },
             onCustomizeNightTheme = { screenModel.dispatch(ThemeConfigUiEvent.CustomizeNightTheme) },
-            onMonetColorExtract = { screenModel.dispatch(ThemeConfigUiEvent.MonetColorExtract) },
+            onMonetColorFollow = { screenModel.dispatch(ThemeConfigUiEvent.MonetColorFollow(it)) },
+            monetColorFollow = monetColorFollow,
             onFontScale = { screenModel.dispatch(ThemeConfigUiEvent.FontScale) },
             sourceEditMaxLineSummary = state.sourceEditMaxLineSummary,
             onSourceEditMaxLine = { screenModel.dispatch(ThemeConfigUiEvent.SourceEditMaxLine) },

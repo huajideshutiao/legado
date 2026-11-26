@@ -144,14 +144,19 @@ class FileThemeConfigProvider : ThemeConfigProvider {
      */
     override fun applyDayNight(isNight: Boolean) {
         PreferenceProviders.get().putString(PreferKey.themeMode, if (isNight) "2" else "1")
-        val prefs = PreferenceProviders.get()
-        val accent = prefs.getInt(if (isNight) PreferKey.cNAccent else PreferKey.cAccent)
-            .let { if (it == 0) (if (isNight) NIGHT_ACCENT else DAY_ACCENT) else it }
-        val bg = prefs.getInt(if (isNight) PreferKey.cNBackground else PreferKey.cBackground)
-            .let { if (it == 0) (if (isNight) NIGHT_BG else DAY_BG) else it }
-        val bbg = prefs.getInt(if (isNight) PreferKey.cNBBackground else PreferKey.cBBackground)
-            .let { if (it == 0) (if (isNight) NIGHT_BBG else DAY_BBG) else it }
-        saveThemeStore(accent, bg, bbg)
+        val monet = MonetColorPalette.readOrNull(isNight)
+        if (monet != null) {
+            saveThemeStore(monet.first, monet.second, monet.third)
+        } else {
+            val prefs = PreferenceProviders.get()
+            val accent = prefs.getInt(if (isNight) PreferKey.cNAccent else PreferKey.cAccent)
+                .let { if (it == 0) (if (isNight) NIGHT_ACCENT else DAY_ACCENT) else it }
+            val bg = prefs.getInt(if (isNight) PreferKey.cNBackground else PreferKey.cBackground)
+                .let { if (it == 0) (if (isNight) NIGHT_BG else DAY_BG) else it }
+            val bbg = prefs.getInt(if (isNight) PreferKey.cNBBackground else PreferKey.cBBackground)
+                .let { if (it == 0) (if (isNight) NIGHT_BBG else DAY_BBG) else it }
+            saveThemeStore(accent, bg, bbg)
+        }
         FlowBus.with(EventBus.RECREATE).tryEmit("")
     }
 
@@ -235,8 +240,13 @@ class FileThemeConfigProvider : ThemeConfigProvider {
             saveThemeStore(accent = BLACK, bg = WHITE, bbg = WHITE)
             return
         }
-        val prefs = PreferenceProviders.get()
         val isNight = appConfig.isNightTheme
+        // 莫奈取色开启时主题色取壁纸派生色层, 用户主题色八键不被改写
+        MonetColorPalette.readOrNull(isNight)?.let { (accent, bg, bbg) ->
+            saveThemeStore(accent, bg, bbg)
+            return
+        }
+        val prefs = PreferenceProviders.get()
         val accent = prefs.getInt(if (isNight) PreferKey.cNAccent else PreferKey.cAccent)
             .let { if (it == 0) (if (isNight) NIGHT_ACCENT else DAY_ACCENT) else it }
         val bg = prefs.getInt(if (isNight) PreferKey.cNBackground else PreferKey.cBackground)

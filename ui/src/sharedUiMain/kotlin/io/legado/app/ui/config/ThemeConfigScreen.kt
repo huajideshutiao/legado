@@ -2,7 +2,9 @@ package io.legado.app.ui.config
 
 import androidx.compose.runtime.Composable
 import io.legado.app.constant.PreferKey
+import io.legado.app.ui.compose.component.AppSwitch
 import io.legado.app.ui.compose.platform.rememberLauncherIconPainters
+import io.legado.app.ui.compose.preference.PreferenceRow
 import io.legado.app.ui.compose.preference.PreferenceScreen
 import io.legado.app.ui.compose.preference.iconListPreference
 import io.legado.app.ui.compose.preference.preference
@@ -24,7 +26,7 @@ import legado.ui.generated.resources.font_scale
 import legado.ui.generated.resources.icon_names
 import legado.ui.generated.resources.icons
 import legado.ui.generated.resources.monet_color_extract
-import legado.ui.generated.resources.monet_color_extract_failed
+import legado.ui.generated.resources.monet_color_follow_summary
 import legado.ui.generated.resources.search_layout
 import legado.ui.generated.resources.source_edit_text_max_line
 import legado.ui.generated.resources.theme_list
@@ -36,7 +38,7 @@ import org.jetbrains.compose.resources.stringResource
 
 /**
  * 主题设置页（迁 pref_config_theme.xml）。逐条对齐原条目顺序/key/默认值。
- * 唯一新增为莫奈取色组 (无原版对应): 一键取色 + 自动跟随壁纸开关, 平台能力注入,
+ * 唯一新增为莫奈取色开关 (无原版对应): 取壁纸主色 + 自动跟随壁纸变化, 平台能力注入,
  * 仅 Android 12+ 非 eInk 显示 ([monetColorExtractSupported] 门, 同换图标的平台过滤模式)。
  * 换图标 launcherIcon 写 prefs 后经 [onIconChange] 回调宿主 (ThemeConfigRoute 委托
  * PlatformCapabilities.changeLauncherIcon → Android LauncherIconHelp / iOS setAlternateIconName);
@@ -62,8 +64,10 @@ fun ThemeConfigScreen(
     onThemeList: () -> Unit,
     onCustomizeDayTheme: () -> Unit,
     onCustomizeNightTheme: () -> Unit,
-    /** 莫奈取色点击回调 (Android 12+ 一键取壁纸主色派生日/夜主题色, 取色即默认跟随壁纸变化) */
-    onMonetColorExtract: () -> Unit,
+    /** 莫奈取色开关回调 (Android 12+: 打开=取壁纸主色并跟随壁纸变化, 关闭=停用并回落用户主题色) */
+    onMonetColorFollow: (Boolean) -> Unit,
+    /** 莫奈取色是否开启 (开关态唯一真源: 持久化跟随标记) */
+    monetColorFollow: Boolean = false,
     onFontScale: () -> Unit,
     /** 平台是否支持莫奈取色 (false 时隐藏“莫奈取色”项; 同 [iconChangeSupported] 平台过滤) */
     monetColorExtractSupported: Boolean = false,
@@ -101,6 +105,7 @@ fun ThemeConfigScreen(
     val titleCustomizeDay = stringResource(Res.string.customize_day_theme)
     val titleCustomizeNight = stringResource(Res.string.customize_night_theme)
     val titleMonetColorExtract = stringResource(Res.string.monet_color_extract)
+    val summaryMonetColorFollow = stringResource(Res.string.monet_color_follow_summary)
     val titleFontScale = stringResource(Res.string.font_scale)
     val titleSourceEditMaxLine = stringResource(Res.string.source_edit_text_max_line)
 
@@ -161,10 +166,15 @@ fun ThemeConfigScreen(
                 onClick = onCustomizeNightTheme,
             )
             if (monetColorExtractSupported) {
-                preference(
-                    title = titleMonetColorExtract,
-                    onClick = onMonetColorExtract,
-                )
+                preferenceItem {
+                    PreferenceRow(
+                        title = titleMonetColorExtract,
+                        summary = summaryMonetColorFollow,
+                        switchState = monetColorFollow,
+                        onClick = { onMonetColorFollow(!monetColorFollow) },
+                        widget = { AppSwitch(checked = monetColorFollow, onCheckedChange = null) },
+                    )
+                }
             }
             preference(
                 title = titleFontScale,

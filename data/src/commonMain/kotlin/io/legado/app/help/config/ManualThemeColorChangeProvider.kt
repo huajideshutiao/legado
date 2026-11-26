@@ -13,7 +13,7 @@ import kotlin.concurrent.Volatile
  * # 为什么需要抽象
  *
  * 安卓端的"跟随壁纸"机制 (`io.legado.app.lib.theme.MonetColorExtract`) 在跟随时挂着系统壁纸
- * 颜色监听, 壁纸一变就重派生并重写同一批颜色 pref; 用户手动改色必须同时拆掉该机关, 否则刚定的
+ * 颜色监听, 壁纸一变就重派生并重写派生色层; 用户手动改色必须同时拆掉该机关, 否则刚定的
  * 颜色会被下一次壁纸变化拽回壁纸色。该机制依赖 Android 专属的 WallpaperManager, 进不了
  * commonMain, 故把"用户手动改色"这一条通知抽成契约, 由有该机制的端注册实现。
  *

@@ -128,8 +128,8 @@ object AndroidBackupRestoreHook : BackupRestoreHook {
     override suspend fun onRestoreFinished() {
         // 偏好已被恢复覆盖, 漫画扩展的仓库/信任/启用表需同步重载内存态
         MangaExtensionManager.onRestoreFinished()
-        // 莫奈跟随开关也已被覆盖: 同轮把进程内壁纸监听注册态对齐到新 pref,
-        // 否则残留监听会在壁纸变化时把恢复后的主题色拽回壁纸色
+        // 莫奈跟随开关也已被覆盖: 同轮把进程内监听注册态与派生色层对齐到新 pref
+        // (派生色层不随备份, 恢复后按本机壁纸重建)
         withContext(Dispatchers.Main) {
             MonetColorExtract.syncFollowAfterRestore(App.instance)
         }

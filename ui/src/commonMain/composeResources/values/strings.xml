@@ -411,6 +411,7 @@
     <string name="customize_day_theme">Customize day theme</string>
     <string name="customize_night_theme">Customize night theme</string>
     <string name="monet_color_extract">Monet color extraction</string>
+    <string name="monet_color_follow_summary">Use wallpaper colors and follow wallpaper changes</string>
     <string name="monet_color_extract_failed">Could not read wallpaper colors</string>
     <string name="dark_theme">Dark mode</string>
     <string name="default_cover">Default cover</string>
