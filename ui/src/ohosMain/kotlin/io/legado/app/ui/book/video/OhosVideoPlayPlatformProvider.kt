@@ -510,10 +510,10 @@ class OhosVideoPlayerController(
             screenModel.dispatch(VideoPlayUiEvent.ShowError(message))
             return
         }
-        // 换源前记下用户意图 (必须在写 loadedUrl 之前取): 暂停态换源 (切清晰度) 不得被强制
-        // 起播; 无守卫 (= 首次装载 / 刚 stop()) 照旧自动起播。play 命令延到 onReady 再发:
+        // 起播语义由共享层随地址声明 ([autoPlay]): 装载新章节恒起播 (上一章的暂停不得被
+        // 新章继承); 手选清晰度保持用户当前暂停意图。play 命令延到 onReady 再发:
         // ArkTS 侧 prepare 未完成时 play 会被状态机拒 (同 OhosAudioPlayCommander 的时序)。
-        val keepPlaying = loadedUrl == null || playWhenReady
+        val keepPlaying = screenModel.shared.autoPlay.value || loadedUrl == null || playWhenReady
         val local = isLocalPlayUrl(url)
         loadedUrl = url
         loadedHeaders = headers

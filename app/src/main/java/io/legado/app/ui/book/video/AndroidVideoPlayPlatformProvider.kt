@@ -738,11 +738,11 @@ internal class AndroidVideoPlayerController(
         // 同 URL 已在播则跳过: 转场结束 RenderSurface 重新组合后 collect 补发同值,
         // 不重复 setMediaItem (会清播放列表并把位置重置为 0)
         if (analyzeUrl.url == loadedUrl) return
-        // 换源前先记用户意图 (必须在写 loadedUrl 之前取): 对照原版 switchResolution 的
-        // `if (oldPlayer?.isPlaying ?: false) newPlayer.play()` —— 用户手动暂停后换清晰度,
-        // 不得被强制播回去; 原版读 isPlaying 会把「暂停中/缓冲中」误判成非播放意图, 这里读
-        // playWhenReady (意图位)。无媒体 (= 首次装载 / 刚 stop()) 则照旧自动起播。
-        val keepPaused = loadedUrl != null
+        // 起播语义由共享层随地址声明 ([autoPlay]): 装载新章节恒起播 (对齐原版 refreshPlayer
+        // 的 prepare + play, 上一章的暂停不得被新章继承); 手选清晰度保持用户当前暂停意图
+        // (对照原版 switchResolution 的 `if (oldPlayer.isPlaying) newPlayer.play()`, 读意图位
+        // playWhenReady 而非 isPlaying, 避免把缓冲中误判成无播放意图)
+        val keepPaused = !screenModel.shared.autoPlay.value && loadedUrl != null
                 && player.playbackState != Player.STATE_IDLE
                 && !player.playWhenReady
         loadedUrl = analyzeUrl.url

@@ -540,9 +540,9 @@ class IosVideoPlayerController(
         // (不直接调 resolveMedia: 它内部的 setCookie 会在组合期同步读库)
         val realHeaders = headers.filterKeys { key -> key != cookieJarHeader }
         if (url == loadedUrl && realHeaders == loadedHeaders) return
-        // 换源前记下用户意图: 首次装载 (守卫为空) 与出错重试后的重新装载照旧播,
-        // 暂停态换源 (如切清晰度) 不得被强制恢复播放
-        val keepPlaying = loadedUrl == null || playWhenReady
+        // 起播语义由共享层随地址声明 ([autoPlay]): 装载新章节恒起播 (上一章的暂停不得被
+        // 新章继承); 手选清晰度保持用户当前暂停意图
+        val keepPlaying = screenModel.shared.autoPlay.value || loadedUrl == null || playWhenReady
         loadedUrl = url
         loadedHeaders = realHeaders
         // 先卸上一件媒体 (保留 AVPlayer 本体: 渲染面绑的是实例引用, 换源不换实例可避开

@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -204,6 +205,14 @@ class MediampVideoPlayerController(
     @Volatile
     private var startedUrl: String? = null
 
+    /**
+     * 装载归属代次 (只在主线程读写): 每次装载/停止/重载都 +1, 装载失败处理前比一次。
+     *
+     * 旧装载被取代或停止取消后, 它的异常不得再把 [startedUrl] 清掉或触发一轮重拉
+     * (那会把新章的装载守卫抹成空、多跑一次全量装载, 甚至弹出“加载失败”遮罩)。
+     */
+    private var mediaSeq = 0
+
     /** release 已执行标记 (close 只调度一次) */
     @Volatile
     private var released = false
@@ -321,16 +330,25 @@ class MediampVideoPlayerController(
     fun startPlayback(url: String, headers: Map<String, String>, startMs: Long) {
         if (startedUrl == url) return
         val hadMedia = startedUrl != null
-        // 换源前记下用户意图: 暂停态切清晰度不该被强制恢复播放 (对照原版
+        // 起播语义由共享层随地址声明 ([VideoPlayViewModelShared.autoPlay]): 装载新章节恒起播
+        // (上一章的暂停不得被新章继承); 手选清晰度保持用户当前暂停意图 (对照原版
         // `if (oldPlayer.isPlaying) newPlayer.play()`)
-        val keepPlaying = !hadMedia || player.state.value.playWhenReady
+        val keepPlaying = screenModel.shared.autoPlay.value || !hadMedia ||
+            player.state.value.playWhenReady
         startedUrl = url
+        val seq = ++mediaSeq
         scope.launch {
-            runCatching {
+            try {
                 player.setMediaData(UriMediaData(url, headers))
                 if (keepPlaying) player.play()
                 if (startMs > 0) player.seekTo(startMs)
-            }.onFailure { e ->
+            } catch (e: CancellationException) {
+                // 装载被取代 / 停止 / 释放取消: 属正常控制流, 不得当装载失败 (mediamp 契约:
+                // 被新的 setMediaData 取代或被 stopPlayback/close 中止时抛此异常)
+                throw e
+            } catch (e: Throwable) {
+                // 只有最新一次装载有权处理失败: 旧装载的真实错误不得清掉新装载的守卫或触发重试
+                if (released || seq != mediaSeq) return@launch
                 // 装载抛异常同样要清守卫, 否则该章在页面剩余生命周期内不可重试
                 startedUrl = null
                 AppLog.put("mediamp 加载失败: ${e.message}", e)
@@ -397,6 +415,8 @@ class MediampVideoPlayerController(
     override fun stop() {
         startedUrl = null
         if (released) return
+        // 停止也是一次媒体命令: 在途装载的失败处理随之作废
+        ++mediaSeq
         scope.launch {
             runCatching { player.stopPlayback() }
                 .onFailure { AppLog.put("mediamp 停止播放失败: ${it.message}", it) }
@@ -426,6 +446,8 @@ class MediampVideoPlayerController(
         // 守卫先清 (startPlayback 自会重挂); released 后不得再碰播放器
         startedUrl = null
         if (released) return
+        // 在途装载的失败处理作废: 否则它会在这次重装后清掉守卫、再触发一轮重试
+        ++mediaSeq
         scope.launch {
             runCatching { player.stopPlayback() }
                 .onFailure { AppLog.putDebug("mediamp 重载前停止播放失败: ${it.message}") }

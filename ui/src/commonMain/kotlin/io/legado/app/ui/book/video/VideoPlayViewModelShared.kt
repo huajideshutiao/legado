@@ -286,6 +286,17 @@ class VideoPlayViewModelShared(
     val startPositionMs: StateFlow<Long> = _startPositionMs.asStateFlow()
 
     /**
+     * 本次装载是否无条件起播 (与 [_videoUrl] 同拍下发: 先写本值再写 url, UI 收到 url 后读它)。
+     *
+     * 装载新章节内容 (切章/换书定位/换源/刷新/错误重试/直投) 恒 true —— 对齐原版
+     * `refreshPlayer`: 新地址一律 prepare + play, 不看上一章是否暂停 (否则暂停被新章继承)。
+     * 手选清晰度 (见 [switchResolution]) 为 false: 同一条流换档保持用户当前暂停意图
+     * (对齐原版 `if (oldPlayer.isPlaying) newPlayer.play()`)。
+     */
+    private val _autoPlay = MutableStateFlow(true)
+    val autoPlay: StateFlow<Boolean> = _autoPlay.asStateFlow()
+
+    /**
      * [loadChapter] 入口传入的待用位置，由 [parseVideoContent] 在写 [_videoUrl] 前
      * 搬到 [_startPositionMs] 并消耗 (保证“位置与 url 同拍到达”，UI 无需比较时间戳)。
      */
@@ -464,6 +475,8 @@ class VideoPlayViewModelShared(
         if (!isCurrentContent(epoch)) return
         directTarget = target
         _curChapterTitle.value = target.displayTitle
+        // 直投装载恒起播 (与 loadChapter 同一语义)
+        _autoPlay.value = true
         // 地址已是可直接交给播放器的 URI, 不得再过 AnalyzeUrl 的规则/JS 解析:
         // 那会把 content:// 地址里的 ',' ':' 等当规则语法切掉。与内存 m3u8 分支同一写法
         // (先建对象再直填 url + header)。
@@ -1007,6 +1020,7 @@ class VideoPlayViewModelShared(
             _startPositionMs.value = pendingSeekMs
             pendingSeekMs = 0L
             playingFromCache = true
+            _autoPlay.value = true
             _videoUrl.value = AnalyzeUrlFactories.create("").apply { url = cachedUri }
             mediaInputEpoch = epoch
         }
@@ -1077,6 +1091,7 @@ class VideoPlayViewModelShared(
             _startPositionMs.value = pendingSeekMs
             pendingSeekMs = 0L
             playingFromCache = false
+            _autoPlay.value = true
             _videoUrl.value = parsed.url
             mediaInputEpoch = epoch
         }
@@ -1104,6 +1119,8 @@ class VideoPlayViewModelShared(
         // 手选清晰度即明确不走缓存副本 (缓存件只对应下载时的那一档)
         playingFromCache = false
         _currentResolutionIndex.value = index
+        // 同一条流换档: 保持用户当前暂停意图, 不强制起播
+        _autoPlay.value = false
         _startPositionMs.value = startMs
         _videoUrl.value = AnalyzeUrlFactories.create(
             rawUrl = resolution.url,
