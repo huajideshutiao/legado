@@ -10,6 +10,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.ConcurrentException
 import io.legado.app.help.book.BookHelpProviders
 import io.legado.app.help.book.BookStorageProviders
+import io.legado.app.help.book.isLocal
 import io.legado.app.help.casUpdate
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.CompositeCoroutine
@@ -136,12 +137,20 @@ object CacheBookShared {
     /**
      * 按 bookUrl 获取或创建 [CacheBookModelShared] (对照 app 端 CacheBook.getOrCreate(bookUrl))。
      *
+     * 本地书的内容即源文件, 不需要预下载: 已有模型在锁内按模型里的书判定并直接返回 null,
+     * 零额外查库; 模型未命中时才查书, 本地书同样不建模型也不查书源。
+     *
      * @param bookUrl 书籍唯一标识
-     * @return 书籍无书源或不存在时返回 null
+     * @return 本地书、书籍无书源或不存在时返回 null
      */
     suspend fun getOrCreate(bookUrl: String): CacheBookModelShared? {
-        synchronized(lock) { cacheBookMap[bookUrl]?.let { return it } }
+        synchronized(lock) {
+            cacheBookMap[bookUrl]?.let {
+                return if (it.book.isLocal) null else it
+            }
+        }
         val book = AppDbProviders.get().bookDao.getBook(bookUrl) ?: return null
+        if (book.isLocal) return null
         val bookSource =
             AppDbProviders.get().bookSourceDao.getBookSource(book.origin) ?: return null
         return getOrCreate(bookSource, book)
@@ -157,22 +166,22 @@ object CacheBookShared {
      * 只需放弃本次入队。
      *
      * 失败原因对用户可见: 入队失败是用户主动点缓存后能遇到的真实结果 (书源被删、书不在
-     * 书架、范围填反), 静默返回会让入口看起来毫无反应。本方法是四端缓存入口的唯一上报点,
+     * 书架、本地书无需缓存、范围填反), 静默返回会让入口看起来毫无反应。本方法是四端缓存入口的唯一上报点,
      * 提示走 [AppLog] 的 toast 通道, 各端启动器不再重复处理返回值。
      *
      * @param start 起始章节 index (含)
      * @param end 结束章节 index (含); <0 表示下载到最后一章
-     * @return false = 这本书已取不到 (不在书架/已删/无书源)、目录保障失败或范围无效
+     * @return false = 这本书已取不到 (不在书架/已删/本地书无需缓存/无书源)、目录保障失败或范围无效
      */
     suspend fun enqueueDownload(bookUrl: String, start: Int, end: Int): Boolean {
         val cacheBook = getOrCreate(bookUrl)
         if (cacheBook == null) {
-            // 区分两种取不到的原因: 书不在库与书源被删的处置不同 (前者去书架添加, 后者去换源)
+            // 区分取不到的原因: 书不在库、本地书内容即源文件、书源被删的处置不同
             val book = AppDbProviders.get().bookDao.getBook(bookUrl)
-            val msg = if (book == null) {
-                "无法开始缓存: 书籍不在书架"
-            } else {
-                "无法开始缓存《${book.name}》: 书源已删除或失效"
+            val msg = when {
+                book == null -> "无法开始缓存: 书籍不在书架"
+                book.isLocal -> "无法开始缓存《${book.name}》: 本地书内容即源文件, 无需缓存"
+                else -> "无法开始缓存《${book.name}》: 书源已删除或失效"
             }
             AppLog.put(msg, toast = true)
             return false
@@ -200,6 +209,8 @@ object CacheBookShared {
 
     /**
      * 按书源 + 书籍获取或创建 [CacheBookModelShared] (对照 app 端 CacheBook.getOrCreate)。
+     *
+     * 调用方提供非本地书及其对应书源。
      *
      * @param bookSource 书源 (存在时更新, 书源可能会变化, 必须更新)
      * @param book 书籍

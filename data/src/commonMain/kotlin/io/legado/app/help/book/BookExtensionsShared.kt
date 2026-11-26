@@ -62,6 +62,10 @@ val BaseBook.isVideo: Boolean
 val BaseBook.isAudio: Boolean
     get() = isType(BookType.audio)
 
+/** 媒体书: 内容类型是音频或视频 (在线或本地均可)。 */
+val BaseBook.isMediaBook: Boolean
+    get() = isAudio || isVideo
+
 val BaseBook.isImage: Boolean
     get() = isType(BookType.image)
 
@@ -87,6 +91,19 @@ val BaseBook.isLocal: Boolean
         }
         return isType(BookType.local)
     }
+
+/**
+ * 目录书: 源文件是一整个目录 (每一集是目录里的文件), 目录本身绝不随下架删除。
+ */
+val BaseBook.isMediaDirBook: Boolean
+    get() = isType(BookType.mediaDir)
+
+/**
+ * 远端引用书: bookUrl 是 webDav:: 引用或 http(s) 地址, 源文件不在本机。
+ * 移出书架只删记录, 不发远端删除。
+ */
+val BaseBook.isRemoteRefBook: Boolean
+    get() = bookUrl.startsWith(BookType.webDavTag) || bookUrl.startsWith("http")
 
 /**
  * 源文件在 WebDav 远端的视频书 (不落本地文件, 一集就是远端那个文件)。

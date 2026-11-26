@@ -507,7 +507,8 @@ private fun downloadAfter(
     val selection = screenModel.selection()
     if (selection.isEmpty()) return
     if (!CacheBookShared.isRun) {
-        selection.forEach { book ->
+        // 本地书内容即源文件, 不进入缓存下载 (与单项图标隐藏同一资格)
+        selection.filterNot { it.isLocal }.forEach { book ->
             val cs = cacheChapterCount(book)
             if (cs != book.totalChapterNum) {
                 ServiceLaunchers.get()
@@ -528,7 +529,7 @@ private fun downloadAll(screenModel: BookshelfManageScreenModel) {
     val selection = screenModel.selection()
     if (selection.isEmpty()) return
     if (!CacheBookShared.isRun) {
-        selection.forEach { book ->
+        selection.filterNot { it.isLocal }.forEach { book ->
             ServiceLaunchers.get().startCacheBookService(book.bookUrl, 0, book.lastChapterIndex)
         }
     } else {

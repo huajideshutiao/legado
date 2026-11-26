@@ -4,14 +4,15 @@ import androidx.compose.runtime.Composable
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.entities.Book
 import io.legado.app.help.book.isLocal
-import io.legado.app.help.book.isRemoteVideo
+import io.legado.app.help.book.isMediaDirBook
+import io.legado.app.help.book.isRemoteRefBook
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.ui.root.PlatformCapabilityProviders
 
 /**
  * 移出书架前的待决确认 (对照原版 BookInfoActivity.deleteBook: 本地书带"删除源文件"勾选)。
  *
- * @param book 待移出的书 (本地书才显示勾选框)
+ * @param book 待移出的书 (可删源文件的本地书才显示勾选框)
  * @param initialDeleteOriginal 勾选初始值 (删除源文件偏好)
  */
 class ShelfDeleteRequest(
@@ -30,8 +31,9 @@ class ShelfDeleteRequest(
  */
 fun startShelfDelete(book: Book, onComplete: (Boolean?) -> Unit): ShelfDeleteRequest? {
     val platform = PlatformCapabilityProviders.get()
-    // 视频书的源文件在 WebDav 远端: 移出书架只删记录, 任何入口都不带“删源文件”意图
-    val deleteOriginal = platform.getDeleteBookOriginal() && !book.isRemoteVideo
+    // 目录书的源文件是整个目录, 远端引用书的源文件在远端: 任何入口都不带“删源文件”意图
+    val deleteOriginal = platform.getDeleteBookOriginal() &&
+        book.isLocal && !book.isMediaDirBook && !book.isRemoteRefBook
     if (platform.confirmsDeleteBookInCapability()) {
         platform.deleteBookshelfBook(book, deleteOriginal, onComplete)
         return null
@@ -49,10 +51,10 @@ fun startShelfDelete(book: Book, onComplete: (Boolean?) -> Unit): ShelfDeleteReq
  */
 fun confirmShelfDelete(book: Book, deleteOriginal: Boolean, onComplete: (Boolean?) -> Unit) {
     val platform = PlatformCapabilityProviders.get()
-    // 视频书不写“删除源文件”偏好 (它没有可选勾选框, 用户没做过选择)
-    val canDeleteOriginal = book.isLocal && !book.isRemoteVideo
+    // 目录书/远端引用书没有可选勾选框, 用户没做过选择, 不回写偏好; 它们的源文件也不删
+    val canDeleteOriginal = book.isLocal && !book.isMediaDirBook && !book.isRemoteRefBook
     if (canDeleteOriginal) platform.setDeleteBookOriginal(deleteOriginal)
-    platform.deleteBookshelfBook(book, deleteOriginal && !book.isRemoteVideo, onComplete)
+    platform.deleteBookshelfBook(book, deleteOriginal && canDeleteOriginal, onComplete)
 }
 
 /** 移出书架确认框 (本地书带"删除源文件"勾选); [request] 为空时不渲染。 */
@@ -63,9 +65,9 @@ fun ShelfDeleteConfirmDialog(
     onDismiss: () -> Unit,
 ) {
     request?.let { pending ->
-        // 视频书的源文件在 WebDav 远端 (不是本地路径): 不提供“删除源文件”勾选,
-        // 移出书架只删记录
-        val canDeleteOriginal = pending.book.isLocal && !pending.book.isRemoteVideo
+        // 目录书的源文件是整个目录, 远端引用书的源文件在远端 (都不是本地可删文件): 不提供勾选
+        val canDeleteOriginal =
+            pending.book.isLocal && !pending.book.isMediaDirBook && !pending.book.isRemoteRefBook
         DeleteConfirmDialog(
             showCheckbox = canDeleteOriginal,
             initialDeleteOriginal = if (canDeleteOriginal) pending.initialDeleteOriginal else false,

@@ -8,7 +8,8 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.help.book.isLocal
-import io.legado.app.help.book.isRemoteVideo
+import io.legado.app.help.book.isMediaDirBook
+import io.legado.app.help.book.isRemoteRefBook
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.Coroutine
@@ -178,7 +179,9 @@ class BookshelfManageViewModelShared(
      * # 实现细节保持
      *
      * - `appDb.bookDao.delete(*books.toTypedArray())` 先从数据库删除;
-     * - 本地书 (isLocal) 调 [BookshelfManagePlatform.deleteLocalBook] 删源文件并清掉它的路径记忆。
+     * - 本地书 (isLocal) 清掉路径记忆, 并调 [BookshelfManagePlatform.deleteLocalBook] 清应用
+     *   私有的章节缓存与封面; 目录书 (源是整个目录) 与远端引用书 (源在 webDav/http) 绝不动源文件,
+     *   其余本地书才按 deleteOriginal 一并删源文件。
      *
      * 删源文件失败 (典型是目录授权失效) 必须报出来: 库里已删、文件还在磁盘上, 不说的话
      * 用户只能看到书从书架消失而不知道文件没删。单本失败不阻断其余书 (批量删除)。
@@ -195,10 +198,11 @@ class BookshelfManageViewModelShared(
                 if (!book.isLocal) return@forEach
                 // 路径记忆只关缓存, 不碰文件 (删文件唯一走统一入口)
                 LocalBookLocators.get().removeLocalPathCache(book)
-                // 视频书的源文件在 WebDav 远端: 移出书架只删记录
-                if (book.isRemoteVideo) return@forEach
+                // 源不删: 目录书与远端引用书只清应用缓存/封面, 源文件不在可删范围
+                val deleteOriginalBook = deleteOriginal &&
+                    !book.isMediaDirBook && !book.isRemoteRefBook
                 runCatching {
-                    platform.deleteLocalBook(book, deleteOriginal)
+                    platform.deleteLocalBook(book, deleteOriginalBook)
                 }.onFailure { e ->
                     reportLocalBookSourceFileDeleteFailure(book, e)
                 }

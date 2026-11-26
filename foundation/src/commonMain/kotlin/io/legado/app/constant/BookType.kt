@@ -3,7 +3,7 @@ package io.legado.app.constant
 /**
  * 以二进制位来区分,可能一本书籍包含多个类型,每一位代表一个类型,数值为2的n次方
  * 以二进制位来区分,数据库查询更高效, 数值>=8和老版本类型区分开
- * 取值域: text/updateError/audio/image/webFile/local/archive/notShelf/video/rss 的位或组合
+ * 取值域: text/updateError/audio/image/webFile/local/archive/notShelf/video/rss/mediaDir 的位或组合
  */
 @Suppress("ConstPropertyName")
 object BookType {
@@ -53,6 +53,11 @@ object BookType {
      * 4096 订阅
      */
     const val rss = 1 shl 12
+
+    /**
+     * 8192 目录书, 源文件是一整个目录, 更换内容类型时保留本属性
+     */
+    const val mediaDir = 1 shl 13
 
     /**
      * 所有可以从书源转换的书籍类型
