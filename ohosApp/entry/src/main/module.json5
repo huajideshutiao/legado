@@ -172,6 +172,55 @@
               {
                 "type": "video/mp2t"
               },
+              // 音频投递入口 (与 AppPattern.audioMimeTypes 逐条对齐): 本机 SDK AVPlayer 的
+              // url/fdSrc 接受音频容器, 五种本地音频以具体 MIME 申报 (modulecheck 将
+              // skills.uris[].type 定义为自由字符串, 无通配匹配依据, 不用 audio/* 通配)。
+              // x- 别名与规范值同列: 同一扩展名在投递方/媒体库侧映射不统一, 两套拼写都要接住。
+              {
+                "type": "audio/mpeg"
+              },
+              {
+                "type": "audio/mp3"
+              },
+              {
+                "type": "audio/x-mp3"
+              },
+              {
+                "type": "audio/mp4"
+              },
+              {
+                "type": "audio/m4a"
+              },
+              {
+                "type": "audio/x-m4a"
+              },
+              {
+                "type": "audio/aac"
+              },
+              {
+                "type": "audio/aacp"
+              },
+              {
+                "type": "audio/x-aac"
+              },
+              {
+                "type": "audio/flac"
+              },
+              {
+                "type": "audio/x-flac"
+              },
+              {
+                "type": "audio/wav"
+              },
+              {
+                "type": "audio/wave"
+              },
+              {
+                "type": "audio/x-wav"
+              },
+              {
+                "type": "audio/vnd.wave"
+              },
               {
                 "scheme": "http",
                 "type": "application/vnd.apple.mpegurl"
@@ -204,6 +253,9 @@
           //   无 native 解码, 不申报)。
           // - 视频 general.mpeg-4 / org.matroska.mkv / general.ts (AVPlayer 承诺的三个
           //   文件容器; general.video 大类与 mov/flv/webm 不在承诺内, 不申报)。
+          // - 音频 general.mp3 / general.mpeg-4-audio / general.aac / general.flac /
+          //   com.microsoft.waveform-audio (五种本地音频容器, 字面量同 SDK UTD 枚举;
+          //   general.audio 大类不申报, 避免 ogg/opus 等未申报格式混入)。
           // 不配 entities: 官方分享接收示例只给 actions+uris, 多声明一个无法确认会被满足的
           // required entity 反而可能匹配不上。
           {
@@ -274,6 +326,31 @@
               {
                 "scheme": "file",
                 "utd": "general.ts",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.mp3",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.mpeg-4-audio",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.aac",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.flac",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "com.microsoft.waveform-audio",
                 "maxFileSupported": 1
               }
             ]

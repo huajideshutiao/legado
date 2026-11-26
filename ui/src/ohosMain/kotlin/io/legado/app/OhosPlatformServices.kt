@@ -47,6 +47,7 @@ import io.legado.app.ui.root.SystemBarsPolicy
 import io.legado.app.ui.root.imageExtension
 import io.legado.app.ui.root.WindowController
 import io.legado.app.ui.root.SavedRef
+import io.legado.app.ui.audio.AudioDirect
 import io.legado.app.ui.video.VideoDirect
 import io.legado.app.utils.File
 import io.legado.app.utils.KS_JSON
@@ -342,6 +343,14 @@ object OhosLaunchRequests {
             // 不要再“顺手补上真实文件名”: 要么加权限(行为变更, 需拍板), 要么维持现状。
             VideoDirect.targetFor(address, mimeIsVideo = true, mime = hint.first)?.let { direct ->
                 return LaunchRequest.OpenRoute(AppRoute.VideoPlay(direct))
+            }
+        }
+        // 外部明确告知 MIME 是音频: 直投音频页。地址可能是 `file://docs/...` 文档授权体或
+        // `file://media/Audio/<fileId>` 媒体库 URI (末段不是 x.mp3, 只能靠 MIME 认); 能否打开
+        // 取决于随 want 持有的临时授权 (@ohos.app.ability.Want.d.ts: ability.params.stream)。
+        if (hint != null && AudioDirect.isAudioMime(hint.first)) {
+            AudioDirect.targetFor(address, mimeIsAudio = true)?.let { direct ->
+                return LaunchRequest.OpenRoute(direct)
             }
         }
         val scheme = address.substringBefore("://", missingDelimiterValue = "").lowercase()

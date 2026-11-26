@@ -18,6 +18,7 @@ import io.legado.app.ui.association.DeepLinkImportRequest
 import io.legado.app.ui.association.LegadoDeepLinkHandler
 import io.legado.app.ui.association.detectJsonType
 import io.legado.app.ui.association.toDeepLinkImportType
+import io.legado.app.ui.audio.AudioDirect
 import io.legado.app.ui.compose.platform.syncGetString
 import io.legado.app.ui.root.AppNavigatorProviders
 import io.legado.app.ui.root.AppRoute
@@ -34,9 +35,10 @@ import okio.Path.Companion.toPath
  * 文件关联导入分发链 (iOS/鸿蒙/桌面共用, 各端逻辑完全一致)。
  *
  * 对照 app 端 `FileAssociationViewModel.dispatchIntent` / `dispatch`:
- * 0. 视频文件 (videoFileRegex) → 播放页直投态 (不建书、不查书源);
+ * 0. 视频文件 (videoFileRegex) / 音频文件 (audioFileRegex) → 视频/音频页直投态
+ *    (不建书、不查书源、不落进度);
  * 1. 压缩包 (archiveFileRegex) → 解压后只把包内的**书籍文件**逐个交回 [dispatchFile]
- *    (包内视频不在本层放行, 原因见 [dispatch]);
+ *    (包内音频/视频不在本层放行, 原因见 [dispatch]);
  * 2. JSON → [detectJsonType] 识别类型, 经 [LegadoDeepLinkHandler.enqueue] 交
  *    sharedUiMain `DeepLinkImportHost` 走对应 Import*ViewModelShared (与 deep link 同链,
  *    弹勾选对话框后入库);
@@ -57,12 +59,12 @@ object FileAssociationDispatch {
     /**
      * 分发文件关联导入; [filePath] 为绝对路径 (或 file:// URL)。
      *
-     * @param onUnknownFile 非视频/非 JSON/非书籍的未知文件待用户确认: 收到文件名,
+     * @param onUnknownFile 非视频/音频/非 JSON/非书籍的未知文件待用户确认: 收到文件名,
      *   返回 true 按书籍文件走既有本地书导入, false 取消本次导入。
      *
-     * # 压缩包里的视频故意不在本层放行
-     * 只按改动前的口径取书籍文件。包内视频要不要解压出来再投给播放器**没人拍板过**:
-     * 它意味着临时目录里落一盘电影、多个视频依次弹多个播放页、以及 native 侧
+     * # 压缩包里的音频/视频故意不在本层放行
+     * 只按改动前的口径取书籍文件。包内音频/视频要不要解压出来再投给播放器**没人拍板过**:
+     * 它意味着临时目录里落一份媒体、多个媒体依次弹多个播放页、以及 native 侧
      * `NativeImportBook.openReader` 同入口下“阅读页 + 播放页”叠两层这些新行为,
      * 需要单独定 (各端 `deCompress` 本身**不按扩展名过滤**, 过滤就在下面这一行)。
      */
@@ -145,6 +147,7 @@ object FileAssociationDispatch {
         val fileName = path.fileName()
         if (fileName.matches(AppPattern.archiveFileRegex)) return false
         if (VideoDirect.targetFor(path, title = fileName) != null) return false
+        if (AudioDirect.targetFor(path, title = fileName) != null) return false
         if (fileName.matches(AppPattern.bookFileRegex)) return false
         return !runCatching { probeIsJson(path) }.getOrDefault(false)
     }
@@ -156,11 +159,15 @@ object FileAssociationDispatch {
         navigate: Boolean = true,
     ): Book? {
         val fileName = path.fileName()
-        // 视频文件优先判定: 它们既不是 JSON 也不是书, 且动辄上百 MB —— 不能先走 JSON 探字节
-        // 再落回“不支持”。判据与 Android/iOS/鸿蒙 入口共用 [VideoDirect] 一份。
+        // 视频/音频文件优先判定: 它们既不是 JSON 也不是书, 且动辄上百 MB —— 不能先走 JSON 探字节
+        // 再落回“不支持”。判据与 Android/iOS/鸿蒙 入口共用 [VideoDirect]/[AudioDirect] 两份。
         VideoDirect.targetFor(path, title = fileName)?.let { target ->
             // getOrNull: 文件关联可能在 UI 就绪前就把路径投进来 (navigator 未注册)
             AppNavigatorProviders.dispatch { push(AppRoute.VideoPlay(target)) }
+            return null
+        }
+        AudioDirect.targetFor(path, title = fileName)?.let { target ->
+            AppNavigatorProviders.dispatch { push(target) }
             return null
         }
         // 先试 JSON: 与 app 端 InputStream.isJson() 一样只探首尾 128 字节, 命中才全量读

@@ -85,6 +85,40 @@ object AppPattern {
             ".*\\.(${videoFileTypes.joinToString("|") { it.first }})$",
             RegexOption.IGNORE_CASE,
         )
+
+    /**
+     * 可对外投递的音频类型: 扩展名 → MIME。唯一清单, [audioFileRegex] 与四端申报由它派生/对齐。
+     *
+     * 只列本地文件容器: mp3 / m4a / aac / flac / wav。aac (ADTS) 只申报让系统把文件交出来,
+     * 标签库读不到 ADTS 的时长/封面不阻断播放 (播放器按容器解码)。
+     */
+    val audioFileTypes: List<Pair<String, String>> = listOf(
+        "mp3" to "audio/mpeg",
+        "m4a" to "audio/mp4",
+        "aac" to "audio/aac",
+        "flac" to "audio/flac",
+        "wav" to "audio/wav",
+    )
+
+    /**
+     * 音频 MIME 的规范值 (由 [audioFileTypes] 派生) + 系统常见别名。
+     *
+     * 投递方报的 MIME 常是 x- 别拼写 (同一扩展名在四端各自映射不一致),
+     * 对外申报与投递判据共用本清单: 不按 `audio/` 前缀放行 (前缀会把 ogg/opus 等未申报格式也算成可直投)。
+     */
+    val audioMimeTypes: List<String> = audioFileTypes.map { it.second } + listOf(
+        "audio/mp3", "audio/x-mp3",
+        "audio/m4a", "audio/x-m4a",
+        "audio/aacp", "audio/x-aac",
+        "audio/x-flac",
+        "audio/wave", "audio/x-wav", "audio/vnd.wave",
+    )
+
+    val audioFileRegex: Regex =
+        Regex(
+            ".*\\.(${audioFileTypes.joinToString("|") { it.first }})$",
+            RegexOption.IGNORE_CASE,
+        )
     //压缩文件支持类型 (tgz 是 tar.gz 的短后缀)
     val archiveFileRegex = Regex(".*\\.(zip|rar|7z|tar|gz|tgz|bz2|xz|lzma)$", RegexOption.IGNORE_CASE)
 

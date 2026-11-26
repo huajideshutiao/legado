@@ -192,6 +192,7 @@ const SHARE_SUPPORTED_UTDS: string[] = [
   'general.epub', 'com.adobe.pdf',
   'general.zip-archive', 'general.tar-archive', 'org.gnu.gnu-zip-archive', 'org.gnu.gnu-zip-tar-archive',
   'general.mpeg-4', 'org.matroska.mkv', 'general.ts',
+  'general.mp3', 'general.mpeg-4-audio', 'general.aac', 'general.flac', 'com.microsoft.waveform-audio',
 ];
 
 /** 单条分享记录的转投结果 (request 为空串 = 不可投, error 为用户可读原因)。 */

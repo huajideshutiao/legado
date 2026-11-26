@@ -1,6 +1,7 @@
 package io.legado.app.ui
 
 import io.legado.app.ui.video.VideoDirect
+import io.legado.app.ui.audio.AudioDirect
 import io.legado.app.constant.AppLog
 import kotlin.concurrent.Volatile
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -771,8 +772,11 @@ object OhosPlatformCapabilities : NativePlatformCapabilities {
                     // 进程内临时访问; 普通书先复制进沙盒再分发, 长期引用不指向临时许可 (重启/退后台后必失效)
                     val fileName = mountPath.substringAfterLast('/')
                     val isVideo = VideoDirect.targetFor(mountPath, title = fileName) != null
-                    if (isVideo) {
-                        // 视频体积大且播放链直接使用地址: 不执行 K 侧字节读取, 无需登记
+                    // 音频同视频: 播放键直接使用入参地址 (native 侧 fs.openSync 吃绝对路径/URI),
+                    // 不执行 K 侧字节读取, 也不落书籍副本 —— 外部音频不得导成一本书。
+                    val isAudio = AudioDirect.targetFor(mountPath, title = fileName) != null
+                    if (isVideo || isAudio) {
+                        // 视频/音频体积大且播放链直接使用地址: 不执行 K 侧字节读取, 无需登记
                         // OhosTransientFileAccess (该表只服务 FileBookAccessor 的授权旁路)
                         FileAssociationDispatch.dispatch(
                             mountPath,

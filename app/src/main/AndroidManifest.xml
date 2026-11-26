@@ -137,7 +137,8 @@
                  x-compressed-tar = freedesktop 一级类型 (*.tar.gz/*.tgz);
                  x-bzip2/x-lzma 平台表无条目, 取 freedesktop 拼写。
                  不带 path 指令: 未声明 authority 的 filter 不评估 path, 纯按 MIME 匹配,
-                 无文件名的 content URI (媒体库数字 id 等) 也命中。 -->
+                 无文件名的 content URI (媒体库数字 id 等) 也命中;
+                 音频 (mp3/m4a/aac/flac/wav) 的 MIME 逐条列在 AppPattern.audioMimeTypes 的同组里。 -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
 
@@ -148,6 +149,23 @@
                 <data android:scheme="content" />
                 <data android:scheme="file" />
                 <data android:mimeType="text/plain" />
+                <!-- 音频外部打开 (与 AppPattern.audioMimeTypes 逐条对齐, 含系统常见 x- 别名):
+                     只申报清单内的五种本地音频容器, 不按 audio/* 放行 ogg/opus 等未申报格式。 -->
+                <data android:mimeType="audio/mpeg" />
+                <data android:mimeType="audio/mp3" />
+                <data android:mimeType="audio/x-mp3" />
+                <data android:mimeType="audio/mp4" />
+                <data android:mimeType="audio/m4a" />
+                <data android:mimeType="audio/x-m4a" />
+                <data android:mimeType="audio/aac" />
+                <data android:mimeType="audio/aacp" />
+                <data android:mimeType="audio/x-aac" />
+                <data android:mimeType="audio/flac" />
+                <data android:mimeType="audio/x-flac" />
+                <data android:mimeType="audio/wav" />
+                <data android:mimeType="audio/wave" />
+                <data android:mimeType="audio/x-wav" />
+                <data android:mimeType="audio/vnd.wave" />
                 <data android:mimeType="application/json" />
                 <data android:mimeType="application/epub+zip" />
                 <data android:mimeType="application/pdf" />
@@ -169,7 +187,7 @@
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
             <!-- 扩展名路径兜底: 挂 */* MIME, 按有/无 MIME 分轨只命中带类型的 intent; 无类型
-                 intent 只命中不带 MIME 的 filter (本声明面内即视频扩展名那条)。path 匹配要求
+                 intent 只命中不带 MIME 的 filter (本声明面内即视频/音频扩展名那两条)。path 匹配要求
                  filter 声明 authority (host="*")。pathPattern 的 .* 惰性停在下个模式字符首次
                  出现且无回溯, 多点路径 (x.tar.gz、目录带点) 停在先前的点后即失配; pathSuffix
                  是纯 endsWith, 补齐多点形态 (API 31 起, 更早平台忽略该属性)。大小写按字面
@@ -242,6 +260,63 @@
                 <data android:pathPattern=".*\\.LZMA" />
                 <data android:pathSuffix=".lzma" />
                 <data android:pathSuffix=".LZMA" />
+                <!-- 音频 (与 AppPattern.audioFileRegex 逐一对应): 有 MIME 的投递也走本 filter 的
+                     路径通道 (发送方自填 */* 命中带 MIME 的 filter), 无 MIME 的另有下方专用 filter。 -->
+                <data android:pathPattern=".*\\.mp3" />
+                <data android:pathPattern=".*\\.MP3" />
+                <data android:pathSuffix=".mp3" />
+                <data android:pathSuffix=".MP3" />
+                <data android:pathPattern=".*\\.m4a" />
+                <data android:pathPattern=".*\\.M4A" />
+                <data android:pathSuffix=".m4a" />
+                <data android:pathSuffix=".M4A" />
+                <data android:pathPattern=".*\\.aac" />
+                <data android:pathPattern=".*\\.AAC" />
+                <data android:pathSuffix=".aac" />
+                <data android:pathSuffix=".AAC" />
+                <data android:pathPattern=".*\\.flac" />
+                <data android:pathPattern=".*\\.FLAC" />
+                <data android:pathSuffix=".flac" />
+                <data android:pathSuffix=".FLAC" />
+                <data android:pathPattern=".*\\.wav" />
+                <data android:pathPattern=".*\\.WAV" />
+                <data android:pathSuffix=".wav" />
+                <data android:pathSuffix=".WAV" />
+            </intent-filter>
+            <!-- 音频扩展名 (无 MIME 投递): content/file 的本地音频交给音频播放器直投, 不建书
+                 (与 AppPattern.audioFileRegex 逐一对应)。只列 content/file: http(s) 的音频
+                 直链不走本入口 (视频直链的既有 http(s) 路径通道保持不变)。
+                 有 MIME 的投递由上方具体音频 MIME filter 与 */* 扩展名 filter 接管
+                 (发送方自填 */* 也命中带 MIME 的 filter), 本 filter 只负责无类型 intent。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:host="*" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:pathPattern=".*\\.mp3" />
+                <data android:pathPattern=".*\\.MP3" />
+                <data android:pathSuffix=".mp3" />
+                <data android:pathSuffix=".MP3" />
+                <data android:pathPattern=".*\\.m4a" />
+                <data android:pathPattern=".*\\.M4A" />
+                <data android:pathSuffix=".m4a" />
+                <data android:pathSuffix=".M4A" />
+                <data android:pathPattern=".*\\.aac" />
+                <data android:pathPattern=".*\\.AAC" />
+                <data android:pathSuffix=".aac" />
+                <data android:pathSuffix=".AAC" />
+                <data android:pathPattern=".*\\.flac" />
+                <data android:pathPattern=".*\\.FLAC" />
+                <data android:pathSuffix=".flac" />
+                <data android:pathSuffix=".FLAC" />
+                <data android:pathPattern=".*\\.wav" />
+                <data android:pathPattern=".*\\.WAV" />
+                <data android:pathSuffix=".wav" />
+                <data android:pathSuffix=".WAV" />
             </intent-filter>
             <!-- 视频直投 (与 shared AppPattern.videoFileRegex / VideoDirect 逐一对应):
                  外部"打开方式 / 浏览器点直链"把可播地址交给播放页, 不再走导入书籍链路。
@@ -388,9 +463,10 @@
              书架不进导航栈; extra: key/searchScope/submit, key 空聚焦输入框)。
              系统分享面板的 SEND 两条 filter 也挂这里: text/plain 载荷按 shared 的
              shareTextTarget 分流 (整段是一条 http(s) 地址交自动识别链导入, 其余进搜索页);
-             能力 MIME 枚举 (视频 video/* 与 HLS 三拼写、text/vnd.DMClientTS, 书籍 epub/pdf/cbz,
-             业务 JSON, 压缩包, octet-stream 兜底) 的载荷先过视频直投 / 文件导入两道判定才轮到
-             文本分流 (见 Intent.toLaunchRequest), 故本 alias 命中不等于"直达搜索页"。
+             能力 MIME 枚举 (视频 video/* 与 HLS 三拼写、text/vnd.DMClientTS, 音频五种本地容器的
+             规范 MIME 与别名, 书籍 epub/pdf/cbz, 业务 JSON, 压缩包, octet-stream 兜底) 的载荷先过
+             音频/视频直投 / 文件导入两道判定才轮到文本分流 (见 Intent.toLaunchRequest), 故本 alias
+             命中不等于"直达搜索页"。
              官方接收指南告诫非任意内容处理方避免声明 */*; 发送方自填的 */* 也无法在声明侧挡住
              —— IntentFilter.findMimeType 对发送方 */* 命中任意带 MIME 的过滤器。
              text/plain 与枚举必须在同一组件上: 拆到两个组件会让分享面板里出现两个同名条目。 -->
@@ -408,6 +484,22 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="video/*" />
+                <!-- 音频分享 (与 AppPattern.audioMimeTypes 逐条对齐): 分享面板把本地音频交给音频页直投。 -->
+                <data android:mimeType="audio/mpeg" />
+                <data android:mimeType="audio/mp3" />
+                <data android:mimeType="audio/x-mp3" />
+                <data android:mimeType="audio/mp4" />
+                <data android:mimeType="audio/m4a" />
+                <data android:mimeType="audio/x-m4a" />
+                <data android:mimeType="audio/aac" />
+                <data android:mimeType="audio/aacp" />
+                <data android:mimeType="audio/x-aac" />
+                <data android:mimeType="audio/flac" />
+                <data android:mimeType="audio/x-flac" />
+                <data android:mimeType="audio/wav" />
+                <data android:mimeType="audio/wave" />
+                <data android:mimeType="audio/x-wav" />
+                <data android:mimeType="audio/vnd.wave" />
                 <data android:mimeType="application/vnd.apple.mpegurl" />
                 <data android:mimeType="application/x-mpegurl" />
                 <data android:mimeType="audio/x-mpegurl" />

@@ -44,12 +44,7 @@ object VideoDirect {
         mime: String? = null,
     ): VideoPlayTarget.Direct? {
         if (address.isBlank()) return null
-        val url = when {
-            address.hasPlayableScheme() -> address
-            // 桌面文件关联给的是裸绝对路径, 播放器三端都要带 scheme 的 URI, 这里统一补齐
-            address.isLocalPathForm() -> address.toFileUri()
-            else -> return null
-        }
+        val url = playableUrlOf(address) ?: return null
         val name = url.fileNameOf()
         if (!mimeIsVideo && !isVideoMime(mime) && !name.matches(AppPattern.videoFileRegex)) return null
         return VideoPlayTarget.Direct(
@@ -58,39 +53,6 @@ object VideoDirect {
             title = title?.takeIf { it.isNotBlank() } ?: name,
             mime = mime,
         )
-    }
-
-    /** 裸本地路径形态: POSIX `/a/b`、Windows 盘符 `C:\a\b` / `C:/a/b`、UNC `\\srv\share`。 */
-    private fun String.isLocalPathForm(): Boolean {
-        if (contains("://")) return false
-        return startsWith("/") || startsWith("\\\\") ||
-                (length >= 3 && this[1] == ':' && (this[2] == '/' || this[2] == '\\'))
-    }
-
-    /**
-     * 裸路径 → `file://` URI。
-     *
-     * Windows 盘符补成 `file:///D:/...` 三段斜杠形式 (`D:` 不能被当 authority), 并把反斜杠
-     * 归一为正斜杠 —— URI 里的 `%5C` 三端解得不一样, 而正斜杠 Windows 文件 API 同样收。
-     */
-    private fun String.toFileUri(): String {
-        val windowsDrive = Regex("^[A-Za-z]:[\\\\/]").containsMatchIn(this)
-        val path = if (windowsDrive) replace('\\', '/') else this
-        val encoded = path.percentEncodeUnsafe()
-        return if (windowsDrive) "file:///$encoded" else "file://$encoded"
-    }
-
-    /** 只编码会改变 URI 结构的字符 (空格 / `#` / `?` / `%`); 斜杠与盘符冒号保留。 */
-    private fun String.percentEncodeUnsafe(): String = buildString {
-        for (c in this@percentEncodeUnsafe) {
-            when (c) {
-                ' ' -> append("%20")
-                '#' -> append("%23")
-                '?' -> append("%3F")
-                '%' -> append("%25")
-                else -> append(c)
-            }
-        }
     }
 
     /**
@@ -124,9 +86,55 @@ object VideoDirect {
         "application/x-mpegurl",
         "audio/x-mpegurl",
     )
+}
 
-    /** 取末段文件名 (先切掉 query/fragment), 用于扩展名判定与标题显示。 */
-    private fun String.fileNameOf(): String =
-        substringBefore('#').substringBefore('?')
-            .substringAfterLast('/').substringAfterLast('\\')
+/** 取末段文件名 (先切掉 query/fragment), 用于扩展名判定与标题显示 (视频/音频直投共用)。 */
+internal fun String.fileNameOf(): String =
+    substringBefore('#').substringBefore('?')
+        .substringAfterLast('/').substringAfterLast('\\')
+
+
+/**
+ * 外部地址 → 可播 URI (视频/音频直投共用; 判据不随媒体类型变)。
+ *
+ * 带可播 scheme 原样返回; 桌面文件关联给的裸绝对路径补成 `file://` URI (播放器三端都要带
+ * scheme 的地址); 其余形态返回 null, 交调用方继续按书/JSON 处理。
+ */
+internal fun playableUrlOf(address: String): String? = when {
+    address.hasPlayableScheme() -> address
+    address.isLocalPathForm() -> address.toFileUri()
+    else -> null
+}
+
+/** 裸本地路径形态: POSIX `/a/b`、Windows 盘符 `C:\a\b` / `C:/a/b`、UNC `\\srv\share`。 */
+private fun String.isLocalPathForm(): Boolean {
+    if (contains("://")) return false
+    return startsWith("/") || startsWith("\\\\") ||
+            (length >= 3 && this[1] == ':' && (this[2] == '/' || this[2] == '\\'))
+}
+
+/**
+ * 裸路径 → `file://` URI。
+ *
+ * Windows 盘符补成 `file:///D:/...` 三段斜杠形式 (`D:` 不能被当 authority), 并把反斜杠
+ * 归一为正斜杠 —— URI 里的 `%5C` 三端解得不一样, 而正斜杠 Windows 文件 API 同样收。
+ */
+private fun String.toFileUri(): String {
+    val windowsDrive = Regex("^[A-Za-z]:[\\\\/]").containsMatchIn(this)
+    val path = if (windowsDrive) replace('\\', '/') else this
+    val encoded = path.percentEncodeUnsafe()
+    return if (windowsDrive) "file:///$encoded" else "file://$encoded"
+}
+
+/** 只编码会改变 URI 结构的字符 (空格 / `#` / `?` / `%`); 斜杠与盘符冒号保留。 */
+private fun String.percentEncodeUnsafe(): String = buildString {
+    for (c in this@percentEncodeUnsafe) {
+        when (c) {
+            ' ' -> append("%20")
+            '#' -> append("%23")
+            '?' -> append("%3F")
+            '%' -> append("%25")
+            else -> append(c)
+        }
+    }
 }

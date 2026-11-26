@@ -923,6 +923,16 @@ compose.desktop {
             fileAssociation("video/x-msvideo", "avi", "AVI Video")
             fileAssociation("video/mp2t", "ts", "MPEG TS Video")
             fileAssociation("application/vnd.apple.mpegurl", "m3u8", "HLS Playlist")
+            // 音频文件关联 (让"打开方式"能把本地音频直接交给音频播放器): 扩展名与 shared
+            // AppPattern.audioFileRegex 逐一对应, 少一个就会出现"系统交给我们、自己不认"。
+            // 交给 Main.kt 的文件关联链 → shared FileAssociationDispatch 在 JSON/书籍正则之前
+            // 先判音频 (AudioDirect) → 直接 push 音频播放器直投态, 不建书不查书源。
+            // 描述一律 ASCII-only, 同上方 MSI 代码页 1252 硬约束。
+            fileAssociation("audio/mpeg", "mp3", "MP3 Audio")
+            fileAssociation("audio/mp4", "m4a", "M4A Audio")
+            fileAssociation("audio/aac", "aac", "AAC Audio")
+            fileAssociation("audio/flac", "flac", "FLAC Audio")
+            fileAssociation("audio/wav", "wav", "WAV Audio")
             // 应用图标 (从 Android ic_launcher 高清图转换生成): Windows ICO, Linux PNG
             // Windows MSI 专属配置
             windows {
