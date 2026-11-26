@@ -1,7 +1,6 @@
 package io.legado.app.ui.compose.component
 
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -428,7 +427,7 @@ private fun ChoiceRow.intrinsicWidth(
 }
 
 /**
- * 单行下拉: 名称是纯文本, 值区点按开菜单; 整行长按与右键打开选择弹窗。
+ * 单行下拉: 整行点按开菜单; 整行长按与右键打开选择弹窗。
  * 名称不承担重置; 重置在弹窗底栏显式提供。
  */
 @Composable
@@ -443,11 +442,7 @@ private fun ChoiceDropdown(row: ChoiceRow, modifier: Modifier, open: () -> Unit)
                 text = row.title,
                 color = colors.primaryText,
                 fontSize = ChoiceFontSize,
-                modifier = Modifier
-                    .weight(1f)
-                    .pointerInput(Unit) {
-                        detectTapGestures(onLongPress = { open() })
-                    },
+                modifier = Modifier.weight(1f),
             )
         },
         onLongClick = open,
