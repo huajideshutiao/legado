@@ -410,6 +410,10 @@ kotlin {
                 // 不能进 commonMain; 由 OhosTargetConventionPlugin 在 ohos 配置上把标准 ksoup
                 // 替换为 :modules:ksoup-ohos, 其余平台照常解析标准 ksoup。
                 implementation(libs.ksoup)
+                // WebDav 动态认证的 URL 范围比较: 只做 URI 规范化/分段比较, 不自写 URI 解析。
+                // 上游无 ohosArm64 变体, ohos 配置由 OhosTargetConventionPlugin 替换为
+                // :modules:uri-reference-ohos (构建期解包同一份 sources 重编)。
+                api(libs.uri.reference)
                 implementation(libs.kotlinx.serialization.json)
                 // 兼容层 AnimeFilterList 的 @Stable 注解: 引官方 CMP runtime (jvm/android 变体齐全,
                 // 鸿蒙模式 cmp 被切 fork 后无 jvm 变体会挂全 target 解析); ohos 配置由

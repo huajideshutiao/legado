@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- RFC 3986 URI 规范化库声明 minSdk 26, 实际代码只用 API 1 的字符串接口, 强制按 24 合并。 -->
+    <uses-sdk tools:overrideLibrary="io.kotlingeekdev.urireference.android" />
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />

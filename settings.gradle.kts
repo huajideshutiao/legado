@@ -18,10 +18,14 @@ val enableOhosTarget = providers.gradleProperty("enableOhosTarget").orNull?.toBo
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        // JitPack 的同坐标 XMLUtil 发布缺少 iOS 变体；该组只使用 Maven Central 的完整发布。
+        // XMLUtil 与 URI 库使用 Maven Central 发布的完整多平台构件。
         exclusiveContent {
             forRepository { mavenCentral() }
-            filter { includeGroup("io.github.pdvrieze.xmlutil") }
+            filter {
+                includeGroup("io.github.pdvrieze.xmlutil")
+                includeGroup("io.github.kotlingeekdev")
+                includeGroup("com.fleeksoft.io")
+            }
         }
         maven { url = uri("https://jitpack.io") }
         google()
@@ -79,6 +83,7 @@ if (enableOhosTarget) {
     include(":modules:ksoup-ohos")
     include(":modules:epub4kmp-ohos")
     include(":modules:reorderable-ohos")
+    include(":modules:uri-reference-ohos")
 }
 
 // native 端字符集编解码承载模块: iOS/鸿蒙任一目标启用即参与构建 (foundation 仅 nativeMain 依赖)
