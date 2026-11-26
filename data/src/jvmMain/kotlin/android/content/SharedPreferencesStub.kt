@@ -2,8 +2,8 @@
 // 语义对齐 Android: 同名多次 getSharedPreferences 返回同一实例、写入可读回、重启保留 ——
 // 插件源偏好 (keiyoushi utils getPreferencesLazy / Aniyomi sourcePreferences 的 source_<id>)
 // 与 TVBox spider 偏好走这里, 配置页写入必须与插件运行时读取同源。
-// AppFilesDirs 未注册 (启动极早期/测试) 时退化为纯内存; 注册后首次访问会补读磁盘,
-// 不会终生停在内存态。
+// AppFilesDirs 未注册 (启动极早期/测试) 时读路径退化为纯内存, 注册后首次访问会补读磁盘,
+// 不会终生停在内存态; 落盘要求已注册目录, 未注册的写入抛错。
 package android.content
 
 import io.legado.app.constant.AppLog
