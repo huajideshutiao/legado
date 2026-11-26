@@ -14,6 +14,8 @@ import {
   // 命令入口 handleForegroundWebRequest 不在此调用, 它是 EntryAbility 注册的 tsfn 回调实参
   // (legado.registerWebControllerCallback), 见交付报告的「需在 EntryAbility 侧补的清单」。
   initForegroundWebBridge,
+  handleForegroundControllerAttached,
+  releaseForegroundWebRecord,
   handleForegroundPageEnd,
   handleForegroundTitleReceive,
   handleForegroundProgressChange,
@@ -161,28 +163,53 @@ function LegadoMarkdownWebBuilder(param: object) {
 // 范式与视频 surface / Markdown 查看器完全相同 (ArkUIView2 + registerComposeInteropBuilder),
 // 未注册时该 interop 节点为空 (前台 Web 不可用, 仅显示 Kotlin 侧占位文本)。
 //
-// controller 为模块级单例: 单个前台 Web 实例 (屏幕内同一时刻只有一个前台网页).
-// 加载配置由 WebViewBridgeHandler 的 show 命令下发。
-const foregroundWebController: webview.WebviewController = new webview.WebviewController();
+// 多实例: 每个槽位一个组件实例 (被压栈页面保留自己的历史与状态), 实例身份 instanceId
+// 由 Kotlin 经 ArkUIView2 parameter 下发 (与视频 surface 的 pipClaim 同范式), 各实例的
+// controller/加载状态/事件接线全部隔离。
+
+/** 读 builder 参数里的实例身份 (Kotlin ArkUIView2 parameter 同步下发; 缺省为空串)。 */
+function foregroundWebInstanceOf(param: object): string {
+  const args = param as Record<string, Object>;
+  return typeof args.instanceId === 'string' ? args.instanceId : '';
+}
 
 @Component
 struct LegadoForegroundWeb {
+  /** 实例身份 (builder 参数; Kotlin 每槽位随机生成且唯一, 用于桥的多实例路由)。 */
+  instanceId: string = '';
+
+  /** 本组件自己的控制器 (每实例独立, 不再模块级单例)。 */
+  private fwController: webview.WebviewController = new webview.WebviewController();
+
   // 宽视口: metaViewport/overviewModeAccess 是 Web 组件的**静态属性** (只能 build 里设),
-  // 而 show 命令里的 wideViewPort 是动态值, 故经 AppStorage 中转
-  // (WebViewBridgeHandler.applyViewportSettings 写, 此处 @StorageLink 订阅 → 重渲染就地更新).
-  // 键字面量必与 WebViewBridgeHandler.FOREGROUND_WIDE_VIEWPORT_KEY 一致 (@StorageLink 要求字面量)。
-  @StorageLink('legadoForegroundWebWideViewPort') wideViewPort: boolean = false;
+  // 而 show 命令里的 wideViewPort 是动态值, 故用本实例 @State 承载
+  // (WebViewBridgeHandler.applyViewportSettings 经 initForegroundWebBridge 注入的更新器写,
+  // 就地重渲染; 不再用全局 AppStorage/StorageLink, 多实例各自独立)。
+  @State private wideViewPort: boolean = false;
 
   aboutToAppear(): void {
-    // controller 注入 + 结果/事件回送函数接线 (回送经 legado.webControllerCallback 到 KMP)。
-    // 注入时机晚于 tsfn 回调注册是安全的: 早到的 show 命令由 handler 缓存, 待本组件挂载后补执行。
-    initForegroundWebBridge(foregroundWebController, (requestId: number, resultJson: string): void => {
-      legado.webControllerCallback(requestId, resultJson);
-    });
+    // 本实例 controller/回送函数/宽视口更新器注入 (回送经 legado.webControllerCallback 到 KMP)。
+    // 注入时机晚于 tsfn 回调注册是安全的: 早到的 show 命令由本实例记录缓存, 待本组件挂载后补执行。
+    initForegroundWebBridge(
+      this.instanceId,
+      this.fwController,
+      (requestId: number, resultJson: string): void => {
+        legado.webControllerCallback(requestId, resultJson);
+      },
+      (wide: boolean): void => {
+        this.wideViewPort = wide;
+      },
+    );
+  }
+
+  aboutToDisappear(): void {
+    // 只解绑本实例记录 (控制器/待执行 show/全屏句柄随记录一并释放); 调用方身份为本组件
+    // controller —— 同一 instanceId 重挂载后, 迟到的旧组件解绑不会删掉新实例的记录
+    releaseForegroundWebRecord(this.instanceId, this.fwController);
   }
 
   build() {
-    Web({ src: 'about:blank', controller: foregroundWebController })
+    Web({ src: 'about:blank', controller: this.fwController })
       .width('100%')
       .height('100%')
       // 可见网页的通用设置: 对齐 app 端 WebViewUtil.applyCommonSettings
@@ -192,45 +219,50 @@ struct LegadoForegroundWeb {
       .mixedMode(MixedMode.All)
       .domStorageAccess(true)
       .zoomAccess(true)
-      // 宽视口开关 (show 命令经 AppStorage 驱动; false 时退回默认布局)
+      // 宽视口开关 (show 命令经本实例 @State 驱动; false 时退回默认布局)
       .metaViewport(this.wideViewPort)
       .overviewModeAccess(this.wideViewPort)
       // 白底: 可见网页按常规底色绘制 (对齐 Android WebView 默认背景)
       .backgroundColor(Color.White)
+      // Web 控制器成功附着 (ArkWeb 控制器初始化完成, 官方生命周期回调): 置就绪并补执行
+      // 待执行 show —— aboutToAppear 只注入归属, 不在未附着时下发加载
+      .onControllerAttached((): void => {
+        handleForegroundControllerAttached(this.instanceId, this.fwController);
+      })
       .onPageEnd((event: OnPageEndEvent): void => {
-        handleForegroundPageEnd(event.url);
+        handleForegroundPageEnd(this.instanceId, this.fwController, event.url);
       })
       .onTitleReceive((event: OnTitleReceiveEvent): void => {
-        handleForegroundTitleReceive(event.title);
+        handleForegroundTitleReceive(this.instanceId, this.fwController, event.title);
       })
       .onProgressChange((event: OnProgressChangeEvent): void => {
-        handleForegroundProgressChange(event.newProgress);
+        handleForegroundProgressChange(this.instanceId, this.fwController, event.newProgress);
       })
       .onErrorReceive((event: OnErrorReceiveEvent): void => {
-        handleForegroundErrorReceive(event.error.getErrorInfo());
+        handleForegroundErrorReceive(this.instanceId, this.fwController, event.error.getErrorInfo());
       })
       // 页面要求关窗 (window.close / target=_blank 未开新窗): 回传 onCloseWindow 由路由关页面
       .onWindowExit((): void => {
-        handleForegroundWindowExit();
+        handleForegroundWindowExit(this.instanceId, this.fwController);
       })
-      // HTML5 视频全屏: 记下句柄, 供 exitFullScreen 命令 (路由返回键链) 退出
+      // HTML5 视频全屏: 记下本实例句柄, 供 exitFullScreen 命令 (路由返回键链) 退出
       .onFullScreenEnter((event: FullScreenEnterEvent): void => {
-        handleForegroundFullScreenEnter(event.handler);
+        handleForegroundFullScreenEnter(this.instanceId, this.fwController, event.handler);
       })
       .onFullScreenExit((): void => {
-        handleForegroundFullScreenExit();
+        handleForegroundFullScreenExit(this.instanceId, this.fwController);
       })
       // 主框架导航/重载完成 (含页面内跳转): 回传 onUrlChanged, 与 Android WebViewClient 在
       // onPageFinished 后同步 URL 同口径 (页面内跳转后菜单取最新链接)
       .onRefreshAccessedHistory((event: OnRefreshAccessedHistoryEvent): void => {
-        handleForegroundUrlChanged(event.url);
+        handleForegroundUrlChanged(this.instanceId, this.fwController, event.url);
       })
   }
 }
 
 @Builder
 function LegadoForegroundWebBuilder(param: object) {
-  LegadoForegroundWeb()
+  LegadoForegroundWeb({ instanceId: foregroundWebInstanceOf(param) })
 }
 
 /**

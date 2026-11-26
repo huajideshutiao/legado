@@ -22,6 +22,9 @@ import io.legado.app.ui.compose.theme.AppTheme
  * - [wideViewPort]: 原 WebViewActivity.initWebView 的 `useWideViewPort + loadWithOverviewMode`
  *   (认 `<meta viewport>` 并缩放适配)。原版只在浏览器/登录页设, `ReadRssActivity.initWebView`
  *   只调 applyCommonSettings 不设, 故默认 false, 由浏览器形态显式打开。
+ * - [loadId]: 加载身份 (平台 WebView 以它判定是否实际执行加载): 每次明确加载动作一个新值,
+ *   相同 HTML 结果也驱动一次明确加载; 普通重组同身份不重复加载。无加载身份的既有调用方
+ *   (浏览器/登录) 恒为 0, 仍按 url/html 内容判等。
  */
 data class WebViewConfig(
     val url: String,
@@ -31,6 +34,7 @@ data class WebViewConfig(
     val saveResult: Boolean = false,
     val sourceKey: String = "",
     val wideViewPort: Boolean = false,
+    val loadId: Long = 0L,
 )
 
 /**

@@ -1,7 +1,5 @@
 package io.legado.app.ui.browser
 
-import kotlin.concurrent.Volatile
-
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.Text
@@ -10,14 +8,17 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.interop.ArkUIView2
+import androidx.compose.ui.napi.js
 import androidx.compose.ui.text.style.TextAlign
 import io.legado.app.help.http.CookieStoreProviders
 import io.legado.app.ui.compose.theme.AppTheme
+import io.legado.app.utils.randomUUIDString
 
 /**
  * ArkTS 侧 `registerComposeInteropBuilder` 的注册 key (需与 Index.ets 端字面量一致)。
@@ -63,29 +64,38 @@ fun OhosWebViewSlot(
     modifier: Modifier = Modifier,
     callbacks: WebViewCallbacks = WebViewCallbacks(),
 ) {
+    // 槽位实例身份: Kotlin 每次进入组合随机生成且唯一, 经 ArkUIView2 parameter 同步下发
+    // (与视频 surface 的 pipClaim 同范式) 并随命令信封携带; ArkTS 桥按它隔离各实例
+    // (控制器/待执行 show/全屏句柄/页面事件路由), 被压栈页面仍保留自己的历史与状态。
+    // 同槽位重组 (SingleTop 复用 entry 换书/同页换配置) 不换 id, ArkTS 实例延续历史。
+    val instanceId = remember { randomUUIDString() }
+    val instanceIdParameter = remember(instanceId) {
+        js { "instanceId"(instanceId) }
+    }
+
     // 事件回调读最新 callbacks/config (事件由 ArkTS 异步回推, 不能捕获首帧实例);
-    // DisposableEffect(Unit) 不会随重组重跑, 故必须经 rememberUpdatedState 拿当前值
+    // DisposableEffect 不会随重组重跑, 故必须经 rememberUpdatedState 拿当前值
     val latestCallbacks by rememberUpdatedState(callbacks)
     val latestConfig by rememberUpdatedState(config)
 
-    // host 接线: 路由执行验证回传 (evaluateJavascript) 与返回导航
+    // host 接线: 路由执行验证回传 (evaluateJavascript) 与返回导航 (全部带本实例身份)
     SideEffect {
         callbacks.host = object : WebViewHost {
             override fun evaluateJavascript(script: String, onResult: (String?) -> Unit) {
-                OhosVisibleWebViewBridge.evaluateJavascript(script, onResult)
+                OhosVisibleWebViewBridge.evaluateJavascript(script, instanceId, onResult)
             }
 
-            override fun canGoBack(): Boolean = OhosVisibleWebViewBridge.canGoBack()
-            override fun goBack() = OhosVisibleWebViewBridge.goBack()
-            override fun exitFullScreen() = OhosVisibleWebViewBridge.exitFullScreen()
-            override fun getUrl(): String? = OhosVisibleWebViewBridge.getUrl()
-            override fun reload() = OhosVisibleWebViewBridge.reload()
+            override fun canGoBack(): Boolean = OhosVisibleWebViewBridge.canGoBack(instanceId)
+            override fun goBack() = OhosVisibleWebViewBridge.goBack(instanceId)
+            override fun exitFullScreen() = OhosVisibleWebViewBridge.exitFullScreen(instanceId)
+            override fun getUrl(): String? = OhosVisibleWebViewBridge.getUrl(instanceId)
+            override fun reload() = OhosVisibleWebViewBridge.reload(instanceId)
         }
     }
 
-    // 页面事件 → callbacks (+ cookie 同步); 离开组合时解绑
-    DisposableEffect(Unit) {
-        OhosVisibleWebViewBridge.setPageListener { event ->
+    // 页面事件 → callbacks (+ cookie 同步); 按本实例注册, 离开组合时解绑本实例
+    DisposableEffect(instanceId) {
+        OhosVisibleWebViewBridge.setPageListener(instanceId) { event ->
             when (event.event) {
                 "onPageFinished" -> {
                     val cfg = latestConfig
@@ -112,14 +122,18 @@ fun OhosWebViewSlot(
             }
         }
         onDispose {
-            OhosVisibleWebViewBridge.clearPageListener()
+            // 与 ArkUIView2 onRelease 共用幂等释放入口: 摘本实例 listener/pending/async +
+            // 排 ArkTS release 动作删记录; 迟到的平台回调找不到本实例记录即丢弃
+            OhosVisibleWebViewBridge.releaseInstance(instanceId)
             latestCallbacks.host = null
         }
     }
 
-    // 配置变化时下发完整加载配置 (url/html/headers/宽视口/登录标记)。
-    // 参数为配置值而非对象: 路由重建同值 WebViewConfig 实例时不重复发命令
+    // 配置变化时下发完整加载配置 (url/html/headers/宽视口/登录标记, 命令带本实例身份)。
+    // 参数为配置值而非对象: 路由重建同值 WebViewConfig 实例时不重复发命令; loadId
+    // 在键表内 —— 同 URL 同 HTML 的明确刷新也是新动作, 照发
     LaunchedEffect(
+        config.loadId,
         config.url,
         config.html,
         config.headerMap,
@@ -127,17 +141,20 @@ fun OhosWebViewSlot(
         config.isLogin,
         config.sourceKey,
     ) {
-        OhosVisibleWebViewBridge.show(config)
+        OhosVisibleWebViewBridge.show(config, instanceId)
     }
 
-    // 可见 Web 由 ArkTS interop builder 在本槽位内创建 (与 Markdown 查看器同一范式);
-    // 加载配置一律由上面的 show 命令下发。
+    // 可见 Web 由 ArkTS interop builder 在本槽位内创建 (与视频 surface/Markdown 查看器同一
+    // 范式); 加载配置一律由上面的 show 命令下发。onRelease: 本实例 native 面真实卸载时
+    // 幂等释放本实例 (listener/pending/async 一并摘除, 与 onDispose 同一入口)。
     if (OhosVisibleWebViewBridge.isReady()) {
         ArkUIView2(
             name = ARKUI_BUILDER_FOREGROUND_WEB,
             modifier = modifier.fillMaxSize(),
             background = Color.Transparent,
             interactive = true,
+            parameter = instanceIdParameter,
+            onRelease = { OhosVisibleWebViewBridge.releaseInstance(instanceId) },
         )
     } else {
         // 桥未就绪: 保留历史占位文本 (不渲染空 Web, 也不影响其他端)
@@ -152,42 +169,4 @@ fun OhosWebViewSlot(
             )
         }
     }
-}
-
-/**
- * 鸿蒙 WebView 桥接接口 (expect/actual 等价骨架)。
- *
- * 真实实现 [OhosVisibleWebViewBridge] 由 @CName `legado_register_web_controller_fn` 注入
- * (napi 桥就绪时); 未注入时 [NoOpOhosWebViewBridge] 占位。
- */
-interface OhosWebViewBridge {
-
-    /** 加载 URL, ArkTS 侧 Web_Controller.loadUrl(url)。 */
-    fun loadUrl(url: String)
-
-    /** 执行 JS, ArkTS 侧 webview.controller.runJavaScript(script)。 */
-    fun runJavaScript(script: String): String?
-
-    /** 取当前 url 的 cookie, ArkTS 侧 Web_Controller.getCookie() → 同步 CookieStoreProviders。 */
-    fun getCookies(url: String): String?
-
-    companion object {
-        @Volatile
-        private var impl: OhosWebViewBridge = NoOpOhosWebViewBridge
-
-        /** 取当前 actual (未注入真实桥接时返回 NoOp)。 */
-        fun get(): OhosWebViewBridge = impl
-
-        /** napi 桥就绪后注入真实 actual (legado_napi.cpp registerWebController 经 @CName 调用)。 */
-        fun register(bridge: OhosWebViewBridge) {
-            impl = bridge
-        }
-    }
-}
-
-/** 占位 actual: 所有方法 no-op, napi 桥接未接入期间兜底。 */
-private object NoOpOhosWebViewBridge : OhosWebViewBridge {
-    override fun loadUrl(url: String) = Unit
-    override fun runJavaScript(script: String): String? = null
-    override fun getCookies(url: String): String? = null
 }

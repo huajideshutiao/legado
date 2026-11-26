@@ -151,11 +151,13 @@ fun AndroidWebView(
             web.settings.loadWithOverviewMode = true
         }
         web.settings.userAgentString = config.headerMap.getUserAgent()
-        // tag 持加载键: url 模式用 url; html 模式带 url + html 哈希, 避免 HTML 更新时因固定 key 跳过重载
+        // tag 持加载键: 加载身份 (loadId) 驱动实际 load —— 每次明确加载动作一个新身份,
+        // 相同 HTML 结果也驱动一次明确加载; 无身份的既有调用方 (浏览器/登录) 恒为 0,
+        // 仍按 url / url+html哈希 判等, 普通重组/无关刷新不重复加载
         val loadKey = if (config.html.isNullOrEmpty()) {
-            config.url
+            "${config.loadId}:${config.url}"
         } else {
-            "html:${config.url}:${config.html.hashCode()}"
+            "${config.loadId}:html:${config.url}:${config.html.hashCode()}"
         }
         if (web.tag != loadKey) {
             web.tag = loadKey
