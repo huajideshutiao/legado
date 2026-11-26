@@ -1057,12 +1057,13 @@ class VideoPlayViewModelShared(
         val parsed = buildParsedVideo(content, source, extraHeaders)
         loadGuard.withCurrentJob(index, currentJob) {
             if (!isCurrentContent(epoch)) return@withCurrentJob
-            if (parsed.error != null) {
+            val parsedError = parsed.error
+            if (parsedError != null) {
                 playingFromCache = false
                 _videoSource.value = parsed.videoSource
                 _resolutions.value = parsed.resolutions
                 _currentResolutionIndex.value = parsed.resolutionIndex
-                _loadState.value = ChapterLoadState.Error(parsed.error)
+                _loadState.value = ChapterLoadState.Error(parsedError)
                 return@withCurrentJob
             }
             // 旧 Job 的迟到解析不得先写 url/分辨率再被拒; 先按真实章址接纳。

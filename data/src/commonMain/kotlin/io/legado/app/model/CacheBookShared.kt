@@ -781,7 +781,7 @@ object CacheBookShared {
             val storage = BookStorageProviders.get()
             if (storage.hasContent(book, chapter)) return
             val content = getContentAwait(bookSource, book, chapter, needSave = false)
-            val (mediaUrl, headers) = resolveMediaRequest(content) ?: return
+            val (mediaUrl, headers) = resolveMediaRequest(content, chapter) ?: return
             val urlPath = mediaUrl.substringBefore('?').substringBefore('#')
             val suffix = BookHelpShared.mediaCacheSuffix(urlPath.substringAfterLast('.', "")) ?: return
             val downloaded = FileDownloaders.get().download(
@@ -805,7 +805,10 @@ object CacheBookShared {
         }
 
         /** 播放侧同一套媒体解析: 视频复用共享解析器, 音频复用书源地址规则。 */
-        private suspend fun resolveMediaRequest(content: String): Pair<String, Map<String, String>>? {
+        private suspend fun resolveMediaRequest(
+            content: String,
+            chapter: BookChapter
+        ): Pair<String, Map<String, String>>? {
             if (content.isBlank()) return null
             if (book.isVideo) {
                 return VideoMediaParser.parse(content, bookSource).mediaRequest()
