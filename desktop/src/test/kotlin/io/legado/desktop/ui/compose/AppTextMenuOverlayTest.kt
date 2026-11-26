@@ -44,6 +44,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
@@ -106,6 +107,9 @@ import org.junit.Test
  */
 @OptIn(ExperimentalTestApi::class)
 class AppTextMenuOverlayTest {
+
+    /** 展开形变 300ms (产品常量), 帧时钟约 18 帧; 取余量覆盖帧距差。 */
+    private val overflowMorphFrames = 24
 
     private val colors = AppColors(
         accent = Color(0xFF165DFF),
@@ -345,18 +349,48 @@ class AppTextMenuOverlayTest {
             kotlin.math.abs(c.green - colors.bottomBackground.green) < 0.02f &&
             kotlin.math.abs(c.blue - colors.bottomBackground.blue) < 0.02f
 
+    /** 当前可点节点集合的外接卡片 (窗口坐标); 仅途中反向用例取点击时点卡片高度用。 */
+    private fun DesktopComposeUiTest.cardEnvelope(): Rect =
+        clickablesWindow().let { bounds ->
+            Rect(
+                bounds.minOf { it.left },
+                bounds.minOf { it.top },
+                bounds.maxOf { it.right },
+                bounds.maxOf { it.bottom },
+            )
+        }
+
     /**
      * 点「更多」展开溢出面板。描述来自资源 (场景里的 [RecordMenuDescriptions]),
      * 未就绪时直接失败, 不拿空描述查一个查不到当结果。
+     * 收回形变未结束时旧面板仍在合成层挡住 ⋮: 逐帧推进到返回行退场 (100ms 淡出,
+     * 早于 300ms SizeTransform 结束), waitForIdle 只等当前帧测量/布局不推进虚拟时钟,
+     * 完成该帧布局后按真实可命中节点点击, 展开反向发生在形变中途。
      */
     private fun DesktopComposeUiTest.openOverflow() {
         assertTrue("菜单「更多」按钮描述尚未从资源记录", menuStrings.more.isNotEmpty())
+        repeat(overflowMorphFrames) {
+            if (!hasBackButton()) return@repeat
+            mainClock.advanceTimeByFrame()
+        }
+        waitForIdle()
         onNodeWithContentDescription(menuStrings.more).performMouseInput { click() }
     }
 
-    /** 点返回按钮 (真实 Back 描述) 收回横排, 与 [openOverflow] 对称。 */
+    private fun DesktopComposeUiTest.hasMoreButton(): Boolean =
+        onAllNodesWithContentDescription(menuStrings.more).fetchSemanticsNodes().isNotEmpty()
+
+    /**
+     * 点返回按钮 (真实 Back 描述) 收回横排, 与 [openOverflow] 对称: 逐帧推进到 ⋮ 退场
+     * (100ms 淡出, 早于 300ms SizeTransform 结束) 完成当前帧布局后点击, 收回发生在形变中途。
+     */
     private fun DesktopComposeUiTest.closeOverflow() {
         assertTrue("菜单返回按钮描述尚未从资源记录", menuStrings.back.isNotEmpty())
+        repeat(overflowMorphFrames) {
+            if (!hasMoreButton()) return@repeat
+            mainClock.advanceTimeByFrame()
+        }
+        waitForIdle()
         onNodeWithContentDescription(menuStrings.back).performMouseInput { click() }
     }
 
@@ -428,17 +462,35 @@ class AppTextMenuOverlayTest {
         waitForIdle()
 
         val rowRight = cardRightEdge()
+        val rowHeight = cardEnvelope().height
 
         mainClock.autoAdvance = false
-        // 途中反向: 开 3 帧后点返回按钮收回 (真实反向, 不是再次展开)
+        // 途中反向: 形变中途 (旧横排 100ms 淡出退场后、SizeTransform 未结束) 点返回按钮收回
+        var lastClickAt = mainClock.currentTime
         openOverflow()
         repeat(3) { mainClock.advanceTimeByFrame() }
         closeOverflow()
+        // 助手只等帧不额外推进: 返回后时钟即本次点击时点, 卡片即点击落点帧状态
+        var clickedAt = mainClock.currentTime
+        val reverseEnvelope = cardEnvelope()
+        // 反向触发时仍是中间帧: 距上次点击未超过 300ms SizeTransform 时长, 卡片已长出横排尺寸
+        assertTrue("反向点击发生在形变结束之后", clickedAt - lastClickAt < 300)
+        assertTrue("反向时卡片未长出横排尺寸", reverseEnvelope.height > rowHeight)
+        lastClickAt = clickedAt
+        repeat(2) { mainClock.advanceTimeByFrame() }
+        // 反向确实切换方向: 被反向一侧 (横排 ⋮) 重新入场
+        assertTrue("中途反向未转向收回", hasMoreButton())
         assertAnchoredWhileStepping(frames = 8, anchoredRight = rowRight, anchoredBottomFixed = false, anchoredBottom = 0f, windowWidth = 640f)
-        // 快速重复 4 次, 明确交替: 开 → 收 → 开 → 收
+        // 快速重复 4 次, 明确交替: 开 → 收 → 开 → 收, 每次反向都发生在形变中途且确实切换方向
         repeat(4) { index ->
             if (index % 2 == 0) openOverflow() else closeOverflow()
+            clickedAt = mainClock.currentTime
+            assertTrue("第 $index 次反向距上次点击超过形变时长", clickedAt - lastClickAt < 300)
+            lastClickAt = clickedAt
             repeat(2) { mainClock.advanceTimeByFrame() }
+            // 被反向一侧重新入场: 开 → 返回行再现, 收 → ⋮ 再现
+            if (index % 2 == 0) assertTrue("中途反向未转向展开", hasBackButton())
+            else assertTrue("中途反向未转向收回", hasMoreButton())
         }
         assertAnchoredWhileStepping(frames = 20, anchoredRight = rowRight, anchoredBottomFixed = false, anchoredBottom = 0f, windowWidth = 640f)
         mainClock.autoAdvance = true
