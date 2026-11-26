@@ -107,6 +107,8 @@ fun VideoPlayRoute(
     // 宿主重建后保留的模型按当前平台实例重绑 (旧界面的播放器/窗口入口不得沿用)
     LaunchedEffect(screenModel) { screenModel.rebindHost() }
     val state by screenModel.state.collectAsState()
+    // 画面显示比例 (宽/高): 竖屏视频的播放区按 1:1 (见 VideoPlayerScreenContent)
+    val videoAspectRatio by screenModel.videoAspectRatio.collectAsState()
     val scope = rememberCoroutineScope()
 
     // 按完整播放目标接纳内容 (单页复用后同一模型换目标): 同一本书/同一媒体输入不重装,
@@ -380,6 +382,7 @@ fun VideoPlayRoute(
     VideoPlayerScreenContent(
         bookName = state.bookName,
         curChapterIndex = state.curChapterIndex,
+        videoAspectRatio = videoAspectRatio,
         onBack = onBack,
         onPrevChapter = screenModel::onPrevChapter,
         onNextChapter = screenModel::onNextChapter,

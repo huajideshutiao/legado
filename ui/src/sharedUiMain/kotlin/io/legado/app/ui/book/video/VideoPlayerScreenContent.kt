@@ -125,6 +125,7 @@ import kotlin.math.abs
  * @param onTitleClick 标题区点击回调 (对照 Activity onTitleClick)
  * @param titleActions 标题栏右侧 actions (由 Route 注入 refresh/shelf/overflowMenu)
  * @param isFullScreen 全屏态 (隐藏标题栏与选集网格, 对照 Activity isFullScreen)
+ * @param videoAspectRatio 当前画面显示比例 (宽/高, null = 未就绪): 竖屏 (<1) 时播放区按 1:1, 其余 16:9
  * @param chapters 章节列表 (选集网格数据源)
  * @param displayTitles 章节显示标题 (与 [chapters] 同序)
  * @param countWords 是否显示章节字数 (对照 AppConfig.tocCountWords)
@@ -144,6 +145,7 @@ fun VideoPlayerScreenContent(
     onTitleClick: () -> Unit = {},
     titleActions: @Composable RowScope.() -> Unit = {},
     isFullScreen: Boolean = false,
+    videoAspectRatio: Float? = null,
     chapters: List<BookChapter> = emptyList(),
     displayTitles: List<String> = emptyList(),
     countWords: Boolean = false,
@@ -193,8 +195,7 @@ fun VideoPlayerScreenContent(
                             }
 
                         // 平板/桌面横排: 左视频 + 右选集网格 (视频盒子 weight 占剩余, 网格固定窄栏)
-                        // 视频上限用 maxWidth, 实际宽度由视频盒子 (容器宽 - 列表宽) 钳制;
-                        // 不再用 60% 上限 —— 那会让视频比盒子窄、居中后左右留白
+                        // 视频上限给整行宽: 实际宽度由格子约束 (行宽 - 列表宽) 收窄
                         maxWidth > maxHeight ->
                             VideoBody(
                                 vertical = false,
@@ -202,6 +203,7 @@ fun VideoPlayerScreenContent(
                                 videoMaxWidth = maxWidth,
                                 gridMaxWidth = (maxWidth * 0.35f)
                                     .coerceAtMost(DesignTokens.sidePanelMaxWidth),
+                                videoAspectRatio = videoAspectRatio,
                                 chapters = chapters,
                                 displayTitles = displayTitles,
                                 durIndex = curChapterIndex,
@@ -216,6 +218,8 @@ fun VideoPlayerScreenContent(
                                 vertical = true,
                                 videoMaxHeight = maxHeight * 2f / 3f,
                                 videoMaxWidth = maxWidth,
+                                gridMaxWidth = maxWidth,
+                                videoAspectRatio = videoAspectRatio,
                                 chapters = chapters,
                                 displayTitles = displayTitles,
                                 durIndex = curChapterIndex,
@@ -241,15 +245,17 @@ fun VideoPlayerScreenContent(
  *
  * @param vertical true=竖排 (上视频下网格); false=横排 (左视频右网格)
  * @param videoMaxHeight 视频区可用的最大高度 (竖排时给网格让出空间)
- * @param videoMaxWidth 视频区可用的最大宽度 (横排时给网格让出空间)
- * @param gridMaxWidth 横排时网格固定宽度 (null = 与视频各占一半, 对照旧行为)
+ * @param videoMaxWidth 视频区可用的最大宽度 (横排时格子约束再收窄)
+ * @param gridMaxWidth 横排时右侧网格的固定栏宽 (竖排不读取该值)
+ * @param videoAspectRatio 当前画面显示比例 (宽/高, null = 未就绪): 竖屏 (<1) 按 1:1
  */
 @Composable
 private fun VideoBody(
     vertical: Boolean,
     videoMaxHeight: Dp,
     videoMaxWidth: Dp,
-    gridMaxWidth: Dp? = null,
+    gridMaxWidth: Dp,
+    videoAspectRatio: Float? = null,
     chapters: List<BookChapter>,
     displayTitles: List<String>,
     durIndex: Int,
@@ -257,10 +263,13 @@ private fun VideoBody(
     onOpenChapter: (Int) -> Unit,
     videoRenderSlot: @Composable (Modifier) -> Unit,
 ) {
-    // 按 16:9 在可用区域内收窄视频宽
-    val videoWidth = minOf(videoMaxWidth, videoMaxHeight * 16f / 9f)
+    // 竖屏画面 (显示比例 宽/高 < 1) 用 1:1 的画面框: 16:9 横框会把竖屏画面压成两侧大片黑边;
+    // 横屏画面与比例未就绪 (首帧前) 沿用 16:9。宽按可用宽与高取小, 超宽由格子约束再收窄、
+    // 超出可用高时由比例修饰符回落到高度受限尺寸 (不会撑出格子)
+    val videoRatio = if (videoAspectRatio != null && videoAspectRatio < 1f) 1f else 16f / 9f
+    val videoWidth = minOf(videoMaxWidth, videoMaxHeight * videoRatio)
     val video: @Composable () -> Unit = {
-        Box(Modifier.width(videoWidth).aspectRatio(16f / 9f)) {
+        Box(Modifier.width(videoWidth).aspectRatio(videoRatio)) {
             videoRenderSlot(Modifier.matchParentSize())
         }
     }
@@ -284,12 +293,8 @@ private fun VideoBody(
             Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
                 video()
             }
-            if (gridMaxWidth != null) {
-                // 固定窄栏 (对照音频页侧栏): 网格在栏内按自身宽度自适应列数
-                Box(Modifier.width(gridMaxWidth)) { grid() }
-            } else {
-                Box(Modifier.weight(1f)) { grid() }
-            }
+            // 固定窄栏 (对照音频页侧栏): 网格在栏内按自身宽度自适应列数
+            Box(Modifier.width(gridMaxWidth)) { grid() }
         }
     }
 }
