@@ -722,13 +722,21 @@ class VideoPlayViewModelShared(
             _loadState.value = ChapterLoadState.Error("章节列表为空")
             return
         }
+        // 先撤旧任务的提交资格, 再清旧章回显: 旧解析的每次状态发布都要过
+        // loadGuard.withCurrentJob, 资格在切换起点就没了 —— 若排在清空之后, 旧解析可插在
+        // 两步之间把上一章的清晰度重新发布回来
+        loadGuard.clear()
         // 章选择/同章重装: 状态在门禁内换代; 新内容真正发布时由 acceptPublishedChapter 重新接纳。
         progressWriteGate.withStateBlocking {
-        // 标记加载中, 清空旧视频地址 (清空只是「没有新源」的数据状态, 停旧媒体由
+        // 标记加载中, 清空旧视频地址与旧章清晰度 (都只是「没有新源」的数据状态, 停旧媒体由
         // 渲染层观察 null 后调 controller.stop() 完成 —— 不清会让上一章一直响到新章解析完)。
-        // 分辨率三件套不清空: 加载中控制层的分辨率/线路钮要靠上一轮列表保持可用
+        // 清晰度三件套必须一并作废: 留着上一章的档位, 装载期间换档会取消本轮装载并把上一章
+        // 的流重新装回播放器; 新章数据到达后由解析结果重新发布
         _loadState.value = ChapterLoadState.Loading
         _videoUrl.value = null
+        _videoSource.value = null
+        _resolutions.value = emptyList()
+        _currentResolutionIndex.value = 0
         pendingSeekMs = seekPositionMs
         _curChapterIndex.value = index
         _curChapterTitle.value = chapters.getOrNull(index)?.title.orEmpty()
@@ -736,15 +744,22 @@ class VideoPlayViewModelShared(
         }
         // 开解当前章前先作废上一轮预解析: 两者共用书源, 并行跑会拖慢用户等的这一章
         preloader.cancel()
-        // loadGuard.launch 同章替换 + clear 作废其它章: 视频一次只播一章, 连点切章时
+        // loadGuard.launch 同章替换 + 前述 clear 作废其它章: 视频一次只播一章, 连点切章时
         // 旧一轮被真取消 (原先用 loadChapterToken 只是让旧一轮不写状态, 网络请求仍空跑完)
-        loadGuard.clear()
         val epoch = contentEpoch
         loadGuard.launch(index) {
             val currentJob = currentCoroutineContext()[Job]
-            // 本轮仍是当前内容且仍是本章当前任务: 发布/回报前逐次校验 (取消是协作式的,
-            // 旧内容的晚到任务不得写新内容的状态)
+            // 本轮仍是当前内容且仍是本章当前任务: 预解析/进度/目录等副作用前校验;
+            // UI 状态回写一律走下面的 commitIfCurrent
             fun stillCurrent(): Boolean = isCurrentContent(epoch) && loadGuard.isCurrentJob(index, currentJob)
+            // 旧任务的状态回写统一走原子提交: 身份校验与写入同处守卫锁内, 切章/换内容的
+            // 作废写不会插在两者之间 (晚到的标题/序号/错误/加载态不得覆盖新一轮)
+            fun commitIfCurrent(block: () -> Unit): Boolean =
+                loadGuard.withCurrentJob(index, currentJob) {
+                    if (!isCurrentContent(epoch)) return@withCurrentJob false
+                    block()
+                    true
+                } ?: false
             try {
                 // 拉取管线挪 IO: getContentAwait 内部无 withContext (AnalyzeUrl 构造 +
                 // header @js: 求值 + 规则解析均同步), 跑主线程会卡住进入转场窗口。
@@ -753,7 +768,7 @@ class VideoPlayViewModelShared(
                     // 内存目录优先, 库兜底 (实现已收敛至 resolveChapter, 四模式共用)
                     var chapterIndex = index
                     var chapter = resolveChapter(book, chapterIndex, chapters) ?: run {
-                        if (stillCurrent()) {
+                        commitIfCurrent {
                             _loadState.value = ChapterLoadState.Error("章节不存在: $index")
                         }
                         return@withContext
@@ -762,18 +777,21 @@ class VideoPlayViewModelShared(
                     // 顺延到本线路下一可播集 (与 nextPlayable 跳卷口径一致)
                     if (chapter.isVolume) {
                         val next = chapters.nextPlayable(chapterIndex + 1, +1)
-                        if (next == null || !stillCurrent()) {
-                            if (stillCurrent()) {
+                        if (next == null) {
+                            commitIfCurrent {
                                 _loadState.value = ChapterLoadState.Error("分组无剧集: ${chapter.title}")
                             }
                             return@withContext
                         }
                         chapterIndex = next.index
                         chapter = next
-                        _curChapterIndex.value = chapterIndex
                     }
-                    if (!stillCurrent()) return@withContext
-                    _curChapterTitle.value = chapter.title
+                    // 卷头顺延后的序号与标题同一次提交: 旧任务晚到的写入不得覆盖新一轮
+                    val committed = commitIfCurrent {
+                        if (chapterIndex != index) _curChapterIndex.value = chapterIndex
+                        _curChapterTitle.value = chapter.title
+                    }
+                    if (!committed) return@withContext
 
                     // 有效缓存副本优先: 离线/断网也能直接起播; 清晰度选择在缓存态下不可用,
                     // 播不出时首次重试改走直链并恢复源配置
@@ -825,7 +843,7 @@ class VideoPlayViewModelShared(
                     }.onFailure {
                         if (it is CancellationException) throw it
                         AppLog.put("加载章节内容出错: ${it.message}", it)
-                        if (stillCurrent()) {
+                        commitIfCurrent {
                             _loadState.value = ChapterLoadState.Error("加载失败: ${it.message}")
                         }
                     }.getOrNull()
@@ -833,7 +851,7 @@ class VideoPlayViewModelShared(
                         return@withContext
                     }
                     if (content.isEmpty()) {
-                        if (stillCurrent()) {
+                        commitIfCurrent {
                             _loadState.value = ChapterLoadState.Error("未获取到资源链接")
                         }
                         return@withContext
@@ -847,7 +865,7 @@ class VideoPlayViewModelShared(
                     val isWebDavRef = content.startsWith(BookType.webDavTag)
                     val playable = if (isWebDavRef) resolveWebDavPlayable(content) else null
                     if (isWebDavRef && playable == null) {
-                        if (stillCurrent()) {
+                        commitIfCurrent {
                             // 归一失败有三种原因 (服务器已删 / 凭据为空 / 地址转不成 http), 不归咎于凭据
                             _loadState.value =
                                 ChapterLoadState.Error("加载失败: WebDav 地址或凭据不可用")
@@ -899,16 +917,16 @@ class VideoPlayViewModelShared(
                 throw e
             } catch (e: Exception) {
                 AppLog.put("加载章节出错: ${e.message}", e)
-                if (stillCurrent()) {
+                commitIfCurrent {
                     _loadState.value = ChapterLoadState.Error("加载出错: ${e.message}")
                 }
             } finally {
                 // 成功/失败都收掉加载态; 失败分支的 Error 已在上面写入, 不覆盖。
-                // 守卫: 连点切章/换内容时被替换掉的旧一轮不得把新一轮的 Loading 打成 Idle
-                if (stillCurrent() &&
-                    _loadState.value is ChapterLoadState.Loading
-                ) {
-                    _loadState.value = ChapterLoadState.Idle
+                // 与身份校验同锁提交: 被替换/换内容的一轮不得把新一轮的 Loading 打成 Idle
+                commitIfCurrent {
+                    if (_loadState.value is ChapterLoadState.Loading) {
+                        _loadState.value = ChapterLoadState.Idle
+                    }
                 }
             }
         }

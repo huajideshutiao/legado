@@ -1093,8 +1093,8 @@ fun VideoPlayerHostContainer(
             loadingIndicator = { VideoBufferingIndicator() },
         )
 
-        // 4. 控制层 (错误态不叠; 锁定态/画中画隐藏; 加载中也允许唤出 —— 小窗/分辨率线路
-        //    钮要在等装载时可用; 加载期 isBuffering 恒真, 自动隐藏计时照常运行, 5s 后仍会自动隐藏)
+        // 4. 控制层 (错误态不叠; 锁定态/画中画隐藏; 加载中也允许唤出 —— 小窗钮要在等装载时
+        //    可用; 加载期 isBuffering 恒真, 自动隐藏计时照常运行, 5s 后仍会自动隐藏)
         if (!uiState.isLocked && !isPip) {
             VideoControlsOverlay(
                 visible = uiState.controlsVisible && error == null,
