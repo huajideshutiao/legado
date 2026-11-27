@@ -44,6 +44,7 @@ import io.legado.app.utils.atomicWriteTempPath
 import io.legado.app.utils.createFileIfNotExist
 import io.legado.app.utils.delete
 import io.legado.app.utils.externalFiles
+import io.legado.app.utils.find
 import io.legado.app.utils.getFile
 import io.legado.app.utils.inputStream
 import io.legado.app.utils.isContentScheme
@@ -257,6 +258,22 @@ object FileBookAccessorImpl : FileBookAccessor {
         saveFileName: String?,
         parent: kotlinx.coroutines.Job?,
         filter: ((String) -> Boolean)?,
+    ): List<Book> = importFromArchive(archiveFileUri, saveFileName, parent, filter, null)
+
+    /**
+     * 带逐条写盘钩子的归档导入 (仅本地导入传钩子; 重新解包恢复走四参重载, hook=null)。
+     *
+     * SAF 的 `saveBookFile` 用 `findFile(name) ?: createFile(name)` 决定目标, 目标 doc 在包内第一条
+     * 落盘前尚不存在, filter 阶段取不到它的 Content URI。这里在每条保存前把保存 API 同一规则解析到的
+     * 目标引用交给钩子, 保存后把实际返回的引用也交给钩子 —— 同一请求内第二条落到同一目标时, 钩子
+     * 能在覆盖之前拒绝, 不依赖"前一条是否已落库"的时机。
+     */
+    override fun importFromArchive(
+        archiveFileUri: String,
+        saveFileName: String?,
+        parent: kotlinx.coroutines.Job?,
+        filter: ((String) -> Boolean)?,
+        hook: FileBookAccessor.ArchiveSaveHook?,
     ): List<Book> {
         val archiveFileDoc = FileDoc.fromUri(archiveFileUri.toUri(), false)
         val workPath = ArchiveUtils.TEMP_PATH + "/filebook-" + java.util.UUID.randomUUID()
@@ -267,13 +284,22 @@ object FileBookAccessorImpl : FileBookAccessor {
         }
         return files.map {
             parent?.ensureActive()
-            saveBookFile(FileInputStream(it), saveFileName ?: it.name, parent).let { uriStr ->
-                importLocalFile(uriStr, parent).apply {
-                    //附加压缩包名称 以便解压文件被删后再解压
-                    origin = "${BookType.localTag}::${archiveFileDoc.name}"
-                    addType(BookType.archive)
-                    save()
+            val targetName = saveFileName ?: it.name
+            val savedRef = if (hook == null) {
+                saveBookFile(FileInputStream(it), targetName, parent)
+            } else {
+                // 写前: 保存 API 同一树根/同名解析得到的实际目标 (将新建时为 null)
+                hook.beforeSave(targetName, bookFileRef(targetName))
+                // 写后: 实际返回的存储引用交给钩子做请求内目标跟踪
+                saveBookFile(FileInputStream(it), targetName, parent).also { savedUri ->
+                    hook.afterSave(targetName, savedUri)
                 }
+            }
+            importLocalFile(savedRef, parent).apply {
+                //附加压缩包名称 以便解压文件被删后再解压
+                origin = "${BookType.localTag}::${archiveFileDoc.name}"
+                addType(BookType.archive)
+                save()
             }
         }
         } finally {
@@ -551,6 +577,33 @@ object FileBookAccessorImpl : FileBookAccessor {
         } finally {
             kotlin.runCatching { tempFile.delete() }
         }
+    }
+
+    /**
+     * 保存文件名 → 现有/可预测书籍引用 (写前判重用, 不创建、不截断文件)。
+     * 非 SAF 的目标路径可直接拼出; SAF 只有"确定没有同名文档"才返回 null (调用方改用落盘文件名的
+     * name+author 键预检)。查找/权限/Provider 异常原样上抛, 不折叠成 null —— 否则写前判重的
+     * bookUrl 键会被绕过, 落盘可能先覆盖已上架书籍的目标。
+     */
+    override fun bookFileRef(fileName: String): String? {
+        val treeUri = AppConfig.defaultBookTreeUri?.toUri() ?: return null
+        if (!treeUri.isContentScheme()) {
+            return Uri.fromFile(File(treeUri.path!!).getFile(fileName)).toString()
+        }
+        // 只查树根一级, 与 saveBookFile 的 createFileIfNotExist 查找范围一致;
+        // 查询异常 (权限/Provider) 由 list 原样上抛, 不在这里吞掉
+        return FileDoc.fromDir(treeUri).find(fileName)?.uri?.toString()
+    }
+
+    /**
+     * SAF: 同一文档的 tree/非 tree content URI 归一到 authority + documentId (其它引用原样)。
+     * 保存返回的 URI 形态由 Provider 决定 (`/document/<id>`), 查找构造的是
+     * `/tree/<treeId>/document/<id>`, 两者字符串不同但 `getDocumentId` 一致。
+     */
+    override fun bookRefIdentity(ref: String): String {
+        val uri = ref.toUri()
+        if (!uri.isContentScheme()) return ref
+        return "${uri.authority}#${DocumentsContract.getDocumentId(uri)}"
     }
 
     /** 获取封面缓存路径 (原 `FileBook.getCoverPath`)。 */

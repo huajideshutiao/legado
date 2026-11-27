@@ -40,7 +40,8 @@ enum class LocalMediaDirType {
  * - 视频 ([AppPattern.videoFileRegex]) / 音频 ([AppPattern.audioFileRegex]) → 视频书 / 音频书
  *   (一集就是文件本身, 章址=书址, 见 [FileBook.getChapterList]);
  * - 压缩包 (zip/rar/7z/...) 内含书籍文件 → 交 [FileBookAccessor.importFromArchive] 解包导入该书
- *   (压缩包分支内不再自己查条目名, 判据由注入的 [archiveHasBookFile] 回答);
+ *   (压缩包分支内不再自己查条目名, 判据由注入的 [archiveHasBookFile] 回答; 选书 filter 放行前
+ *   按条目将要落盘的文件名做写前判重, 见 [bookEntryFilter]);
  * - 其余 (含压缩包但内无书籍文件) → 按普通文件导入。
  *
  * # 平台差异 (注入, 不在共享层写分支)

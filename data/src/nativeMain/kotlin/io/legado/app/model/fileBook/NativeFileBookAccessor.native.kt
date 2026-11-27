@@ -67,6 +67,11 @@ class NativeFileBookAccessor : FileBookAccessor {
         return "$coversDir/${MD5Utils.md5Encode16(bookUrl)}.jpg"
     }
 
+    /** 保存文件名 → 确定性落点引用 (写前判重; 保存目录未设置时返回 null)。 */
+    override fun bookFileRef(fileName: String): String? = runCatching {
+        "file://" + File(bookSaveDir() + "/" + fileName).absolutePath
+    }.getOrNull()
+
     override fun getHandler(book: Book): BaseFileBook {
         // 逐字对齐 app 端 FileBookAccessorImpl.getHandler (即 archive 原版 Book.getHandler):
         // isPdf -> PdfFileShared (共享骨架, 渲染后端经 PdfRenderProviders 注册) / isEpub -> EpubFile /

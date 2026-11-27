@@ -153,6 +153,18 @@ class OhosAuthorizedFileBookAccessor(
         }
     }
 
+    override fun importFromArchive(
+        archiveFileUri: String,
+        saveFileName: String?,
+        parent: kotlinx.coroutines.Job?,
+        filter: ((String) -> Boolean)?,
+        hook: FileBookAccessor.ArchiveSaveHook?,
+    ): List<Book> = withActivation(delegate.resolveLocalFile(archiveFileUri).path) {
+        withSaveDirActivation {
+            delegate.importFromArchive(archiveFileUri, saveFileName, parent, filter, hook)
+        }
+    }
+
     override fun deleteBook(book: Book, deleteOriginal: Boolean) {
         // 只有删原文件需要授权 (封面/章节缓存都在沙盒内)
         if (!deleteOriginal || !book.bookUrl.startsWith("file:")) {

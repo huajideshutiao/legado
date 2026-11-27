@@ -1,9 +1,11 @@
 package io.legado.app.model.fileBook
 
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.BookType
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
+import io.legado.app.exception.DuplicateBookException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.FileUtilsCommon
@@ -11,9 +13,12 @@ import io.legado.app.help.book.addType
 import io.legado.app.help.book.requireNoConflictingShelfBook
 import io.legado.app.help.book.archiveName
 import io.legado.app.help.book.isArchive
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.isRemoteVideo
 import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.utils.readAllAndClose
+import io.legado.app.utils.File
+import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.utils.toInputStream
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.model.analyzeRule.CustomUrl
@@ -100,6 +105,9 @@ object FileBookRemoteImportShared {
         // 远程EPUB处理：大于30MB不下载，使用动态加载
         suspend fun importAsEpub(): Book {
             val bookUrl = if (downloadFile && size <= 30 * 1024 * 1024) {
+                requireNoDuplicateBeforeWrite(
+                    name, name.substringBeforeLast("."), "", origin, BookType.text or BookType.local,
+                )
                 accessor.saveBookFileFromWebDav(webDav, name)
             } else origin
             return importBook(
@@ -142,9 +150,14 @@ object FileBookRemoteImportShared {
                     try {
                         val entry = remoteZip.entries().asSequence()
                             .first { !it.isDirectory && isBookFile(displayNames.getValue(it)) }
+                        val targetName = FileUtilsCommon.getName(displayNames.getValue(entry))
+                        val (bookName, bookAuthor) = accessor.analyzeNameAuthor(targetName)
+                        requireNoDuplicateBeforeWrite(
+                            targetName, bookName, bookAuthor, origin, BookType.local,
+                        )
                         val uriStr = accessor.saveBookFile(
                             remoteZip.getInputStream(entry),
-                            FileUtilsCommon.getName(displayNames.getValue(entry)),
+                            targetName,
                             requestJob,
                         )
                         accessor.importLocalFile(uriStr, requestJob).apply {
@@ -285,6 +298,86 @@ object FileBookRemoteImportShared {
     }
 
     /**
+     * 本地/文件类导入的唯一判重口径 (按书籍地址、再按书名+作者): 重复即拒绝, 旧记录连同
+     * 章节/封面/进度一律保留; 书名+作者属于另一本书时同样拒绝 (书籍表对该组合唯一, 写入会顶掉那本)。
+     *
+     * 落库前仍有落盘动作的导入先调一次: 媒体封面按书籍地址派生到固定缓存路径, 先取图再拒绝
+     * 会覆盖书架里那本书当前的封面, 或留下无记录引用的封面文件。落库前仍由 [importBook] 复判, 预判不替代最终检查。
+     * 解包/复制等写盘动作另有 [requireNoDuplicateBeforeSave] (按即将落盘的文件名判, 含书压缩包
+     * 按真实条目名而非外层压缩包名)。
+     */
+    suspend fun requireNoDuplicateShelfBook(book: Book) {
+        val bookDao = AppDbProviders.get().bookDao
+        if (bookDao.getBook(book.bookUrl) != null) {
+            throw DuplicateBookException("该书籍已在书架, 请先移除后再导入: ${book.name}")
+        }
+        requireNoDuplicateShelfBook(book.name, book.author)
+    }
+
+    /**
+     * 只按书名+作者判重 (键与文案同 [requireNoDuplicateShelfBook])。
+     * 拿不到与落库值逐字相同的 bookUrl 时用: 不拿可能对不上的地址做近似拒绝。
+     */
+    suspend fun requireNoDuplicateShelfBook(name: String, author: String) {
+        if (AppDbProviders.get().bookDao.getBook(name, author) != null) {
+            throw DuplicateBookException("书架已有同名同作者的另一本书, 请先移除或改名后再导入")
+        }
+    }
+
+    /**
+     * 解包/复制等写盘前判重: [saveFileName] 是马上要落盘的文件名 (各端 `saveBookFile` 实际使用的名字),
+     * 书名/作者用同一 [FileBookAccessor.analyzeNameAuthor] 由它分析, 与落库时一致。
+     * 目标引用可构造时先按同一地址键 (同名目标已存在, 覆盖前拦), 再按书名+作者; 目标引用不可构造时
+     * (如 SAF 确实没有同名文档) 只按书名+作者 (同为精确键), 不做近似地址比较。
+     * 目标引用查找本身的异常 (权限/Provider/查询) 由 [FileBookAccessor.bookFileRef] 原样上抛,
+     * 中止本次落盘, 不当作"目标未知"继续写。
+     *
+     * @return 本次使用的目标引用 (构造不出时为 null), 供调用方做本批次内的目标去重。
+     */
+    internal suspend fun requireNoDuplicateBeforeSave(
+        saveFileName: String,
+        targetRef: String? = null,
+    ): String? {
+        val accessor = FileBookProviders.get()
+        val (name, author) = accessor.analyzeNameAuthor(saveFileName)
+        // 已知目标引用时直接用 (调用方按保存 API 同一规则解析, 如逐条写盘钩子), 否则现场解析
+        val resolvedRef = targetRef ?: accessor.bookFileRef(saveFileName)
+        if (resolvedRef != null) {
+            requireNoDuplicateShelfBook(Book(bookUrl = resolvedRef, name = name, author = author))
+        } else {
+            requireNoDuplicateShelfBook(name, author)
+        }
+        return resolvedRef
+    }
+
+    /**
+     * 同一请求内目标已被前一条写盘占用时的拒绝 (与上架判重同一文案)。
+     * 书名按落库同一 [FileBookAccessor.analyzeNameAuthor] 由即将落盘的文件名分析。
+     */
+    internal fun duplicateShelfBookException(saveFileName: String): DuplicateBookException =
+        DuplicateBookException(
+            "该书籍已在书架, 请先移除后再导入: ${FileBookProviders.get().analyzeNameAuthor(saveFileName).first}"
+        )
+
+    /**
+     * 落盘前判重: 用平台给出的目标引用精确比较 `bookUrl`, 避免保存动作先截断/替换了
+     * 已上架书籍的同一目标文件。拿不到精确目标引用时不做文件名/作者替代判重; 保存后仍走
+     * [requireNoDuplicateShelfBook] 的统一收口。
+     */
+    private suspend fun requireNoDuplicateBeforeWrite(
+        fileName: String,
+        name: String,
+        author: String,
+        origin: String,
+        type: Int,
+    ) {
+        val targetRef = FileBookProviders.get().bookFileRef(fileName) ?: return
+        requireNoDuplicateShelfBook(
+            Book(bookUrl = targetRef, name = name, author = author, origin = origin, type = type)
+        )
+    }
+
+    /**
      * 统一核心导入逻辑 (对应 `FileBook.importBook` private 方法)。
      *
      * 同名书已存在时删旧缓存重建: 复制基本字段并把最新章节时间归零以触发重新解析,
@@ -296,29 +389,17 @@ object FileBookRemoteImportShared {
         if (!book.isRemoteVideo) {
             // 上架前的唯一性检查必须在任何写库动作之前 (含合进度/清未入架标记/替换)
             book.requireNoConflictingShelfBook()
-            val dbBook = bookDao.getBook(book.bookUrl)
-            return if (dbBook == null) {
-                book.apply {
-                    FileBook.upBookInfo(this)
-                    bookDao.insert(this@apply)
-                }
-            } else {
-                accessor.deleteBook(dbBook, false)
-                dbBook.apply {
-                    this.name = book.name
-                    this.author = book.author
-                    this.originName = book.originName
-                    this.origin = book.origin
-                    // 文本书籍更新重置时间以触发重新解析，图片书直接使用文件时间
-                    this.latestChapterTime = 0
-                    FileBook.upBookInfo(this)
-                    bookDao.update(this@apply)
-                }
+            // 统一不允许重复导入
+            requireNoDuplicateShelfBook(book)
+            return book.apply {
+                FileBook.upBookInfo(this)
+                bookDao.insert(this@apply)
             }
         }
         book.requireNoConflictingShelfBook()
         var staleCacheBook: Book? = null
-        val dbBook = bookDao.getBook(book.bookUrl)
+        // 远程视频: 已上架同样拒绝重复导入; 未上架临时书 (点播留下) 仍按原语义复用更新
+        val dbBook = remoteVideoShelfBookOrNull(book)
         val saved = if (dbBook == null) {
             book.apply {
                 FileBook.upBookInfo(this)
@@ -342,6 +423,17 @@ object FileBookRemoteImportShared {
         // 旧书缓存/封面在写入之后清
         staleCacheBook?.let { accessor.deleteBook(it, false) }
         return saved
+    }
+
+    /**
+     * 远程视频的库内那条: 未上架临时书 (点播留下) 返回它, 已上架即按重复导入拒绝。
+     */
+    private suspend fun remoteVideoShelfBookOrNull(book: Book): Book? {
+        val dbBook = AppDbProviders.get().bookDao.getBook(book.bookUrl) ?: return null
+        if (!dbBook.isNotShelf) {
+            throw NoStackTraceException("该书籍已在书架, 请先移除后再导入: ${book.name}")
+        }
+        return dbBook
     }
 
     /**

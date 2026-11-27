@@ -83,6 +83,18 @@ class AndroidAuthorizedFileBookAccessor(
         AndroidDirAuthorizations.ensureBookFileUsage(archiveFileUri)
         return delegate.importFromArchive(archiveFileUri, saveFileName, parent, filter)
     }
+
+    override fun importFromArchive(
+        archiveFileUri: String,
+        saveFileName: String?,
+        parent: kotlinx.coroutines.Job?,
+        filter: ((String) -> Boolean)?,
+        hook: FileBookAccessor.ArchiveSaveHook?,
+    ): List<Book> {
+        // 解包与逐条写盘钩子都读该归档: 用途校验要覆盖整段
+        AndroidDirAuthorizations.ensureBookFileUsage(archiveFileUri)
+        return delegate.importFromArchive(archiveFileUri, saveFileName, parent, filter, hook)
+    }
 }
 
 /**

@@ -163,6 +163,27 @@ interface FileBookAccessor {
     fun normalizeBookRef(uriStr: String): String = uriStr
 
     /**
+     * 保存文件名对应的现有书籍引用 (仅用于写前判重, 不创建/不截断文件)。
+     *
+     * 返回可直接与 `Book.bookUrl` / `bookDao.getBook(bookUrl)` 比较的存储引用；
+     * 文件尚不存在且平台能给出确定性落点时也可返回预测引用。
+     * 返回 null 只表示"确定无法查到同名目标" (未设置保存位置, 或 SAF 确实没有同名文档);
+     * 查找/权限/Provider 异常必须原样上抛, 不得折叠成 null —— 否则写前判重的 bookUrl 键会被绕过,
+     * 落盘可能先覆盖已上架书籍的目标。
+     * 本地导入的写前判重在 null 时改用落盘文件名的 name+author 键
+     * ([FileBookRemoteImportShared.requireNoDuplicateBeforeSave]); 保存后仍由统一判重收口。
+     */
+    fun bookFileRef(fileName: String): String? = null
+
+    /**
+     * 目标引用的稳定身份 (仅用于**本请求内**的目标占用比较, 不落库、不参与判重键/文案)。
+     * 默认即引用本身 (路径形态的各端保存返回与查找构造同一字符串);
+     * Android SAF 覆写为 authority + documentId, 把同一文档的 tree/非 tree 两种 content URI 归一
+     * (保存返回值的 URI 形态由 Provider 决定, 与查找构造的 tree URI 字符串不同但指向同一文档)。
+     */
+    fun bookRefIdentity(ref: String): String = ref
+
+    /**
      * 保存本地文件路径到书籍文件 (对应 `FileBook.saveBookFile(File(filePath).inputStream(), fileName)`)。
      *
      * BookController.addLocalBook web API 下沉新增: 原 app 端调用

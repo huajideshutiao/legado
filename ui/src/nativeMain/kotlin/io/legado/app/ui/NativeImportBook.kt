@@ -3,11 +3,15 @@ package io.legado.app.ui
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.data.AppDbProviders
+import io.legado.app.data.entities.Book
+import io.legado.app.exception.DuplicateBookException
 import io.legado.app.exception.InvalidBooksDirException
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.help.toast.Toasters
 import io.legado.app.model.fileBook.FileBook
+import io.legado.app.model.fileBook.FileBookProviders
+import io.legado.app.model.fileBook.FileBookRemoteImportShared
 import io.legado.app.ui.book.import.ImportBookDirHost
 import io.legado.app.ui.book.import.ImportDirRef
 import io.legado.app.ui.book.import.ImportFileItem
@@ -229,17 +233,24 @@ object NativeImportBook {
         val released = kotlinx.atomicfu.atomic(false)
         val job = scope.launch {
             try {
-                val items = paths.mapNotNull { path ->
+                val items = arrayListOf<NativeImportFile>()
+                for (path in paths) {
                     // 每份新副本开始前确认本次真实请求仍有效; 已开始的同步 copy 结束后由下一轮退出
                     currentCoroutineContext().ensureActive()
                     try {
-                        NativeImportFile(sandboxCopy(File(path)))
+                        items.add(NativeImportFile(sandboxCopy(File(path))))
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: DuplicateBookException) {
+                        // 判重预判提前到复制阶段: 仍按原导入循环的语义停批 (提示文案沿用导入失败那条),
+                        // 不把批量里的重复变成"提示后继续"; 其它复制错误沿用下面的逐条提示并继续
+                        val fileName = File(path).name
+                        AppLog.put("导入 $fileName 出错\n${e.message}", e)
+                        Toasters.get().toast("导入 $fileName 出错\n${e.message}")
+                        break
                     } catch (e: Throwable) {
                         AppLog.put("导入 ${File(path).name} 出错: ${e.message}", e)
                         Toasters.get().toast("导入 ${File(path).name} 出错: ${e.message}")
-                        null
                     }
                 }
                 importItems(items, onNeedBooksDir)
@@ -355,15 +366,45 @@ object NativeImportBook {
      * 与"书籍保存位置"无关 —— 原版 importLocalFile 不复制, 三端外部文件为保住重启后可读
      * 才落沙盒).
      *
-     * 同名直接覆盖 (与 FileBook 重复导入的覆写语义一致): 复制进临时件再整份改名就位,
-     * 中途失败时已有副本内容照旧 (见 [copyFileAtomically]); 源已在目标目录则跳过。
+     * 同名直接覆盖 (复制进临时件再整份改名就位, 中途失败时已有副本内容照旧, 见
+     * [copyFileAtomically]); 源已在目标目录则跳过。目标副本就是导入落库的书籍地址: 已被书架
+     * 另一本书指向时先按同一地址拒绝, 不替换那本书的源文件。非压缩包再按副本文件名
+     * (与落库前判重同一个 analyzeNameAuthor) 预判书名+作者键, 目标已存在时连同一地址键一起,
+     * 让拒绝发生在复制之前、不在沙盒留下副本; 含书压缩包不按外层文件名判, 包内条目由解包落盘前的判重拦截。
      * 源文件读取 (外部目录) 包在授权租约内, 复制完即释放。
      */
-    private fun sandboxCopy(src: File): File {
+    private suspend fun sandboxCopy(src: File): File {
         val dir = File(AppFilesDirs.get().filesDir, "books")
         dir.mkdirs()
         val dest = File(dir, src.name)
         if (dest.absolutePath == src.absolutePath) return dest
+        if (AppPattern.archiveFileRegex.matches(src.name)) {
+            // 压缩包副本自身不是书的身份: 只按同一地址键拦"这份副本正被书架某本书引用", 不按外层名判
+            if (dest.exists()) {
+                AppDbProviders.get().bookDao.getBook(sandboxBookRef(dest))?.let {
+                    // 与其它判重拒绝同一类型: 批量仍需停批 (不按文案识别)
+                    throw DuplicateBookException("该书籍已在书架, 请先移除后再导入: ${it.name}")
+                }
+            }
+        } else {
+            val (name, author) = FileBookProviders.get().analyzeNameAuthor(src.name)
+            if (dest.exists()) {
+                FileBookRemoteImportShared.requireNoDuplicateShelfBook(
+                    Book(bookUrl = sandboxBookRef(dest), name = name, author = author)
+                )
+            } else {
+                // 目标不存在时没有可覆盖的书，但落库仍会按 name+author 拒绝: 同名同作者用同一键预判
+                FileBookRemoteImportShared.requireNoDuplicateShelfBook(name, author)
+            }
+        }
         return withLocalDirAccess(src.path) { scopedPath -> copyFileAtomically(File(scopedPath), dest) }
     }
+
+    /**
+     * 沙盒副本路径的落库书籍地址 (= `importLocalFile` 写入的 storedRef:
+     * `"file://" + File(路径).absolutePath`; 原生各访问器不覆写 normalizeBookRef, 经它不改变该字符串)。
+     * 只对已存在的目标取: [File.absolutePath] 在文件不存在时回落原样路径, 与落库时的 realpath 形式不同。
+     */
+    private fun sandboxBookRef(dest: File): String =
+        FileBookProviders.get().normalizeBookRef("file://" + File(dest.path).absolutePath)
 }

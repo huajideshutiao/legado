@@ -484,6 +484,11 @@ class DesktopFileBookAccessor(
     /** 保存引用 → bookUrl 存储引用 (桌面保存返回值已是存储引用, 恒等)。 */
     override fun normalizeBookRef(uriStr: String): String = uriStr
 
+    /** 保存文件名 → 确定性落点引用 (写前判重; 目录不可用时返回 null, 由实际保存报目录错误)。 */
+    override fun bookFileRef(fileName: String): String? = runCatching {
+        desktopStoredLocalRef(File(bookSaveDir(), fileName))
+    }.getOrNull()
+
     override fun analyzeNameAuthor(fileName: String): Pair<String, String> {
         // 纯逻辑走下沉的 BookNameAuthorAnalyzer; app 端 AppConfig.bookImportFileName 是
         // Android 扩展, 桌面端读同一 PreferKey (DesktopPreferenceProvider)
