@@ -1,16 +1,24 @@
 package io.legado.app.model.fileBook
 
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
 
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.BookType
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.exception.EmptyFileException
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.FileUtilsCommon
+import io.legado.app.help.book.isAudio
+import io.legado.app.help.book.isVideo
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
 import io.legado.app.utils.systemCurrentTimeMillis
+import io.legado.app.utils.AlphanumComparator
+import io.legado.app.utils.File
 
 /**
  * 本地目录书的内容类型 (选择目录后由用户选定)。
@@ -68,19 +76,107 @@ object FileBookLocalImportShared {
             LocalMediaDirType.audio -> BookType.audio or BookType.local or BookType.mediaDir
             LocalMediaDirType.comic -> BookType.image or BookType.local or BookType.mediaDir
         }
-        return FileBookRemoteImportShared.importBook(
-            Book(
-                bookUrl = dirRef,
-                name = name,
-                author = "",
-                originName = name,
-                latestChapterTime = systemCurrentTimeMillis(),
-                order = AppDbProviders.get().bookDao.minOrder() - 1,
-                origin = dirRef,
-                type = type,
-            )
+        val book = Book(
+            bookUrl = dirRef,
+            name = name,
+            author = "",
+            originName = name,
+            latestChapterTime = systemCurrentTimeMillis(),
+            order = AppDbProviders.get().bookDao.minOrder() - 1,
+            origin = dirRef,
+            type = type,
         )
+        // 漫画目录没有侧车封面: 排序第一张图当显示封面 (正文里仍是第一页)
+        if (dirType == LocalMediaDirType.comic) {
+            // 首图封面按目录引用派生到固定缓存路径: 先写封面再拒绝会覆盖书架里那本书的封面
+            // 或留下无记录引用的封面文件
+            FileBookRemoteImportShared.requireNoDuplicateShelfBook(book)
+            writeFirstPageCover(book, accessor)
+        }
+        return FileBookRemoteImportShared.importBook(book)
     }
+
+    /** 排序第一张图当显示封面; 根目录没图时透入名称序第一个子目录 (与目录书页序同口径)。 */
+    private fun writeFirstPageCover(book: Book, accessor: FileBookAccessor) {
+        val first = firstPageRef(accessor, book.bookUrl) ?: return
+        val coverPath = accessor.getCoverPath(book.bookUrl)
+        val written = runCatching {
+            val input = accessor.openLocalFileRef(first) ?: return@runCatching false
+            try {
+                BitmapProviders.get().decodeStreamAndCompressToJpeg(input, File(coverPath), 90)
+            } finally {
+                runCatching { input.close() }
+            }
+        }.getOrDefault(false)
+        if (written) book.coverUrl = coverPath
+    }
+
+    private fun firstPageRef(accessor: FileBookAccessor, dirRef: String): String? {
+        val children = accessor.listDirChildren(dirRef) ?: return null
+        children.filter {
+            !it.isDir && !it.name.startsWith(".") && AppPattern.imgFileRegex.matches(it.name)
+        }.minWithOrNull(compareBy(AlphanumComparator) { it.name })?.let { return it.ref }
+        for (dir in children.filter { it.isDir && !it.name.startsWith(".") }
+                     .sortedWith(compareBy(AlphanumComparator) { it.name })) {
+            firstPageRef(accessor, dir.ref)?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * 压缩包选书 filter: 放行判据不变 (只收书籍文件), 放行前按**该条目将要落盘的文件名**做写前判重
+     * (各端 `saveBookFile` 用条目路径末段; [FileUtilsCommon.getName] 同时处理 `/` 与 `\`)。
+     * 拒绝时还没写出/覆盖任何书籍文件, 且不按外层压缩包名判 —— 含书压缩包按真实条目身份。
+     *
+     * 另用本请求私有的已放行目标引用挡住"同一压缩包内两条条目落到同一个书文件": 后到条目直接
+     * 不放行, 不覆盖前一条刚落盘的书; 目标引用构造不出 (如 SAF 目标不存在) 时不做超出精确范围的猜测
+     * (那一段由逐条写盘钩子 [archiveSaveHook] 按保存 API 实际返回的目标引用跟踪)。
+     */
+    private fun bookEntryFilter(parent: Job?): (String) -> Boolean {
+        val acceptedTargets = HashSet<String>()
+        return { entryName ->
+            val isBookFile = FileBook.isBookFile(entryName)
+            if (isBookFile) {
+                val saveName = FileUtilsCommon.getName(entryName)
+                val targetRef = runBlocking(parent ?: EmptyCoroutineContext) {
+                    FileBookRemoteImportShared.requireNoDuplicateBeforeSave(saveName)
+                }
+                if (targetRef != null && !acceptedTargets.add(targetRef)) {
+                    AppLog.put("压缩包内多个条目落到同一书文件, 已跳过: $saveName")
+                    false
+                } else {
+                    true
+                }
+            } else {
+                false
+            }
+        }
+    }
+
+    /**
+     * 归档逐条写盘钩子 (仅本地导入): 记录本请求已经写出的目标**【稳定身份】** (SAF 用
+     * authority+documentId 归一同文档的 tree/非 tree URI 形态); 下一条解析到同一目标时写前拒绝,
+     * 不覆盖。命中判断不依赖前一条是否已落库, 也不按文件名/显示名的近似。
+     */
+    private fun archiveSaveHook(parent: Job?): FileBookAccessor.ArchiveSaveHook =
+        object : FileBookAccessor.ArchiveSaveHook {
+            private val savedIdentities = HashSet<String>()
+
+            override fun beforeSave(saveFileName: String, targetRef: String?) {
+                if (targetRef != null &&
+                    FileBookProviders.get().bookRefIdentity(targetRef) in savedIdentities
+                ) {
+                    throw FileBookRemoteImportShared.duplicateShelfBookException(saveFileName)
+                }
+                runBlocking(parent ?: EmptyCoroutineContext) {
+                    FileBookRemoteImportShared.requireNoDuplicateBeforeSave(saveFileName, targetRef)
+                }
+            }
+
+            override fun afterSave(saveFileName: String, savedRef: String) {
+                savedIdentities.add(FileBookProviders.get().bookRefIdentity(savedRef))
+            }
+        }
 
     /**
      * @param accessor 平台文件原语 (条目名不可读时由其实现报错)
@@ -107,27 +203,36 @@ object FileBookLocalImportShared {
         when {
             fileName.endsWith(".cbz", true) -> type = BookType.image or BookType.local
             AppPattern.videoFileRegex.matches(fileName) -> type = BookType.video or BookType.local
-            AppPattern.audioFileRegex.matches(fileName) -> type = BookType.audio or BookType.local
+            AppPattern.localAudioFileRegex.matches(fileName) -> type = BookType.audio or BookType.local
             AppPattern.archiveFileRegex.matches(fileName) -> {
                 if (archiveHasBookFile(ref)) {
-                    return accessor.importFromArchive(ref, null, parent) {
-                        FileBook.isBookFile(it)
-                    }.firstOrNull()
+                    // 逐条写盘钩子 (仅实际本地导入传入): 同一包内两条目解析到同一落盘目标时
+                    // (如 SAF 的目标 doc 由上一轮 saveBookFile 刚建出), 后一条在覆盖前按实际目标引用拒绝
+                    return accessor.importFromArchive(
+                        ref, null, parent, bookEntryFilter(parent), archiveSaveHook(parent),
+                    ).firstOrNull()
                         ?: throw NoStackTraceException(appString(AppStringKey.unsupport_archivefile_entry))
                 }
             }
         }
-        return FileBookRemoteImportShared.importBook(
-            Book(
-                bookUrl = storedRef,
-                name = name,
-                author = author,
-                originName = fileName,
-                latestChapterTime = lastModified,
-                order = AppDbProviders.get().bookDao.minOrder() - 1,
-                origin = storedRef,
-                type = type
-            )
+        val book = Book(
+            bookUrl = storedRef,
+            name = name,
+            author = author,
+            originName = fileName,
+            latestChapterTime = lastModified,
+            order = AppDbProviders.get().bookDao.minOrder() - 1,
+            origin = storedRef,
+            type = type
         )
+        // 音视频书导入时取一次封面 (内嵌封面优先, 视频无内嵌取首帧); 取不到留空,
+        // 界面按默认封面显示, 不阻断导入
+        if (book.isVideo || book.isAudio) {
+            // 封面按书籍地址派生到固定缓存路径: 先取图再拒绝会覆盖书架里那本书的封面
+            // 或留下无记录引用的封面文件
+            FileBookRemoteImportShared.requireNoDuplicateShelfBook(book)
+            FileBook.upMediaCover(book)
+        }
+        return FileBookRemoteImportShared.importBook(book)
     }
 }

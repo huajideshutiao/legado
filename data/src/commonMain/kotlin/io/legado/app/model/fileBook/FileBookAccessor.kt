@@ -93,6 +93,32 @@ interface FileBookAccessor {
         filter: ((String) -> Boolean)?,
     ): List<Book> = importFromArchive(archiveFileUri, saveFileName, filter)
 
+    /**
+     * 归档解包的逐条写盘钩子 (仅实际本地导入传入; 重新解包恢复走四参重载, 不传钩子)。
+     *
+     * [beforeSave] 在每本书 `saveBookFile` 之前调用, 携带按保存 API 同一目标解析规则得到的
+     * 目标引用 (将新建文档时为 null): 命中本请求已写目标或已上架书时抛出拒绝, 在覆盖之前中止。
+     * [afterSave] 带 `saveBookFile` 实际返回的存储引用, 供调用方做请求内目标占用跟踪
+     * (不依赖落库/导入时机)。
+     */
+    interface ArchiveSaveHook {
+        fun beforeSave(saveFileName: String, targetRef: String?)
+        fun afterSave(saveFileName: String, savedRef: String)
+    }
+
+    /**
+     * 带逐条写盘钩子的归档导入: 只由本地导入路径传 [hook]; 重新解包恢复用四参重载 (hook=null),
+     * 语义不变。默认实现忽略钩子并退回四参重载 (本端同包目标冲突已由选书 filter/落库前判重覆盖);
+     * Android SAF 的覆写在每条 `saveBookFile` 前后调用钩子。
+     */
+    fun importFromArchive(
+        archiveFileUri: String,
+        saveFileName: String?,
+        parent: Job?,
+        filter: ((String) -> Boolean)?,
+        hook: ArchiveSaveHook?,
+    ): List<Book> = importFromArchive(archiveFileUri, saveFileName, parent, filter)
+
     /** 导入本地文件 (对应 `FileBook.importLocalFile`)。Uri 传 String 形式。 */
     fun importLocalFile(uriStr: String): Book
 
@@ -181,6 +207,28 @@ interface FileBookAccessor {
 
     /** 获取封面缓存路径 (对应 `FileBook.getCoverPath`)。 */
     fun getCoverPath(bookUrl: String): String
+
+    /**
+     * 从本地媒体文件生成书籍封面 (内嵌封面优先, 视频无内嵌时取首帧), 写成 [destPath] 的 JPEG。
+     *
+     * 只做图片提取与编码: 封面路径、落库与默认封面回退归
+     * [io.legado.app.model.fileBook.FileBook.upMediaCover]。默认实现即"本端无媒体封面能力",
+     * 恒返回 false (这些端的媒体书按默认封面显示)。
+     */
+    fun extractMediaCover(fileRef: String, destPath: String): Boolean = false
+
+    /**
+     * 从**远端媒体** (直链 + 请求头) 生成书籍封面: 内嵌封面优先, 视频无内嵌时取首帧, 写成 [destPath] 的 JPEG。
+     *
+     * 与 [extractMediaCover] 同一产物、同一回退界面, 区别只在于数据源是带认证头的远端地址:
+     * 实现走平台媒体框架的 URL 入口, 按需区间读取 (不下载整份文件)。
+     * 默认实现即"本端没有远端媒体取图入口", 恒返回 false (远端视频书按默认封面显示)。
+     */
+    fun extractRemoteMediaCover(
+        url: String,
+        headers: Map<String, String>,
+        destPath: String,
+    ): Boolean = false
 
     /** 从文件名分析书名与作者 (对应 `FileBook.analyzeNameAuthor`, 原 private 方法)。 */
     fun analyzeNameAuthor(fileName: String): Pair<String, String>

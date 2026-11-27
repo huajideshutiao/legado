@@ -216,7 +216,7 @@ class CbzFile(var book: Book) {
     }
 
     /**
-     * 提取封面: 取首张图片解码压缩为 JPEG 写入 [book.coverUrl]。
+     * 提取封面: 约定名 (cover/poster/folder) 的图优先, 没有才取首张图片; 解码压缩为 JPEG 写入 [book.coverUrl]。
      *
      * 原实现用 `android.graphics.BitmapFactory.decodeStream` + `Bitmap.compress`,
      * 下沉后改用 [BitmapProviders] 接口 (app: BitmapFactory; 桌面: Skia; native: 平台解码),
@@ -227,7 +227,7 @@ class CbzFile(var book: Book) {
         // coverUrl 是落库存储引用 (桌面端 oldCovers/ 相对引用), 读写文件前先解析为本地路径
         val coverPath = resolveStoredLocalPath(coverUrl)
         if (FileUtilsCommon.exist(coverPath)) return
-        imageEntries?.firstOrNull()?.let { entry ->
+        coverEntry()?.let { entry ->
             runCatching {
                 val input = zf.getInputStream(entry) ?: return@runCatching
                 try {
@@ -237,6 +237,33 @@ class CbzFile(var book: Book) {
                 }
             }
         }
+    }
+
+    /** 书封面条目: 约定名优先, 没有才取首张 (首图兜底时封面同时仍是正文第一页)。 */
+    private fun coverEntry(): ZipEntry? = conventionalCoverEntry() ?: imageEntries?.firstOrNull()
+
+    /**
+     * 按约定名挑封面: 文件名 (去后缀) 为 cover/poster/folder 的图; 层级浅的优先,
+     * 同层按 cover → poster → folder 的顺序。没命中返回 null (不能拿“顺序第一个”凑)。
+     */
+    private fun conventionalCoverEntry(): ZipEntry? {
+        val bases = listOf("cover", "poster", "folder")
+        var best: ZipEntry? = null
+        var bestDepth = Int.MAX_VALUE
+        var bestRank = Int.MAX_VALUE
+        for (entry in imageEntries ?: return null) {
+            val path = entry.name.replace('\\', '/')
+            val base = path.substringAfterLast('/').substringBeforeLast('.').lowercase()
+            val rank = bases.indexOf(base)
+            if (rank < 0) continue
+            val depth = path.count { it == '/' }
+            if (depth < bestDepth || depth == bestDepth && rank < bestRank) {
+                best = entry
+                bestDepth = depth
+                bestRank = rank
+            }
+        }
+        return best
     }
 
     private fun parseComicInfo(zf: ZipFileWrapper) {
@@ -347,6 +374,62 @@ class CbzFile(var book: Book) {
     private fun String.toLatin1Bytes(): ByteArray = ByteArray(length) { this[it].code.toByte() }
 
     private fun getContent(chapter: BookChapter): String? {
-        return getChapters()[chapter.url]?.joinToString("") { "<img src=\"${it.name}\"/>" }
+        // 约定名封面不是页; 顺序首图兜底的封面仍按第一页保留
+        val coverName = conventionalCoverEntry()?.name
+        return getChapters()[chapter.url]
+            ?.filter { it.name != coverName }
+            ?.joinToString("") { "<img src=\"${it.name}\"/>" }
+            ?.takeIf { it.isNotEmpty() }
     }
+}
+
+/**
+ * 把 ComicInfo XML 文本里的元数据写进书。
+ *
+ * 压缩包内自带的 ComicInfo 与目录里的外部 ComicInfo 侧车共用这一份解析:
+ * Title 缺失时用 系列 + 卷/期 拼; 作者取 Writer/Penciller/Inker/CoverArtist; 简介取 Summary。
+ */
+fun applyComicInfoXml(book: Book, xml: String) {
+    val doc = Ksoup.parse(xml, parser = Parser.xmlParser())
+
+    fun field(tag: String) =
+        doc.selectFirst(tag)?.text()?.trim()?.takeUnless { it.isBlank() }
+
+    val title = field("Title")
+    val series = field("Series")
+    val volume = field("Volume")
+    val number = field("Number")
+    (title ?: buildString {
+        series?.let(::append)
+        volume?.let { append(" Vol.").append(it) }
+        number?.let { append(" #").append(it) }
+    }.takeIf { it.isNotBlank() })?.let { book.name = it }
+
+    (field("Writer")
+        ?: field("Penciller")
+        ?: field("Inker")
+        ?: field("CoverArtist"))
+        ?.split(",")
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.joinToString("\n")
+        ?.takeUnless { it.isBlank() }
+        ?.let { book.author = it }
+
+    field("Summary")?.let { book.intro = it }
+
+    val date = listOfNotNull(field("Year"), field("Month"), field("Day"))
+        .joinToString("-").takeIf { it.isNotBlank() }
+    val kinds = listOfNotNull(
+        field("Genre"),
+        field("Tags"),
+        field("Characters"),
+        field("Teams"),
+        field("Publisher"),
+        field("LanguageISO"),
+        date,
+    ).flatMap { it.split(",", "，", ";").map(String::trim) }
+        .filter { it.isNotBlank() }
+        .distinct()
+    if (kinds.isNotEmpty()) book.kind = kinds.joinToString(",")
 }

@@ -2,6 +2,7 @@ import media from '@ohos.multimedia.media';
 import audio from '@ohos.multimedia.audio';
 import PiPWindow from '@ohos.PiPWindow';
 import fs from '@ohos.file.fs';
+import image from '@ohos.multimedia.image';
 import avSession from '@ohos.multimedia.avsession';
 import wantAgent, { WantAgent } from '@ohos.app.ability.wantAgent';
 import common from '@ohos.app.ability.common';
@@ -338,6 +339,8 @@ export function removeMediaEventListener(listener: (eventJson: string) => void):
 interface MediaCommand extends BridgeCommand {
   playerId?: string;
   path?: string;
+  /** 仅 fetchMediaCover: 封面 JPEG 目标路径 */
+  coverPath?: string;
   url?: string;
   headers?: Record<string, string>;
   position?: number;
@@ -507,8 +510,90 @@ export function handleMediaCommand(commandJson: string): void {
     case 'release':
       handleRelease(id, cmd.owner, cmd.seq);
       break;
+    case 'fetchMediaCover':
+      handleFetchMediaCover(id, cmd.path ?? '', cmd.coverPath ?? '').catch((err: Error) => {
+        console.error('[MediaBridge] fetchMediaCover unhandled: ' + (err.message ?? String(err)));
+      });
+      break;
     default:
       console.warn('[MediaBridge] unknown action: ' + cmd.action);
+  }
+}
+
+/**
+ * 取媒体封面: 音频内嵌专辑封面优先, 无封面时取视频首帧, 写成 JPEG 到 coverPath。
+ * 结果以 media 事件回送 (event=coverDone, message=ok|fail), 由 Kotlin 侧等待后返回。
+ */
+async function handleFetchMediaCover(id: string, srcPath: string, coverPath: string): Promise<void> {
+  let pixelMap: image.PixelMap | undefined = undefined;
+  if (srcPath !== '') {
+    try {
+      const extractor = await media.createAVMetadataExtractor();
+      const file = fs.openSync(srcPath, fs.OpenMode.READ_ONLY);
+      try {
+        extractor.fdSrc = { fd: file.fd };
+        pixelMap = await extractor.fetchAlbumCover();
+      } finally {
+        fs.closeSync(file);
+        await extractor.release();
+      }
+    } catch (e) {
+      pixelMap = undefined;
+    }
+    if (pixelMap === undefined) {
+      try {
+        const generator = await media.createAVImageGenerator();
+        const file = fs.openSync(srcPath, fs.OpenMode.READ_ONLY);
+        try {
+          generator.fdSrc = { fd: file.fd };
+          pixelMap = await generator.fetchFrameByTime(
+            0, media.AVImageQueryOptions.AV_IMAGE_QUERY_NEXT_SYNC, { width: 512, height: 512 },
+          );
+        } finally {
+          fs.closeSync(file);
+          await generator.release();
+        }
+      } catch (e) {
+        pixelMap = undefined;
+      }
+    }
+  }
+  const ok = pixelMap !== undefined ? await writePixelMapJpeg(pixelMap, coverPath) : false;
+  if (pixelMap !== undefined) {
+    try {
+      pixelMap.release();
+    } catch (e) {
+      // 释放失败不影响结果
+    }
+  }
+  emitEvent(id, { event: 'coverDone', message: ok ? 'ok' : 'fail' });
+}
+
+/** PixelMap 编码为 JPEG 写到 destPath (父目录由 Kotlin 侧已建)。 */
+async function writePixelMapJpeg(pixelMap: image.PixelMap, destPath: string): Promise<boolean> {
+  let packer: image.ImagePacker | undefined = undefined;
+  try {
+    packer = image.createImagePacker();
+    const data = await packer.packing(pixelMap, { format: 'image/jpeg', quality: 90 });
+    const file = fs.openSync(destPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    try {
+      fs.writeSync(file.fd, data);
+    } finally {
+      fs.closeSync(file);
+    }
+    return true;
+  } catch (e) {
+    console.error('[MediaBridge] write cover failed: ' + (e as Error).message);
+    return false;
+  } finally {
+    // release() 返回 Promise, 必须等待完成; 编码/写盘成败都要释放 (失败只记录, 不改变本次结果)
+    if (packer !== undefined) {
+      try {
+        await packer.release();
+      } catch (e) {
+        console.error('[MediaBridge] write cover: packer.release failed: ' + String((e as Error).message ?? e));
+      }
+    }
   }
 }
 

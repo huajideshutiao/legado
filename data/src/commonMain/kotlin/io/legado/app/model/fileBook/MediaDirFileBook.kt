@@ -26,20 +26,32 @@ import kotlinx.coroutines.CancellationException
  * [FileBookAccessor.openLocalFileRef]), 普通书文件定位不受影响。
  */
 object MediaDirFileBook : BaseFileBook {
-
     override fun upBookInfo(book: Book) {
         if (book.name.isBlank()) {
-            book.name = FileBookProviders.get().dirDisplayName(book.bookUrl).orEmpty()
+            book.name = if (RemoteDirAccess.isRemoteRef(book.bookUrl)) {
+                RemoteDirAccess.displayName(book.bookUrl)
+            } else {
+                FileBookProviders.get().dirDisplayName(book.bookUrl).orEmpty()
+            }
         }
     }
 
-    override fun getChapterList(book: Book): ArrayList<BookChapter> {
-        val root = children(book.bookUrl, required = true)!!
+    override fun getChapterList(book: Book): ArrayList<BookChapter> = getChapterList(book, null)
+
+    /**
+     * 导入专用入口: 本次章节枚举挂调用方请求 Job, 取消时中止正在进行的远程列举。
+     *
+     * 阅读路径仍走 [getChapterList] (无请求 Job), 语义不变。
+     */
+    fun getChapterList(book: Book, parent: Job?): ArrayList<BookChapter> {
+        val root = children(book.bookUrl, required = true, parent = parent)!!
         val chapters = if (book.isImage) {
-            comicChapters(book, root)
+            comicChapters(book, root, parent)
         } else {
-            mediaChapters(book, root, audio = book.isAudio)
+            mediaChapters(book, root, audio = book.isAudio, parent)
         }
+        // 目录书没有可读文件, 字数位显示条目数: 解析目录时顺手给出, 不额外遍历
+        book.wordCount = "${chapters.size}章"
         return ArrayList(chapters)
     }
 

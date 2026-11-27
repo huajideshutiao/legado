@@ -260,6 +260,8 @@ dependencies {
     implementation(libs.hutool.crypto)
     // 本地书格式: PDF 渲染 (对照 app 端 PdfRenderer 语义)
     implementation(libs.pdfbox)
+    // 媒体书封面: 读音频文件内嵌封面 (LGPL, 无传递依赖)
+    implementation(libs.jaudiotagger)
     // 压缩包: 7z/tar/gz/bz2/xz (xz 库是 7z LZMA2 默认压缩方法的必需依赖, 非只为 .xz)
     implementation(libs.commons.compress)
     implementation(libs.xz)

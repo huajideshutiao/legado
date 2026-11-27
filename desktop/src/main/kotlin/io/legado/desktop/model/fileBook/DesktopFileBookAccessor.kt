@@ -30,6 +30,7 @@ import io.legado.app.help.i18n.appString
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.model.analyzeRule.AnalyzeUrlCore
 import io.legado.app.model.fileBook.BaseFileBook
+import io.legado.app.model.fileBook.BitmapProviders
 import io.legado.app.model.fileBook.BookNameAuthorAnalyzer
 import io.legado.app.model.fileBook.CbzFile
 import io.legado.app.model.fileBook.DirEntry
@@ -54,6 +55,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Paths
 import java.util.Locale
+import org.jaudiotagger.audio.AudioFileIO
 
 /**
  * 压缩包解压能力三件套 (校验格式/解压/列条目)。
@@ -115,6 +117,22 @@ class DesktopFileBookAccessor(
      */
     override fun getCoverPath(bookUrl: String): String =
         "$OLD_COVERS_REF_SEGMENT/${MD5Utils.md5Encode16(bookUrl)}.jpg"
+
+    /**
+     * 音频内嵌封面 (标签库); 视频帧不在导入时取 (播放引擎的帧提取依赖播放页渲染后端),
+     * 桌面视频书暂无封面来源。取不到图返回 false, 界面回落默认封面。
+     */
+    override fun extractMediaCover(fileRef: String, destPath: String): Boolean {
+        val media = resolveLocalBookFile(fileRef)
+        return runCatching {
+            val artwork = AudioFileIO.read(media).tag?.firstArtwork
+                ?: return@runCatching false
+            val bytes = artwork.binaryData ?: return@runCatching false
+            BitmapProviders.get().decodeStreamAndCompressToJpeg(
+                bytes.inputStream(), File(destPath), 90,
+            )
+        }.getOrDefault(false)
+    }
 
     override fun getHandler(book: Book): BaseFileBook {
         // 分派逻辑对齐 app 端 FileBookAccessorImpl.getHandler (PDF 书 → 共享 PdfFileShared 骨架)

@@ -8,6 +8,7 @@ import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.TocEmptyException
+import kotlinx.coroutines.CancellationException
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isLocal
@@ -212,6 +213,28 @@ object FileBook : BaseFileBook {
     ): Book = FileBookRemoteImportShared.saveArchiveEntry(entry)
 
     fun getCoverPath(bookUrl: String): String = accessor.getCoverPath(bookUrl)
+
+    /**
+     * 生成媒体书 (音频/视频) 封面: 内嵌封面优先, 视频无内嵌时取首帧。
+     *
+     * 封面落既有封面缓存 (与 cbz/epub 同一路径规则), 成功后书籍封面字段指向该缓存;
+     * 取不到图返回 false 且不改书籍状态, 界面照旧回落默认封面。
+     */
+    fun upMediaCover(book: Book): Boolean {
+        val coverUrl = getCoverPath(book.bookUrl)
+        return try {
+            val extracted = accessor.extractMediaCover(
+                book.bookUrl, resolveStoredLocalPath(coverUrl)
+            )
+            if (extracted) book.coverUrl = coverUrl
+            extracted
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 取封面失败只影响封面, 不阻断导入 (授权失效等情形同样按无封面处理)
+            false
+        }
+    }
 
     /**
      * 从文件分析书籍必要信息（书名 作者等）。

@@ -55,7 +55,13 @@ import org.openani.mediamp.ExperimentalMediampApi
 import org.openani.mediamp.MediaStatus
 import org.openani.mediamp.MediampPlayer
 import org.openani.mediamp.compose.MediampPlayerSurface
+import io.legado.app.data.AppDbProviders
+import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isVideo
+import io.legado.app.model.fileBook.FileBook
+import io.legado.desktop.model.fileBook.resolveLocalBookFile
 import org.openani.mediamp.features.AudioLevelController
+import org.openani.mediamp.features.Screenshots
 import org.openani.mediamp.features.PlaybackSpeed
 import org.openani.mediamp.mpv.MPVHandle
 import org.openani.mediamp.source.UriMediaData
@@ -284,6 +290,7 @@ class MediampVideoPlayerController(
 
                     MediaStatus.Ready -> {
                         screenModel.shared.resetRetryOnPlayError()
+                        ensureLocalVideoCover()
                     }
 
                     else -> Unit
@@ -369,6 +376,33 @@ class MediampVideoPlayerController(
      * 取 mpv `dwidth`/`dheight` = 显示尺寸 (含旋转与变形宽高比), 不是编码尺寸 ——
      * 后者对旋转/变形源会算错边界。值未变时不重复上报 (调用方在播放态变化时高频触发)。
      */
+    /**
+     * 本地视频书首次就绪时截当前帧作为封面 (封面已存在或无截图能力则跳过)。
+     *
+     * 桌面播放引擎的帧提取依赖播放页渲染后端, 导入时取不到, 只能等这次就绪;
+     * 截成功后把封面路径写回书籍记录, 书架下次刷新即显示。
+     */
+    private suspend fun ensureLocalVideoCover() {
+        val book = screenModel.shared.curBook ?: return
+        if (!book.isLocal || !book.isVideo) return
+        val coverRef = book.coverUrl?.takeIf { it.isNotBlank() }
+            ?: FileBook.getCoverPath(book.bookUrl)
+        val coverFile = runCatching { resolveLocalBookFile(coverRef) }.getOrNull() ?: return
+        if (coverFile.exists()) {
+            if (book.coverUrl.isNullOrBlank()) {
+                book.coverUrl = coverRef
+                AppDbProviders.get().bookDao.update(book)
+            }
+            return
+        }
+        val screenshots = player.features[Screenshots.Key] ?: return
+        coverFile.parentFile?.mkdirs()
+        runCatching { screenshots.takeScreenshot(coverFile.absolutePath) }.onSuccess {
+            book.coverUrl = coverRef
+            AppDbProviders.get().bookDao.update(book)
+        }
+    }
+
     fun publishVideoAspectRatio(screenModel: VideoPlayScreenModel) {
         if (released) return
         val mpv = player.impl as? MPVHandle ?: return

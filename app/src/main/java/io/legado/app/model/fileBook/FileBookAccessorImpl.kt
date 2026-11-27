@@ -1,5 +1,8 @@
 package io.legado.app.model.fileBook
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
@@ -19,6 +22,7 @@ import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.getArchiveUri
 import io.legado.app.help.book.getRemoteUrl
+import io.legado.app.help.writeBytesAtomically
 import io.legado.app.help.book.isEpub
 import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocal
@@ -51,6 +55,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
@@ -555,6 +560,60 @@ object FileBookAccessorImpl : FileBookAccessor {
             "covers",
             "${MD5Utils.md5Encode16(bookUrl)}.jpg"
         )
+
+    /**
+     * 媒体封面: 内嵌封面优先, 无内嵌时视频取首帧 (音频无内嵌则无封面)。
+     * 取到图直接压成 JPEG 写入封面缓存, 封面目录不存在时先建。
+     */
+    override fun extractMediaCover(fileRef: String, destPath: String): Boolean {
+        val uri = fileRef.toUri()
+        return extractCover(destPath) { retriever ->
+            if (uri.isContentScheme()) {
+                retriever.setDataSource(App.instance, uri)
+            } else {
+                retriever.setDataSource(uri.path!!)
+            }
+        }
+    }
+
+    /**
+     * 远端媒体封面: 平台读取器直接吃"URL + 请求头", 按需区间拉取 (视频取首帧只需头部与帧数据)。
+     * 各平台 SDK 对 URL 入口的支持差异见 [FileBookAccessor.extractRemoteMediaCover]。
+     */
+    override fun extractRemoteMediaCover(
+        url: String,
+        headers: Map<String, String>,
+        destPath: String,
+    ): Boolean = extractCover(destPath) { retriever ->
+        retriever.setDataSource(url, headers)
+    }
+
+    /**
+     * 内嵌封面优先, 无内嵌时视频取首帧 (音频没有视频轨, 首帧为 null); 取到图压成 JPEG 写入封面缓存。
+     */
+    private fun extractCover(
+        destPath: String,
+        setup: (MediaMetadataRetriever) -> Unit,
+    ): Boolean {
+        val retriever = MediaMetadataRetriever()
+        var bitmap: Bitmap? = null
+        return try {
+            setup(retriever)
+            // 内嵌封面解码失败 (= 该容器没有可解码封面) 时回落首帧
+            bitmap = retriever.embeddedPicture?.let {
+                BitmapFactory.decodeByteArray(it, 0, it.size)
+            } ?: retriever.frameAtTime
+            val decoded = bitmap ?: return false
+            val jpeg = ByteArrayOutputStream()
+            decoded.compress(Bitmap.CompressFormat.JPEG, 90, jpeg)
+            writeBytesAtomically(destPath, jpeg.toByteArray())
+        } catch (e: Exception) {
+            false
+        } finally {
+            runCatching { retriever.release() }
+            bitmap?.recycle()
+        }
+    }
 
     /** 从文件名分析书名与作者 (原 `FileBook.analyzeNameAuthor`, 纯逻辑已下沉 [BookNameAuthorAnalyzer])。 */
     override fun analyzeNameAuthor(fileName: String): Pair<String, String> =

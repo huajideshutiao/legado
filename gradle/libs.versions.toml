@@ -106,6 +106,7 @@ commonsCompress = "1.28.0"
 junrar = "8.1.0"
 xz = "1.12"
 pdfbox = "3.0.8"
+jaudiotagger = "3.0.1"
 
 # ===== JS 引擎 / 加密 / 简繁转换 =====
 hutool = "5.8.22"
@@ -268,6 +269,7 @@ junrar = { module = "com.github.junrar:junrar", version.ref = "junrar" }
 ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "cmp" }
 xz = { module = "org.tukaani:xz", version.ref = "xz" }
 pdfbox = { module = "org.apache.pdfbox:pdfbox", version.ref = "pdfbox" }
+jaudiotagger = { module = "net.jthink:jaudiotagger", version.ref = "jaudiotagger" }
 
 # ===== JS 引擎 / 加密 / 简繁转换 =====
 hutool-crypto = { module = "cn.hutool:hutool-crypto", version.ref = "hutool" }

@@ -333,6 +333,8 @@ object FileBookRemoteImportShared {
                 this.originName = book.originName
                 this.origin = book.origin
                 this.latestChapterTime = 0
+                // 远端取到的封面随本次导入带入 (临时书原有封面不被空值覆盖)
+                book.coverUrl?.let { this.coverUrl = it }
                 FileBook.upBookInfo(this)
                 bookDao.update(this@apply)
             }
@@ -355,6 +357,21 @@ object FileBookRemoteImportShared {
         }
         localBook.save()
         return localBook
+    }
+
+    /**
+     * 远端视频封面: 直链 + 当前凭据走平台媒体取图入口 (首帧, 只读所需片段), 不下载整份文件。
+     * 平台没有远端取图入口时保持无封面, 不影响导入。
+     */
+    private fun extractVideoCover(book: Book, webDav: WebDav) {
+        val accessor = FileBookProviders.get()
+        val url = webDav.httpUrl ?: return
+        val headers = mapOf(webDav.authorization.name to webDav.authorization.data)
+        val coverUrl = accessor.getCoverPath(book.bookUrl)
+        val extracted = runCatching {
+            accessor.extractRemoteMediaCover(url, headers, resolveStoredLocalPath(coverUrl))
+        }.getOrDefault(false)
+        if (extracted) book.coverUrl = coverUrl
     }
 
     /**

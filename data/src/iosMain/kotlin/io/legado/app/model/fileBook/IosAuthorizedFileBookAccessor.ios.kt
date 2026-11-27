@@ -19,14 +19,29 @@ import io.legado.app.utils.toInputStream
 import io.legado.app.utils.IosSecurityScopeLease
 import io.legado.app.utils.IosSecurityScopedStorage
 import io.legado.app.utils.atomicWriteTempPath
+import io.legado.app.utils.canonicalizeUri
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import okio.FileSystem
 import okio.Path.Companion.toPath
+import platform.AVFoundation.AVAssetImageGenerator
+import platform.AVFoundation.AVMetadataCommonKeyArtwork
+import platform.AVFoundation.AVMetadataItem
+import platform.AVFoundation.AVMetadataKeySpaceCommon
+import platform.AVFoundation.AVURLAsset
+import platform.CoreMedia.CMTimeMake
 import platform.Foundation.NSFileCoordinatorWritingForDeleting
 import platform.Foundation.NSFileCoordinatorWritingForReplacing
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSData
+import platform.Foundation.NSURL
+import platform.Foundation.writeToFile
+import platform.UIKit.UIImage
+import platform.UIKit.UIImageJPEGRepresentation
+
+/** AVURLAsset options 的 HTTP headers key (非公开常量, 与 [io.legado.app.model.IosAudioPlayCommander] 同一注入方式) */
+private const val AV_HTTP_HEADER_FIELDS_KEY = "AVURLAssetHTTPHeaderFieldsKey"
 
 /**
  * iOS [FileBookAccessor] 授权装饰器: 本地书的文件访问包一层 security-scoped 授权租约,
@@ -128,6 +143,56 @@ class IosAuthorizedFileBookAccessor(
             null
         }
     }
+
+    /**
+     * 媒体封面: 内嵌封面优先 (音频/视频都可能带), 无内嵌时取视频首帧; 取到即写成封面缓存。
+     * 取不到图返回 false, 界面回落默认封面。
+     */
+    override fun extractMediaCover(fileRef: String, destPath: String): Boolean {
+        val path = delegate.resolveLocalFile(fileRef).path
+        return IosSecurityScopedStorage.withAccess(path, DirUsage.BookTree) { scopedPath ->
+            extractCover(AVURLAsset(NSURL.fileURLWithPath(scopedPath), null), destPath)
+        }
+    }
+
+    /**
+     * 远端媒体封面: 平台资产带请求头直接读远端地址 (与音频播放同一套头注入), 只拉元数据/首帧所需片段。
+     */
+    override fun extractRemoteMediaCover(
+        url: String,
+        headers: Map<String, String>,
+        destPath: String,
+    ): Boolean {
+        val nsUrl = NSURL.URLWithString(url.canonicalizeUri()) ?: return false
+        val asset = AVURLAsset(
+            nsUrl,
+            mapOf<Any?, Any?>(AV_HTTP_HEADER_FIELDS_KEY to headers),
+        )
+        return extractCover(asset, destPath)
+    }
+
+    private fun extractCover(asset: AVURLAsset, destPath: String): Boolean = runCatching {
+        // 内嵌封面优先 (音频/视频都可能带)
+        val artwork = AVMetadataItem.metadataItemsFromArray(
+            asset.commonMetadata, AVMetadataCommonKeyArtwork, AVMetadataKeySpaceCommon,
+        )?.firstOrNull()?.dataValue as? NSData
+        if (artwork != null) {
+            File(destPath).parentFile?.mkdirs()
+            if (artwork.writeToFile(destPath, atomically = true)) return@runCatching true
+        }
+        // 无内嵌封面时取视频首帧 (音频没有视频轨, 取帧失败即无封面)
+        val generator = AVAssetImageGenerator(asset = asset)
+        generator.appliesPreferredTrackTransform = true
+        val frame = generator.copyCGImageAtTime(
+            requestedTime = CMTimeMake(value = 0, timescale = 1),
+            actualTime = null,
+            error = null,
+        ) ?: return@runCatching false
+        val jpeg = UIImageJPEGRepresentation(UIImage.imageWithCGImage(frame), 0.9)
+            ?: return@runCatching false
+        File(destPath).parentFile?.mkdirs()
+        jpeg.writeToFile(destPath, atomically = true)
+    }.getOrDefault(false)
 
     override fun findSidecarRef(mediaRef: String, suffix: String): String? {
         val mediaPath = delegate.resolveLocalFile(mediaRef).path
