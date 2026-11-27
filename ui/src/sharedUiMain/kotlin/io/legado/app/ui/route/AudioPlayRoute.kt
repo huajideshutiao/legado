@@ -32,6 +32,7 @@ import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.IntentData
 import io.legado.app.help.book.delBookCore
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isMediaDirBook
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfigProviders
@@ -290,7 +291,7 @@ fun AudioPlayRoute(
     // 不放入书架: 本地书先按需选是否删源文件再移出; 网文没有源文件可选, 直接移出记录
     val removeFromShelfAndExit: () -> Unit = {
         val target = AudioPlayShared.book
-        if (target != null && target.isLocal) {
+        if (target != null && target.isLocal && !target.isMediaDirBook) {
             shelfDeleteRequest = startShelfDelete(target, exitAfterRemove)
         } else {
             removeSilentlyAndExit()

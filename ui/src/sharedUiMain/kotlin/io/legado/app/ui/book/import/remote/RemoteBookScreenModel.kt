@@ -79,6 +79,11 @@ class RemoteBookScreenModel : ScreenModel {
         requestNavigation(AppRoute.VideoPlay(book.toRouteRef()), sourcePath)
     }
 
+    /** 已上架条目长按进详情: 返回时只重核这一条的上架状态。 */
+    fun openBookInfo(book: Book, sourcePath: String) {
+        requestNavigation(AppRoute.BookInfo(book.toRouteRef()), sourcePath)
+    }
+
     private fun requestNavigation(route: AppRoute, sourcePath: String) {
         val id = navSeq.incrementAndGet()
         _pendingNavigation.update { it + (id to PendingNav(route, sourcePath)) }

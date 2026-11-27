@@ -36,7 +36,8 @@ fun startShelfDelete(book: Book, onComplete: (Boolean?) -> Unit): ShelfDeleteReq
         return null
     }
     if (!PreferenceProviders.get().getBoolean(PreferKey.bookInfoDeleteAlert, true)) {
-        confirmShelfDelete(book, deleteOriginal, onComplete)
+        // 没有确认框时不得删源文件: "同时删除源文件"这一步用户从未看到
+        confirmShelfDelete(book, false, onComplete)
         return null
     }
     return ShelfDeleteRequest(book, deleteOriginal)

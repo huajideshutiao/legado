@@ -65,6 +65,7 @@ import com.fleeksoft.ksoup.nodes.Element
 import com.fleeksoft.ksoup.nodes.TextNode
 import io.legado.app.data.entities.Book
 import io.legado.app.help.book.isVideo
+import io.legado.app.help.book.isMediaDirBook
 import io.legado.app.help.book.isWebFile
 import io.legado.app.ui.compose.component.AppDropdownMenu
 import io.legado.app.ui.compose.component.AppFilletTextButton
@@ -552,12 +553,14 @@ private fun InfoOverflowMenu(
             val dismiss = { expanded = false }
             // 刷新: 等价下拉刷新 (onRefresh), 无下拉手势的端 (如桌面) 走此入口
             MenuItem(rememberString("refresh")) { dismiss(); actions.onRefresh() }
-            if (menu.isLocal && state.book?.isVideo != true) {
+            // 目录书的源是一整个目录 (远端目录书更是远程引用): 没有可上传/下载的单文件
+            val mediaDirBook = state.book?.isMediaDirBook == true
+            if (menu.isLocal && state.book?.isVideo != true && !mediaDirBook) {
                 MenuItem(stringResource(Res.string.upload_to_remote)) {
                     dismiss(); actions.onUploadBook()
                 }
             }
-            if (menu.isWebDav && state.book?.isVideo != true) {
+            if (menu.isWebDav && state.book?.isVideo != true && !mediaDirBook) {
                 MenuItem(stringResource(Res.string.download_to_local)) {
                     dismiss(); actions.onDownloadToLocal()
                 }

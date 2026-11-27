@@ -11,6 +11,7 @@ import io.legado.app.help.book.addType
 import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalTxt
+import io.legado.app.help.book.isMediaDirBook
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.isRemoteVideo
 import io.legado.app.help.book.isType

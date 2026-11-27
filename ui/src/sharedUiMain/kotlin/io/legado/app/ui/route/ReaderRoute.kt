@@ -39,6 +39,7 @@ import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.copyProgressFrom
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isRemoteVideo
+import io.legado.app.help.book.isMediaDirBook
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.HelpVersion
@@ -423,9 +424,9 @@ fun ReaderRoute(
     val currentBook by screenModel.viewModel.book.collectAsState()
     // 取消入架时的移出确认 (可删源本地书带勾选, 与详情页下架共用同一套)
     var shelfDeleteRequest by remember { mutableStateOf<ShelfDeleteRequest?>(null) }
-    // 取消入架: 本地书先按需选是否删源文件再移出; 网文与远端视频书没有可删的本地源文件, 只移出记录
+    // 取消入架: 本地书先按需选是否删源文件再移出; 网文/远端视频书/目录书没有可删的本地源文件, 只移出记录
     val removeFromShelfAndExit: (Book) -> Unit = { target ->
-        if (target.isLocal && !target.isRemoteVideo) {
+        if (target.isLocal && !target.isRemoteVideo && !target.isMediaDirBook) {
             shelfDeleteRequest = startShelfDelete(target) { navigator.pop() }
         } else {
             screenModel.viewModel.removeFromBookshelf { navigator.pop() }

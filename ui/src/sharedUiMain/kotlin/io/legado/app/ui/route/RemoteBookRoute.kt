@@ -35,8 +35,6 @@ import io.legado.app.ui.book.import.remote.ServerConfigDialog
 import io.legado.app.ui.book.import.remote.ServerConfigViewModelShared
 import io.legado.app.ui.book.import.remote.ServersDialog
 import io.legado.app.ui.book.import.remote.ServersViewModelShared
-import io.legado.app.ui.compose.component.AlertButton
-import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.platform.AppBackHandler
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.ImportStageDialog
@@ -46,11 +44,7 @@ import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.RouteEntryId
 import io.legado.app.ui.root.ScreenModelStore
 import io.legado.app.ui.widget.dialog.HelpDialog
-import legado.ui.generated.resources.Res
-import legado.ui.generated.resources.no
-import legado.ui.generated.resources.ok
-import legado.ui.generated.resources.yes
-import org.jetbrains.compose.resources.stringResource
+import kotlinx.coroutines.launch
 
 /**
  * 远程书籍 shared 路由入口。
@@ -102,7 +96,6 @@ fun RemoteBookRoute(
     var showServersDialog by remember { mutableStateOf(false) }
     var showWebDavHelp by remember { mutableStateOf(false) }
     var showLogDialog by remember { mutableStateOf(false) }
-    var reAddTarget by remember { mutableStateOf<RemoteBook?>(null) }
     var showServerConfigDialog by remember { mutableStateOf(false) }
     var editingServerId by remember { mutableStateOf<Long?>(null) }
 
@@ -239,17 +232,54 @@ fun RemoteBookRoute(
             }
         }
 
-        // 对照 app onItemLongClick: 视频长按直接播 (未入架造临时书); 已上架书籍长按弹重新加入书架确认
+        // 长按: 已上架条目 (含视频) 进详情; 未上架视频仍直接播 (未入架临时书)
         override fun onItemLongClick(item: RemoteBook) {
-            if (item.isUpDir || item.isDir) return
+            if (item.isUpDir) return
+            if (item.isDir) {
+                // 目录长按: 已导入则直接打开那本目录书; 未导入先选内容类型再导入
+                if (item.isOnBookShelf) {
+                    shared.startRead(item)
+                    return
+                }
+                scope.launch {
+                    val type = chooseMediaDirType(screenModel.importStages) ?: return@launch
+                    shared.importDirBook(item.path, type) { book ->
+                        if (book != null) {
+                            Toasters.get().toast("已导入目录书：${book.name}")
+                            shared.refresh()
+                        }
+                    }
+                }
+                return
+            }
+            // 已上架条目 (含视频) 长按进入原书详情; 未上架视频仍直接播临时书
+            if (item.isOnBookShelf) {
+                shared.openBookInfo(item) { book ->
+                    screenModel.openBookInfo(book, item.path)
+                }
+                return
+            }
             if (item.filename.matches(videoFileRegex)) {
                 // 导航交本页待交机制, 不在此捕获 navigator
                 shared.playVideo(item) { book, sourcePath -> screenModel.openVideo(book, sourcePath) }
-                return
             }
-            if (item.isOnBookShelf) {
-                // 用副本作弹窗实例身份: 同一路径再次打开是新实例, 旧批次的回调关不掉它
-                reAddTarget = item.copy()
+        }
+
+        // 右上角菜单: 当前目录已导入则打开, 否则选类型后导入
+        override fun onImportCurrentDir() {
+            scope.launch {
+                val dirRef = shared.currentDirRef() ?: return@launch
+                if (shared.findDirBook(dirRef) != null) {
+                    shared.openDirBook(dirRef)
+                    return@launch
+                }
+                val type = chooseMediaDirType(screenModel.importStages) ?: return@launch
+                shared.importDirBook(dirRef, type) { book ->
+                    if (book != null) {
+                        Toasters.get().toast("已导入目录书：${book.name}")
+                        shared.refresh()
+                    }
+                }
             }
         }
     }
@@ -358,25 +388,5 @@ fun RemoteBookRoute(
     // 应用日志对话框 (对照 app showDialogFragment<AppLogDialog>)
     if (showLogDialog) {
         AppLogDialog(onDismiss = { showLogDialog = false })
-    }
-
-    // 重新加入书架确认框 (对照 app addToBookShelfAgain: 标题 R.string.sure, yesButton/noButton)
-    reAddTarget?.let { target ->
-        AppAlertDialog(
-            onDismissRequest = { reAddTarget = null },
-            title = stringResource(Res.string.ok),
-            message = "是否重新加入书架？",
-            okButton = AlertButton(
-                text = stringResource(Res.string.yes),
-                onClick = {
-                    shared.addSelectionToBookshelf(setOf(target)) { _ ->
-                        // 只关闭本次发起的那一个弹窗实例 (=== 比身份, 不比内容):
-                        // 同路径重新打开的是新实例, 不会被这个旧回调关掉
-                        if (reAddTarget === target) reAddTarget = null
-                    }
-                },
-            ),
-            cancelButton = AlertButton(text = stringResource(Res.string.no)),
-        )
     }
 }

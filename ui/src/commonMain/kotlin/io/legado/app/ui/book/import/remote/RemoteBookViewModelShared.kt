@@ -404,6 +404,16 @@ class RemoteBookViewModelShared(
     }
 
     /**
+     * 已上架条目打开详情 (长按): 取库里那本 (不重新导入), 详情页可再做远端信息重解析。
+     */
+    fun openBookInfo(remoteBook: RemoteBook, onBook: (Book) -> Unit) {
+        scope.launch(IoDispatcher) {
+            val book = findShelfBook(remoteBook) ?: return@launch
+            withContext(mainDispatcher) { onBook(book) }
+        }
+    }
+
+    /**
      * 视频条目的播放入口 (长按触发): 已入架取库里那本, 未入架造一本带未入架标记的临时书。
      *
      * 临时书不落库: 播放/目录全走既有未入架书链路 (章节不落库), 退出时由既有
