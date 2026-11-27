@@ -425,17 +425,25 @@ fun LegadoApp(
             // 无进度的完成 (Android 按键/硬件返回、旧式返回手势) 走 onBackClick 直接返回; 页面栈现取现读
             // (返回链是否真的出栈由状态机与它比对), 不用组合期的快照。
             val backGestureScope = rememberCoroutineScope()
+            val predictiveBackPreviewSuppressed by navigator.predictiveBackPreviewSuppressed.collectAsState()
             PlatformPredictiveBackHandler(
                 enabled = entries.size > 1 || capabilities.supportsSystemBack,
                 onGesture = { gesture ->
-                    routeTransition.driveInteractiveBack(
-                        gesture = gesture,
-                        entries = { navigator.backStack.value },
-                        scope = backGestureScope,
-                        cancelDurationMillis = transitionSampler.popDurationMillis,
-                        cancelEasing = effectiveSpec.popEasing.toComposeEasing(),
-                        onComplete = { if (!performBack(navigator)) capabilities.onBackUnconsumed() },
-                    )
+                    if (predictiveBackPreviewSuppressed) {
+                        // 栈顶页在当前深度内自行返回: 手势只消费进度, 不预览整页出栈
+                        consumeInteractiveBackWithoutPreview(gesture) {
+                            if (!performBack(navigator)) capabilities.onBackUnconsumed()
+                        }
+                    } else {
+                        routeTransition.driveInteractiveBack(
+                            gesture = gesture,
+                            entries = { navigator.backStack.value },
+                            scope = backGestureScope,
+                            cancelDurationMillis = transitionSampler.popDurationMillis,
+                            cancelEasing = effectiveSpec.popEasing.toComposeEasing(),
+                            onComplete = { if (!performBack(navigator)) capabilities.onBackUnconsumed() },
+                        )
+                    }
                 },
                 onBackClick = { if (!performBack(navigator)) capabilities.onBackUnconsumed() },
             )

@@ -93,6 +93,7 @@ class RemoteBookScreenModel : ScreenModel {
         // 页面真退出: 本页业务请求与目录选择一起撤; 待交导航已无人消费, 一并清掉
         // (被覆盖/退后台时不清 —— 那时只是本页不可见, 结果要留给回来的 UI)
         _pendingNavigation.value = emptyMap()
+        shared.clearDirectoryCache()
         businessScope.cancel()
     }
 }

@@ -64,3 +64,25 @@ suspend fun RouteTransitionState.driveInteractiveBack(
         throw e
     }
 }
+
+/**
+ * 消费一次系统返回手势但不预览整页转场 (栈顶页在当前深度内自行返回上一级)。
+ *
+ * 与 [driveInteractiveBack] 的事件口径一致: 有进度即在正常结束后回调 [onComplete],
+ * 取消则不做动作 (取消异常照常抛出); 按键/硬件返回的空流由平台走 onBackClick。
+ *
+ * @return true = 收到过进度 (调用方不再走点击式返回)
+ */
+suspend fun consumeInteractiveBackWithoutPreview(
+    gesture: Flow<Float>,
+    onComplete: () -> Unit,
+): Boolean {
+    var sawProgress = false
+    try {
+        gesture.collect { sawProgress = true }
+        if (sawProgress) onComplete()
+        return sawProgress
+    } catch (e: CancellationException) {
+        throw e
+    }
+}

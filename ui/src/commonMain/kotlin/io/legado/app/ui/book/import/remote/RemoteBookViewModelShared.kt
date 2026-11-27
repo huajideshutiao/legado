@@ -117,6 +117,18 @@ class RemoteBookViewModelShared(
     private var lastLoadedPath: String? = null
 
     /**
+     * 页面生命周期内的目录列表缓存 (targetPath → 已载入列表, 含上架标记)。
+     *
+     * 返回已探索目录时直接复用, 不再发网络请求; 连接身份变化/页面销毁/显式刷新时清除。
+     */
+    private val pathCache = HashMap<String, List<RemoteBook>>()
+
+    private val _dirDepth = MutableStateFlow(0)
+
+    /** 当前目录栈深度 (根目录为 0): 预测返回在非零深度时不做整页预览。 */
+    val dirDepth: StateFlow<Int> = _dirDepth.asStateFlow()
+
+    /**
      * 当前目录列表代次: 换目录/刷新/换服务器都递增, 只允许本代请求发布列表/错误/加载结束。
      *
      * 代次与列表的读写都在主线程串行域内完成 (见 [loadPath]/[recheckShelfStatus]): IO 只持有
@@ -152,6 +164,13 @@ class RemoteBookViewModelShared(
                 withContext(mainDispatcher) {
                     // 迟到的旧解析不得覆盖后选的服务器
                     if (requestSeq != initRequestSeq) return@withContext
+                    // 换了服务器即丢弃旧目录: 旧目录的路径属于旧连接, 不能当新连接的当前位置
+                    if (connection.serverID != serverID || connection.rootBookUrl != rootBookUrl) {
+                        dirList.clear()
+                        pathCache.clear()
+                        _currentPath.value = null
+                        _dirDepth.value = 0
+                    }
                     isDefaultWebdav = connection.isDefaultWebdav
                     authorization = connection.authorization
                     rootBookUrl = connection.rootBookUrl
@@ -169,6 +188,24 @@ class RemoteBookViewModelShared(
                 if (e is CancellationException) throw e
                 AppLog.put("初始化webDav出错\n${e.message}", e)
                 Toasters.get().toast("初始化webDav出错:${e.message}")
+                withContext(mainDispatcher) {
+                    // 解析失败不能继续把上一台服务器的连接与目录当成本次选择的连接
+                    if (requestSeq != initRequestSeq) return@withContext
+                    authorization = null
+                    rootBookUrl = null
+                    serverID = null
+                    authProvider = null
+                    isDefaultWebdav = false
+                    dirList.clear()
+                    pathCache.clear()
+                    _currentPath.value = null
+                    _dirDepth.value = 0
+                    lastLoadedPath = null
+                    sourceItems = emptyList()
+                    ++listGeneration
+                    _isLoading.value = false
+                    publishItems()
+                }
             }
         }
     }
@@ -179,8 +216,9 @@ class RemoteBookViewModelShared(
      * 不修改 [_currentPath] (面包屑由 [upPath] 维护), 仅记录 [lastLoadedPath] 供 [refresh]。
      *
      * @param path 远程路径, null 时用 [rootBookUrl]
+     * @param useCache 已探索目录命中本页缓存时直接复用列表 (不发网络请求); 显式刷新传 false
      */
-    fun loadPath(path: String?) {
+    fun loadPath(path: String?, useCache: Boolean = true) {
         scope.launch(mainDispatcher) {
             // 串行域: 连接身份/目标/代次在同一段内取定, 换掉本目录状态
             val auth = authorization
@@ -195,6 +233,15 @@ class RemoteBookViewModelShared(
             val generation = ++listGeneration
             lastLoadedPath = targetPath
             batchShelfMarks.clear()
+            if (useCache) {
+                pathCache[targetPath]?.let { cached ->
+                    _isLoading.value = false
+                    _error.value = null
+                    sourceItems = cached
+                    publishItems()
+                    return@launch
+                }
+            }
             _isLoading.value = true
             _error.value = null
             sourceItems = emptyList()
@@ -231,6 +278,7 @@ class RemoteBookViewModelShared(
                 // 同目录刷新时本代批量导入可能已确认入库而这次查询还没看到: 用本代标记补上
                 // (代次切换时已清空上一代标记, 故此处无需水位)
                 sourceItems = mergeBatchShelfMarks(remoteBooks, 0L)
+                pathCache[targetPath] = sourceItems
                 publishItems()
             }.onFailure { e ->
                 if (e is CancellationException) throw e
@@ -252,6 +300,7 @@ class RemoteBookViewModelShared(
         val breadcrumb = (if (isDefaultWebdav) "books/" else "/") +
             dirList.joinToString("") { "${it.filename}/" }
         _currentPath.value = breadcrumb
+        _dirDepth.value = dirList.size
         loadPath(dirList.lastOrNull()?.path ?: rootBookUrl)
     }
 
@@ -332,6 +381,8 @@ class RemoteBookViewModelShared(
                 // 中途失败时前面已入库的条目同样要切成已上架, 故发布放在任何退出路径上都走
                 // (与标记写入同处主线程串行域)
                 withContext(mainDispatcher) {
+                    // 本批确已入库的路径使对应目录缓存失效: 之后回到该目录重新取库, 不读旧上架标
+                    if (done.isNotEmpty()) pathCache.remove(batchPath)
                     publishItems()
                     // 只有本批次仍是原列表代次时才由它清加载态; 换目录后新请求的加载态
                     // 不能被旧批次提前清掉 (选择改由回调交还的路径收口)
@@ -540,6 +591,13 @@ class RemoteBookViewModelShared(
             sourceItems = sourceItems.map {
                 if (!it.isDir && it.path == path) it.copy(isOnBookShelf = effective) else it
             }
+            lastLoadedPath?.let { cachedPath ->
+                pathCache[cachedPath]?.let { cached ->
+                    pathCache[cachedPath] = cached.map {
+                        if (!it.isDir && it.path == path) it.copy(isOnBookShelf = effective) else it
+                    }
+                }
+            }
             publishItems()
         }
         onDone?.invoke(effective)
@@ -658,10 +716,20 @@ class RemoteBookViewModelShared(
     private fun markShelved(path: String) {
         batchShelfMarks[path] = ++shelfMarkSeq
         val index = sourceItems.indexOfFirst { it.path == path }
-        if (index < 0) return
-        val current = sourceItems[index]
-        if (current.isOnBookShelf) return
-        sourceItems = sourceItems.toMutableList().also { it[index] = current.copy(isOnBookShelf = true) }
+        if (index >= 0) {
+            val current = sourceItems[index]
+            if (!current.isOnBookShelf) {
+                sourceItems =
+                    sourceItems.toMutableList().also { it[index] = current.copy(isOnBookShelf = true) }
+            }
+        }
+        val cachedPath = lastLoadedPath ?: return
+        val cached = pathCache[cachedPath] ?: return
+        val cachedIndex = cached.indexOfFirst { it.path == path }
+        if (cachedIndex < 0 || cached[cachedIndex].isOnBookShelf) return
+        pathCache[cachedPath] = cached.toMutableList().also {
+            it[cachedIndex] = it[cachedIndex].copy(isOnBookShelf = true)
+        }
     }
 
     private fun publishItems() {

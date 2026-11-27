@@ -137,6 +137,28 @@ class AppNavigator(
     fun isTopOverlayDismissibleOnBack(): Boolean =
         overlayBackStack.isTopDismissibleOnBack()
 
+    private val _predictiveBackPreviewSuppressed = MutableStateFlow(false)
+
+    /**
+     * 栈顶页要求不预览整页返回动画 (如远程书目录深度内返回只退一级目录)。
+     *
+     * 单槽带 owner: 只有当前设置者能清除, 避免旧页面的收尾清掉新页面的设置。
+     */
+    val predictiveBackPreviewSuppressed: StateFlow<Boolean> =
+        _predictiveBackPreviewSuppressed.asStateFlow()
+
+    private var predictiveBackOwner: RouteEntryId? = null
+
+    fun setPredictiveBackPreviewSuppressed(owner: RouteEntryId, suppressed: Boolean) {
+        if (suppressed) {
+            predictiveBackOwner = owner
+            _predictiveBackPreviewSuppressed.value = true
+        } else if (predictiveBackOwner == owner) {
+            predictiveBackOwner = null
+            _predictiveBackPreviewSuppressed.value = false
+        }
+    }
+
     /** 关闭顶层 Overlay; 栈顶挂起 (窗口已隐藏) 时跳过并返回 false, 返回链继续落到路由层。 */
     fun dismissTopOverlaySkipSuspended(): Boolean {
         if (isTopOverlaySuspended()) return false

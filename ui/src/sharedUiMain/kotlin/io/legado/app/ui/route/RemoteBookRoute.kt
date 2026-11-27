@@ -1,6 +1,7 @@
 package io.legado.app.ui.route
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -91,6 +92,7 @@ fun RemoteBookRoute(
     val items by shared.items.collectAsState()
     val path by shared.currentPath.collectAsState()
     val loading by shared.isLoading.collectAsState()
+    val dirDepth by shared.dirDepth.collectAsState()
 
     var selected by remember { mutableStateOf<Set<RemoteBook>>(emptySet()) }
     var searchKey by remember { mutableStateOf("") }
@@ -162,10 +164,10 @@ fun RemoteBookRoute(
             shared.updateFilter(key)
         }
 
-        // 对照 app upPath: 清空选中 + 重新拉取当前目录
+        // 对照 app upPath: 清空选中 + 显式刷新当前目录 (绕过本页目录缓存)
         override fun onUpPath() {
             selected = emptySet()
-            shared.upPath()
+            shared.refresh()
         }
 
         // 对照 app sortCheck: 切换排序状态后 upPath 重新请求
@@ -267,6 +269,15 @@ fun RemoteBookRoute(
     // 对照原版 setupBackPress { goBackDir() }: 有上级目录时返回键逐级返回, 到根目录才退出页面
     val backStack by navigator.backStack.collectAsState()
     val isTopEntry = backStack.lastOrNull()?.id == entry.id
+    // 深度内返回只退上一级目录: 栈顶远程页存在目录深度时不让根层预览整页出栈
+    LaunchedEffect(pageVisible, isTopEntry, dirDepth) {
+        navigator.setPredictiveBackPreviewSuppressed(
+            entry.id, pageVisible && isTopEntry && dirDepth > 0,
+        )
+    }
+    DisposableEffect(entry.id) {
+        onDispose { navigator.setPredictiveBackPreviewSuppressed(entry.id, false) }
+    }
     AppBackHandler(enabled = isTopEntry && shared.dirList.isNotEmpty()) {
         shared.dirList.removeLastOrNull()
         selected = emptySet()
