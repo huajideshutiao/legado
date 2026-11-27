@@ -8,20 +8,17 @@
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
-import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -58,7 +55,6 @@ import org.jetbrains.compose.resources.stringResource
  *
  * - name: 服务器名称 (对应 app `name`)
  * - url / username / password: WebDav 配置三字段 (对应 app `getWebDavConfig()` 返回的 HashMap)
- * - TYPE 行: 固定显示 "WEBDAV" (原版 TYPE spinner 仅有 WEBDAV 单项, 退化为固定展示)
  *
  * # 序列化
  *
@@ -80,17 +76,18 @@ fun ServerConfigDialog(
     val colors = AppTheme.colors
     // 表单字段 (keyed by server, 切换编辑目标时重置, 与 DictRuleEditDialog 同模式)
     var name by remember(server) { mutableStateOf(server?.name.orEmpty()) }
-    val initConfig = remember(server) { server?.getWebDavConfig() }
-    var url by remember(server) { mutableStateOf(initConfig?.url.orEmpty()) }
-    var username by remember(server) { mutableStateOf(initConfig?.username.orEmpty()) }
-    var password by remember(server) { mutableStateOf(initConfig?.password.orEmpty()) }
+    val initConfig = remember(server) {
+        server?.getWebDavConfig()?.let { Triple(it.url, it.username, it.password) }
+    }
+    var url by remember(server) { mutableStateOf(initConfig?.first.orEmpty()) }
+    var username by remember(server) { mutableStateOf(initConfig?.second.orEmpty()) }
+    var password by remember(server) { mutableStateOf(initConfig?.third.orEmpty()) }
 
     /**
-     * 组装当前输入框值为 Server, 与 app 端 getServer() 完全等价:
+     * 组装当前输入框值为 Server (与 app 端 getServer() 同口径):
      * - 编辑已有服务器时 server?.copy() (保留原 id 等字段, 不污染传入实例);
-     * - 新增时 new Server()。
-     * - type 固定为 WEBDAV (与 app 端一致)。
-     * - config 用 KS_JSON 序列化 WebDavConfig, 与 app 端 GSON.toJson(HashMap) 输出兼容。
+     * - 新增时 new Server();
+     * - 按 WebDav 配置序列化地址/账号/密码。
      */
     fun getServer(): Server {
         val newServer = server?.copy() ?: Server()
@@ -131,14 +128,6 @@ fun ServerConfigDialog(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            // 原 TYPE spinner 仅 WEBDAV 单项, 退化为固定展示 (与 app 端原版一致)
-            Row(
-                Modifier.padding(top = DesignTokens.spacingDefault),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("TYPE", color = colors.accent, modifier = Modifier.padding(DesignTokens.spacingDefault))
-                Text("WEBDAV", color = colors.primaryText)
-            }
             AppUnderlineTextField(
                 value = url,
                 onValueChange = { url = it },

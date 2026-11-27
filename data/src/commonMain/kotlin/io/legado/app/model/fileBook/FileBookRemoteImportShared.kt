@@ -58,7 +58,7 @@ object FileBookRemoteImportShared {
         path: String,
         size: Long,
         lastModify: Long,
-        downloadFile: Boolean
+        downloadFile: Boolean,
     ): Book {
         val accessor = FileBookProviders.get()
         val bookDao = AppDbProviders.get().bookDao
@@ -69,22 +69,51 @@ object FileBookRemoteImportShared {
         // 视频: 不下载 (动辄上百 MB 以上), 文件留在远端, 播放时现场取直链与凭据;
         // 一集就是文件本身, 章节不落库
         if (name.matches(AppPattern.videoFileRegex)) {
-            return importBook(
-                Book(
-                    bookUrl = origin,
-                    name = name.substringBeforeLast("."),
-                    author = "",
-                    originName = name,
-                    latestChapterTime = lastModify,
-                    order = bookDao.minOrder() - 1,
-                    origin = origin,
-                    type = BookType.video or BookType.local,
-                )
+            val book = Book(
+                bookUrl = origin,
+                name = name.substringBeforeLast("."),
+                author = "",
+                originName = name,
+                latestChapterTime = lastModify,
+                order = bookDao.minOrder() - 1,
+                origin = origin,
+                type = BookType.video or BookType.local,
             )
+            // 封面按来源串落盘: 同名同作者的另一来源视频与已在书架的同书都要在取图前拒绝
+            book.requireNoConflictingShelfBook()
+            remoteVideoShelfBookOrNull(book)
+            extractVideoCover(book, webDav)
+            return importBook(book)
+        }
+
+        // 音频: 下载落盘后作为本地音频书
+        if (name.matches(AppPattern.localAudioFileRegex)) {
+            requireNoDuplicateBeforeWrite(
+                name, name.substringBeforeLast("."), "", origin, BookType.audio or BookType.local,
+            )
+            val bookUrl = accessor.saveBookFileFromWebDav(webDav, name)
+            val book = Book(
+                bookUrl = bookUrl,
+                name = name.substringBeforeLast("."),
+                author = "",
+                originName = name,
+                latestChapterTime = lastModify,
+                order = bookDao.minOrder() - 1,
+                origin = origin,
+                type = BookType.audio or BookType.local,
+            )
+            // 已落盘: 走本地媒体同一套内嵌封面解析 (四端都有)
+            // 封面按书籍地址派生到固定缓存路径: 判重先于写封面, 不覆盖书架里那本的封面
+            requireNoDuplicateShelfBook(book)
+            FileBook.upMediaCover(book)
+            return importBook(book)
         }
 
         suspend fun importAsImage(): Book {
             val bookUrl = if (downloadFile && size <= 30 * 1024 * 1024) {
+                requireNoDuplicateBeforeWrite(
+                    name, name.substringBeforeLast("."), "", origin, BookType.image or BookType.local,
+                )
                 accessor.saveBookFileFromWebDav(webDav, name)
             } else origin
             return importBook(
@@ -171,13 +200,68 @@ object FileBookRemoteImportShared {
                 } else throw NoStackTraceException("不支持的压缩包格式")
             }
 
-            else -> accessor.importLocalFile(
-                accessor.saveBookFileFromWebDav(webDav, name), requestJob
-            ).apply {
-                this.origin = origin
-                save()
+            else -> {
+                val (bookName, bookAuthor) = accessor.analyzeNameAuthor(name)
+                requireNoDuplicateBeforeWrite(name, bookName, bookAuthor, origin, BookType.local)
+                accessor.importLocalFile(
+                    accessor.saveBookFileFromWebDav(webDav, name), requestJob
+                ).apply {
+                    this.origin = origin
+                    save()
+                }
             }
         }
+    }
+
+    /**
+     * 导入远程目录为目录书 (漫画/视频/音频)。
+     *
+     * 目录引用本身就是书籍地址, 章节/页在每次目录遍历时现场列举 (与本地目录书同一套模型);
+     * 书名/简介/分类/封面按 WebDav 目录侧车补, 没有则回落目录名/空/默认封面。
+     */
+    suspend fun importRemoteMediaDir(dirRef: String, dirType: LocalMediaDirType): Book {
+        val displayName = RemoteDirAccess.displayName(dirRef)
+        val parent = currentCoroutineContext()[Job]
+        // 漫画目录没有侧车封面时用排序第一张图当显示封面 (正文里仍是第一页)
+        val metadata = RemoteDirMetadata.read(
+            dirRef,
+            firstImageFallback = dirType == LocalMediaDirType.comic,
+            parent = parent,
+        )
+        val book = Book(
+            bookUrl = dirRef,
+            name = metadata?.name?.takeIf { it.isNotBlank() } ?: displayName,
+            intro = metadata?.intro,
+            kind = metadata?.kind,
+            originName = metadata?.name?.takeIf { it.isNotBlank() } ?: displayName,
+            origin = dirRef,
+            latestChapterTime = systemCurrentTimeMillis(),
+            order = AppDbProviders.get().bookDao.minOrder() - 1,
+            type = when (dirType) {
+                LocalMediaDirType.video -> BookType.video or BookType.local or BookType.mediaDir
+                LocalMediaDirType.audio -> BookType.audio or BookType.local or BookType.mediaDir
+                LocalMediaDirType.comic -> BookType.image or BookType.local or BookType.mediaDir
+            },
+        )
+        // 先按真实目录模型枚举一次: 没有任何章节/页的目录不落库 (导入即失败, 不留空书)
+        // 选中的约定名封面项不是正文页; 单纯顺序第一张不受影响
+        metadata?.coverRef?.let { book.putVariable(MEDIA_DIR_COVER_VARIABLE, it) }
+        if (MediaDirFileBook.getChapterList(book, currentCoroutineContext()[Job]).isEmpty()) {
+            throw NoStackTraceException("该目录没有可导入的内容")
+        }
+        // 封面按目录引用派生到固定缓存路径: 目录书已在书架时先判重, 不覆盖其封面也不留无引用封面
+        requireNoDuplicateShelfBook(book)
+        metadata?.coverBytes?.let { bytes ->
+            val coverPath = FileBookProviders.get().getCoverPath(dirRef)
+            val written = runCatching {
+                BitmapProviders.get().decodeStreamAndCompressToJpeg(
+                    bytes.toInputStream(), File(coverPath), 90,
+                )
+            }.onFailure { AppLog.put("写入目录书封面失败\n${it.message}", it) }
+                .getOrDefault(false)
+            if (written) book.coverUrl = coverPath
+        }
+        return importBook(book)
     }
 
     /**

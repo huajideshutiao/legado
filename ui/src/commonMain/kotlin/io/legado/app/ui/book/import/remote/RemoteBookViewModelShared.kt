@@ -4,6 +4,7 @@ import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern.archiveFileRegex
 import io.legado.app.constant.AppPattern.bookFileRegex
+import io.legado.app.constant.AppPattern.localAudioFileRegex
 import io.legado.app.constant.AppPattern.videoFileRegex
 import io.legado.app.constant.BookType
 import io.legado.app.data.AppDbProviders
@@ -20,11 +21,12 @@ import io.legado.app.help.toast.Toasters
 import io.legado.app.lib.webdav.Authorization
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavAuthProvider
-import io.legado.app.lib.webdav.WebDavFile
 import io.legado.app.lib.webdav.serverAuthProvider
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.fileBook.FileBookRemoteImportShared
+import io.legado.app.model.fileBook.LocalMediaDirType
 import io.legado.app.model.remote.RemoteBook
+import io.legado.app.model.remote.RemoteBookEntry
 import io.legado.app.ui.root.ImportStageHost
 import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.isSecurityException
@@ -200,17 +202,23 @@ class RemoteBookViewModelShared(
             // IO: 只持有本次请求的不可变参数, 做网络与 DAO
             val result = runCatching {
                 withContext(IoDispatcher) {
-                    operations.listFiles(targetPath, auth, provider)
-                        .filter { file ->
-                            file.isDir
-                                || bookFileRegex.matches(file.displayName)
-                                || archiveFileRegex.matches(file.displayName)
-                                || videoFileRegex.matches(file.displayName)
+                    operations.listEntries(targetPath, auth, provider, sid)
+                        .filter { entry ->
+                            entry.isDir
+                                || bookFileRegex.matches(entry.name)
+                                || archiveFileRegex.matches(entry.name)
+                                || videoFileRegex.matches(entry.name)
+                                || localAudioFileRegex.matches(entry.name)
                         }
-                        .map { file ->
-                            val remoteBook = RemoteBook(file)
-                            if (!file.isDir) {
-                                remoteBook.isOnBookShelf = findShelfBook(remoteBook, sid) != null
+                        .map { entry ->
+                            val remoteBook = RemoteBook(entry)
+                            remoteBook.isOnBookShelf = if (entry.isDir) {
+                                // 目录条目: 仅按“目录本身被导入成目录书”判定, 不按名字回退
+                                appDb.bookDao.getBook(
+                                    FileBookRemoteImportShared.remoteOrigin(entry.path, sid)
+                                ) != null
+                            } else {
+                                findShelfBook(remoteBook, sid) != null
                             }
                             remoteBook
                         }
@@ -413,9 +421,10 @@ class RemoteBookViewModelShared(
                 return@launch
             }
             if (book == null) return@launch
+            val archiveSize = remoteBook.size
             // 列清单失败与“包里确实没有书文件”是两件事: 前者如实报错, 不伪装成纯图片包
             val files = try {
-                FileBook.listArchiveBookFiles(book, remoteBook.size)
+                FileBook.listArchiveBookFiles(book, archiveSize)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 AppLog.put("读取压缩包条目失败\n${e.message}", e, true)
@@ -431,14 +440,14 @@ class RemoteBookViewModelShared(
             when {
                 files.isEmpty() -> onStartRead(book, remoteBook.path)
                 files.size == 1 ->
-                    openArchiveEntry(book, files.first(), remoteBook.size, remoteBook.path)
+                    openArchiveEntry(book, files.first(), archiveSize, remoteBook.path)
                 else -> {
                     // 选择项显示解码后的条目名, 选中的仍是该条目的原始定位键
                     val index = stages.choose(
                         getString(Res.string.start_read), files.map { it.displayName }
                     ) ?: return@launch
                     files.getOrNull(index)
-                        ?.let { openArchiveEntry(book, it, remoteBook.size, remoteBook.path) }
+                        ?.let { openArchiveEntry(book, it, archiveSize, remoteBook.path) }
                 }
             }
         }
@@ -543,9 +552,57 @@ class RemoteBookViewModelShared(
         }
     }
 
-    /** 刷新当前路径 (对照 app Activity 拉顶栏刷新按钮)。 */
+    /** 刷新当前路径 (对照 app Activity 拉顶栏刷新按钮): 绕过并清空本页该目录缓存。 */
     fun refresh() {
-        loadPath(lastLoadedPath)
+        lastLoadedPath?.let { pathCache.remove(it) }
+        loadPath(lastLoadedPath, useCache = false)
+    }
+
+    /** 页面真退出: 丢弃本页目录缓存。 */
+    fun clearDirectoryCache() {
+        pathCache.clear()
+    }
+
+    /** 当前所在目录的引用 (右上角“把当前目录导入为目录书”用)。 */
+    fun currentDirRef(): String? = dirList.lastOrNull()?.path ?: rootBookUrl
+
+    /** 按来源串找当前目录已被导入成的目录书 (未导入返回 null)。 */
+    suspend fun findDirBook(dirRef: String): Book? = withContext(IoDispatcher) {
+        appDb.bookDao.getBook(FileBookRemoteImportShared.remoteOrigin(dirRef, serverID))
+    }
+
+    /** 打开已导入的目录书 (右上角菜单用: 没有条目对象时按目录引用直取)。 */
+    fun openDirBook(dirRef: String) {
+        val ref = FileBookRemoteImportShared.remoteOrigin(dirRef, serverID)
+        scope.launch {
+            val book = appDb.bookDao.getBook(ref) ?: return@launch
+            withContext(mainDispatcher) { onStartRead(book, ref) }
+        }
+    }
+
+    /**
+     * 把远程目录导入为目录书。
+     *
+     * 导入本身与本地目录书共用同一套落库流程; 书目信息/封面按目录里的刮削产物补。
+     */
+    fun importDirBook(dirRef: String, dirType: LocalMediaDirType, onDone: (Book?) -> Unit) {
+        scope.launch {
+            // 目录引用转成远程引用 (带服务器身份) 后才是目录书的书籍地址
+            val ref = FileBookRemoteImportShared.remoteOrigin(dirRef, serverID)
+            val result = runCatching {
+                withContext(IoDispatcher) {
+                    operations.importMediaDir(ref, dirType)
+                }
+            }
+            withContext(mainDispatcher) {
+                result.onSuccess { onDone(it) }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    AppLog.put("导入目录书失败\n${e.message}", e)
+                    Toasters.get().toast("导入目录书失败\n${e.message}")
+                    onDone(null)
+                }
+            }
+        }
     }
 
     /**
@@ -679,11 +736,14 @@ private class DefaultRemoteBookConnectionProvider : RemoteBookConnectionProvider
 }
 
 interface RemoteBookOperations {
-    suspend fun listFiles(
+
+    /** 列目录条目。 */
+    suspend fun listEntries(
         path: String,
         authorization: Authorization,
         authProvider: WebDavAuthProvider? = null,
-    ): List<WebDavFile>
+        serverID: Long? = null,
+    ): List<RemoteBookEntry>
 
     suspend fun importRemoteBook(
         authorization: Authorization,
@@ -691,14 +751,28 @@ interface RemoteBookOperations {
         serverID: Long?,
         remoteBook: RemoteBook,
     )
+
+    /** 目录书导入。 */
+    suspend fun importMediaDir(dirRef: String, dirType: LocalMediaDirType): Book
 }
 
 private class DefaultRemoteBookOperations : RemoteBookOperations {
-    override suspend fun listFiles(
+    override suspend fun listEntries(
         path: String,
         authorization: Authorization,
         authProvider: WebDavAuthProvider?,
-    ): List<WebDavFile> = WebDav(path, authorization, authProvider).listFiles()
+        serverID: Long?,
+    ): List<RemoteBookEntry> {
+        return WebDav(path, authorization, authProvider).listFiles().map { file ->
+            RemoteBookEntry(
+                name = file.displayName,
+                path = file.path,
+                size = file.size,
+                lastModified = file.lastModify,
+                isDir = file.isDir,
+            )
+        }
+    }
 
     override suspend fun importRemoteBook(
         authorization: Authorization,
@@ -716,4 +790,7 @@ private class DefaultRemoteBookOperations : RemoteBookOperations {
             downloadFile = true,
         )
     }
+
+    override suspend fun importMediaDir(dirRef: String, dirType: LocalMediaDirType): Book =
+        FileBookRemoteImportShared.importRemoteMediaDir(dirRef, dirType)
 }

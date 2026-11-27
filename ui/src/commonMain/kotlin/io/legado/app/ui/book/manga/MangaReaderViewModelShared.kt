@@ -770,7 +770,9 @@ class MangaReaderViewModelShared(
                         }
                         return@launchIfIdleLeased
                     }
-                val cached = BookStorageProviders.get().getContent(book, chapter)
+                // 本地书 (含媒体/漫画目录书) 的正文按需解析/列举目录, 是同步磁盘/远程目录读取:
+                // 不能占主线程 (iOS/鸿蒙主线程同步桥会直接失败), 与文本正文读取同走 IO
+                val cached = withContext(IoDispatcher) { BookStorageProviders.get().getContent(book, chapter) }
                 if (cached != null) {
                     contentLoadFinish(chapter, cached, book, source, generation, lease)
                     handedOff = true

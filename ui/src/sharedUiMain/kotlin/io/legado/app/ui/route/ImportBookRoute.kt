@@ -9,8 +9,8 @@ import io.legado.app.constant.AppPattern
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.toast.Toasters
-import io.legado.app.model.fileBook.LocalMediaDirType
 import io.legado.app.ui.book.import.ImportFileItem
+import io.legado.app.ui.book.import.chooseMediaDirType
 import io.legado.app.ui.book.import.local.ImportBookScreen
 import io.legado.app.ui.book.import.local.ImportBookScreenModel
 import io.legado.app.ui.book.import.local.ImportBookShared
@@ -20,19 +20,12 @@ import io.legado.app.ui.compose.platform.AppBackHandler
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.FileFilter
 import io.legado.app.ui.root.ImportStageDialog
-import io.legado.app.ui.root.ImportStageHost
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.PlatformServiceProviders
 import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.ScreenModelStore
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import legado.ui.generated.resources.Res
-import legado.ui.generated.resources.audio
-import legado.ui.generated.resources.book_type_comic
-import legado.ui.generated.resources.explore_style_video
-import legado.ui.generated.resources.import_media_dir
-import org.jetbrains.compose.resources.getString
 
 /**
  * 导入本地书籍 shared 路由入口。
@@ -217,25 +210,4 @@ fun ImportBookRoute(
     }
 
     ImportBookScreen(state = state, actions = actions)
-}
-
-/**
- * 目录书内容类型三选一 (溢出菜单“导入媒体目录”与目录长按两个入口共用)。
- *
- * @return 选定的类型; 用户取消返回 null
- */
-private suspend fun chooseMediaDirType(stages: ImportStageHost): LocalMediaDirType? {
-    val selected = stages.choose(
-        getString(Res.string.import_media_dir),
-        listOf(
-            getString(Res.string.explore_style_video),
-            getString(Res.string.audio),
-            getString(Res.string.book_type_comic),
-        ),
-    ) ?: return null
-    return when (selected) {
-        0 -> LocalMediaDirType.video
-        1 -> LocalMediaDirType.audio
-        else -> LocalMediaDirType.comic
-    }
 }

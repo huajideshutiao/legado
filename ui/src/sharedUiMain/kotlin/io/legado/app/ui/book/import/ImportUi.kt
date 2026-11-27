@@ -39,10 +39,17 @@ import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.compose.theme.LocalEInk
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.ConvertUtils
+import io.legado.app.model.fileBook.LocalMediaDirType
+import io.legado.app.ui.root.ImportStageHost
+import org.jetbrains.compose.resources.getString
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.ic_book_has
 import legado.ui.generated.resources.ic_folder
 import legado.ui.generated.resources.ic_folder_open
+import legado.ui.generated.resources.import_media_dir
+import legado.ui.generated.resources.explore_style_video
+import legado.ui.generated.resources.audio
+import legado.ui.generated.resources.book_type_comic
 import org.jetbrains.compose.resources.painterResource
 
 /*
@@ -177,6 +184,11 @@ fun ImportFileRow(
                     Modifier.align(Alignment.Center)
                 )
 
+                isDir && onBookShelf -> RowIcon(
+                    painterResource(Res.drawable.ic_book_has),
+                    Modifier.align(Alignment.Center)
+                )
+
                 isDir -> RowIcon(
                     painterResource(Res.drawable.ic_folder),
                     Modifier.align(Alignment.Center)
@@ -223,18 +235,24 @@ fun ImportFileRow(
                             .background(colors.accent)
                             .padding(horizontal = DesignTokens.spacingXs),
                     )
-                    Text(
-                        text = ConvertUtils.formatFileSize(size),
-                        color = colors.secondaryText,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(start = DesignTokens.spacingLg),
-                    )
-                    Text(
-                        text = AppConst.dateFormat.format(lastModified),
-                        color = colors.secondaryText,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(start = DesignTokens.spacingLg),
-                    )
+                    // 服务端未给大小时 (size < 0) 不显示大小, 避免误报 0B
+                    if (size >= 0) {
+                        Text(
+                            text = ConvertUtils.formatFileSize(size),
+                            color = colors.secondaryText,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(start = DesignTokens.spacingLg),
+                        )
+                    }
+                    // 服务端未给修改时间时 (0) 不显示, 避免写死成 1970
+                    if (lastModified > 0) {
+                        Text(
+                            text = AppConst.dateFormat.format(lastModified),
+                            color = colors.secondaryText,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(start = DesignTokens.spacingLg),
+                        )
+                    }
                 }
             }
         }
@@ -270,5 +288,26 @@ fun ImportMenuItem(text: String, onClick: () -> Unit) {
         onClick = onClick,
     ) {
         Text(text, color = AppTheme.colors.primaryText)
+    }
+}
+
+/**
+ * 目录书内容类型三选一 (本地导入页的“导入媒体目录”与远程书籍页的目录导入两个渠道共用)。
+ *
+ * @return 选定的类型; 用户取消返回 null
+ */
+internal suspend fun chooseMediaDirType(stages: ImportStageHost): LocalMediaDirType? {
+    val selected = stages.choose(
+        getString(Res.string.import_media_dir),
+        listOf(
+            getString(Res.string.explore_style_video),
+            getString(Res.string.audio),
+            getString(Res.string.book_type_comic),
+        ),
+    ) ?: return null
+    return when (selected) {
+        0 -> LocalMediaDirType.video
+        1 -> LocalMediaDirType.audio
+        else -> LocalMediaDirType.comic
     }
 }

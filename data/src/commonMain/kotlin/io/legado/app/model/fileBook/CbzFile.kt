@@ -275,48 +275,7 @@ class CbzFile(var book: Book) {
             } finally {
                 runCatching { input.close() }
             }
-            val doc = Ksoup.parse(xml, parser = Parser.xmlParser())
-
-            fun field(tag: String) =
-                doc.selectFirst(tag)?.text()?.trim()?.takeUnless { it.isBlank() }
-
-            val title = field("Title")
-            val series = field("Series")
-            val volume = field("Volume")
-            val number = field("Number")
-            (title ?: buildString {
-                series?.let(::append)
-                volume?.let { append(" Vol.").append(it) }
-                number?.let { append(" #").append(it) }
-            }.takeIf { it.isNotBlank() })?.let { book.name = it }
-
-            (field("Writer")
-                ?: field("Penciller")
-                ?: field("Inker")
-                ?: field("CoverArtist"))
-                ?.split(",")
-                ?.map { it.trim() }
-                ?.filter { it.isNotEmpty() }
-                ?.joinToString("\n")
-                ?.takeUnless { it.isBlank() }
-                ?.let { book.author = it }
-
-            field("Summary")?.let { book.intro = it }
-
-            val date = listOfNotNull(field("Year"), field("Month"), field("Day"))
-                .joinToString("-").takeIf { it.isNotBlank() }
-            val kinds = listOfNotNull(
-                field("Genre"),
-                field("Tags"),
-                field("Characters"),
-                field("Teams"),
-                field("Publisher"),
-                field("LanguageISO"),
-                date,
-            ).flatMap { it.split(",", "，", ";").map(String::trim) }
-                .filter { it.isNotBlank() }
-                .distinct()
-            if (kinds.isNotEmpty()) book.kind = kinds.joinToString(",")
+            applyComicInfoXml(book, xml)
         }.onFailure { AppLog.put("解析ComicInfo.xml失败\n${it.message}", it) }
     }
 
@@ -386,7 +345,6 @@ class CbzFile(var book: Book) {
 /**
  * 把 ComicInfo XML 文本里的元数据写进书。
  *
- * 压缩包内自带的 ComicInfo 与目录里的外部 ComicInfo 侧车共用这一份解析:
  * Title 缺失时用 系列 + 卷/期 拼; 作者取 Writer/Penciller/Inker/CoverArtist; 简介取 Summary。
  */
 fun applyComicInfoXml(book: Book, xml: String) {

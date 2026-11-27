@@ -26,6 +26,7 @@ import legado.ui.generated.resources.empty
 import legado.ui.generated.resources.help
 import legado.ui.generated.resources.ic_baseline_sort_24
 import legado.ui.generated.resources.ic_refresh_black_24dp
+import legado.ui.generated.resources.import_media_dir
 import legado.ui.generated.resources.log
 import legado.ui.generated.resources.refresh
 import legado.ui.generated.resources.remote_book
@@ -106,6 +107,9 @@ interface RemoteBookUiActions<T : ImportFileItem> {
     fun onAddSelectionToBookshelf()
     fun onItemClick(item: T)
     fun onItemLongClick(item: T)
+
+    /** 右上角菜单: 把当前所在目录导入为目录书 (类型由调用方再选)。 */
+    fun onImportCurrentDir()
 }
 
 /**
@@ -213,6 +217,9 @@ private fun <T : ImportFileItem> RemoteBookActions(
     OverflowMenu { dismiss ->
         ImportMenuItem(stringResource(Res.string.server_config)) {
             dismiss(); actions.onShowServersDialog()
+        }
+        ImportMenuItem(stringResource(Res.string.import_media_dir)) {
+            dismiss(); actions.onImportCurrentDir()
         }
         ImportMenuItem(stringResource(Res.string.help)) {
             dismiss(); actions.onShowWebDavHelp()

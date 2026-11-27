@@ -1,6 +1,7 @@
 package io.legado.app.model.audio
 
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.Status
 import io.legado.app.data.entities.Book
@@ -11,6 +12,7 @@ import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isVideo
+import io.legado.app.help.book.resolveWebDavPlayable
 import io.legado.app.help.casUpdate
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.coroutine.SingleJobSlot
@@ -19,6 +21,7 @@ import io.legado.app.model.Lrc
 import io.legado.app.model.LrcParser
 import io.legado.app.model.ResourceUrlPreloader
 import io.legado.app.model.analyzeRule.AnalyzeRuleCore
+import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.audio.AudioPlayManager.Companion.NO_SEEK
 import io.legado.app.model.chapter.ChapterLoadingGuard
 import io.legado.app.model.chapter.ChapterTocUpdater
@@ -709,7 +712,20 @@ class AudioPlayManager(
         chapter: BookChapter,
     ): PlayContent {
         cachedMediaUri(book, chapter)?.let { return PlayContent(it, fromCache = true) }
-        if (book.isLocalMediaBook()) return PlayContent(chapter.url, fromCache = false)
+        if (book.isLocalMediaBook()) {
+            val url = chapter.url
+            // 远程目录书的章址是远程引用: 换成可播直链并把认证头随链接带给播放器
+            // (与视频书同一条解析; 非远程引用保持原样)
+            if (url.startsWith(BookType.webDavTag)) {
+                resolveWebDavPlayable(url)?.let { (playUrl, headers) ->
+                    val urlWithHeaders = CustomUrl(playUrl)
+                        .putAttribute("headers", headers)
+                        .toString()
+                    return PlayContent(urlWithHeaders, fromCache = false)
+                }
+            }
+            return PlayContent(url, fromCache = false)
+        }
         val content = chapter.resourceUrl
             ?: getContentAwait(requireNotNull(bookSource), book, chapter, needSave = false)
         return PlayContent(content, fromCache = false)

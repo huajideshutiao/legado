@@ -39,6 +39,20 @@ data class RemoteBook(
     override val itemKey get() = path
 
     /**
+     * 次级构造: 渠道无关的远程条目 → 远程书条目。
+     *
+     * [size] 为 -1 表示服务端未给大小 (界面不显示大小, 导入压缩包前现场探测)。
+     * 目录条目 [RemoteBookEntry.isDir] 为真时 contentType 保持 "folder"。
+     */
+    constructor(entry: RemoteBookEntry) : this(
+        entry.name,
+        entry.path,
+        entry.size,
+        entry.lastModified,
+        contentType = if (entry.isDir) "folder" else entry.name.substringAfterLast("."),
+    )
+
+    /**
      * 次级构造: 仅设置 contentType, 不查询书架状态 (isOnBookShelf 默认 false)。
      * 书架状态查询请用 [create] 工厂函数 (suspend)。
      */
@@ -68,3 +82,17 @@ data class RemoteBook(
     }
 
 }
+
+/**
+ * 渠道无关的远程条目 (列目录产物)。
+ *
+ * [path] 是 WebDav 文件/目录的完整地址, 由远程列目录与导入逻辑消费。
+ */
+data class RemoteBookEntry(
+    val name: String,
+    val path: String,
+    /** -1 = 服务端未给大小 */
+    val size: Long,
+    val lastModified: Long,
+    val isDir: Boolean,
+)

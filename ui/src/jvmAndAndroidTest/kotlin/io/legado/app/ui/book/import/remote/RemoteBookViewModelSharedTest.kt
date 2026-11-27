@@ -2,8 +2,10 @@ package io.legado.app.ui.book.import.remote
 
 import io.legado.app.lib.webdav.Authorization
 import io.legado.app.lib.webdav.WebDavAuthProvider
-import io.legado.app.lib.webdav.WebDavFile
+import io.legado.app.model.fileBook.LocalMediaDirType
 import io.legado.app.model.remote.RemoteBook
+import io.legado.app.model.remote.RemoteBookEntry
+import io.legado.app.data.entities.Book
 import io.legado.app.ui.root.ImportConfirmAction
 import io.legado.app.ui.root.ImportStageHost
 import kotlinx.coroutines.CoroutineScope
@@ -17,11 +19,12 @@ class RemoteBookViewModelSharedTest {
     private val viewModel = RemoteBookViewModelShared(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
         operations = object : RemoteBookOperations {
-            override suspend fun listFiles(
+            override suspend fun listEntries(
                 path: String,
                 authorization: Authorization,
                 authProvider: WebDavAuthProvider?,
-            ): List<WebDavFile> = emptyList()
+                serverID: Long?,
+            ): List<RemoteBookEntry> = emptyList()
 
             override suspend fun importRemoteBook(
                 authorization: Authorization,
@@ -29,6 +32,9 @@ class RemoteBookViewModelSharedTest {
                 serverID: Long?,
                 remoteBook: RemoteBook,
             ) = Unit
+
+            override suspend fun importMediaDir(dirRef: String, dirType: LocalMediaDirType): Book =
+                error("测试不导入目录书")
         },
         // 本测试不触发选择阶段; 显式给一个"用户取消"的桩, 不用可空兜底
         stages = object : ImportStageHost {
