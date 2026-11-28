@@ -218,7 +218,7 @@ fun ExploreShowRoute(
                 vm.toggleFavorite()
             }
 
-            // 菜单 - 刷新: 重拉第一页 (对齐注册的 refreshHandler 语义)
+            // 下拉/F5 刷新: 重拉第一页 (对齐注册的 refreshHandler 语义)
             override fun onRefresh() {
                 refresh()
             }

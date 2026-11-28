@@ -52,7 +52,7 @@ fun Modifier.pullToRefresh(
     onRefresh: () -> Unit,
 ): Modifier = composed {
     SideEffect {
-        if (state.externalRefreshing && !isRefreshing) {
+        if (!isRefreshing) {
             state.manualRefreshRequested = false
         }
         state.externalRefreshing = isRefreshing

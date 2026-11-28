@@ -62,22 +62,23 @@ import io.legado.app.ui.root.rememberSharedCoverSourceBinding
 import io.legado.app.ui.compose.component.AppTitleBar
 import io.legado.app.ui.compose.component.FastScrollLazyVerticalGrid
 import io.legado.app.ui.compose.component.FastScrollLazyVerticalStaggeredGrid
+import io.legado.app.ui.compose.component.PullToRefreshDefaults
 import io.legado.app.ui.compose.component.listItemFocus
 import io.legado.app.ui.compose.component.OverflowMenu
+import io.legado.app.ui.compose.component.pullToRefresh
+import io.legado.app.ui.compose.component.rememberPullToRefreshState
 import io.legado.app.ui.compose.component.rememberResponsiveColumns
 import io.legado.app.ui.compose.component.rememberResponsiveStaggeredGridColumns
 import io.legado.app.ui.compose.platform.rememberPainter
 import io.legado.app.ui.compose.theme.AppTheme
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.explore_cols
-import legado.ui.generated.resources.ic_refresh_black_24dp
 import legado.ui.generated.resources.ic_star
 import legado.ui.generated.resources.ic_star_border
 import legado.ui.generated.resources.in_favorites
 import legado.ui.generated.resources.intro_show_null
 import legado.ui.generated.resources.login
 import legado.ui.generated.resources.out_favorites
-import legado.ui.generated.resources.refresh
 import legado.ui.generated.resources.source_filter_rule
 import legado.ui.generated.resources.switchLayout
 import org.jetbrains.compose.resources.painterResource
@@ -98,7 +99,6 @@ import org.jetbrains.compose.resources.stringResource
  *   - in_favorites       已收藏 (收藏菜单项文案)
  *   - out_favorites      未收藏 (收藏菜单项文案)
  *   - switchLayout       布局切换 contentDescription
- *   - refresh            刷新按钮 (标题栏常显, contentDescription)
  *   - login              书源登录菜单项 (书源带登录入口时显示)
  *   - source_filter_rule 源过滤规则菜单
  *   - bottom_line        到底文案
@@ -213,7 +213,7 @@ interface ExploreShowUiActions {
     /** 菜单 - 切换收藏/取消收藏 (原标题栏星标按钮移入菜单) */
     fun onToggleFavorite()
 
-    /** 菜单 - 刷新列表 (清空 books + 重拉第一页, 对照 registerRefreshHandler 语义) */
+    /** 下拉/F5 刷新列表 (清空 books + 重拉第一页, 对照 registerRefreshHandler 语义) */
     fun onRefresh()
 
     /** 菜单 - 书源登录 (宿主弹登录 Overlay; 仅 canLogin 时菜单显示) */
@@ -255,7 +255,7 @@ interface ExploreShowUiActions {
 /**
  * 发现结果页 Composable (KMP 版, 下沉自 app 端 ExploreShowScreen.kt)。
  *
- * 标题栏 (收藏/布局切换/溢出) + 参数 chip 行 + 三 tier 结果列表 + 触底加载 footer。
+ * 标题栏 (收藏/布局切换/溢出) + 参数 chip 行 + 下拉刷新结果列表 + 触底加载 footer。
  * 三 tier 条目与 SearchScreen 同构 (对照 item_bookshelf_list/grid、item_explore_video)。
  *
  * @param state 展示状态
@@ -292,6 +292,8 @@ fun ExploreShowScreen(
         state.books.mapTo(HashSet()) { it.coverResourceKey(actions.isInBookshelf(it)) }
     }
     SideEffect { coverRatioState?.updateActiveResources(activeCoverResources) }
+    val pullState = rememberPullToRefreshState()
+    val isRefreshing = state.books.isEmpty() && state.footerLoading
     Column(Modifier.fillMaxSize()) {
         AppTitleBar(
             title = state.title,
@@ -312,7 +314,17 @@ fun ExploreShowScreen(
             onResetFilters = actions::onPluginFiltersReset,
             onEditingChanged = actions::onPluginFilterEditingChanged,
         )
-        ResultArea(state, actions, videoItemSlot, coverSlot, Modifier.weight(1f))
+        Box(Modifier.weight(1f)) {
+            ResultArea(
+                state, actions, videoItemSlot, coverSlot,
+                Modifier.fillMaxSize().pullToRefresh(isRefreshing, pullState, onRefresh = actions::onRefresh),
+            )
+            PullToRefreshDefaults.Indicator(
+                state = pullState,
+                isRefreshing = isRefreshing,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
     }
 }
 
@@ -321,14 +333,6 @@ fun ExploreShowScreen(
 @Composable
 private fun ExploreActions(state: ExploreShowUiState, actions: ExploreShowUiActions) {
     val colors = AppTheme.colors
-    // 刷新: 常显且位于操作行第一个 (对照原 explore_bar 标题栏刷新入口; 原实现藏在溢出菜单, 非恒显)
-    IconButton(onClick = actions::onRefresh) {
-        Icon(
-            painter = painterResource(Res.drawable.ic_refresh_black_24dp),
-            contentDescription = stringResource(Res.string.refresh),
-            tint = colors.primaryText,
-        )
-    }
     // 收藏: 常显星标按钮 (对齐原版 menu_star: ic_star/ic_star_border, 文案随状态切 in/out_favorites)
     IconButton(onClick = actions::onToggleFavorite) {
         Icon(
