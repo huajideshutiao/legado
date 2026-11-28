@@ -654,8 +654,6 @@
     <string name="upload_book_success">上傳成功</string>
     <string name="upload_to_remote">上傳</string>
     <string name="add_remote_book">遠程書籍</string>
-    <string name="bitmap_cache_size_summary">目前最大快取 %s MB</string>
-    <string name="bitmap_cache_size">圖片繪製快取</string>
     <string name="error_decode_bitmap">圖片解碼失敗</string>
     <string name="error_image_url_empty">圖片連結為空，檢查取代淨化規則</string>
     <string name="variable_comment">變量說明（variableComment）</string>

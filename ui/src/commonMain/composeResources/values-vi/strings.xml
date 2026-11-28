@@ -645,8 +645,6 @@
     <string name="upload_book_success">Tải lên thành công</string>
     <string name="upload_to_remote">Tải lên</string>
     <string name="add_remote_book">Sách từ xa</string>
-    <string name="bitmap_cache_size_summary">Kích thước bộ đệm tối đa hiện tại %s MB</string>
-    <string name="bitmap_cache_size">Kích thước bộ đệm bitmap</string>
     <string name="error_decode_bitmap">Giải mã bitmap thất bại</string>
     <string name="error_image_url_empty">URL hình ảnh trống, kiểm tra quy tắc thay thế</string>
     <string name="variable_comment">Mô tả biến (variableComment)</string>

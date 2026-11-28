@@ -239,12 +239,6 @@ interface AppConfigAccessor {
     /** Web 服务端口 (原 AppConfig.webPort), 默认 1122。合法区间校验在 WebServerManager.getPort。 */
     val webPort: Int
 
-    /** 图片缓存大小 MB (原 AppConfig.bitmapCacheSize), 默认 50。 */
-    val bitmapCacheSize: Int
-
-    /** 持久化 bitmapCacheSize (原 AppConfig.bitmapCacheSize = value), 供 ImageProvider 下沉后修正非法值。 */
-    fun setBitmapCacheSize(value: Int)
-
     /** 源编辑最大行数 (原 AppConfig.sourceEditMaxLine): 存储值不在 5..30 一律视为不限制, 返回 Int.MAX_VALUE。 */
     val sourceEditMaxLine: Int
 

@@ -381,13 +381,6 @@ class NativeAppConfigAccessor(
     override val webPort: Int
         get() = prefs.getInt(PreferKey.webPort, 1122)
 
-    override val bitmapCacheSize: Int
-        get() = prefs.getInt(PreferKey.bitmapCacheSize, 50)
-
-    override fun setBitmapCacheSize(value: Int) {
-        prefs.putInt(PreferKey.bitmapCacheSize, value)
-    }
-
     // 与 app 端 AppConfig.sourceEditMaxLine 语义一致: 设置界面 range 5..30,
     // 存储值不在该区间一律视为不限制 (兼容旧版写入的 Int.MAX_VALUE 与残留脏值)
     override val sourceEditMaxLine: Int

@@ -32448,8 +32448,6 @@ HSPLlegado/ui/generated/resources/String0_commonMainKt;->bg_alpha_delegate$lambd
 HSPLlegado/ui/generated/resources/String0_commonMainKt;->bg_color_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String0_commonMainKt;->bg_image_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String0_commonMainKt;->bg_image_import_failed_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
-HSPLlegado/ui/generated/resources/String0_commonMainKt;->bitmap_cache_size_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
-HSPLlegado/ui/generated/resources/String0_commonMainKt;->bitmap_cache_size_summary_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String0_commonMainKt;->body_title_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String0_commonMainKt;->book_change_source_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String0_commonMainKt;->book_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;

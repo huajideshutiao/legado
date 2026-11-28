@@ -356,7 +356,6 @@
     <string name="predictive_back_summary">从屏幕边缘滑动返回时页面跟着手指移动（Android 14 及以上），松手后按位移与速度决定是否返回；关闭后改为按下即判定。</string>
     <string name="user_agent">用户代理</string>
     <string name="threads_num_title">更新和搜索线程数（太多会卡顿）</string>
-    <string name="bitmap_cache_size">图片绘制缓存</string>
     <string name="clear_cache">清理缓存</string>
     <string name="clear_cache_summary">清除已下载书籍和字体缓存</string>
     <string name="clear_webview_data">清除 WebView 数据</string>
@@ -1349,7 +1348,6 @@ Windows: winget install shinchiro.mpv 或 scoop install mpv,
     <string name="bg_alpha">背景透明度</string>
     <string name="bg_color">背景颜色</string>
     <string name="bg_image">背景图片</string>
-    <string name="bitmap_cache_size_summary">当前最大缓存 %s MB</string>
     <string name="book_info_edit">书籍信息编辑</string>
     <string name="book_tree_uri_s">从其它应用打开的书籍保存位置</string>
     <string name="book_url">书籍地址</string>

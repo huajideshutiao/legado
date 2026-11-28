@@ -273,7 +273,6 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         return ua
     }
 
-    var bitmapCacheSize by intPref(PreferKey.bitmapCacheSize, 50)
     var showReadTitleBarAddition by boolPref(PreferKey.showReadTitleAddition, true)
 
     var sourceEditMaxLine: Int

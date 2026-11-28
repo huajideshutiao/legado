@@ -288,12 +288,6 @@ object WebBookProvidersImpl :
 
     // ---- Web 服务 / 其他 ----
     override val webPort: Int get() = AppConfig.webPort
-    override val bitmapCacheSize: Int get() = AppConfig.bitmapCacheSize
-
-    // ImageProvider 下沉新增: 持久化 bitmapCacheSize (原 AppConfig.bitmapCacheSize = value)
-    override fun setBitmapCacheSize(value: Int) {
-        AppConfig.bitmapCacheSize = value
-    }
     override val sourceEditMaxLine: Int get() = AppConfig.sourceEditMaxLine
     override val welcomeShowTime: Int get() = AppConfig.welcomeShowTime
 

@@ -1,9 +1,7 @@
 package io.legado.app.help.image
 
 import androidx.compose.ui.graphics.ImageBitmap
-import io.legado.app.constant.PreferKey
 import io.legado.app.help.CommonLruCache
-import io.legado.app.help.config.PreferenceProviders
 
 /**
  * 正文图片位图的唯一存放处与字节预算所有者。
@@ -25,43 +23,23 @@ interface BodyImageStore {
     fun clearBook(bookKey: String)
 
     fun clear()
-
-    /** 按当前设置立即裁剪到新上限。 */
-    fun applyBudget()
 }
 
 /** 位图占用字节的 Int 口径 (CommonLruCache 的 sizeOf 是 Int)。 */
 internal fun ImageBitmap.byteSizeInt(): Int =
     byteSize().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
-/** 正文图片表的字节上限 (设置值全额), 供 LRU 的 Int 上限使用。 */
+/** 正文图片表的字节上限 (固定 50MiB), 供 LRU 的 Int 上限使用。 */
 internal fun bodyImageCacheLimit(): Int =
     bodyImageCacheMaxBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
-/**
- * 非 Android 端的正文图片表: [CommonLruCache] 的字节 LRU, 上限取设置项 `bitmapCacheSize` 全额。
- *
- * 预算订阅归本表自己所有: 对象初始化时 (对象本身就是进程级单例, 初始化天然只一次)
- * 按当前设置对齐并订阅后续变化, 不靠某个 UI 入口先跑过。
- */
+/** 非 Android 端的正文图片表: [CommonLruCache] 的字节 LRU, 上限固定 50MiB。 */
 internal object InMemoryBodyImageStore : BodyImageStore {
 
     private val cache = CommonLruCache<String, ImageBitmap>(
         maxSize = bodyImageCacheLimit(),
         sizeOf = { _, bitmap -> bitmap.byteSizeInt() },
     )
-
-    init {
-        // 预算归本表 (真实缓存所有者): 先注册监听再同步读一次当前设置,
-        // 否则另一线程在“读→注册”之间改设置会漏事件
-        val prefs = PreferenceProviders.get()
-        prefs.addPreferenceChangeListener { key ->
-            if (key.isEmpty() || key == PreferKey.bitmapCacheSize) {
-                cache.resize(bodyImageCacheLimit())
-            }
-        }
-        cache.resize(bodyImageCacheLimit())
-    }
 
     override fun peek(key: String): ImageBitmap? = cache[key]
 
@@ -80,10 +58,6 @@ internal object InMemoryBodyImageStore : BodyImageStore {
 
     override fun clear() {
         cache.snapshot().keys.forEach { cache.remove(it) }
-    }
-
-    override fun applyBudget() {
-        cache.resize(bodyImageCacheLimit())
     }
 }
 

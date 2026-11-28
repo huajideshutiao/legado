@@ -12,7 +12,6 @@ import legado.ui.generated.resources.add_to_text_context_menu_s
 import legado.ui.generated.resources.add_to_text_context_menu_t
 import legado.ui.generated.resources.audio_play_wake_lock
 import legado.ui.generated.resources.auto_check_update
-import legado.ui.generated.resources.bitmap_cache_size
 import legado.ui.generated.resources.book_info_delete_alert_summary
 import legado.ui.generated.resources.book_info_delete_alert_title
 import legado.ui.generated.resources.book_tree_uri_t
@@ -83,7 +82,6 @@ import org.jetbrains.compose.resources.stringResource
 fun OtherConfigScreen(
     userAgentSummary: String,
     bookTreeUriSummary: String,
-    bitmapCacheSummary: String,
     preDownloadSummary: String,
     webPortSummary: String,
     threadCountSummary: String,
@@ -91,7 +89,6 @@ fun OtherConfigScreen(
     onUserAgent: () -> Unit,
     onBookTreeUri: () -> Unit,
     onUploadRule: () -> Unit,
-    onBitmapCacheSize: () -> Unit,
     onPreDownloadNum: () -> Unit,
     onWebPort: () -> Unit,
     onCleanCache: () -> Unit,
@@ -151,7 +148,6 @@ fun OtherConfigScreen(
     val titleUploadRule = stringResource(Res.string.direct_link_upload_rule)
     val summaryUploadRule = stringResource(Res.string.direct_link_upload_rule_summary)
     val summaryCronet = stringResource(Res.string.pref_cronet_summary)
-    val titleBitmapCache = stringResource(Res.string.bitmap_cache_size)
     val titlePreDownload = stringResource(Res.string.pre_download)
     val titleReplaceEnable = stringResource(Res.string.replace_enable_default_t)
     val summaryReplaceEnable = stringResource(Res.string.replace_enable_default_s)
@@ -282,11 +278,6 @@ fun OtherConfigScreen(
                     defaultValue = false,
                 )
             }
-            preference(
-                title = titleBitmapCache,
-                summary = bitmapCacheSummary,
-                onClick = onBitmapCacheSize,
-            )
             preference(
                 title = titlePreDownload,
                 summary = preDownloadSummary,

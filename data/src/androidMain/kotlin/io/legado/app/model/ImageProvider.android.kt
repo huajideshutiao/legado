@@ -12,14 +12,11 @@ import androidx.collection.LruCache
 import com.caverock.androidsvg.SVG
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
-import io.legado.app.constant.PreferKey
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.BookHelpProviders
 import io.legado.app.help.book.isEpub
-import io.legado.app.help.config.AppConfigProviders
-import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.copyToFileAtomically
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.i18n.AppStringKey
@@ -35,10 +32,7 @@ import kotlin.math.max
 actual typealias ImageProviderBitmap = Bitmap
 actual typealias ImageProviderSize = Size
 
-/**
- * 缓存bitmap LruCache实现 (原版 BitmapLruCache, 继承 androidx.collection.LruCache)。
- * sizeOf 按字节计, 上限由使用方在设置项变化时 `resize` 落实。
- */
+/** 缓存 bitmap 的 LruCache (继承 androidx.collection.LruCache), sizeOf 按字节计, 上限固定。 */
 actual class ImageProviderLruCache actual constructor() :
     LruCache<String, Bitmap>(ImageProvider.cacheSize) {
 
@@ -66,7 +60,6 @@ actual class ImageProviderLruCache actual constructor() :
  * 依赖替换:
  * - `appCtx` → [sharedAppContext] (shared androidMain 不依赖 splitties)
  * - `R.drawable.image_loading_error` → 经 ImageErrorBytesProviders 注入 (资源单点在 :ui)
- * - `AppConfig.bitmapCacheSize` → [AppConfigProviders.get] + `setBitmapCacheSize`
  * - `BookHelp.getImage/isImageExist/saveImage` → [BookHelpProviders.get]
  * - `FileUtils.createFileIfNotExist` + `FileOutputStream` 直写 → [copyToFileAtomically] (同目录临时件 + 改名就位)
  * - `appCtx.toastOnUi` → [Toasters.get].toast
@@ -85,41 +78,15 @@ actual object ImageProvider {
             ?: error("decode image_loading_error failed")
     }
 
-    /**
-     * 缓存上限 (字节)。
-     * filePath bitmap
-     *
-     * 读取时修正设置越界值; 容量只由预算订阅方在设置变化时 `resize`,
-     * 图片写入只按当前上限裁剪, 不抬回旧上限。
-     */
+    /** 1MiB 字节数。 */
     private const val M = 1024 * 1024
 
-    actual val cacheSize: Int
-        get() {
-            val config = AppConfigProviders.get()
-            if (config.bitmapCacheSize !in 1..1024) {
-                config.setBitmapCacheSize(50)
-            }
-            return config.bitmapCacheSize * M
-        }
+    /** 正文图片位图缓存上限, 固定 50MiB。 */
+    actual val cacheSize: Int = 50 * M
 
     actual val bitmapLruCache: ImageProviderLruCache = ImageProviderLruCache()
 
-    init {
-        // 预算归本表 (真实缓存所有者): 先注册监听再同步读一次当前设置,
-        // 否则另一线程在“读→注册”之间改设置会漏事件。
-        // web 出图这类无界面路径直接用本对象, 因此不靠界面入口先跑过。
-        val prefs = PreferenceProviders.get()
-        prefs.addPreferenceChangeListener { key ->
-            if (key.isEmpty() || key == PreferKey.bitmapCacheSize) {
-                bitmapLruCache.resize(cacheSize)
-            }
-        }
-        bitmapLruCache.resize(cacheSize)
-    }
-
     actual fun put(key: String, bitmap: Bitmap) {
-        // 容量只由预算所有者改: 写入只服从库当前上限。
         // 单张超上限不写入也不留旧值, 当前显示方仍持有该位图
         if (bitmap.byteCount > bitmapLruCache.maxSize()) {
             bitmapLruCache.remove(key)

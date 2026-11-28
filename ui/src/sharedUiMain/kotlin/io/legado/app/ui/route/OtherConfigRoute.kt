@@ -33,8 +33,6 @@ import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.ScreenModelStore
 import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
-import legado.ui.generated.resources.bitmap_cache_size
-import legado.ui.generated.resources.bitmap_cache_size_summary
 import legado.ui.generated.resources.book_tree_uri_s
 import legado.ui.generated.resources.cancel
 import legado.ui.generated.resources.clear_cache
@@ -86,7 +84,6 @@ fun OtherConfigRoute(
     val preDownloadFormat = stringResource(Res.string.pre_download_s)
     val threadCountFormat = stringResource(Res.string.threads_num)
     val webPortFormat = stringResource(Res.string.web_port_summary)
-    val bitmapCacheFormat = stringResource(Res.string.bitmap_cache_size_summary)
     val bookTreeUriSStr = stringResource(Res.string.book_tree_uri_s)
 
     // 弹窗/Toast 文案 (对照 app 端 R.string.xxx, 预解析供非 Composable lambda 使用)
@@ -98,7 +95,6 @@ fun OtherConfigRoute(
 
     // 弹窗显示状态 (对照 app 端各 showXxx / onXxx 点击型交互)
     var showUserAgentDialog by remember { mutableStateOf(false) }
-    var showBitmapCachePicker by remember { mutableStateOf(false) }
     var showPreDownloadPicker by remember { mutableStateOf(false) }
     var showWebPortPicker by remember { mutableStateOf(false) }
     var showThreadCountPicker by remember { mutableStateOf(false) }
@@ -126,11 +122,6 @@ fun OtherConfigRoute(
                 pref.getStringOrNull(PreferKey.defaultBookTreeUri) ?: bookTreeUriSStr
             )
         }
-        if (state.bitmapCacheSummary.isEmpty()) {
-            screenModel.updateBitmapCacheSummary(
-                bitmapCacheFormat.replace("%s", appConfig.bitmapCacheSize.toString())
-            )
-        }
         if (state.preDownloadSummary.isEmpty()) {
             screenModel.updatePreDownloadSummary(
                 preDownloadFormat.replace("%s", appConfig.preDownloadNum.toString())
@@ -156,7 +147,6 @@ fun OtherConfigRoute(
         OtherConfigScreen(
             userAgentSummary = state.userAgentSummary,
             bookTreeUriSummary = state.bookTreeUriSummary,
-            bitmapCacheSummary = state.bitmapCacheSummary,
             preDownloadSummary = state.preDownloadSummary,
             webPortSummary = state.webPortSummary,
             threadCountSummary = state.threadCountSummary,
@@ -173,7 +163,6 @@ fun OtherConfigRoute(
                 }
             },
             onUploadRule = { platform.showDirectLinkUploadConfigDialog() },
-            onBitmapCacheSize = { showBitmapCachePicker = true },
             onPreDownloadNum = { showPreDownloadPicker = true },
             onWebPort = { showWebPortPicker = true },
             onCleanCache = { showCleanCacheConfirm = true },
@@ -221,23 +210,6 @@ fun OtherConfigRoute(
                 showUserAgentDialog = false
             },
             onDismiss = { showUserAgentDialog = false },
-        )
-    }
-
-    // 图片缓存大小 NumberPicker (对照 app 端 onBitmapCacheSize: 1..1024)
-    if (showBitmapCachePicker) {
-        NumberPickerDialog(
-            title = stringResource(Res.string.bitmap_cache_size),
-            value = appConfig.bitmapCacheSize,
-            range = 1..1024,
-            onConfirm = {
-                pref.putInt(PreferKey.bitmapCacheSize, it)
-                // 对照 app 端 onSharedPreferenceChanged: bitmap_cache_size_summary
-                screenModel.updateBitmapCacheSummary(
-                    bitmapCacheFormat.replace("%s", it.toString())
-                )
-            },
-            onDismiss = { showBitmapCachePicker = false },
         )
     }
 

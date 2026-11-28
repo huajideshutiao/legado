@@ -12,8 +12,7 @@ import io.legado.app.model.ImageProvider
  * 因此共用同一个字节预算, 不再是两张各吃设置的正文表。位图转换无拷贝:
  * `ImageBitmap.asAndroidBitmap()` / `Bitmap.asImageBitmap()` 只是包装同一个位图。
  *
- * 预算 (容量与订阅) 归 [ImageProvider] 自己所有: 它在对象初始化时就按当前设置对齐并订阅变化,
- * 因此本类不再单建订阅, 也不会把必要订阅变成可选。
+ * 预算容量归 [ImageProvider] 所有, 本类不自建预算。
  */
 private object AndroidBodyImageStore : BodyImageStore {
 
@@ -44,10 +43,6 @@ private object AndroidBodyImageStore : BodyImageStore {
 
     override fun clear() {
         lru.evictAll()
-    }
-
-    override fun applyBudget() {
-        lru.resize(ImageProvider.cacheSize)
     }
 }
 

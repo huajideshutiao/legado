@@ -500,10 +500,9 @@ class ReaderImageResolver(
     }
 }
 
-/** 宿主启动时注册共享图片解析器（desktop `Main.kt` / Android `MainActivity`）并安装图片缓存预算订阅。 */
+/** 宿主启动时注册共享图片解析器（desktop `Main.kt` / Android `MainActivity`）。 */
 fun registerReaderImageResolver() {
     ImageResolverProviders.register { book, chapter, bookSource ->
         ReaderImageResolver(book, chapter, bookSource)
     }
-    observeBitmapCacheBudget()
 }

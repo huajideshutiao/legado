@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.update
 data class OtherConfigUiState(
     val userAgentSummary: String = "",
     val bookTreeUriSummary: String = "",
-    val bitmapCacheSummary: String = "",
     val preDownloadSummary: String = "",
     val webPortSummary: String = "",
     val threadCountSummary: String = "",
@@ -31,10 +30,6 @@ class OtherConfigScreenModel : ScreenModel {
 
     fun updateBookTreeUriSummary(summary: String) {
         _state.update { it.copy(bookTreeUriSummary = summary) }
-    }
-
-    fun updateBitmapCacheSummary(summary: String) {
-        _state.update { it.copy(bitmapCacheSummary = summary) }
     }
 
     fun updatePreDownloadSummary(summary: String) {
