@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
 package io.legado.app.model.fileBook
 
 import io.legado.app.constant.AppLog
@@ -30,11 +32,13 @@ import platform.AVFoundation.AVMetadataCommonKeyArtwork
 import platform.AVFoundation.AVMetadataItem
 import platform.AVFoundation.AVMetadataKeySpaceCommon
 import platform.AVFoundation.AVURLAsset
+import platform.AVFoundation.commonMetadata
+import platform.AVFoundation.dataValue
+import platform.AVFoundation.metadataItemsFromArray
 import platform.CoreMedia.CMTimeMake
 import platform.Foundation.NSFileCoordinatorWritingForDeleting
 import platform.Foundation.NSFileCoordinatorWritingForReplacing
 import platform.Foundation.NSFileManager
-import platform.Foundation.NSData
 import platform.Foundation.NSURL
 import platform.Foundation.writeToFile
 import platform.UIKit.UIImage
@@ -173,9 +177,9 @@ class IosAuthorizedFileBookAccessor(
 
     private fun extractCover(asset: AVURLAsset, destPath: String): Boolean = runCatching {
         // 内嵌封面优先 (音频/视频都可能带)
-        val artwork = AVMetadataItem.metadataItemsFromArray(
+        val artwork = (AVMetadataItem.metadataItemsFromArray(
             asset.commonMetadata, AVMetadataCommonKeyArtwork, AVMetadataKeySpaceCommon,
-        )?.firstOrNull()?.dataValue as? NSData
+        ).firstOrNull() as? AVMetadataItem)?.dataValue
         if (artwork != null) {
             File(destPath).parentFile?.mkdirs()
             if (artwork.writeToFile(destPath, atomically = true)) return@runCatching true

@@ -520,7 +520,7 @@ final class ShareViewController: UIViewController {
         UTType.json.identifier,
         UTType.pdf.identifier,
         UTType.zip.identifier,
-        UTType.tar.identifier,
+        "public.tar-archive",
         UTType.gzip.identifier,
         "org.gnu.gnu-zip-tar-archive",
         UTType.mpeg4Movie.identifier,
