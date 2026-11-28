@@ -450,7 +450,7 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         host.controller.stopForAttempt(retiredId)
         manager.cancelProgressJob()
         isPaused = false
-        position = if (playNew) 0 else AudioPlayShared.book?.durChapterPos ?: 0
+        position = if (playNew) 0 else AudioPlayShared.durChapterPos
         url = playUrl
         // 必须在任何异步之前冻结本次装源输入; 平台不再从可变全局字段反查书/源/章。
         val book = AudioPlayShared.book
