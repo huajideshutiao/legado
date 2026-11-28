@@ -341,7 +341,8 @@ data class Book(
         @Serializable(with = LocalDateAsGsonSerializer::class)
         var startDate: LocalDate? = null,
         var startChapter: Int? = null,     // 用户设置的起始章节
-        var dailyChapters: Int = 3    // 用户设置的每日更新章节数
+        var dailyChapters: Int = 3,   // 用户设置的每日更新章节数
+        var mangaHorizontal: Boolean = true // 漫画左右翻页, 默认开启
     )
 
     /**

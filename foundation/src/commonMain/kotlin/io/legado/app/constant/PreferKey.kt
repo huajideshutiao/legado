@@ -95,7 +95,6 @@ object PreferKey {
     const val mangaPreDownloadNum = "mangaPreDownloadNum"
     const val mangaAutoPageSpeed = "mangaAutoPageSpeed"
     const val mangaFooterConfig = "mangaFooterConfig"
-    const val enableMangaHorizontalScroll = "enableMangaHorizontalScroll"
     const val hideMangaTitle = "hideMangaTitle"
     const val mangaColorFilter = "mangaColorFilter"
     const val enableMangaGray = "enableMangaGray"

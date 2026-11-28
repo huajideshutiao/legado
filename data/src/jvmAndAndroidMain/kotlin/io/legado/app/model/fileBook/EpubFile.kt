@@ -4,6 +4,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.REMOTE_ARCHIVE_META_VARIABLE
 import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.lib.epublib.domain.EpubBook
@@ -153,8 +154,9 @@ class EpubFile(var book: Book) {
         var eocd = 0L
         var central = 0L
         var entryCount = 0
-        // 从variable中恢复缓存的元数据（如果存在）
-        book.variable?.takeIf { it.startsWith("epub:") }?.substring(5)?.split(",")
+        // 从书籍变量中恢复缓存的元数据（如果存在）
+        book.getVariable(REMOTE_ARCHIVE_META_VARIABLE)
+            .takeIf { it.startsWith("epub:") }?.substring(5)?.split(",")
             ?.let { p ->
                 eocd = p.getOrNull(0)?.toLongOrNull() ?: 0L
                 central = p.getOrNull(1)?.toLongOrNull() ?: 0L
@@ -373,7 +375,10 @@ class EpubFile(var book: Book) {
             upBookCover()
             // 保存远程EPUB的元数据，供后续动态加载使用（类似CBZ的variable存储）
             remoteZipWrapper?.apply {
-                book.variable = "epub:$eocdOffset,$centralOffset,$fileSize,$entryCount"
+                book.putVariable(
+                    REMOTE_ARCHIVE_META_VARIABLE,
+                    "epub:$eocdOffset,$centralOffset,$fileSize,$entryCount"
+                )
             }
             val metadata = epubBook!!.metadata
             book.name = metadata.firstTitle ?: ""

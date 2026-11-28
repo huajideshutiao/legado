@@ -6,6 +6,8 @@ import io.legado.app.utils.encodeStringMap
 import io.legado.app.utils.pureKindText
 import io.legado.app.utils.splitNotBlank
 
+const val REMOTE_ARCHIVE_META_VARIABLE = "remoteArchiveMeta"
+
 interface BaseBook : RuleDataInterface, BookLike {
     override var name: String
     var author: String

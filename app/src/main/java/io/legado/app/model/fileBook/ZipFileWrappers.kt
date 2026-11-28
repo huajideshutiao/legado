@@ -4,6 +4,7 @@ import android.os.ParcelFileDescriptor
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.REMOTE_ARCHIVE_META_VARIABLE
 import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.LocalBookLocators
@@ -30,7 +31,8 @@ object ZipFileWrappers {
                 var eocd = 0L
                 var central = 0L
                 var size = 0L
-                book.variable?.takeIf { it.startsWith("cbz:") }?.substring(4)?.split(",")
+                book.getVariable(REMOTE_ARCHIVE_META_VARIABLE)
+                    .takeIf { it.startsWith("cbz:") }?.substring(4)?.split(",")
                     ?.let { p ->
                         eocd = p.getOrNull(0)?.toLongOrNull() ?: 0L
                         central = p.getOrNull(1)?.toLongOrNull() ?: 0L

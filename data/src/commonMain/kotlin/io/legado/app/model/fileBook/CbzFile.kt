@@ -6,6 +6,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.REMOTE_ARCHIVE_META_VARIABLE
 import io.legado.app.help.FileUtilsCommon
 import io.legado.app.help.book.BookHelpProviders
 import io.legado.app.help.glide.progress.reportImageProgress
@@ -208,10 +209,17 @@ class CbzFile(var book: Book) {
         (zf as? RemoteZipWrapper)?.apply {
             imageEntries
             preload()
-            book.variable = "cbz:$eocdOffset,$centralOffset,$fileSize"
+            book.putVariable(
+                REMOTE_ARCHIVE_META_VARIABLE,
+                "cbz:$eocdOffset,$centralOffset,$fileSize"
+            )
         }
         book.wordCount = "${imageEntries?.size ?: 0}页"
         extractCover(zf)
+        // 与目录漫画同机制: 记下约定名封面条目, 正文分页按变量排除 (首图兜底不写, 仍留在正文)
+        conventionalCoverEntry()?.name?.let {
+            book.putVariable(MEDIA_DIR_COVER_VARIABLE, it)
+        }
         parseComicInfo(zf)
     }
 
@@ -333,8 +341,9 @@ class CbzFile(var book: Book) {
     private fun String.toLatin1Bytes(): ByteArray = ByteArray(length) { this[it].code.toByte() }
 
     private fun getContent(chapter: BookChapter): String? {
-        // 约定名封面不是页; 顺序首图兜底的封面仍按第一页保留
-        val coverName = conventionalCoverEntry()?.name
+        // 约定名封面不是页; 顺序首图兜底的封面仍按第一页保留 (老书无变量记录时现场判断)
+        val coverName = book.getVariable(MEDIA_DIR_COVER_VARIABLE)
+            .takeIf { it.isNotBlank() } ?: conventionalCoverEntry()?.name
         return getChapters()[chapter.url]
             ?.filter { it.name != coverName }
             ?.joinToString("") { "<img src=\"${it.name}\"/>" }

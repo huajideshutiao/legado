@@ -13,8 +13,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 
 /**
- * 目录书封面文件的变量键: 导入时记下选中的约定名封面项, 正文分页不再把它当页。
- * 单纯顺序第一张不当封面 (目录书没有这种兜底), 所以不需要额外判断。
+ * 目录书/压缩包书封面文件的变量键: 导入/解析时记下选中的约定名封面项, 正文分页不再把它当页。
+ * 单纯顺序第一张不当封面 (两边都没有这种兜底), 所以不需要额外判断。
  */
 const val MEDIA_DIR_COVER_VARIABLE = "mediaDirCoverRef"
 

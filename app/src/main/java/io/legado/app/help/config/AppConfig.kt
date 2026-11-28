@@ -315,9 +315,6 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     //漫画页脚配置
     var mangaFooterConfig by stringPref(PreferKey.mangaFooterConfig, "")
 
-    //漫画水平滚动
-    var enableMangaHorizontalScroll by boolPref(PreferKey.enableMangaHorizontalScroll, false)
-
     var mangaColorFilter by stringPref(PreferKey.mangaColorFilter, "")
 
     //禁用漫画内标题

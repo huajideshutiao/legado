@@ -5,6 +5,7 @@ import io.legado.app.constant.AppPattern
 import io.legado.app.constant.BookType
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.REMOTE_ARCHIVE_META_VARIABLE
 import io.legado.app.exception.DuplicateBookException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDavShared
@@ -127,7 +128,7 @@ object FileBookRemoteImportShared {
                     origin = origin,
                     type = BookType.image or BookType.local
                 ).apply {
-                    variable = "cbz:${0L},${0L},${size}"
+                    putVariable(REMOTE_ARCHIVE_META_VARIABLE, "cbz:${0L},${0L},${size}")
                 })
         }
 
@@ -150,7 +151,7 @@ object FileBookRemoteImportShared {
                     origin = origin,
                     type = BookType.text or BookType.local
                 ).apply {
-                    variable = "epub:${0L},${0L},${size},0"
+                    putVariable(REMOTE_ARCHIVE_META_VARIABLE, "epub:${0L},${0L},${size},0")
                 })
         }
 
@@ -372,13 +373,17 @@ object FileBookRemoteImportShared {
         } else null
         if (localRef != null) {
             // 本地包大小由文件系统自己给, 传 0 让包工厂按本地文件解析
-            return book.copy(bookUrl = localRef, variable = null, wordCount = null)
+            return book.copy(bookUrl = localRef, wordCount = null).apply {
+                putVariable(REMOTE_ARCHIVE_META_VARIABLE, null)
+            }
         }
         val origin = book.origin
         if (!origin.startsWith(BookType.webDavTag)) return null
         if (archiveSize <= 0) return null
         // 包大小沿用图片书那套 cbz 变量表达 (只带总量), 包工厂据此定位文件尾
-        return book.copy(bookUrl = origin, variable = "cbz:0,0,$archiveSize", wordCount = null)
+        return book.copy(bookUrl = origin, wordCount = null).apply {
+            putVariable(REMOTE_ARCHIVE_META_VARIABLE, "cbz:0,0,$archiveSize")
+        }
     }
 
     /**

@@ -96,7 +96,7 @@ interface MangaImageExtractor {
  *   章节批量预下载原版走小说的 AppConfig.preDownloadNum, 不在本配置内,
  *   见 [MangaReaderViewModelShared.preDownload]), 默认 10
  * @param syncBookProgressPlus 是否启用增强版进度同步 (对应 AppConfig.syncBookProgressPlus), 默认 false
- * @param horizontal 横向翻页模式 (对应 AppConfig.enableMangaHorizontalScroll), 默认 false
+ * @param horizontal 横向翻页模式 (对应 Book.ReadConfig.mangaHorizontal), 默认 true
  * @param autoPageSpeed 自动翻页速度 (对应 AppConfig.mangaAutoPageSpeed), 默认 3
  * @param grayEnabled 灰度滤镜 (对应 AppConfig.enableMangaGray), 默认 false
  * @param colorFilterConfig 颜色滤镜矩阵 (对应 AppConfig.mangaColorFilter), 默认无操作
@@ -108,7 +108,7 @@ data class MangaReaderConfig(
     val hideMangaTitle: Boolean = false,
     val preDownloadNum: Int = 10,
     val syncBookProgressPlus: Boolean = false,
-    val horizontal: Boolean = false,
+    val horizontal: Boolean = true,
     val autoPageSpeed: Int = 3,
     val grayEnabled: Boolean = false,
     val colorFilterConfig: MangaColorFilterConfig = MangaColorFilterConfig(),

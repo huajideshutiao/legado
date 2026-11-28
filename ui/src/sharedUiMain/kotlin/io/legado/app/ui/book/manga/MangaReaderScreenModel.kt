@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
+import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookProgress
@@ -11,6 +12,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.changeSourceTo
 import io.legado.app.help.config.PreferenceProviders
+import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.model.chapter.ChapterLoadState
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
@@ -143,7 +145,7 @@ class MangaReaderScreenModel : ScreenModel {
     }
 
     /**
-     * 漫画阅读配置快照: 直读 prefs (key 与默认值同 app 端 AppConfig 的漫画项)。
+     * 漫画阅读配置快照: 非按书项直读 prefs, 左右翻页由当前书阅读配置决定。
      * 每次求值都重读, 菜单改完立刻生效。
      */
     val readerConfig: MangaReaderConfig
@@ -154,7 +156,7 @@ class MangaReaderScreenModel : ScreenModel {
                 // 旧版可写入大于 30 的值, 读入时按运行时有效值收敛到 30; -1 表示不限制
                 preDownloadNum = prefs.getInt(PreferKey.mangaPreDownloadNum, 10).coerceIn(-1, 30),
                 syncBookProgressPlus = prefs.getBoolean(PreferKey.syncBookProgressPlus, false),
-                horizontal = prefs.getBoolean(PreferKey.enableMangaHorizontalScroll, false),
+                horizontal = true,
                 autoPageSpeed = prefs.getInt(PreferKey.mangaAutoPageSpeed, 3),
                 grayEnabled = prefs.getBoolean(PreferKey.enableMangaGray, false),
                 colorFilterConfig = GSON.fromJsonObject<MangaColorFilterConfig>(
@@ -193,6 +195,8 @@ class MangaReaderScreenModel : ScreenModel {
     )
     val state: StateFlow<MangaReaderUiState> = _state.asStateFlow()
     val currentBook: Book? get() = shared.book.value
+
+    private fun effectiveHorizontal(): Boolean = currentBook?.config?.mangaHorizontal ?: true
 
     /** 当前章节表 (供目录页经 IntentData 传递, 对照原版 chapterListData) */
     val chapterList: List<BookChapter> get() = shared.chapterList.value
@@ -252,6 +256,19 @@ class MangaReaderScreenModel : ScreenModel {
             }
             merge
         }.onEach { merge -> _state.update(merge) }.launchIn(scope)
+
+        // 按书翻页方向只随换书/换源同步; 不进上面的 combine —— combine 每次切章/内容/加载态
+        // 发射都触发, 与用户翻转并发时会用过期值覆盖 (update 重试重放捕获值); 书流同对象
+        // 不发射, 用户翻转也不会触发本收集器, 两条路径写同一离散值无竞争。
+        scope.launch {
+            shared.book.collect { book ->
+                val horizontal = book?.config?.mangaHorizontal ?: true
+                if (shared.config.horizontal != horizontal) {
+                    shared.config = shared.config.copy(horizontal = horizontal)
+                }
+                _state.update { it.copy(horizontal = horizontal) }
+            }
+        }
 
         // 章内页码/进度 → state: 独立增量写, 翻页 (durChapterPos 发射) 不覆盖
         // horizontal/positionRequest 等直写字段 (原 3 级 combine 链 stage-2 丢弃 stage-1 输出,
@@ -387,11 +404,16 @@ class MangaReaderScreenModel : ScreenModel {
         }
     }
 
-    /** 切换横/纵向翻页 (对照 app 端 MangaMenuAction.HORIZONTAL_SCROLL) */
+    /** 切换当前书的横/纵向翻页, 默认左右翻页并随阅读配置按书保存。 */
     fun toggleHorizontal() {
-        val newHorizontal = togglePrefBoolean(PreferKey.enableMangaHorizontalScroll, false)
+        val book = currentBook ?: return
+        val newHorizontal = !book.config.mangaHorizontal
+        book.config.mangaHorizontal = newHorizontal
         _state.update { it.copy(horizontal = newHorizontal) }
         refreshSharedConfig()
+        scope.launch(IoDispatcher) {
+            AppDbProviders.get().bookDao.updateReadConfig(book.bookUrl, book.config)
+        }
     }
 
     /** 更新颜色滤镜配置并持久化 (对照 app 端 MangaColorFilterDialog.Callback.updateColorFilter) */
@@ -487,7 +509,7 @@ class MangaReaderScreenModel : ScreenModel {
 
     /** 菜单项切换后刷新 VM 的配置快照, 保证切章/重载 (hideMangaTitle/preDownloadNum 等) 读到新值。 */
     private fun refreshSharedConfig() {
-        shared.config = readerConfig
+        shared.config = readerConfig.copy(horizontal = effectiveHorizontal())
     }
 
     /** 构造当前阅读位置书签 (对照 ReadMangaActivity.addBookmark) */    fun buildBookmark(): Bookmark? {
