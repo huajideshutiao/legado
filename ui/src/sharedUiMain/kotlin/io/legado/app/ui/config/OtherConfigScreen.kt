@@ -34,8 +34,6 @@ import legado.ui.generated.resources.ignore_audio_focus_summary
 import legado.ui.generated.resources.ignore_audio_focus_title
 import legado.ui.generated.resources.language
 import legado.ui.generated.resources.language_value
-import legado.ui.generated.resources.media_button_on_exit_summary
-import legado.ui.generated.resources.media_button_on_exit_title
 import legado.ui.generated.resources.pre_download
 import legado.ui.generated.resources.predictive_back_summary
 import legado.ui.generated.resources.predictive_back_title
@@ -151,8 +149,6 @@ fun OtherConfigScreen(
     val titlePreDownload = stringResource(Res.string.pre_download)
     val titleReplaceEnable = stringResource(Res.string.replace_enable_default_t)
     val summaryReplaceEnable = stringResource(Res.string.replace_enable_default_s)
-    val titleMediaButtonExit = stringResource(Res.string.media_button_on_exit_title)
-    val summaryMediaButtonExit = stringResource(Res.string.media_button_on_exit_summary)
     val titleReadAloudMediaButton = stringResource(Res.string.read_aloud_by_media_button_title)
     val summaryReadAloudMediaButton = stringResource(Res.string.read_aloud_by_media_button_summary)
     val titleIgnoreAudioFocus = stringResource(Res.string.ignore_audio_focus_title)
@@ -289,14 +285,8 @@ fun OtherConfigScreen(
                 summary = summaryReplaceEnable,
                 defaultValue = true,
             )
-            // 媒体按键两项: 只有 Android MediaButtonReceiver 读这两个 pref
+            // 媒体按键: 只有 Android MediaButtonReceiver 读这个 pref
             if (showMediaButton) {
-                switchPreference(
-                    prefKey = "mediaButtonOnExit",
-                    title = titleMediaButtonExit,
-                    summary = summaryMediaButtonExit,
-                    defaultValue = true,
-                )
                 switchPreference(
                     prefKey = PreferKey.readAloudByMediaButton,
                     title = titleReadAloudMediaButton,

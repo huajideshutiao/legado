@@ -195,6 +195,7 @@ object PreferKey {
     const val streamReadAloudAudio = "streamReadAloudAudio"
     const val pauseReadAloudWhilePhoneCalls = "pauseReadAloudWhilePhoneCalls"
     const val readAloudByMediaButton = "readAloudByMediaButton"
+    const val lastMediaPlayBookUrl = "lastMediaPlayBookUrl"
     const val devFeat = "devFeat"
     const val bookInfoHorizontalLayout = "bookInfoHorizontalLayout"
     const val disableMangaPageAnim = "disableMangaPageAnim"

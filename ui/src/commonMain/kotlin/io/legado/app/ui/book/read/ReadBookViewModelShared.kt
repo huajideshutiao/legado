@@ -221,6 +221,8 @@ class ReadBookViewModelShared(
     private val readBook: ReadBookShared,
     private val scope: CoroutineScope,
     layoutConfig: LayoutConfig = LayoutConfig.DEFAULT,
+    /** true = 构造不发布全局 owner (viewModel/朗读端口), 由 [attachAsActive] 在归属条件成功后发布 */
+    private val deferAttach: Boolean = false,
 ) : ReadBookViewModelPort {
     /** 排版配置：窗口尺寸 / 阅读配置变化时由 UI 层调 [updateLayoutConfig] 推新值。 */
     private val _layoutConfig = MutableStateFlow(layoutConfig)
@@ -901,9 +903,22 @@ class ReadBookViewModelShared(
     }
 
     init {
+        // 冷创建会话 (deferAttach) 不在构造期发布: 并发 Reader 页面可在此间隙无条件 attach,
+        // 提前发布会用旧目标覆盖页面归属, 归属条件成功后经 [attachAsActive] 发布
+        if (!deferAttach) {
+            ActiveReadBookRegistry.attachViewModel(this)
+            ActiveReadAloudHostPorts.attach(readAloudOwner)
+        }
+        chapterHighlightState.start()
+    }
+
+    /**
+     * 发布全局 owner (活动 viewModel + 朗读端口): 供 [deferAttach] 的冷创建会话在
+     * readBook 注册表条件发布成功后调用; 与页面构造的发布同为主线程同步段, 无交错。
+     */
+    fun attachAsActive() {
         ActiveReadBookRegistry.attachViewModel(this)
         ActiveReadAloudHostPorts.attach(readAloudOwner)
-        chapterHighlightState.start()
     }
 
     /**

@@ -428,8 +428,6 @@
     <string name="btn_default_s">預設</string>
     <string name="main_menu">主選單</string>
     <string name="toc_updateing">更新目錄中</string>
-    <string name="media_button_on_exit_title">全程響應耳機按鍵</string>
-    <string name="media_button_on_exit_summary">即使退出軟體也響應耳機按鍵</string>
     <string name="contributors">開發人員</string>
     <string name="license">開源許可</string>
     <string name="other">其它</string>

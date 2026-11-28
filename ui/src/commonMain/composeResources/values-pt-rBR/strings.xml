@@ -421,8 +421,6 @@
     <string name="btn_default_s">Padrão</string>
     <string name="main_menu">Menu principal</string>
     <string name="toc_updateing">Atualização de capítulos</string>
-    <string name="media_button_on_exit_title">Os botões de fones de ouvido estão sempre disponíveis</string>
-    <string name="media_button_on_exit_summary">Os botões de fones de ouvido estão disponíveis mesmo ao sair do App.</string>
     <string name="contributors">Colaboradores</string>
     <string name="license">Licença</string>
     <string name="other">Outros</string>

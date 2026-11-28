@@ -23,6 +23,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.IntentAction
 import io.legado.app.constant.NotificationId
 import io.legado.app.constant.Status
+import io.legado.app.data.appDb
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.exoplayer.ExoPlayerHelper
 import io.legado.app.help.i18n.androidAppString
@@ -48,6 +49,7 @@ import io.legado.app.receiver.MediaButtonReceiver
 import io.legado.app.service.AudioPlayService.Companion.MAX_LRC_TEXT
 import io.legado.app.service.AudioPlayService.Companion.publishLyricLine
 import io.legado.app.ui.main.MainActivity
+import io.legado.app.ui.book.audio.HeadlessAudioPlay
 import io.legado.app.utils.activityPendingIntent
 import io.legado.app.utils.broadcastPendingIntent
 import io.legado.app.utils.servicePendingIntent
@@ -200,6 +202,9 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
     private val lyricOverlayHost by lazy { AudioLyricOverlayHost(this, lifecycleScope) }
     private var lyricOverlayWatchJob: Job? = null
 
+    /** 冷启动装载任务单槽: 同一服务内新请求取消前一任务。 */
+    private var coldStartJob: Job? = null
+
     /** 前台通知宿主 (去重 + 刷新 + 前台启动, 与朗读共用同一实现)。 */
     private val notificationHost by lazy {
         MediaNotificationHost(
@@ -269,6 +274,30 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
 
                 IntentAction.playData -> loadCover(AudioPlay.durCoverUrl)
                 IntentAction.stop -> stopSelf()
+
+                IntentAction.coldStart -> {
+                    // 冷启动单槽: 新请求取消前一装载任务, 旧结果不再接纳/写记录/起播;
+                    // 装载按分派端选定的书在本服务作用域复用共享装载链, 就绪后按现有命令起播
+                    coldStartJob?.cancel()
+                    coldStartJob = lifecycleScope.launch {
+                        // 请求时快照: 分派到接手间共享内容被接管 (页面/新请求后发意图) 时门内拒绝让位
+                        val epochAtRequest = AudioPlayShared.contentSessionEpoch
+                        val book = intent.getStringExtra("bookUrl")?.let { appDb.bookDao.getBook(it) }
+                        if (book == null) {
+                            stopSelf()
+                            return@launch
+                        }
+                        // 让位校验+请求书登记门内原子: 活内容占用 (页面/直投) 或请求期间已接管时
+                        // 不改变任何状态收场; 死残留 (服务已停) 不算占用
+                        if (!AudioPlayShared.beginColdStartContent(book, epochAtRequest)) {
+                            stopSelf()
+                            return@launch
+                        }
+                        // 请求书已登记展示态, 即刻刷通知 (装载期通知即显示目标书), 装载仍走共享链
+                        upAudioPlayNotification()
+                        if (!HeadlessAudioPlay.start(book)) stopSelf()
+                    }
+                }
             }
         }
         return super.onStartCommand(intent, flags, startId)

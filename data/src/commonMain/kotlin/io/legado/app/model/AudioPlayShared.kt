@@ -273,6 +273,108 @@ object AudioPlayShared {
         directTitle = null
         }
 
+    /**
+     * 冷启动的让位校验与请求书登记 (门内原子): 共享内容正被别的活动内容占用 (服务运行中且
+     * 直投/已接纳目标不是请求书, 页面/直投等后发意图优先) 或请求登记后代次已变时不改变任何
+     * 状态返回 false; 否则原子执行请求书登记并返回 true。服务未运行时的死残留不算占用。
+     *
+     * @param expectedEpoch 请求时快照的内容代次 (分派到接手间被接管则拒绝)
+     */
+    fun beginColdStartContent(requestedBook: Book, expectedEpoch: Long): Boolean =
+        progressWriteGate.withStateBlocking {
+            val commander = AudioPlayCommanders.getOrNull()
+            val serviceAlive = commander?.isServiceRunning == true || commander?.isSessionRunning == true
+            val requestKey = BookContentKey(requestedBook.bookUrl, requestedBook.origin)
+            val foreign = serviceAlive &&
+                (directUrl != null || (acceptedBookKey != null && acceptedBookKey != requestKey))
+            if (foreign || contentSessionEpoch != expectedEpoch) return@withStateBlocking false
+            // beginContentSwitch 门内逻辑原样 (冷启动请求书登记为展示态)
+            contentSessionEpoch++
+            progressWriteRetired = true
+            stopPlay()
+            progressWriteRetired = false
+            status = Status.STOP
+            book = requestedBook
+            progressDetached = false
+            pendingChapterSelectionUrl = null
+            chapterList = null
+            bookSource = null
+            durChapter = null
+            durChapterIndex = requestedBook.durChapterIndex
+            durChapterPos = requestedBook.durChapterPos
+            activeChapterUrl = null
+            chapterSize = 0
+            simulatedChapterSize = 0
+            durPlayUrl = ""
+            durAudioSize = 0
+            publishedLrcKey = null
+            durLrc.value = null
+            acceptedBookKey = null
+            readyBookKey = null
+            readyAttempt = null
+            readyChapterUrl = null
+            directUrl = null
+            directTitle = null
+            true
+        }
+
+    /**
+     * 冷启动装载完成的条件接纳+重置 (门内原子 compare+commit): 内容代次仍为 [expectedEpoch]
+     * 才在同一临界区内完成内容身份接纳与整体重置; 不一致不改变任何共享状态返回 null,
+     * 调用方按让位收场 (不启动播放、不记最近书)。替代装载后分离的“先查代次再接纳/重置”
+     * 两段写, 消除页面/新请求在比较与接纳之间、或重置挂起期间接管的窗口。
+     * 目录已在手 ([loadedChapterList]), 门内无挂起; 章节解析仍由服务装载链的 upDurChapter 完成。
+     *
+     * @return 接纳后的内容会话代次; null = 已被新目标接管
+     */
+    suspend fun conditionalAcceptAndReset(
+        expectedEpoch: Long,
+        key: BookContentKey,
+        book: Book,
+        source: BookSource?,
+        loadedChapterList: List<BookChapter>,
+    ): Long? = progressWriteGate.withState {
+        if (contentSessionEpoch != expectedEpoch) return@withState null
+        // ---- 内容身份接纳 (acceptContent 门内逻辑; 换书必换代) ----
+        if (acceptedBookKey != key) {
+            contentSessionEpoch++
+            readyAttempt = null
+            readyChapterUrl = null
+        }
+        acceptedBookKey = key
+        if (readyBookKey != key) {
+            readyBookKey = null
+        }
+        pendingChapterSelectionUrl = null
+        // ---- 整体重置 (resetData 门内写块原样; 章数用已在手目录, 门内无挂起) ----
+        contentSessionEpoch++
+        progressWriteRetired = true
+        stopPlay()
+        progressWriteRetired = false
+        status = Status.STOP
+        this.book = book
+        inBookshelf = !book.isNotShelf
+        progressDetached = false
+        activeChapterUrl = null
+        readyBookKey = null
+        readyAttempt = null
+        readyChapterUrl = null
+        ReadTimeRecorder.setBook(ReadTimeRecorder.Source.AUDIO, book.name)
+        chapterList = loadedChapterList
+        chapterSize = loadedChapterList.size
+        simulatedChapterSize =
+            if (book.readSimulating()) book.simulatedTotalChapterNum() else chapterSize
+        bookSource = source
+        durChapterIndex = book.durChapterIndex
+        durChapterPos = book.durChapterPos
+        durPlayUrl = ""
+        durAudioSize = 0
+        directUrl = null
+        directTitle = null
+        postEvent(EventBus.AUDIO_BUFFER_PROGRESS, 0)
+        contentSessionEpoch
+    }
+
     var chapterSize = 0
     var simulatedChapterSize = 0
     var chapterList: List<BookChapter>? = null
@@ -531,8 +633,14 @@ object AudioPlayShared {
     /**
      * 触发 Service 加载当前章节的播放 URL / 封面 / 歌词。
      * Service 未运行时此调用会启动 Service。
+     *
+     * 也是"最近媒体播放"记录的写入点: 有声书请求起播/加载时即记账, 引擎在请求之后失败
+     * 仍保留该书, 后续按键可重试。
      */
     fun loadOrUpPlayUrl() {
+        book?.bookUrl?.takeIf { it.isNotEmpty() }?.let {
+            PreferenceProviders.get().putString(PreferKey.lastMediaPlayBookUrl, it)
+        }
         if (durPlayUrl.isEmpty()) {
             AudioPlayCommanders.get().loadPlayUrl()
         } else {
@@ -776,7 +884,6 @@ object AudioPlayShared {
             pendingChapterSelectionUrl = chapterList?.getOrNull(target)?.url
             durChapterIndex = target
             durChapterPos = startPos
-            // 同步落到 book, 否则 Service 读 book.durChapterPos 会拿到旧值(saveRead 是 async 落库)
             book?.durChapterPos = startPos
             book?.durChapterIndex = target
             durPlayUrl = ""

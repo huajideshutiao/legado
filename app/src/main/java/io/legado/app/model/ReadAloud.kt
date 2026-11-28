@@ -5,9 +5,12 @@ import android.content.Intent
 import io.legado.app.App
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.IntentAction
+import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.service.HttpReadAloudService
 import io.legado.app.service.TTSReadAloudService
@@ -28,8 +31,17 @@ object ReadAloud {
         get() = ActiveReadBookRegistry.current?.bookValue?.config?.ttsEngine ?: AppConfig.ttsEngine
     var httpTTS: HttpTTS? = null
 
-    private fun getReadAloudClass(): Class<*> {
-        val ttsEngine = ttsEngine
+    private fun getReadAloudClass(): Class<*> = readAloudClassOf(ttsEngine)
+
+    /**
+     * 按目标书配置解析朗读服务类并刷新缓存: 书内 TTS 引擎配置优先, 无配置回落全局
+     * (与 [ttsEngine] 读取语义一致)。冷启动分派用它按被选中的书选服务, 不沿用无活动
+     * 实例时的全局值; 缓存同步刷新保证后续播放命令落在同一服务。
+     */
+    fun aloudClassOf(book: Book): Class<*> =
+        readAloudClassOf(book.config.ttsEngine ?: AppConfig.ttsEngine).also { aloudClassOrNull = it }
+
+    private fun readAloudClassOf(ttsEngine: String?): Class<*> {
         if (ttsEngine.isNullOrBlank()) return TTSReadAloudService::class.java
         if (StringUtils.isNumeric(ttsEngine)) {
             httpTTS = runBlocking { appDb.httpTTSDao.get(ttsEngine.toLong()) }
@@ -59,6 +71,13 @@ object ReadAloud {
         pageIndex: Int = ActiveReadBookRegistry.current?.durPageIndexValue ?: 0,
         startPos: Int = 0
     ) {
+        // play=true 的起播请求即记账"最近媒体播放" (页面按钮/无头起播/翻页续读的共同入口):
+        // 引擎在请求之后失败仍保留该书, 后续按键可重试
+        if (play) {
+            ActiveReadBookRegistry.current?.bookValue?.bookUrl?.takeIf { it.isNotEmpty() }?.let {
+                PreferenceProviders.get().putString(PreferKey.lastMediaPlayBookUrl, it)
+            }
+        }
         val intent = Intent(context, aloudClass).apply {
             action = IntentAction.play
             putExtra("play", play)

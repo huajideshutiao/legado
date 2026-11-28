@@ -224,7 +224,6 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     val syncBookProgress by boolPref(PreferKey.syncBookProgress, true)
     val syncBookProgressPlus by boolPref(PreferKey.syncBookProgressPlus, false)
-    val mediaButtonOnExit by boolPref("mediaButtonOnExit", true)
     val readAloudByMediaButton by boolPref(PreferKey.readAloudByMediaButton, false)
     val replaceEnableDefault by boolPref(PreferKey.replaceEnableDefault, true)
     val webDavUrl by stringPref(PreferKey.webDavUrl)

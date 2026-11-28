@@ -1433,7 +1433,7 @@ class AndroidPlatformCapabilities(
         App.instance.restart()
     }
 
-    // 媒体按键: MediaButtonReceiver 读 mediaButtonOnExit / readAloudByMediaButton
+    // 媒体按键: MediaButtonReceiver 读 readAloudByMediaButton
     override val mediaButtonSupported: Boolean get() = true
 
     // 音频焦点: AudioFocusController 真抢焦点 (ignoreAudioFocus 短路它)

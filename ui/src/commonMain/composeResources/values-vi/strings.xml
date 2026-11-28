@@ -424,8 +424,6 @@
     <string name="btn_default_s">Mặc định</string>
     <string name="main_menu">Menu chính</string>
     <string name="toc_updateing">Đang cập nhật chương</string>
-    <string name="media_button_on_exit_title">Nút tai nghe luôn khả dụng</string>
-    <string name="media_button_on_exit_summary">Nút tai nghe khả dụng ngay cả khi thoát ứng dụng.</string>
     <string name="contributors">Người đóng góp</string>
     <string name="license">Giấy phép</string>
     <string name="other">Khác</string>

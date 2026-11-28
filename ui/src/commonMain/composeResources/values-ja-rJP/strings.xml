@@ -423,8 +423,6 @@
     <string name="btn_default_s">Default</string>
     <string name="main_menu">Main menu</string>
     <string name="toc_updateing">Updating Chapters</string>
-    <string name="media_button_on_exit_title">Headset buttons are always available</string>
-    <string name="media_button_on_exit_summary">Headset buttons are available even exit the app.</string>
     <string name="contributors">Contributors</string>
     <string name="license">License</string>
     <string name="other">Other</string>

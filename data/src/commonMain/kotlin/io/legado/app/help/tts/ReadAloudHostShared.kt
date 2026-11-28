@@ -106,6 +106,12 @@ abstract class ReadAloudHostShared(
      */
     fun play(play: Boolean = true, startPos: Int = 0) {
         val position = ports.currentPosition ?: return
+        // play=true 的起播请求即记账"最近媒体播放": 引擎之后失败仍保留该书, 按键可重试
+        if (play) {
+            ActiveReadBookRegistry.current?.bookValue?.bookUrl?.takeIf { it.isNotEmpty() }?.let {
+                PreferenceProviders.get().putString(PreferKey.lastMediaPlayBookUrl, it)
+            }
+        }
         if (!play) {
             pausedPosition = ReadAloudPosition(
                 position.chapterIndex,

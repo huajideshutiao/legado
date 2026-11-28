@@ -867,7 +867,7 @@ private suspend fun handleLaunchRequest(
             // 直接朗读: 朗读快捷方式 (iOS 主屏快捷项 / 鸿蒙桌面快捷方式 → route:read_aloud)
             // → 原版 ShortCuts 的 readAloud 快捷方式 (AssociationActivity 读 action extra →
             // MediaButtonReceiver.readAloud(appCtx, false)): 朗读/有声书在跑就暂停继续, 阅读页在
-            // 就交页面切换, 都没有才从最近阅读的书无头准备正文并起朗读 (不打开阅读页)
+            // 就交页面切换, 都没有才按"最近媒体播放"记录无头起播 (朗读或有声书, 不打开阅读页)
             "read_aloud" -> HeadlessReadAloud.startFromShortcut()
 
             // 音频通知点击 → 打开当前播放书籍的音频界面 (对齐 origin activityPendingIntent<AudioPlayActivity>:
