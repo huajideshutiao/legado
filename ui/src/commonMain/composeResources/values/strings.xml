@@ -353,7 +353,7 @@
     <string name="web_service_wake_lock">WebService Wake up Lock</string>
     <string name="web_service_wake_lock_summary">The wake-up lock is enabled when the web service is enabled, and some phones will be killed when the wake-up lock is enabled.</string>
     <string name="predictive_back_title">Predictive back gesture</string>
-    <string name="predictive_back_summary">While you swipe back from the screen edge the page follows your finger (Android 14 and later), and the release distance and speed decide whether it returns. Turn it off to decide right at touch-down instead.</string>
+    <string name="predictive_back_summary">Effective on Android 14 and later.</string>
     <string name="user_agent">User agent</string>
     <string name="threads_num_title">Number of concurrent tasks</string>
     <string name="clear_cache">Clear cache</string>

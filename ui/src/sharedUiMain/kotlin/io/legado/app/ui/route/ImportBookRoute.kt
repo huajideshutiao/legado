@@ -53,9 +53,12 @@ fun ImportBookRoute(
     val loading by platform.importBookLoading().collectAsState()
     val emptyMsgVisible by platform.importBookEmptyMsgVisible().collectAsState()
 
-    // 离开页面时停掉本页发起的目录扫描 (对照原版 Activity 销毁即取消 scanDocJob)
+    // 离开页面时停本页目录扫描 (对照原版 Activity 销毁即取消 scanDocJob) 并清预测返回预览抑制
     DisposableEffect(entry.id) {
-        onDispose { platform.onImportBookPageCleared() }
+        onDispose {
+            platform.onImportBookPageCleared()
+            navigator.setPredictiveBackPreviewSuppressed(entry.id, false)
+        }
     }
 
     // 平台状态推送到 ScreenModel, 供 selection/checkableCount 计算
@@ -202,6 +205,10 @@ fun ImportBookRoute(
     val backStack by navigator.backStack.collectAsState()
     val isTopEntry = backStack.lastOrNull()?.id == entry.id
     val hasParentDir by platform.importBookHasParentDir().collectAsState()
+    // 深度内返回只退上一级目录: 栈顶导入页有上级目录时不让根层预览整页出栈
+    LaunchedEffect(isTopEntry, hasParentDir) {
+        navigator.setPredictiveBackPreviewSuppressed(entry.id, isTopEntry && hasParentDir)
+    }
     AppBackHandler(enabled = isTopEntry && hasParentDir) {
         // 与列表里点"返回上级"同形: 上一级列表不含已选中的条目, 不清空会让"加入书架"
         // 作用到当前不可见的条目上 (远程书籍页的返回键分支同理)
