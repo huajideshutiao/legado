@@ -127,18 +127,15 @@ struct LegadoVideoSurface {
   }
 }
 
-/** 视频面 builder 参数 (Kotlin ArkUIView2 parameter 同步下发)。 */
-interface VideoSurfaceParams {
-  pipOwner: number;
+/** 读 builder 参数里的逻辑播放面 owner (Kotlin ArkUIView2 parameter 同步下发)。 */
+function videoSurfaceOwnerOf(param: object): number {
+  const args = param as Record<string, Object>;
+  return args.pipOwner as number;
 }
 
 @Builder
 function LegadoVideoSurfaceBuilder(param: object) {
-  const args = param as Record<string, Object>;
-  const params: VideoSurfaceParams = {
-    pipOwner: args.pipOwner as number,
-  };
-  LegadoVideoSurface({ pipOwner: params.pipOwner })
+  LegadoVideoSurface({ pipOwner: videoSurfaceOwnerOf(param) })
 }
 
 // ===== Markdown 查看器 Web 组件 (interop builder) =====

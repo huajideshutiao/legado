@@ -297,7 +297,7 @@ export function handleBackgroundControllerAttached(requestId: number,
   const record = backgroundRecords.get(requestId);
   if (record == null || record.finished) {
     try {
-      controller.stopLoading();
+      controller.stop();
     } catch (e) {
       // 组件正随挂载列表卸载
     }
@@ -383,17 +383,6 @@ function startLoad(record: BackgroundRequest, controller: webview.WebviewControl
     record.jsRetryTimer = undefined;
     maybeRunJs(record);
   }, delay);
-}
-
-/** headers 协议形态 → webview.WebHeader[] (抓取与挑战共用)。 */
-function toWebHeaders(headers?: WebViewHeader[]): webview.WebHeader[] {
-  const result: webview.WebHeader[] = [];
-  if (headers != null) {
-    for (const h of headers) {
-      result.push({ headerKey: h.name, headerValue: h.value });
-    }
-  }
-  return result;
 }
 
 /** 注入业务层 cookie (configCookieSync 逐条; setCookie 自 API 11 废弃)。
@@ -786,7 +775,7 @@ function clearDeadlineTimer(record: BackgroundRequest): void {
 function stopRecordLoading(record: BackgroundRequest): void {
   if (record.controller != undefined) {
     try {
-      record.controller.stopLoading();
+      record.controller.stop();
     } catch (e) {
       // 组件可能正随挂载列表卸载
     }
