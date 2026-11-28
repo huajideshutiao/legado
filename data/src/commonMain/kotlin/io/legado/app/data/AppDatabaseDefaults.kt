@@ -26,7 +26,7 @@ object AppDatabaseDefaultData {
         insertKeyboardAssists(connection)
     }
 
-    /** 预置分组: groupId, 名称, 排序, 可刷新(1/0), 显示(1/0) */
+    /** 预置分组: groupId, 名称, 排序, 是否自动刷新(1/0), 显示(1/0) */
     private data class PresetGroup(
         val id: Long,
         val name: String,

@@ -722,7 +722,6 @@
     <string name="agree">Đồng ý</string>
     <string name="refuse">Từ chối</string>
     <string name="create_folder">Tạo thư mục</string>
-    <string name="allow_drop_down_refresh">Cho phép làm mới bằng cách kéo xuống</string>
     <string name="text_underline">Gạch chân văn bản</string>
     <string name="select_new_source">Chọn nguồn mới</string>
     <string name="select_update_source">Chọn nguồn cập nhật</string>

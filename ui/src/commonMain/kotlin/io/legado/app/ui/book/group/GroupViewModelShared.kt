@@ -63,7 +63,7 @@ class GroupViewModelShared(
      *
      * @param groupName 分组名
      * @param bookSort 书排序
-     * @param enableRefresh 是否启用刷新
+     * @param enableRefresh 是否自动刷新
      * @param cover 封面 (可空)
      * @param finally 完成回调 (成功 / 失败均触发), 典型为 `dismiss()`
      */

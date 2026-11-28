@@ -32398,7 +32398,6 @@ HSPLlegado/ui/generated/resources/String0_commonMainKt;->all_bookmark_load_data_
 HSPLlegado/ui/generated/resources/String0_commonMainKt;->all_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String0_commonMainKt;->all_read_time_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String0_commonMainKt;->all_source_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
-HSPLlegado/ui/generated/resources/String0_commonMainKt;->allow_drop_down_refresh_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String0_commonMainKt;->allow_update_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String0_commonMainKt;->aloud_config_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;
 HSPLlegado/ui/generated/resources/String0_commonMainKt;->aloud_stop_delegate$lambda$0()Lorg/jetbrains/compose/resources/StringResource;

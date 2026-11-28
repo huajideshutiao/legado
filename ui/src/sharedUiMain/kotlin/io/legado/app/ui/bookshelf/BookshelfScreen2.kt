@@ -117,12 +117,13 @@ internal fun BookshelfScreen2(
     val items: List<Any> = remember(groupId, groups, books) {
         if (groupId != BookGroup.IdRoot) books else groups + books
     }
-    // 对照 applyGroupState: 分组内取分组名, 根级取"书架"; 下拉刷新跟随分组开关且空列表禁用
+    // 对照 applyGroupState: 分组内取分组名, 根级取"书架"; 下拉刷新按可刷书籍判断,
+    // 书籍列表为空时禁用 (组标题条目不算可刷内容)
     val group = groups.find { it.groupId == groupId }
     val rootTitle = stringResource(Res.string.bookshelf)
     val baseTitle = group?.groupName ?: rootTitle
     val title = if (showGroupCount) "$baseTitle (${books.size})" else baseTitle
-    val refreshEnabled = (group?.enableRefresh ?: true) && items.isNotEmpty()
+    val refreshEnabled = books.isNotEmpty()
 
     // 对照 BookshelfFragment2.back(): 分组内消费返回事件回根级, 根级不消费 (交给宿主双击退出)。
     // isRootTop 门控: 栈内页面保持同一 Composition, 压栈页面打开时不可见书架页仍注册着本拦截器;

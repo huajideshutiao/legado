@@ -476,8 +476,8 @@ private fun GroupBooksPage(
         items = books.orEmpty(),
         spec = spec,
         scroll = pageScrollState,
-        // 对照 BooksFragment: refreshLayout.isEnabled = group.enableRefresh
-        refreshEnabled = group.enableRefresh,
+        // 下拉刷新不受分组自动刷新开关影响, 书籍列表为空时禁用 (刷新空列表是空操作)
+        refreshEnabled = !books.isNullOrEmpty(),
         onRefresh = onRefresh,
         coverReloadTick = configTick,
         refreshingUrls = refreshingUrls,

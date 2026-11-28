@@ -767,7 +767,6 @@
     <string name="variable_empty">No variables</string>
     <string name="group_edit">Group editing</string>
     <string name="group_add">Add group</string>
-    <string name="allow_drop_down_refresh">Allow drop-down refresh</string>
     <string name="book_sort_default">Default</string>
     <string name="book_sort_reading_time">By reading time</string>
     <string name="book_sort_update_time">By update time</string>

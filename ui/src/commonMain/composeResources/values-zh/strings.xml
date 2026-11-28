@@ -767,7 +767,6 @@
     <string name="variable_empty">暂无变量</string>
     <string name="group_edit">编辑分组</string>
     <string name="group_add">添加分组</string>
-    <string name="allow_drop_down_refresh">允许下拉刷新</string>
     <string name="book_sort_default">默认</string>
     <string name="book_sort_reading_time">按阅读时间</string>
     <string name="book_sort_update_time">按更新时间</string>
