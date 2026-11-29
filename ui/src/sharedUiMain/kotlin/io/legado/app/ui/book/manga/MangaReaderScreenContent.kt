@@ -140,6 +140,7 @@ private val mangaMenuKey = listOf(AppShortcut(Key.Menu))
  * @param currentPage 章节内当前页 (0-based)
  * @param pageCount 章节内总页数
  * @param progressPercent 全书进度百分比字符串
+ * @param centerPage 当前中心图片显示快照: 页脚/菜单页码显示源 (null 时回落 currentPage/pageCount 等进度状态)
  * @param colorFilterConfig 颜色滤镜配置 (平台应用到图片)
  * @param grayEnabled 灰度滤镜开关
  * @param onBack 返回回调
@@ -152,9 +153,13 @@ private val mangaMenuKey = listOf(AppShortcut(Key.Menu))
  * @param onPrevPage 上一页（提供后键盘上翻键优先调用，否则整屏回滚）
  * @param onNextPage 下一页（提供后键盘下翻键/空格优先调用，否则整屏前滚）
  * @param onCenterItemChanged 居中页变化（对照 app 端 onCenterItemChanged: 驱动跨章/进度）;
- *   末三参是上报者所属显示批次 (书籍地址、书源地址、代际), 供接收方丢弃被替换批次的迟到回调。
- *   第二参 reanchored=true 表示本次上报来自 items 重建后的按 key 重锚而非滚动, 不得据此跨章
- * @param onSeekToPage SeekBar 拖动定位到章内页 (对照 app 端 skipToPage)
+ *   第三参是事件产生帧同批冻结的渲染批次 owner (item/活动章/书/源/代际同帧取), 供接收方
+ *   丢弃迟到事件; 第二参 reanchored=true 表示本次上报来自 items 重建后的按 key 重锚而非
+ *   滚动, 不得据此跨章
+ * @param onSeekToPage SeekBar 拖动定位到章内页 (对照 app 端 skipToPage); 携带申请冻结的
+ *   身份 (页号、章索引、书址、源址、代际), 供接收方在写共享状态时刻核对归属
+ * @param isOwnerCurrent 期望 owner 是否与共享实时状态一致 (只读查询, 无锁/token/IO);
+ *   拖动定位 resolve 生效一刻先核对真实当前 owner, 再核对渲染镜像
  * @param onRetry 错误重试
  * @param onOpenToc 打开目录回调
  * @param onOpenBookInfo 打开书籍详情 (标题栏点击)
@@ -191,6 +196,7 @@ fun MangaReaderScreenContent(
     currentPage: Int = 0,
     pageCount: Int = 0,
     progressPercent: String = "0.0%",
+    centerPage: MangaCenterPageSnapshot? = null,
     colorFilterConfig: MangaColorFilterConfig = MangaColorFilterConfig(),
     grayEnabled: Boolean = false,
     footerConfig: MangaFooterConfig = MangaFooterConfig(),
@@ -208,10 +214,11 @@ fun MangaReaderScreenContent(
     onNextChapter: () -> Unit,
     onPrevPage: (() -> Unit)? = null,
     onNextPage: (() -> Unit)? = null,
-    onCenterItemChanged: (BaseMangaPage, Boolean, String, String?, Int) -> Unit = { _, _, _, _, _ -> },
+    onCenterItemChanged: (BaseMangaPage, Boolean, ChapterMoveOwner) -> Unit = { _, _, _ -> },
     /** 定位请求已被消费 (回调状态持有者清空请求, 对照官方 UI 事件"消费后回报"口径) */
     onPositionRequestConsumed: (MangaPositionRequest) -> Unit = {},
-    onSeekToPage: (Int) -> Unit = {},
+    onSeekToPage: (Int, Int, String, String?, Int) -> Unit = { _, _, _, _, _ -> },
+    isOwnerCurrent: (ChapterMoveOwner) -> Boolean = { false },
     onRetry: () -> Unit,
     onRefresh: () -> Unit = {},
     onOpenToc: () -> Unit = {},
@@ -237,6 +244,14 @@ fun MangaReaderScreenContent(
     // 覆盖层之外仍按布尔用 (菜单抑制 / 信息条 / 切章跳转标记), 从单一状态源派生
     val loading = loadState.isLoading
     val error = loadState.errorMessage
+    // 页脚/菜单页码显示源: 屏幕中心图片数据优先 (对照原版 upInfoBar/upSeekBar 直接读
+    // 中心 MangaPage), 尚无快照时回落共享进度状态
+    val displayPage = centerPage?.pageIndex ?: currentPage
+    val displayPageCount = centerPage?.imageCount ?: pageCount
+    val displayChapterIndex = centerPage?.chapterIndex ?: curChapterIndex
+    val displayChapterSize = centerPage?.chapterSize ?: chapterSize
+    val displayChapterName = centerPage?.chapterName ?: chapterTitle
+    val displayProgress = centerPage?.progressPercent ?: progressPercent
     // 菜单 Overlay 显隐 (点击区域动作 0 呼出, 对照 app 端 click action 0)
     var menuVisible by remember { mutableStateOf(false) }
     // 菜单显隐转场状态 (对照原版 runMenuIn/runMenuOut 的 200ms 位移动画):
@@ -286,6 +301,8 @@ fun MangaReaderScreenContent(
     renderState.items = items
     renderState.contentBookUrl = contentBookUrl
     renderState.contentGeneration = contentGeneration
+    renderState.curChapterIndex = curChapterIndex
+    renderState.isOwnerCurrent = isOwnerCurrent
     renderState.book = book
     renderState.bookSource = bookSource
     renderState.colorFilterConfig = colorFilterConfig
@@ -410,12 +427,10 @@ fun MangaReaderScreenContent(
         if (!menuVisible && !loading) menuVisible = true
     }
 
-    // 居中页变化驱动跨章/进度/信息条 (对照 app 端 onCenterItemChanged)
-    renderState.onCenterItemChanged = { position, reanchored ->
-        // 带上本批身份: 迟到回调在批次被替换后到达时, 接收方据它整条丢弃
-        items.getOrNull(position)?.let {
-            onCenterItemChanged(it, reanchored, contentBookUrl, bookSource?.bookSourceUrl, contentGeneration)
-        }
+    // 居中页变化驱动跨章/进度/信息条 (对照 app 端 onCenterItemChanged); owner 已由渲染层
+    // 在事件产生帧同批冻结, 此处不重拼
+    renderState.onCenterItemChanged = { item, reanchored, owner ->
+        onCenterItemChanged(item, reanchored, owner)
     }
     // 仅在滚动彻底停止后装填居中页 GIF, 避免滑动途中提前播完停在末帧
     renderState.onScrollIdle = { renderState.syncGifAutoNextForCurrentPage() }
@@ -525,16 +540,17 @@ fun MangaReaderScreenContent(
         // (覆盖层实现已收敛至 ChapterLoadStateOverlay, 与视频/音频共用)
         ChapterLoadStateOverlay(state = loadState, onRetry = onRetry)
 
-        // 底部信息条: 加载完成后才显示, 对齐原版 curFinish 后 upInfoBar。
-        if (!footerConfig.hideFooter && !loading && error == null && curFinish && pageCount > 0) {
+        // 底部信息条: 加载完成后才显示, 对齐原版 curFinish 后 upInfoBar;
+        // 页数门控用最终显示页数 (中心快照页数优先, 活动章页数为 0 但中心图存在时不误隐)
+        if (!footerConfig.hideFooter && !loading && error == null && curFinish && displayPageCount > 0) {
             MangaInfoBarOverlay(
                 footerConfig = footerConfig,
-                chapterName = chapterTitle,
-                chapterIndex = curChapterIndex,
-                chapterSize = chapterSize,
-                chapterPos = currentPage,
-                imageCount = pageCount,
-                progressPercent = progressPercent,
+                chapterName = displayChapterName,
+                chapterIndex = displayChapterIndex,
+                chapterSize = displayChapterSize,
+                chapterPos = displayPage,
+                imageCount = displayPageCount,
+                progressPercent = displayProgress,
                 systemTime = systemTime,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -547,8 +563,8 @@ fun MangaReaderScreenContent(
         MangaMenuOverlay(
             transitionState = menuTransition,
             bookName = bookName,
-            currentPage = currentPage,
-            pageCount = pageCount,
+            currentPage = displayPage,
+            pageCount = displayPageCount,
             horizontal = horizontal,
             hideMangaTitle = hideMangaTitle,
             disablePageAnim = disablePageAnim,
@@ -576,14 +592,47 @@ fun MangaReaderScreenContent(
             onPrevChapter = onPrevChapter,
             onNextChapter = onNextChapter,
             // 对照 app 端 MangaSeekBar + skipToPage: 拖动中即定位到本章该页。
-            // 生效一刻按活列表重解析 (同定位请求: 登记后 items 重建不漂移)
+            // 申请冻结登记时刻身份 (章/书/源/代际): resolve 生效一刻先核对共享实时 owner
+            // (渲染镜像可能落后), 再核对渲染快照仍与申请一致, 翻章/换书/换源后的旧申请
+            // 不得操纵新页面 (任一不符返回 null, 定位层丢弃: 不滚不回执); 一致才在当前
+            // items 找该章真实图片页 (未命中同丢弃)。写共享页位置在定位生效后, 且由接收方
+            // 对实时状态最终核对 (不依赖组合快照)。对照原版 skipToPage 仅 itemPos > -1
+            // 才滚动与写位置
             onSeekPage = { index ->
-                renderState.scrollToPosition(resolve = {
-                    renderState.items.indexOfFirst {
-                        it.chapterIndex == curChapterIndex && it.index == index
-                    }.takeIf { it > -1 }
-                })
-                onSeekToPage(index)
+                if ((centerPage?.chapterIndex ?: curChapterIndex) == curChapterIndex) {
+                    val expectedChapter = curChapterIndex
+                    val expectedBookUrl = contentBookUrl
+                    val expectedSourceUrl = bookSource?.bookSourceUrl
+                    val expectedGeneration = contentGeneration
+                    val expectedOwner = ChapterMoveOwner(
+                        bookUrl = expectedBookUrl,
+                        sourceUrl = expectedSourceUrl,
+                        generation = expectedGeneration,
+                        durChapterIndex = expectedChapter,
+                    )
+                    renderState.scrollToPosition(resolve = {
+                        // 先核对真实共享 owner (渲染镜像可能落后), 再核对渲染快照章/书/源/代际,
+                        // 任一不符返回 null: PendingScroll 不滚不回执
+                        if (!isOwnerCurrent(expectedOwner) ||
+                            renderState.curChapterIndex != expectedChapter ||
+                            renderState.contentBookUrl != expectedBookUrl ||
+                            renderState.bookSource?.bookSourceUrl != expectedSourceUrl ||
+                            renderState.contentGeneration != expectedGeneration
+                        ) {
+                            null
+                        } else {
+                            renderState.items.indexOfFirst {
+                                it is MangaPage &&
+                                    it.chapterIndex == expectedChapter && it.index == index
+                            }.takeIf { it > -1 }
+                        }
+                    }) {
+                        onSeekToPage(
+                            index, expectedChapter, expectedBookUrl,
+                            expectedSourceUrl, expectedGeneration,
+                        )
+                    }
+                }
             },
             onDismiss = { menuVisible = false },
         )

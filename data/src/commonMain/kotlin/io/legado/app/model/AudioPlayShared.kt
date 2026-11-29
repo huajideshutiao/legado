@@ -27,8 +27,10 @@ import io.legado.app.model.audio.AudioPlayRequest
 import io.legado.app.model.audio.AudioSpectrum
 import io.legado.app.model.chapter.ChapterProgressSnapshot
 import io.legado.app.model.chapter.ChapterProgressSnapshotTicket
-import io.legado.app.model.chapter.ChapterProgressWriteGate
 import io.legado.app.model.chapter.ChapterProgressStore
+import io.legado.app.model.chapter.ChapterProgressWriteGate
+import io.legado.app.model.chapter.ChapterPositionAt
+import io.legado.app.model.chapter.SelectionCommitResult
 import io.legado.app.model.chapter.resolveChapter
 import io.legado.app.ui.root.BookContentKey
 import io.legado.app.ui.root.screenModelScope
@@ -192,6 +194,11 @@ object AudioPlayShared {
         progressWriteGate.withStateBlocking {
         val key = request.bookKey ?: request.book?.let { BookContentKey(it.bookUrl, it.origin) }
         if (key != null && acceptedBookKey != key) return@withStateBlocking
+        // 目录选章提交中/等待定位: 旧 attempt 的章址不等当前选定地址必须拒绝,
+        // 不能在 gate 释放间隙把旧章重新发布为活动章
+        if (pendingChapterSelectionUrl != null && request.chapterUrl != pendingChapterSelectionUrl) {
+            return@withStateBlocking
+        }
         readyBookKey = key
         readyAttempt = request.id
         readyChapterUrl = request.chapterUrl
@@ -214,6 +221,10 @@ object AudioPlayShared {
         }
     }
 
+    /** 最新目录选章请求的交接代次 (fresh 固定槽消费才设置; 页内选章/直投/换书作废)。 */
+    @Volatile
+    var tocRequestGeneration: Long? = null
+
     fun progressGate(): ChapterProgressWriteGate = progressWriteGate
 
     fun <T> progressSnapshotState(
@@ -221,9 +232,55 @@ object AudioPlayShared {
         block: (ChapterProgressSnapshotTicket) -> T,
     ): T = progressWriteGate.snapshotBlocking(bypassSelection, block)
 
+    /** 目录选章进度提交: owner 门禁内核验本请求仍是最新接纳、真实活动章已是所选则零写
+     *  保持; 否则 await 两列 PATCH, 成功同锁内失效旧活动章并冻结选定地址 (旧 attempt
+     *  READY 在 onSessionReady 按冻结地址拦截), 失败内存状态完全不改并返回 [Failed]。
+     *  整段在非 Main 调度器执行 (原语内切 Default): 锁跨 IO, 避免 Main 段 withStateBlocking
+     *  的 runBlocking 与本段互等。 */
+    /** [isNewContent] = 换内容接纳: 新书目录尚未装载, TOC raw index 直接两列写库,
+     *  不用旧书 chapterList/playableIndex/simulatedChapterSize 推导或判同章 (旧 READY
+     *  与新书无关); 新书可播映射与定位仍由既有 loader 在新目录 READY 后完成。 */
+    suspend fun commitTocSelection(
+        bookUrl: String,
+        index: Int,
+        pos: Int,
+        generation: Long?,
+        isNewContent: Boolean = false,
+    ): SelectionCommitResult = ChapterProgressStore.commitChapterSelection(
+        progressWriteGate,
+        isLatestRequest = { generation == null || tocRequestGeneration == generation },
+        isRealSameChapter = sameChapter@{
+            if (isNewContent) return@sameChapter null
+            val target = playableIndex(index, step = 1)
+            if (target != null && activeChapterUrl != null &&
+                chapterList?.getOrNull(target)?.url == activeChapterUrl
+            ) ChapterPositionAt(durChapterIndex, durChapterPos) else null
+        },
+        write = {
+            if (isNewContent) {
+                AppDbProviders.get().bookDao.upDurChapter(bookUrl, index, pos)
+            } else {
+                if (index !in 0..<simulatedChapterSize) {
+                    throw IllegalStateException("目录选章超出可播范围")
+                }
+                val target = playableIndex(index, step = 1)
+                    ?: throw IllegalStateException("目录选章无可播目标")
+                AppDbProviders.get().bookDao.upDurChapter(bookUrl, target, pos)
+            }
+        },
+        onCommittedLocked = {
+            activeChapterUrl = null
+            if (!isNewContent) {
+                pendingChapterSelectionUrl = playableIndex(index, step = 1)
+                    ?.let { chapterList?.getOrNull(it)?.url }
+            }
+        },
+    )
+
     /** 旧内容退休时先关闭普通写权; 交接票据仍可完成旧内容的最后一次保存。 */
-    fun invalidateProgressWrite() {
+    fun invalidateProgressWrite(retireTocSelection: Boolean = false) {
         progressWriteGate.withStateBlocking {
+            if (retireTocSelection) tocRequestGeneration = null
             progressWriteRetired = true
             // 同一门禁内解除当前章归属: 退休后的普通快照读不到旧 READY 目标
             activeChapterUrl = null
@@ -792,11 +849,22 @@ object AudioPlayShared {
         }
     }
 
-    fun skipTo(index: Int, startPos: Int = 0) {
-        if (index !in 0..<simulatedChapterSize) return
-        val target = playableIndex(index, step = 1) ?: return
+    /** @return false = 施加资格核验失败 (被更新选择取代), 未做任何状态变更与装载。 */
+    fun skipTo(index: Int, startPos: Int = 0, expectedGeneration: Long? = null): Boolean {
+        if (index !in 0..<simulatedChapterSize) return false
+        val target = playableIndex(index, step = 1) ?: return false
         ReadTimeRecorder.flushAll()
+        var claimed = false
         progressWriteGate.withStateBlocking {
+            if (expectedGeneration != null) {
+                // post-commit 施加资格: 本请求仍是最新接纳才认领施加, 被更新选择取代则
+                // 不停播不写状态不清最新代次 (其提交接手施加)
+                if (tocRequestGeneration != expectedGeneration) return@withStateBlocking
+            } else {
+                // 页内选章是最新接纳者: 与提交事务同一门禁排序, 使在飞目录选章 handoff 请求失权
+                tocRequestGeneration = null
+            }
+            claimed = true
             stopPlay()
             pendingChapterSelectionUrl = chapterList?.getOrNull(target)?.url
             durChapterIndex = target
@@ -805,8 +873,10 @@ object AudioPlayShared {
             book?.durChapterIndex = target
             durPlayUrl = ""
         }
+        if (!claimed) return false
         saveRead()
         AudioPlayCommanders.get().loadPlayUrl()
+        return true
     }
 
     fun prev() {
@@ -814,6 +884,8 @@ object AudioPlayShared {
         val target = playableIndex(durChapterIndex - 1, step = -1) ?: return
         ReadTimeRecorder.flushAll()
         progressWriteGate.withStateBlocking {
+            // 页内选章是最新接纳者: 与提交事务同一门禁排序, 使在飞目录选章 handoff 请求失权
+            tocRequestGeneration = null
             stopPlay()
             pendingChapterSelectionUrl = chapterList?.getOrNull(target)?.url
             durChapterIndex = target
@@ -847,6 +919,8 @@ object AudioPlayShared {
         }
         ReadTimeRecorder.flushAll()
         progressWriteGate.withStateBlocking {
+            // 页内选章是最新接纳者: 与提交事务同一门禁排序, 使在飞目录选章 handoff 请求失权
+            tocRequestGeneration = null
             stopPlay()
             pendingChapterSelectionUrl = chapterList?.getOrNull(newIndex)?.url
             durChapterIndex = newIndex

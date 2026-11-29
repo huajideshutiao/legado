@@ -191,16 +191,24 @@ fun AudioPlayRoute(
     // 目标与定位一起交模型: 换书/同书新定位/同书无定位由模型按冻结内容键分类,
     // 定位统一在目标目录提交后才施加 (未就绪时只暂存最新一次, 不另发定位路径)。
     // 直投目标无书无目录, 直接交模型把地址送播放会话。
-    LaunchedEffect(route) {
+    LaunchedEffect(route, bookRoute?.tocHandoff) {
         val bookTarget = bookRoute
         val directTarget = directRoute
         when {
-            bookTarget != null -> screenModel.acceptRouteContent(
-                book = bookTarget.book,
-                key = bookTarget.book.contentKey,
-                chapterIndex = bookTarget.chapterIndex,
-                chapterPos = bookTarget.chapterPos,
-            )
+            bookTarget != null -> {
+                // 详情页目录选章的一次性 Book 交接: 新代次读固定槽 (读取即删), 同内容键
+                // 才交出选中章位; 槽空/异书/同代次重触发按无定位继续 (recreation 不重放)
+                val tocLocate = bookTarget.tocHandoff
+                    ?.let { screenModel.takeTocHandoff(it, bookTarget.book.contentKey) }
+                screenModel.acceptRouteContent(
+                    book = bookTarget.book,
+                    key = bookTarget.book.contentKey,
+                    chapterIndex = tocLocate?.first ?: bookTarget.chapterIndex,
+                    chapterPos = tocLocate?.second ?: bookTarget.chapterPos,
+                    // fresh 固定槽消费成功: 交接代次本身即本次选章请求身份 (内存传递, 非持久化)
+                    tocGeneration = if (tocLocate != null) bookTarget.tocHandoff else null,
+                )
+            }
 
             directTarget != null -> screenModel.acceptDirect(directTarget)
         }
@@ -617,11 +625,12 @@ fun AudioPlayRoute(
                     book = tocBook,
                     navigator = navigator,
                     onBack = { panelKind = null },
-                    onOpenChapter = { _, index, _, _, _ ->
+                    onOpenChapter = { _, index, _, _, _, _ ->
                         // 对照 RouteResults.TOC 回传三态分支 (目录面板 pos 恒 0):
                         // 章节变 → skipTo(index, 0); 同章 → skipTo 重开
                         // 越界 (如模拟追读锁定章节) 时保持面板打开允许重选
                         // (对照原版 TocActivity 返回后用户仍停留在目录页可重选)
+                        // 来源参数忽略: 播放器内面板不经 Toc payload 回传
                         if (index in 0..<AudioPlayShared.simulatedChapterSize) {
                             panelKind = null
                             AudioPlayShared.skipTo(index, 0)

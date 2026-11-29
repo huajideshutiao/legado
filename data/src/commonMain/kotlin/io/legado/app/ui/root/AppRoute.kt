@@ -10,6 +10,7 @@ import io.legado.app.help.book.isRss
 import io.legado.app.help.book.isVideo
 import io.legado.app.ui.book.searchContent.SearchResult
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.Transient
 import kotlinx.serialization.Serializable
 
 /** 应用内唯一类型化路由参数。平台入口不得再平行保存页面参数。 */
@@ -37,6 +38,8 @@ sealed interface AppRoute {
         val book: BookRef,
         val chapterIndex: Int? = null,
         val chapterPos: Int? = null,
+        /** 详情页目录选章的一次性交接代次 (null = 普通路由, 不读固定槽; 只触发消费, 不携带定位) */
+        val tocHandoff: Long? = null,
     ) : AppRoute
 
     @Serializable
@@ -112,6 +115,8 @@ sealed interface AppRoute {
         val book: BookRef,
         val chapterIndex: Int? = null,
         val chapterPos: Int? = null,
+        /** 详情页目录选章的一次性交接代次 (null = 普通路由, 不读固定槽; 只触发消费, 不携带定位) */
+        val tocHandoff: Long? = null,
     ) : AppRoute
 
     /**
@@ -156,6 +161,8 @@ sealed interface AppRoute {
          * (desktop 忽略小窗意图, 普通现有窗口播放)。
          */
         val isFloat: Boolean = false,
+        /** 详情页目录选章的一次性交接代次 (null = 普通路由, 不读固定槽; 只触发消费, 不携带定位) */
+        val tocHandoff: Long? = null,
     ) : AppRoute {
         init {
             // 两个字段都没有 = 快照被写坏/伪造 (本项目两个 writer 都必带 target)。
@@ -188,10 +195,12 @@ sealed interface AppRoute {
                 book: BookRef,
                 chapterIndex: Int? = null,
                 chapterPos: Int? = null,
+                tocHandoff: Long? = null,
             ): VideoPlay = VideoPlay(
                 target = VideoPlayTarget.FromBook(book),
                 chapterIndex = chapterIndex,
                 chapterPos = chapterPos,
+                tocHandoff = tocHandoff,
             )
         }
     }
@@ -202,6 +211,11 @@ sealed interface AppRoute {
         val book: BookRef,
         val chapterIndex: Int? = null,
         val chapterPos: Int? = null,
+        /** 详情页目录选章的一次性交接代次 (null = 普通路由, 不读固定槽; 只触发消费, 不携带定位) */
+        val tocHandoff: Long? = null,
+        /** 详情目录点击的章节跳转标记 (目录快照旧语义, 供漫画云进度同步);
+         *  内存传递不入导航快照, 恢复的路由按默认 false (进度已在库, 按库进度打开) */
+        @Transient val chapterChanged: Boolean = false,
     ) : AppRoute
 
     @Serializable

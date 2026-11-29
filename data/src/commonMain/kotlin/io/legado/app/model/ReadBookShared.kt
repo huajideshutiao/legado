@@ -8,6 +8,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.isImage
+import io.legado.app.ui.root.BookContentKey
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isPdf
 import io.legado.app.help.book.isSameNameAuthor
@@ -21,6 +22,8 @@ import io.legado.app.model.chapter.ChapterProgressSnapshot
 import io.legado.app.model.chapter.ChapterProgressSnapshotTicket
 import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.chapter.ChapterProgressWriteGate
+import io.legado.app.model.chapter.ChapterPositionAt
+import io.legado.app.model.chapter.SelectionCommitResult
 import io.legado.app.ui.book.read.ReadBookEvents
 import io.legado.app.ui.book.read.ReadConfigChange
 import io.legado.app.ui.book.read.page.entities.TextChapterShared
@@ -127,6 +130,49 @@ open class ReadBookShared : CoroutineScope {
     /** 选择/内容状态变更在门禁内完成并换代。 */
     fun <T> progressState(block: () -> T): T =
         progressWriteGate.withStateBlocking(block)
+
+    /** 目录选章进度提交临界段: owner 门禁内退休旧活动章采样资格并 await 两列 PATCH,
+     *  失败在同一门禁内恢复旧采样后原样抛出 (调用方沿既有错误路径反馈)。
+     *  整段在非 Main 调度器执行: gate 临界段持锁跨 IO, 避免 Main 段 withStateBlocking 的
+     *  runBlocking 与本段互相等死锁。 */
+    /** 锁内同章判据: 已发布活动章址与所选章址相同且书键一致 (目录选章同章 no-op 证据)。 */
+    fun isPublishedSameChapter(key: BookContentKey, index: Int): Boolean {
+        if (bookValue?.let { BookContentKey(it.bookUrl, it.origin) } != key) return false
+        val url = activeChapterUrl ?: return false
+        return chapterListValue?.getOrNull(index)?.url == url
+    }
+
+    /** 目录选章进度提交: owner 门禁内核验本请求仍是最新接纳、真实活动章已是所选则零写
+     *  保持; 否则 await 两列 PATCH, 成功同锁内失效旧活动章身份并执行 [onCommittedLocked]
+     *  (调用方换代选择资格), 失败内存状态完全不改并返回 [Failed]。整段在非 Main 调度器
+     *  执行 (原语内切 Default): 锁跨 IO, 避免 Main 段 withStateBlocking 的 runBlocking 互等。 */
+    suspend fun commitTocSelection(
+        bookUrl: String,
+        index: Int,
+        pos: Int,
+        generation: Long?,
+        sameKey: BookContentKey?,
+        onCommittedLocked: () -> Unit = {},
+    ): SelectionCommitResult = ChapterProgressStore.commitChapterSelection(
+        progressWriteGate,
+        isLatestRequest = { generation == null || tocRequestGeneration == generation },
+        isRealSameChapter = {
+            if (sameKey != null && isPublishedSameChapter(sameKey, index)) {
+                ChapterPositionAt(durChapterIndexValue, durChapterPosValue)
+            } else {
+                null
+            }
+        },
+        write = { AppDbProviders.get().bookDao.upDurChapter(bookUrl, index, pos) },
+        onCommittedLocked = {
+            activeChapterUrl = null
+            onCommittedLocked()
+        },
+    )
+
+    /** 最新目录选章请求的交接代次 (fresh 固定槽消费才设置; 页内选章/普通 locator 作废)。 */
+    @Volatile
+    var tocRequestGeneration: Long? = null
 
     /** 普通快照的状态读取与票据在同一门禁内完成; 交接使用 bypass 票据。 */
     fun <T> progressSnapshot(

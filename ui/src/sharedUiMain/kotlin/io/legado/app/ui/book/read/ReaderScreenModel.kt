@@ -21,6 +21,7 @@ import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.changeSourceTo
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.TocHandoffConsumer
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
@@ -37,6 +38,8 @@ import io.legado.app.model.ReadBookShared
 import io.legado.app.model.ReadTimeRecorder
 import io.legado.app.model.analyzeRule.AnalyzeRuleFactories
 import io.legado.app.model.chapter.ChapterProgressStore
+import io.legado.app.model.chapter.ChapterPositionAt
+import io.legado.app.model.chapter.SelectionCommitResult
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.book.read.ReaderPlatformProviders.getOrNull
 import io.legado.app.ui.book.read.ReaderPlatformProviders.register
@@ -802,6 +805,11 @@ class ReaderScreenModel(
         val isSearchBook: Boolean,
         /** 路由冻结键 (null = 非路由入口: 重装后按 [chapterIndex] 定位) */
         val routeKey: BookContentKey?,
+        /** 目录选章进度提交载荷 (null = 无): 旧内容退休与旧快照落库后提交, 完成后才暂存定位 */
+        val tocCommitIndex: Int?,
+        val tocCommitPos: Int,
+        /** 该载荷对应的目录选章请求代次 (链内核权用; 非 TOC/重试为 null 不核权) */
+        val tocGeneration: Long?,
     )
 
     /** 最新固定的内容请求; 新请求取消并等旧处理真正结束。 */
@@ -814,6 +822,8 @@ class ReaderScreenModel(
     private var pendingLocateUrl: String? = null
     /** 建 pending 时的用户选章代次; 用户在消费前接管章节则待定位作废。 */
     private var pendingLocateSelectionVersion = 0L
+    /** 待定位所属目录选章请求的交接代次 (消费时在 owner 门禁内复核仍是最新)。 */
+    private var pendingLocateGeneration: Long? = null
     /** 单调不复用: set/clear/换内容都递增, 旧异步请求不得清或发布新 pending。 */
     private val pendingLocateToken = atomic(0L)
 
@@ -822,46 +832,86 @@ class ReaderScreenModel(
      *
      * 换内容: 冻结内容键、作废旧定位、按本次定位暂存后完整装载 (初始定位同经待定位字段, 装载对账后施加);
      * 同内容无定位: 保持当前阅读; 同内容新定位: 目录已提交则直接跳章, 否则暂存最新一次。
+     * 详情目录选章由本页按实际章节提交，异章不建跳前快照。普通定位沿用原快照逻辑。
      */
-    fun acceptRouteContent(
+    suspend fun acceptRouteContent(
         book: Book,
         key: BookContentKey,
         chapterIndex: Int?,
         chapterPos: Int?,
         isSearchBook: Boolean,
+        /** 本次目录选章的交接代次 (fresh 固定槽消费成功才有值; 请求身份, 非持久化) */
+        tocGeneration: Long? = null,
     ) {
         val locateIndex = chapterIndex?.takeIf { it >= 0 }
-        val locatePos = if (locateIndex != null) chapterPos ?: 0 else 0
-        if (acceptedContentKey != key) {
+        val locatePos = chapterPos ?: 0
+        val replaceTarget = acceptedContentKey != key
+        if (!replaceTarget && locateIndex == null) return
+        readBook.progressGate().withLockBlocking {
             acceptedContentKey = key
-            if (locateIndex == null) {
-                clearPendingLocate()
-            } else {
-                setPendingLocate(locateIndex, locatePos)
-            }
-            initBook(book, chapterIndex = null, isSearchBook = isSearchBook, routeKey = key)
+            readBook.tocRequestGeneration = tocGeneration
+            if (tocGeneration == null && locateIndex != null) setPendingLocateLocked(locateIndex, locatePos)
+            else clearPendingLocateLocked()
+        }
+        val catalogReady = locateIndex != null && isCatalogReadyFor(key) &&
+            locateIndex in readBook.chapterList.value.indices
+        if (replaceTarget || (tocGeneration != null && !catalogReady)) {
+            initBook(
+                book, chapterIndex = null, isSearchBook = isSearchBook, routeKey = key,
+                tocCommitIndex = locateIndex?.takeIf { tocGeneration != null },
+                tocCommitPos = locatePos, tocGeneration = tocGeneration,
+            )
             return
         }
-        if (locateIndex == null) return
-        if (isCatalogReadyFor(key) && locateIndex in readBook.chapterList.value.indices) {
-            val chapter = readBook.chapterList.value.getOrNull(locateIndex)
-            if (chapter != null && chapter.bookUrl == key.bookUrl) {
-                setPendingLocate(locateIndex, locatePos)
-                applyPendingLocate()
+        if (tocGeneration != null && locateIndex != null) {
+            scope.launch {
+                when (val committed = commitRouteSelection(book, key, locateIndex, locatePos, tocGeneration)) {
+                    SelectionCommitResult.Committed -> {
+                        currentCoroutineContext().ensureActive()
+                        applyPendingLocate()
+                    }
+                    is SelectionCommitResult.SameChapter -> {
+                        // 门禁内判真实活动章已是所选: 零写保持阅读位置, 快照按同一锁内
+                        // 捕获的实际章位对齐
+                        book.durChapterIndex = committed.actual.index
+                        book.durChapterPos = committed.actual.pos ?: book.durChapterPos
+                    }
+                    SelectionCommitResult.Superseded -> {}
+                    is SelectionCommitResult.Failed -> {
+                        AppLog.put("提交选章进度失败\n${committed.error.message}", committed.error)
+                        readBook.upMsg("提交选章进度失败: ${committed.error.message}")
+                    }
+                }
             }
-        } else {
-            setPendingLocate(locateIndex, locatePos)
+        } else if (catalogReady) {
+            applyPendingLocate()
         }
     }
 
-    private fun setPendingLocate(index: Int, pos: Int) =
-        readBook.progressGate().withLockBlocking { setPendingLocateLocked(index, pos) }
+    private suspend fun commitRouteSelection(
+        book: Book, key: BookContentKey, index: Int, pos: Int, generation: Long,
+    ): SelectionCommitResult = readBook.commitTocSelection(
+        book.bookUrl, index, pos, generation, key,
+        onCommittedLocked = {
+            viewModel.markUserChapterSelection(userAction = false)
+            setPendingLocateLocked(index, pos, generation)
+        },
+    )
 
-    private fun setPendingLocateLocked(index: Int, pos: Int) {
+    /** 详情页目录选章交接门禁 (每实例独立, 不同目标页互不吞请求)。 */
+    private val tocHandoffConsumer = TocHandoffConsumer()
+
+    /** 详情页目录选章交接: 新代次才读固定槽 (读取即删), 同内容键才交出选中章位。 */
+    fun takeTocHandoff(handoff: Long, key: BookContentKey): Pair<Int, Int>? =
+        tocHandoffConsumer.take(handoff, key)
+
+    /** 调用方已持进度门禁；目录选章的待定位只在写入成功时登记。 */
+    private fun setPendingLocateLocked(index: Int, pos: Int, generation: Long? = null) {
         pendingLocateIndex = index
         pendingLocatePos = pos
         pendingLocateUrl = null
         pendingLocateSelectionVersion = viewModel.chapterSelectionVersion
+        pendingLocateGeneration = generation
         pendingLocateToken.incrementAndGet()
     }
 
@@ -895,6 +945,7 @@ class ReaderScreenModel(
     }
 
     private fun clearPendingLocateLocked() {
+        pendingLocateGeneration = null
         consumePendingLocateLocked()
         // token 单调递增, 不复用: 旧 async accepted 不会误清新 pending。
         pendingLocateToken.incrementAndGet()
@@ -907,6 +958,7 @@ class ReaderScreenModel(
         val bookKey: BookContentKey,
         val selectionVersion: Long,
         val token: Long,
+        val generation: Long?,
     )
 
     /** 在目录 owner 门禁内把 pending index 解析成当前已发布目录里的固定 URL。 */
@@ -939,6 +991,7 @@ class ReaderScreenModel(
                 bookKey = key,
                 selectionVersion = pendingLocateSelectionVersion,
                 token = pendingLocateToken.value,
+                generation = pendingLocateGeneration,
             )
         }
 
@@ -949,9 +1002,40 @@ class ReaderScreenModel(
      */
     private fun applyPendingLocate(): Boolean {
         val target = resolvePendingLocate() ?: return false
+        var superseded = false
+        var sameAt: ChapterPositionAt? = null
+        readBook.progressGate().withLockBlocking {
+            if (target.generation != null && readBook.tocRequestGeneration != target.generation) {
+                superseded = true
+                if (pendingLocateToken.value == target.token &&
+                    viewModel.chapterSelectionVersion == target.selectionVersion
+                ) clearPendingLocateLocked()
+            } else if (
+                target.generation != null &&
+                target.index == readBook.durChapterIndexValue &&
+                viewModel.publishedIdentity == target.bookKey &&
+                readBook.activeChapterUrl?.let { url ->
+                    readBook.chapterList.value.firstOrNull { it.url == url }?.index
+                } == target.index &&
+                readBook.curTextChapter.value != null
+            ) {
+                sameAt = ChapterPositionAt(readBook.durChapterIndexValue, readBook.durChapterPosValue)
+                if (pendingLocateToken.value == target.token &&
+                    viewModel.chapterSelectionVersion == target.selectionVersion
+                ) clearPendingLocateLocked()
+            }
+        }
+        if (superseded) return true
+        sameAt?.let { aligned ->
+            readBook.bookValue?.let {
+                it.durChapterIndex = aligned.index
+                aligned.pos?.let { pos -> it.durChapterPos = pos }
+            }
+            return true
+        }
         val activeUrl = readBook.activeChapterUrl
-        // 只给已发布的目标内容留旧快照; 换内容尚未发布时由既有 capture/join/handoff 负责。
-        if (viewModel.publishedIdentity == target.bookKey &&
+        if (target.generation == null &&
+            viewModel.publishedIdentity == target.bookKey &&
             (target.index != readBook.durChapterIndexValue ||
                 target.pos != readBook.durChapterPosValue ||
                 (activeUrl != null && activeUrl != target.url))
@@ -964,7 +1048,10 @@ class ReaderScreenModel(
             indexHint = target.index,
             durChapterPos = target.pos,
             expectedSelectionVersion = target.selectionVersion,
-            routeTargetValid = { pendingLocateToken.value == target.token },
+            routeTargetValid = {
+                pendingLocateToken.value == target.token &&
+                    (target.generation == null || readBook.tocRequestGeneration == target.generation)
+            },
             routePendingValid = { pendingLocateIndex != null },
             onAccepted = {
                 // VM 装载任务在默认调度器上完成; pending 字段归 Main, 清除条件在门禁内复核。
@@ -984,6 +1071,9 @@ class ReaderScreenModel(
         chapterPos: Int? = null,
         isSearchBook: Boolean = false,
         routeKey: BookContentKey? = null,
+        tocCommitIndex: Int? = null,
+        tocCommitPos: Int = 0,
+        tocGeneration: Long? = null,
     ) {
         // 只提交一个固定请求: 处理在可取消任务内按序执行, 组合期调用不在 UI 线程做 DB IO
         // (对照原版 initData 在 execute 的 IO 协程内)。顺序不变: 装载书籍状态 → 存跳转前
@@ -1000,6 +1090,9 @@ class ReaderScreenModel(
             chapterPos = chapterPos,
             isSearchBook = isSearchBook,
             routeKey = routeKey,
+            tocCommitIndex = tocCommitIndex,
+            tocCommitPos = tocCommitPos,
+            tocGeneration = tocGeneration,
         )
     }
 
@@ -1023,6 +1116,24 @@ class ReaderScreenModel(
                 withContext(IoDispatcher) { ChapterProgressStore.save(handoffSnapshot) }
             }
             viewModel.uploadHandoffProgress(handoffSnapshot)
+        }
+        val selectionGeneration = request.tocGeneration
+        if (selectionGeneration != null && request.tocCommitIndex != null) {
+            when (val committed = commitRouteSelection(
+                request.book, requestKey, request.tocCommitIndex, request.tocCommitPos, selectionGeneration,
+            )) {
+                SelectionCommitResult.Superseded -> return
+                is SelectionCommitResult.Failed -> {
+                    withContext(mainDispatcher) {
+                        if (request.routeKey != null && acceptedContentKey != request.routeKey) return@withContext
+                        AppLog.put("提交选章进度失败\n${committed.error.message}", committed.error)
+                        readBook.upMsg("提交选章进度失败: ${committed.error.message}")
+                    }
+                    return
+                }
+                is SelectionCommitResult.SameChapter -> return
+                SelectionCommitResult.Committed -> Unit
+            }
         }
         // 3) Main 卸旧 A (纯内存) — 在任何 B 网络/DB 读取之前
         if (isContentSwitch) {
@@ -1343,7 +1454,9 @@ class ReaderScreenModel(
      */
     fun openChapter(index: Int, pos: Int? = null) {
         // 走 VM.openChapter (对照原版 ReadBookActivity 的 viewModel.openChapter): 跳章位置
-        // 与装载一起进 VM, 由装载任务在装载前落位; 直调 loadChapter 会丢这条语义
+        // 与装载一起进 VM, 由装载任务在装载前落位; 直调 loadChapter 会丢这条语义。
+        // 页内选章是最新接纳者: 与提交事务同一门禁排序, 使在飞目录选章 handoff 请求失权
+        readBook.progressGate().withLockBlocking { readBook.tocRequestGeneration = null }
         viewModel.openChapter(index, durChapterPos = pos ?: 0)
     }
 

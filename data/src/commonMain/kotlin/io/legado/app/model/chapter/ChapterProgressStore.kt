@@ -13,11 +13,15 @@ import io.legado.app.model.ReadTimeRecorder
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.systemCurrentTimeMillis
 import kotlinx.atomicfu.atomic
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -39,6 +43,25 @@ data class ChapterProgressSnapshot(
     val stillCurrent: (() -> Boolean)? = null,
     val writeTicket: ChapterProgressSnapshotTicket,
 )
+
+/** 同章零写时门禁内捕获的真实章位 ([pos] 为 null = 活动位置未起播, 快照不改写)。 */
+data class ChapterPositionAt(val index: Int, val pos: Int?)
+
+/** 目录选章提交结果 (四模式共用)。 */
+sealed interface SelectionCommitResult {
+    /** 本请求已不是最新接纳 (页内选择/更新选择已登记): 零写退出, 更新选择经其自己的提交接手 */
+    data object Superseded : SelectionCommitResult
+
+    /** 真实已发布活动章已是所选: 零写保持现状不重定位; [actual] 是同一锁内捕获的章位,
+     *  供调用方对齐路由快照 (gate 释放后 owner 状态可能已被更新选择改变, 不得锁外重读) */
+    data class SameChapter(val actual: ChapterPositionAt) : SelectionCommitResult
+
+    /** 已提交并失效旧活动章身份: 调用方施加定位 */
+    data object Committed : SelectionCommitResult
+
+    /** 提交失败: 旧活动章保持有效, [error] 沿调用方既有错误通道反馈 */
+    data class Failed(val error: Throwable) : SelectionCommitResult
+}
 
 /**
  * 单个活动内容所有者的进度写入门禁。
@@ -121,6 +144,51 @@ data class ChapterProgressSnapshotTicket(
  * 章名过标题替换规则、已落库进度的上传与云端三路比对。
  */
 object ChapterProgressStore {
+
+    /**
+     * 目录选章提交原语 (四模式共用): owner 门禁内一次线性化——
+     * 1. [isLatestRequest] 失败: 本请求已不是最新接纳, 零写返回 [SelectionCommitResult.Superseded];
+     * 2. [isRealSameChapter] 命中: 真实已发布活动章与所选相同 (凭同一门禁内的 owner 状态为据,
+     *    并在同一锁内捕获实际章位随 [SelectionCommitResult.SameChapter] 返回),
+     *    零写返回 [SelectionCommitResult.SameChapter] (保持现状, 不重定位);
+     * 3. 否则 await [write] 两列 PATCH, 成功后在同锁内执行 [onCommittedLocked] (失效旧活动
+     *    身份并写目标状态) 再 markStateChangedLocked, 返回 [SelectionCommitResult.Committed];
+     *    [write] 失败则锁内内存状态完全不改, 返回 [SelectionCommitResult.Failed] 携带原异常
+     *    (旧活动章保持有效, 后续同章请求按真实状态零写)。
+     *
+     * 线性化点 = 锁内第 1 步核验: 核验通过后本请求完成提交, 期间到达的更新选择由它自己的
+     * 锁内核验接手, 本请求不因后到代次回滚。整段切 [Dispatchers.Default] 执行: 锁跨 IO,
+     * 避免 Main 段 withStateBlocking 的 runBlocking 与本段互等; 两个回调均为纯内存读写,
+     * 不等待其他锁。
+     */
+    suspend fun commitChapterSelection(
+        gate: ChapterProgressWriteGate,
+        isLatestRequest: () -> Boolean,
+        isRealSameChapter: () -> ChapterPositionAt?,
+        write: suspend () -> Unit,
+        onCommittedLocked: () -> Unit,
+    ): SelectionCommitResult = withContext(Dispatchers.Default) {
+        gate.withLock {
+            if (!isLatestRequest()) return@withLock SelectionCommitResult.Superseded
+            isRealSameChapter()?.let { return@withLock SelectionCommitResult.SameChapter(it) }
+            currentCoroutineContext().ensureActive()
+            // 已开写完成结果才失效: 核验通过后 DAO 与锁内失效回调/mark 用单个
+            // NonCancellable 小段完成 (同各页 handoffSnapshot 收尾口径), 写等待之外的
+            // 挂起点仍可取消; 网络/渲染不进本段
+            try {
+                withContext(NonCancellable) {
+                    write()
+                    onCommittedLocked()
+                    gate.markStateChangedLocked()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                return@withLock SelectionCommitResult.Failed(e)
+            }
+            SelectionCommitResult.Committed
+        }
+    }
 
     /** 快照版 [save]: 交接时固定旧书/章/位置, 不读任何"当前书"状态。 */
     suspend fun save(snapshot: ChapterProgressSnapshot) =

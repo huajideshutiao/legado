@@ -61,6 +61,14 @@ object RouteResults {
 }
 
 /**
+ * 目录页选择来源: 章节点击（目录章列表）/ 书签点击（书签列表）。
+ * 章节点击的章内位置恒为章首, 同章选择由目标内容页按实际运行章去重;
+ * 书签点击保持既有定位语义。
+ */
+@Serializable
+enum class TocSelectionKind { Chapter, Bookmark }
+
+/**
  * 类型化路由结果负载 (替代纯 String 结果)。
  *
  * 每种 Activity Result 对应一个 sealed 子类型, 携带结构化数据。
@@ -92,6 +100,8 @@ sealed interface RouteResultPayload {
         val chapterIndex: Int,
         val chapterPos: Int,
         val chapterChanged: Boolean,
+        /** 选择来源 (章节点击/书签点击); 章节点击的进度写入归目标内容页判定 */
+        val selectionKind: TocSelectionKind = TocSelectionKind.Chapter,
     ) : RouteResultPayload
 
     /** 正文搜索回传 (对齐 SearchContentActivity) */

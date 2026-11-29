@@ -461,9 +461,20 @@ class ReadBookViewModelShared(
     private val chapterSelectionEpoch = atomic(0L)
     val chapterSelectionVersion: Long get() = chapterSelectionEpoch.value
 
-    /** 供待定位之外的显式入口登记用户已接管章节 (目录/路由定位自身不调用)。 */
-    fun markUserChapterSelection() {
-        chapterSelectionEpoch.incrementAndGet()
+    /** 供待定位之外的显式入口登记用户已接管章节 (目录/路由定位自身不调用)。
+     *  version 递增与普通失效在同一 owner 门禁段: [userAction] = 真实用户章选择 (搜索
+     *  跳转/云进度确认/换源/跳章对话框) 时同段使在飞目录选章 handoff 请求失权;
+     *  [userAction] = false 是 D3 提交成功回调内的换代 (调用方已持门禁), 只做不重入
+     *  门禁的原版本递增——它清的正是提交者自己的施加资格。 */
+    fun markUserChapterSelection(userAction: Boolean = true) {
+        if (userAction) {
+            readBook.progressGate().withLockBlocking {
+                chapterSelectionEpoch.incrementAndGet()
+                readBook.tocRequestGeneration = null
+            }
+        } else {
+            chapterSelectionEpoch.incrementAndGet()
+        }
     }
     private var downloadScope: CoroutineScope = newDownloadScope()
 

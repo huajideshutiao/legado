@@ -27,6 +27,7 @@ import androidx.compose.ui.util.lerp
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.ui.book.manga.ChapterMoveOwner
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
 import io.legado.app.ui.book.manga.entities.BaseMangaPage
 import io.legado.app.ui.book.manga.entities.MangaPage
@@ -66,6 +67,8 @@ class MangaRenderState {
     var contentBookUrl by mutableStateOf("")
     /** [items] 所属内容批次的装载代际 (同一组合赋值), 与 [contentBookUrl] 配套核对 */
     var contentGeneration by mutableStateOf(0)
+    /** 当前活动章节索引 (同一组合赋值): 拖动定位生效一刻核对申请是否仍属当前活动章 */
+    var curChapterIndex by mutableStateOf(0)
     var horizontal by mutableStateOf(false)
     var colorFilterConfig by mutableStateOf(MangaColorFilterConfig())
     var grayEnabled by mutableStateOf(false)
@@ -75,14 +78,20 @@ class MangaRenderState {
     var bookSource: BookSource? = null
 
     // ---- 由调用方注入的回调 ----
+    /** 期望 owner 是否与共享实时状态一致 (Content 注入的只读查询, 无锁/token/IO);
+     *  拖动定位 resolve 生效一刻与滚动生效回执前核对真实当前 owner */
+    var isOwnerCurrent: (ChapterMoveOwner) -> Boolean = { true }
     var onAction: (Int) -> Unit = {}
     var onLongTap: () -> Boolean = { false }
     /**
      * 居中页变化。第二参 = 本次上报是否来自 items 重建后的"按 key 重锚"而非真实滚动
      * (见 [MangaRenderLayer] 内的基线判定): 重锚不代表用户滚动, 不得据此跨章,
      * 但它携带的页码是有效的, 调用方应照常同步章内页码。
+     * 第三参 = 事件产生帧同批冻结的渲染批次 owner (item/活动章/书/源/代际同帧取),
+     * 接收方据此丢弃迟到事件, 不从回调执行时的活值拼装。
      */
-    var onCenterItemChanged: (Int, Boolean) -> Unit = { _, _ -> }
+    var onCenterItemChanged: (BaseMangaPage, Boolean, ChapterMoveOwner) -> Unit =
+        { _, _, _ -> }
     var onScrollIdle: () -> Unit = {}
     var onAutoPageTick: () -> Unit = {}
     var onGifTurnPage: () -> Boolean = { false }
@@ -323,16 +332,50 @@ class MangaRenderState {
         val onApplied: (() -> Unit)? = null,
     )
 
-    var pendingScroll by mutableStateOf<PendingScroll?>(null)
+    /** 登记的安装/丢弃/提交串行锁: 核验身份、置空与回执在同一临界区内原子完成 */
+    private val pendingScrollLock = SynchronizedObject()
+
+    var pendingScroll: PendingScroll? by mutableStateOf<PendingScroll?>(null)
+        private set
 
     /**
      * 登记定位 (原 scrollToPositionWithOffset)；[onApplied] 在定位生效后回调。
      * 下标不在此刻固化: [resolve] 在渲染层生效一刻按活列表重新解析, 避免"登记后 items 重建
      * (前章插入/移除), 裸下标被新列表错误解释"的漂移。
+     *
+     * @return 本次登记的请求对象 (消费/丢弃按引用身份; 登记在锁内原子安装)
      */
-    fun scrollToPosition(resolve: () -> Int?, onApplied: (() -> Unit)? = null) {
-        pendingScroll = PendingScroll(resolve, onApplied)
-    }
+    fun scrollToPosition(resolve: () -> Int?, onApplied: (() -> Unit)? = null): PendingScroll =
+        synchronized(pendingScrollLock) {
+            PendingScroll(resolve, onApplied).also { pendingScroll = it }
+        }
+
+    /** 只按引用身份丢弃登记: [expected] 仍是当前登记才置空; 已有新登记则不动。 */
+    fun discardPendingScroll(expected: PendingScroll): Boolean =
+        synchronized(pendingScrollLock) {
+            if (pendingScroll !== expected) {
+                false
+            } else {
+                pendingScroll = null
+                true
+            }
+        }
+
+    /**
+     * 只按引用身份提交成功: 身份核验、置空与回执在同一临界区内原子完成 ——
+     * 新登记要么先于本调用出现使提交失败 (旧协程不得清新登记/不得回执旧页),
+     * 要么在本回执之后出现, 不存在中间窗口。
+     */
+    fun consumePendingScroll(expected: PendingScroll): Boolean =
+        synchronized(pendingScrollLock) {
+            if (pendingScroll !== expected) {
+                false
+            } else {
+                pendingScroll = null
+                expected.onApplied?.invoke()
+                true
+            }
+        }
 
     private fun viewportMainAxisSize(): Int {
         val li = listState.layoutInfo

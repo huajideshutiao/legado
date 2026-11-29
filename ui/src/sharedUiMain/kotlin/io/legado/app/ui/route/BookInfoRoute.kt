@@ -62,6 +62,7 @@ import io.legado.app.ui.root.PageSystemBarAppearance
 import io.legado.app.ui.root.PageSystemBarAppearanceEffect
 import io.legado.app.ui.root.RouteResultPayload
 import io.legado.app.ui.root.RouteResults
+import io.legado.app.ui.root.TocSelectionKind
 import io.legado.app.ui.root.ScreenModelStore
 import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.rememberSharedCoverDestinationBinding
@@ -70,6 +71,7 @@ import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.ui.widget.dialog.WaitDialogHandle
 import io.legado.app.utils.FlowBus
 import io.legado.app.utils.systemCurrentTimeMillis
+import io.legado.app.utils.systemNanoTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filter
@@ -693,12 +695,25 @@ fun BookInfoRoute(
                                 // 不触发 lastBookProgress 快照机制 (返回不弹"恢复进度"对话框)
                                 b.durChapterIndex = payload.chapterIndex
                                 b.durChapterPos = payload.chapterPos
+                                // 目录选章的一次性 Book 交接 (对照 archive startReadActivity:
+                                // IntentData.book = book, Intent 只带 chapterChanged): 固定槽写一次,
+                                // 四类内容页按交接代次读一次即删, 选章不进路由持久化定位;
+                                // 章节点击恒交接, 同章去重由目标按实际运行章判定 (快照判据会漏发/误发)
+                                val chapterHandoff =
+                                    payload.selectionKind == TocSelectionKind.Chapter && !b.isRss
+                                val tocHandoff = if (chapterHandoff) {
+                                    systemNanoTime().also { IntentData.book = b }
+                                } else null
                                 val target = when {
-                                    b.isAudio -> AppRoute.AudioPlay(b.toRouteRef())
-                                    b.isVideo -> AppRoute.VideoPlay(b.toRouteRef())
-                                    b.isImage -> AppRoute.MangaReader(b.toRouteRef())
+                                    b.isAudio -> AppRoute.AudioPlay(b.toRouteRef(), tocHandoff = tocHandoff)
+                                    b.isVideo -> AppRoute.VideoPlay(b.toRouteRef(), tocHandoff = tocHandoff)
+                                    b.isImage -> AppRoute.MangaReader(
+                                        b.toRouteRef(), tocHandoff = tocHandoff,
+                                        // 目录快照旧语义原值随新鲜交接内存传递 (不入导航快照)
+                                        chapterChanged = payload.chapterChanged && chapterHandoff,
+                                    )
                                     b.isRss -> AppRoute.ReadRss(b.toRouteRef())
-                                    else -> AppRoute.Reader(b.toRouteRef())
+                                    else -> AppRoute.Reader(b.toRouteRef(), tocHandoff = tocHandoff)
                                 }
                                 // 目录内存交接 (对照原版 startReadActivity: IntentData.chapterList
                                 // = chapterListData.value)。onTocClick 写入的 IntentData.chapterList
@@ -714,14 +729,14 @@ fun BookInfoRoute(
                                 // (Room 整行写几十毫秒) 会让返回动画先播一截再改判前进, 出栈页
                                 // 换动画角色必然跳一帧
                                 navigator.push(target, RouteResults.READER)
-                                // 落库不再挡 push: 阅读页读的是同一个内存 book 实例
-                                // (BookRef.Stored 零拷贝, ReadBook.initData 取 incomingBook),
-                                // 不依赖落库完成; 只 PATCH 这两列, 与阅读退出时的
-                                // updateProgress 不再互相整行覆盖
-                                scope.launch(IoDispatcher) {
-                                    AppDbProviders.get().bookDao.upDurChapter(
-                                        b.bookUrl, b.durChapterIndex, b.durChapterPos
-                                    )
+                                // 章节交接的进度写入归目标 owner (实际章判定后提交所选章), 详情不再提前
+                                // PATCH —— 同章去重时不得把章内位置预写成 0; 书签/RSS 保持既有即时 PATCH
+                                if (!chapterHandoff) {
+                                    scope.launch(IoDispatcher) {
+                                        AppDbProviders.get().bookDao.upDurChapter(
+                                            b.bookUrl, b.durChapterIndex, b.durChapterPos
+                                        )
+                                    }
                                 }
                             }
                             // 原版此处还有 `if (!inBookshelf) viewModel.delBook()` 回收临时书,

@@ -83,12 +83,19 @@ fun MangaReaderRoute(
     // 目标与定位一起交模型: 换书/同书新定位/同书无定位由模型按冻结内容键分类,
     // 定位统一在目标目录提交后才施加 (未就绪时只暂存最新一次)。
     val contentKey = route.book.contentKey
-    LaunchedEffect(contentKey, route.chapterIndex, route.chapterPos) {
+    LaunchedEffect(contentKey, route.chapterIndex, route.chapterPos, route.tocHandoff) {
+        // 详情页目录选章的一次性 Book 交接: 新代次读固定槽 (读取即删), 同内容键才交出
+        // 选中章位; 槽空/异书/同代次重触发按无定位继续 (recreation 不重放)
+        val tocLocate = route.tocHandoff?.let { screenModel.takeTocHandoff(it, contentKey) }
         screenModel.acceptRouteContent(
             book = route.book,
             key = contentKey,
-            chapterIndex = route.chapterIndex,
-            chapterPos = route.chapterPos,
+            chapterIndex = tocLocate?.first ?: route.chapterIndex,
+            chapterPos = tocLocate?.second ?: route.chapterPos,
+            // fresh 固定槽消费成功: 交接代次本身即本次选章请求身份 (内存传递, 非持久化)
+            tocGeneration = if (tocLocate != null) route.tocHandoff else null,
+            // 目录快照旧语义 (云进度同步): 仅新鲜固定槽消费成功时生效, 槽空/恢复路由按 false
+            chapterChanged = tocLocate != null && route.chapterChanged,
         )
     }
 
@@ -216,6 +223,7 @@ fun MangaReaderRoute(
         currentPage = state.currentPage,
         pageCount = state.pageCount,
         progressPercent = state.progressPercent,
+        centerPage = state.centerPage,
         colorFilterConfig = state.colorFilterConfig,
         grayEnabled = state.grayEnabled,
         footerConfig = state.footerConfig,
@@ -237,11 +245,14 @@ fun MangaReaderRoute(
         },
         onPrevChapter = { screenModel.dispatch(MangaReaderUiEvent.PrevChapter) },
         onNextChapter = { screenModel.dispatch(MangaReaderUiEvent.NextChapter) },
-        onCenterItemChanged = { item, reanchored, batchBookUrl, batchSourceUrl, batchGeneration ->
-            screenModel.onCenterItemChanged(item, reanchored, batchBookUrl, batchSourceUrl, batchGeneration)
+        onCenterItemChanged = { item, reanchored, owner ->
+            screenModel.onCenterItemChanged(item, reanchored, owner)
         },
         onPositionRequestConsumed = { request -> screenModel.onPositionRequestConsumed(request) },
-        onSeekToPage = { screenModel.seekToPage(it) },
+        onSeekToPage = { index, chapter, bookUrl, sourceUrl, generation ->
+            screenModel.seekToPage(index, chapter, bookUrl, sourceUrl, generation)
+        },
+        isOwnerCurrent = { screenModel.isOwnerCurrent(it) },
         onRetry = { screenModel.dispatch(MangaReaderUiEvent.Retry) },
         onRefresh = { screenModel.dispatch(MangaReaderUiEvent.Refresh) },
         onOpenToc = onOpenToc,

@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.legado.app.ui.book.manga.ChapterMoveOwner
 import io.legado.app.ui.book.manga.entities.BaseMangaPage
 import io.legado.app.ui.book.manga.entities.MangaPage
 import io.legado.app.ui.book.manga.entities.ReaderLoading
@@ -70,7 +71,7 @@ fun MangaRenderLayer(
     LaunchedEffect(state) {
         // 居中页变化(原 onScrolled + findCenterViewPosition)
         launch {
-            // 上次上报时的 items 引用 + 下标。
+            // 上次上报时的 items 引用 + 中心条目。
             // 原版 onScrolled 只在"真的滚动"时回调; snapshotFlow 观察的是 layoutInfo,
             // items 重建后的重新布局同样会触发 —— 而 LazyList 会按 key 把视口锚回同一张图,
             // 切章后那张图属于旧章, 上报出去就是 moveToPrev/NextChapter(章节被弹回),
@@ -80,10 +81,10 @@ fun MangaRenderLayer(
             // (不能靠"定位未生效"标记门控 —— 那标记在 LaunchedEffect 里置位,
             //  桌面端同一帧 layout 先于 effect 执行, 上报比置位更早)
             var reportedItems: List<BaseMangaPage>? = null
-            var reportedCenter = -1
+            var reportedItem: BaseMangaPage? = null
             snapshotFlow {
                 // 布局与 items 可能分帧更新: 中心条目的 key 必须与当前 items 在相同 index 上
-                // 一致, 否则是 items 重建窗口内的过期布局 —— 返回 -1 抑制, 防错位条目误触发
+                // 一致, 否则是 items 重建窗口内的过期布局 —— 返回 null 抑制, 防错位条目误触发
                 // 跨章/进度回退 (重建完成后下一帧布局与 items 对齐, 自然恢复上报)
                 val li = state.listState.layoutInfo
                 val items = state.items
@@ -91,22 +92,36 @@ fun MangaRenderLayer(
                 val info = li.visibleItemsInfo.firstOrNull {
                     center >= it.offset && center < it.offset + it.size
                 }
-                if (info != null && items.getOrNull(info.index)?.listKey() == info.key) {
-                    items to info.index
+                val item = if (info != null) {
+                    items.getOrNull(info.index)?.takeIf { it.listKey() == info.key }
                 } else {
-                    items to -1
+                    null
                 }
+                // 事件产生帧同批冻结 owner (item/活动章/书/源/代际同帧取): 回调迟到时
+                // 接收方据此丢弃, 不从执行时刻的活值冒充产生批次 (相邻切章不换代,
+                // book/source/generation 拦不住活动章已变)
+                Triple(
+                    items,
+                    item,
+                    ChapterMoveOwner(
+                        bookUrl = state.contentBookUrl,
+                        sourceUrl = state.bookSource?.bookSourceUrl,
+                        generation = state.contentGeneration,
+                        durChapterIndex = state.curChapterIndex,
+                    ),
+                )
             }
                 .distinctUntilChanged()
-                .collect { (items, index) ->
-                    if (index == -1) return@collect
-                    // items 刚换过 ⇒ 本次是 key 重锚: 仍要上报 (页码信息有效, 跨章后页脚
-                    // 靠它归零), 但带 reanchored=true 让调用方不据此跨章
+                .collect { (items, item, owner) ->
+                    if (item == null) return@collect
+                    // items 刚换过 ⇒ 本次是 key 重锚: 仍要上报 (页码信息有效), 但带
+                    // reanchored=true 让调用方不据此跨章; 判定只看 items 身份,
+                    // owner/中心值变化不得改判
                     val reanchored = reportedItems !== items
-                    if (!reanchored && index == reportedCenter) return@collect
+                    if (!reanchored && item == reportedItem) return@collect
                     reportedItems = items
-                    reportedCenter = index
-                    state.onCenterItemChanged(index, reanchored)
+                    reportedItem = item
+                    state.onCenterItemChanged(item, reanchored, owner)
                 }
         }
         // 滚动停稳(原 SCROLL_STATE_IDLE)：装填当前页 GIF
@@ -132,29 +147,57 @@ fun MangaRenderLayer(
         }
     }
 
-    // 定位请求：keyed 于请求对象，保证在携带新 items 的组合应用后才执行 scrollToItem
+    // 定位请求：keyed 于请求对象，保证在携带新 items 的组合应用后才执行 scrollToItem。
+    // owner (活动章/书/源/代际) 一并进 key: resolve 前核验只覆盖发起时刻,
+    // scrollToItem 挂起期间 owner 变化经 effect 取消旧协程, 旧滚动不得改变新 owner 的视口
     val pendingScroll = state.pendingScroll
-    LaunchedEffect(pendingScroll) {
+    LaunchedEffect(
+        pendingScroll,
+        state.curChapterIndex,
+        state.contentBookUrl,
+        state.contentGeneration,
+        state.bookSource?.bookSourceUrl,
+    ) {
         if (pendingScroll != null) {
+            // 登记身份贯穿全部副作用节点: 新登记会经 key 重启取消本协程, 但取消与恢复
+            // 之间旧协程的同步段仍可能执行 —— 已不是当前登记时必须直接退出: 不清新登记、
+            // 不回调旧申请、不写页; owner 失效清理也只在仍是当前登记时执行, 不动已有新登记
+            if (state.pendingScroll !== pendingScroll) return@LaunchedEffect
             // 生效一刻才解析 (解析器内核对归属与代际): 登记后可能换书/换批, 旧目标不得
             // 跨批次操作新列表; 解析不出则丢弃本次登记且不回执, 由消费方等下一轮重新登记
             val index = pendingScroll.resolve()
+            if (state.pendingScroll !== pendingScroll) return@LaunchedEffect
             if (index == null) {
-                state.pendingScroll = null
+                state.discardPendingScroll(pendingScroll)
                 return@LaunchedEffect
             }
             val items = state.items
             val max = (items.size - 1).coerceAtLeast(0)
+            // resolve 通过时刻的渲染批次身份: 挂起期间 owner 变化会经 effect key 取消本
+            // 协程; 恢复执行后重核同一 owner (渲染镜像 + 真实共享), 任一变化不回执不写,
+            // 不回滚旧 index (会覆盖用户新手势)
+            val ownerAtResolve = ChapterMoveOwner(
+                bookUrl = state.contentBookUrl,
+                sourceUrl = state.bookSource?.bookSourceUrl,
+                generation = state.contentGeneration,
+                durChapterIndex = state.curChapterIndex,
+            )
+            if (state.pendingScroll !== pendingScroll) return@LaunchedEffect
             state.listState.scrollToItem(index.coerceIn(0, max))
-            if (state.items !== items) {
-                // 挂起滚动期间换批 (前章插入/换代): 本次定位作用于已失效快照, 不回执,
-                // 请求保留待消费方按新批次重新登记
-                state.pendingScroll = null
+            if (state.pendingScroll !== pendingScroll) return@LaunchedEffect
+            if (state.items !== items ||
+                state.curChapterIndex != ownerAtResolve.durChapterIndex ||
+                state.contentBookUrl != ownerAtResolve.bookUrl ||
+                state.bookSource?.bookSourceUrl != ownerAtResolve.sourceUrl ||
+                state.contentGeneration != ownerAtResolve.generation ||
+                !state.isOwnerCurrent(ownerAtResolve)
+            ) {
+                state.discardPendingScroll(pendingScroll)
                 return@LaunchedEffect
             }
-            // 滚动已生效且快照未变: 置空并回执 (onApplied), 消费方据此清空请求
-            state.pendingScroll = null
-            pendingScroll.onApplied?.invoke()
+            // 滚动已生效且快照未变: 锁内原子核验登记身份、置空并回执 ——
+            // 新登记已出现则提交失败, 不清它也不回执旧页
+            state.consumePendingScroll(pendingScroll)
         }
     }
 
