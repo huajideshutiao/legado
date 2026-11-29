@@ -148,25 +148,12 @@ fun VideoPlayRoute(
         navigator.resultsFor(entry.id).collect { result ->
             when (result.key) {
                 RouteResults.TOC -> {
-                    // 目录/书签回传章节定位: 写回 Book + 落库 + 加载章节 (对照 app openChapter)
+                    // 目录/书签回传当前书章位并加载章节 (保留本页原有进度保存时点)
                     (result.payload as? RouteResultPayload.Toc)?.let { toc ->
-                        screenModel.shared.curBook?.let { book ->
-                            // 本页目录/书签回传是用户显式章节选择: 覆盖写入与装载在同一
-                            // owner 门禁段原子完成 (loadChapter 内), 实际接受时才失权在飞 TOC;
-                            // persistProgress=false 避免覆盖刚写入的 durChapterPos, 位置随
-                            // loadChapter 显式传 (负值 = 片尾编码, 装载端按既有口径处理)
-                            screenModel.shared.loadChapter(
-                                toc.chapterIndex,
-                                persistProgress = false,
-                                // 原行为拆分: durChapterPos 写原始值 (保留片尾负值编码),
-                                // 播放器 seek 位置才 coerceAtLeast(0)
-                                seekPositionMs = toc.chapterPos.coerceAtLeast(0).toLong(),
-                                needsOverride = true,
-                                clearTocRequest = true,
-                                overrideBook = book,
-                                overridePos = toc.chapterPos,
-                            )
-                        }
+                        // 本页目录/书签回传是用户显式章节选择: 与选集点击同源登记 carrier
+                        // 后走既有 loadChapter 注册 (接受即取消在飞 initJob); persistProgress=
+                        // false 避免覆盖刚写入的 durChapterPos, 负值 = 片尾编码原样保留
+                        screenModel.onRouteChapterSelected(toc.chapterIndex, toc.chapterPos)
                     }
                 }
 

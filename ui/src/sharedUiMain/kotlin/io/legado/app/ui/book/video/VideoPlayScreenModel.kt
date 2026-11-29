@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
@@ -16,6 +17,7 @@ import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.showSourceLogin
 import io.legado.app.help.toast.Toasters
 import io.legado.app.model.ReadTimeRecorder
@@ -605,6 +607,7 @@ class VideoPlayScreenModel : ScreenModel {
 
     private data class PendingLocate(
         val locate: ChapterLocate, val bookUrl: String? = null, val generation: Long? = null,
+        val retryInFlight: Boolean = false,
     )
     private var pendingSelection: PendingLocate? = null
 
@@ -623,9 +626,9 @@ class VideoPlayScreenModel : ScreenModel {
     fun onSourceChanged(book: Book, source: BookSource, chapters: List<BookChapter>) {
         val target = VideoPlayTarget.FromBook(book.toRouteRef())
         val identity = identityOf(target)
-        acceptedTarget = target
-        acceptedIsSearchBook = false
         shared.progressGate().withStateBlocking {
+            acceptedTarget = target
+            acceptedIsSearchBook = false
             acceptedIdentity = identity
             shared.acceptedLocate = null
             pendingSelection = null
@@ -633,6 +636,18 @@ class VideoPlayScreenModel : ScreenModel {
         }
         prunePendingAutoPip(identity)
         shared.initWithExternalChapters(book, source, chapters, book.durChapterIndex)
+    }
+
+    /** 当前视频的原始进度编码 (provider 同章判定与Retry共用)。 */
+    private fun livePosEncoded(): Int? {
+        val c = controller ?: return null
+        val pos = c.positionMs
+        val dur = c.durationMs.takeIf { it > 0 } ?: 0L
+        return if (pos > 0L || !c.playback.value.idle) {
+            shared.encodedLivePosition(pos, dur)
+        } else {
+            null
+        }
     }
 
     /**
@@ -667,56 +682,68 @@ class VideoPlayScreenModel : ScreenModel {
             return
         }
         // 同一份内容: 标题变化只更新显示
-        acceptedTarget = target
         if (target is VideoPlayTarget.Direct) {
+            acceptedTarget = target
             shared.updateDirectTitleOnly(target)
             return
         }
         // 详情目录选章的同章去重在 owner 门禁内一次性线性化 (取代零写/同章零写),
         // 不在门外用快照判据抢跳
         if (locate == null) {
+            acceptedTarget = target
             return
         }
-        if (!forceLocate && locate == shared.acceptedLocate) return
+        if (!forceLocate && locate == shared.acceptedLocate) {
+            acceptedTarget = target
+            return
+        }
         val commitUrl = routeBook?.asBook()?.bookUrl
         // 目录已归本目标就绪 (本代实际 curBook 键 + 目录非空) 时即便 init 仍 active 也不排入 provider
         val queued = shared.progressGate().withLockBlocking {
+            acceptedTarget = target
             shared.acceptedLocate = locate
             shared.tocRequestGeneration = tocGeneration
             val targetReady = commitUrl != null && shared.isCurrentContentPublished &&
                 shared.chapters.isNotEmpty() &&
                 shared.curBook?.let { it.bookUrl == commitUrl && it.origin == routeBook.asBook().origin } == true
-            val queue = shared.isInitializing && !targetReady
-            pendingSelection = when {
-                queue && forceLocate && commitUrl != null && tocGeneration != null ->
-                    PendingLocate(locate, commitUrl, tocGeneration)
-                queue -> PendingLocate(locate)
-                else -> null
+            // carrier 总保留当前 route target (排队或就绪分支都写): TOC 带完整 metadata,
+            // ordinary metadata null 供同目标重试
+            pendingSelection = if (forceLocate && commitUrl != null && tocGeneration != null) {
+                PendingLocate(locate, commitUrl, tocGeneration)
+            } else {
+                PendingLocate(locate)
             }
-            queue
+            shared.isInitializing && !targetReady
         }
         if (queued) return
         if (forceLocate && commitUrl != null && tocGeneration != null) {
             // 已就绪目录选章: 门禁内一次性线性化, 提交成功才施加既有定位
-            // 活动媒体真实位置编码 (controller 只读查询不取门禁; 未起播返回 null 快照不改写)
-            fun livePosEncoded(): Int? {
-                val c = controller ?: return null
-                val pos = c.positionMs
-                val dur = c.durationMs.takeIf { it > 0 } ?: 0L
-                return if (pos > 0L || !c.playback.value.idle) {
-                    shared.encodedLivePosition(pos, dur)
-                } else {
-                    null
-                }
-            }
             scope.launch {
+                val livePos = withContext(mainDispatcher) { livePosEncoded() }
                 when (val committed = shared.commitTocSelection(
                     commitUrl, locate.chapterIndex, locate.chapterPos, tocGeneration,
-                    livePos = ::livePosEncoded,
+                    livePos = livePos,
                 )) {
-                    SelectionCommitResult.Committed ->
+                    SelectionCommitResult.Committed -> {
+                        shared.progressGate().withLockBlocking {
+                            val s = pendingSelection
+                            if (s?.locate === locate && s.generation == tocGeneration &&
+                                s.bookUrl != null
+                            ) {
+                                pendingSelection = s.copy(bookUrl = null)
+                            }
+                        }
                         shared.locateChapter(locate, expectedGeneration = tocGeneration)
+                    }
                     is SelectionCommitResult.SameChapter -> {
+                        shared.progressGate().withLockBlocking {
+                            val s = pendingSelection
+                            if (s?.locate === locate && s.generation == tocGeneration &&
+                                s.bookUrl != null
+                            ) {
+                                pendingSelection = s.copy(bookUrl = null)
+                            }
+                        }
                         // 零写保持播放位置, 快照按同一锁内捕获的实际章位对齐
                         routeBook.asBook().let { snapshotBook ->
                             snapshotBook.durChapterIndex = committed.actual.index
@@ -747,16 +774,26 @@ class VideoPlayScreenModel : ScreenModel {
         val gate = shared.progressGate()
         val selection = gate.withLock {
             if (acceptedIdentity?.sameContent(identity) != true) return@withLock null
-            pendingSelection.also { if (it?.generation == null) pendingSelection = null }
+            pendingSelection
         } ?: return null
-        if (selection.generation == null) return selection.locate
+        // 已提交 (bookUrl=null) 或纯定位: 不提交不清载体, 返回前同引用复核 (被更新选择
+        // 取代则 null, 由 loadChapter 现行性判据拒绝旧装载)
+        if (selection.generation == null || selection.bookUrl == null) {
+            return if (gate.withLock { pendingSelection === selection }) {
+                selection.locate
+            } else {
+                null
+            }
+        }
         val committed = shared.commitTocSelection(
-            selection.bookUrl ?: return selection.locate,
+            selection.bookUrl,
             selection.locate.chapterIndex, selection.locate.chapterPos, selection.generation,
         )
         val stillMine = gate.withLock {
             if (pendingSelection !== selection) return@withLock false
-            if (committed !is SelectionCommitResult.Failed) pendingSelection = null
+            if (committed !is SelectionCommitResult.Failed) {
+                pendingSelection = selection.copy(bookUrl = null)
+            }
             true
         }
         if (!stillMine) return null
@@ -776,13 +813,17 @@ class VideoPlayScreenModel : ScreenModel {
         tocCommit: VideoPlayViewModelShared.TocCommitRequest? = null,
     ) {
         shared.progressGate().withLockBlocking {
+            acceptedTarget = target
+            acceptedIsSearchBook = isSearchBook
             acceptedIdentity = identity
             shared.tocRequestGeneration = tocCommit?.generation
             shared.acceptedLocate = locate
-            pendingSelection = locate?.let { PendingLocate(it) }
+            // carrier 是 provider request identity, 总保留当前 route target: 初装 TOC 带
+            // 完整 metadata (提交成功在 onAccepted 标记 bookUrl=null); 纯定位 metadata null
+            pendingSelection = tocCommit?.let {
+                PendingLocate(locate!!, it.bookUrl, it.generation)
+            } ?: locate?.let { PendingLocate(it) }
         }
-        acceptedTarget = target
-        acceptedIsSearchBook = isSearchBook
         // 只作废属于旧目标的待发小窗意图 (SPI 已交入、归新目标的新 token 保留)
         prunePendingAutoPip(identity)
         // ① 旧内容仍生效时捕获它的进度 (直投不存)
@@ -793,10 +834,23 @@ class VideoPlayScreenModel : ScreenModel {
             target = target,
             isSearchBook = isSearchBook,
             locateProvider = { consumeLocateWithCommitBarrier(identity) },
-            routeLocateIsCurrent = { target -> shared.acceptedLocate === target },
+            routeLocateIsCurrent = { target -> pendingSelection?.locate === target },
             outgoingSnapshot = outgoingSnapshot,
             tocCommit = tocCommit,
             onAccepted = {
+                // launchContent 已提交 tocCommit (成功或同章): carrier 标记已提交
+                // (bookUrl=null, 仅待定位/重试装载, provider 不重复 DB 写); 已被更新
+                // 选择替换则不动
+                if (tocCommit != null) {
+                    shared.progressGate().withLockBlocking {
+                        val s = pendingSelection
+                        if (s != null && s.locate === locate &&
+                            s.generation == tocCommit.generation && s.bookUrl != null
+                        ) {
+                            pendingSelection = s.copy(bookUrl = null)
+                        }
+                    }
+                }
                 // 卸载旧媒体 (控制器保留, 平台按新源重新装载)
                 controller?.stop()
                 // 旧书计时只结束本类型 (FromBook→Direct/失败 B 不再继续计 A)
@@ -896,10 +950,38 @@ class VideoPlayScreenModel : ScreenModel {
         return true
     }
 
-    /** 选集网格点击章节 (对照 Activity openChapter) */
-    fun onOpenChapter(index: Int) {
-        shared.loadChapter(index, clearTocRequest = true)
+    /** 页内章节选择与目录/书签回传同源: 先登记 carrier, 再走既有 loadChapter 注册。 */
+    private fun acceptPageChapter(
+        index: Int,
+        pos: Int,
+        bookOverride: Book? = null,
+        persistProgress: Boolean = true,
+        needsOverride: Boolean = false,
+    ) {
+        if (shared.curBook == null) return
+        shared.progressGate().withStateBlocking {
+            pendingSelection = PendingLocate(ChapterLocate(index, pos))
+        }
+        shared.loadChapter(
+            index,
+            persistProgress = persistProgress,
+            // 原行为拆分: durChapterPos 写原始值 (保留片尾负值编码), seek 位置才 coerce
+            seekPositionMs = pos.coerceAtLeast(0).toLong(),
+            needsOverride = needsOverride,
+            clearTocRequest = true,
+            overrideBook = bookOverride,
+            overridePos = pos,
+        )
     }
+
+    /** 页内目录/书签选择按既有 Book 覆盖语义加载。 */
+    fun onRouteChapterSelected(index: Int, pos: Int) =
+        acceptPageChapter(
+            index, pos, bookOverride = shared.curBook, persistProgress = false, needsOverride = true,
+        )
+
+    /** 选集网格点击章节 (对照 Activity openChapter) */
+    fun onOpenChapter(index: Int) = acceptPageChapter(index, 0)
 
     // ---- 播放器控制 (平台专属, 待 host 注入; 下沉前空实现占位) ----
 
@@ -1044,41 +1126,135 @@ class VideoPlayScreenModel : ScreenModel {
      * → 错误页上是一颗死按钮 (只能退页重进)。
      */
     fun onRetryLoad() {
-        recreateControllerIfPlaceholder()
-        // 尚失败的目录选章提交优先原路重试 (成功才清并施加; 失败保留), 与媒体失败的原
-        // refresh 分支区别
-        val selection = shared.progressGate().withLockBlocking {
-            pendingSelection
-                ?.takeIf { it.generation != null && it.generation == shared.tocRequestGeneration }
-                .also { if (it != null) pendingSelection = null }
+        if (shared.loadState.value is ChapterLoadState.Loading) return
+        // 目录选章提交重试单飞: gate 内原子区分 无载体/重复点击/可重试 —— 重复点击立即
+        // 返回 (绝不落到媒体 refresh), 只有可重试载体写单飞标记并唯一启动提交协程
+        var contentRetryInProgress = false
+        val (repeatClick, claimed) = shared.progressGate().withLockBlocking {
+            val current = pendingSelection
+            when {
+                current == null -> false to null
+                current.retryInFlight -> true to null
+                current.generation != null && current.bookUrl == null && shared.isInitializing -> {
+                    contentRetryInProgress = true
+                    false to null
+                }
+                current.generation != null && current.bookUrl != null &&
+                    current.generation == shared.tocRequestGeneration -> {
+                    val claim = current.copy(retryInFlight = true)
+                    pendingSelection = claim
+                    false to claim
+                }
+                else -> false to null
+            }
         }
-        if (selection != null) {
-            scope.launch {
+        if (repeatClick || contentRetryInProgress) return
+        recreateControllerIfPlaceholder()
+        if (claimed == null) {
+            when {
+                shared.isDirect -> retryDirectPlay()
+                // 已装载章节: 原路重新解析本章内容 (保持原续播位置)
+                shared.curBook != null -> onRefreshChapter()
+                // 由书进入但内容未装载 (初始装载失败): 按已接纳目标重做本目标装载
+                else -> retryAcceptedBookContent()
+            }
+            return
+        }
+        scope.launch {
+            var retryCarrier = claimed
+            try {
+                val bookUrl = claimed.bookUrl ?: return@launch
+                val livePos = withContext(mainDispatcher) { livePosEncoded() }
                 when (val committed = shared.commitTocSelection(
-                    selection.bookUrl, selection.locate.chapterIndex, selection.locate.chapterPos, selection.generation,
+                    bookUrl, claimed.locate.chapterIndex, claimed.locate.chapterPos, claimed.generation,
+                    livePos = livePos,
                 )) {
-                    SelectionCommitResult.Committed ->
-                        shared.locateChapter(selection.locate, expectedGeneration = selection.generation)
+                    SelectionCommitResult.Committed -> {
+                        val completed = claimed.copy(bookUrl = null, retryInFlight = true)
+                        val stillMine = shared.progressGate().withLockBlocking {
+                            if (pendingSelection !== claimed) {
+                                false
+                            } else {
+                                pendingSelection = completed
+                                true
+                            }
+                        }
+                        if (!stillMine) return@launch
+                        retryCarrier = completed
+                        // 应用也回到 Route 的 owner 线程串行, 取代后的请求不会重启新目标。
+                        withContext(mainDispatcher) {
+                            val current = shared.progressGate().withLockBlocking {
+                                pendingSelection === completed
+                            }
+                            if (current) {
+                                val routeBook = (acceptedTarget as? VideoPlayTarget.FromBook)?.book?.asBook()
+                                val sameBookReady = shared.isCurrentContentPublished && routeBook != null &&
+                                    shared.curBook?.let {
+                                        it.bookUrl == routeBook.bookUrl && it.origin == routeBook.origin
+                                    } == true && shared.chapters.isNotEmpty()
+                                if (sameBookReady) {
+                                    shared.locateChapter(claimed.locate, expectedGeneration = claimed.generation)
+                                } else {
+                                    retryAcceptedBookContent()
+                                }
+                                shared.progressGate().withLockBlocking {
+                                    if (pendingSelection === completed) {
+                                        pendingSelection = completed.copy(retryInFlight = false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is SelectionCommitResult.SameChapter -> {
+                        // 同章 = 真实活动章已是所选: 不 locate/不装载/不 seek; 载体完成、route
+                        // Book 按 actual 对齐、清本方案进度错误在同一 gate 段内先核引用后完成,
+                        // 载体已被更新选择替换则无任何副作用
+                        shared.progressGate().withLockBlocking {
+                            if (pendingSelection === claimed) {
+                                pendingSelection = claimed.copy(bookUrl = null, retryInFlight = false)
+                                (acceptedTarget as? VideoPlayTarget.FromBook)?.book?.asBook()?.let {
+                                    it.durChapterIndex = committed.actual.index
+                                    committed.actual.pos?.let { pos -> it.durChapterPos = pos }
+                                }
+                                shared.clearTocSelectionError()
+                            }
+                        }
+                    }
                     is SelectionCommitResult.Failed -> {
                         AppLog.put("提交选章进度失败\n${committed.error.message}", committed.error)
                         shared.progressGate().withLockBlocking {
-                            if (shared.tocRequestGeneration == selection.generation) {
-                                pendingSelection = selection
+                            if (pendingSelection === claimed &&
+                                shared.tocRequestGeneration == claimed.generation
+                            ) {
+                                pendingSelection = claimed.copy(retryInFlight = false)
                                 shared.reportPlayError("提交选章进度失败: ${committed.error.message}")
                             }
                         }
                     }
-                    else -> {}
+                    SelectionCommitResult.Superseded -> {
+                        // 被更新选择取代: 仍是此引用且代次仍现行则只释放单飞标记; 已换代则
+                        // 丢弃过期载体; 已被新选择替换的引用一律不动
+                        shared.progressGate().withLockBlocking {
+                            if (pendingSelection === claimed) {
+                                if (shared.tocRequestGeneration == claimed.generation) {
+                                    pendingSelection = claimed.copy(retryInFlight = false)
+                                } else {
+                                    pendingSelection = null
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                // 取消/Job 退出时载体仍是 claimed 且单飞标记未释放则释放, 便于同一目标再试;
+                // 结果分支已写回新引用, 此处只按对象身份清理, 绝不恢复/清除新选择
+                shared.progressGate().withLockBlocking {
+                    val s = pendingSelection
+                    if (s === retryCarrier && s.retryInFlight) {
+                        pendingSelection = retryCarrier.copy(retryInFlight = false)
+                    }
                 }
             }
-            return
-        }
-        when {
-            shared.isDirect -> retryDirectPlay()
-            // 已装载章节: 原路重新解析本章内容 (保持原续播位置)
-            shared.curBook != null -> onRefreshChapter()
-            // 由书进入但内容未装载 (初始装载失败): 按已接纳目标重做本目标装载
-            else -> retryAcceptedBookContent()
         }
     }
 
@@ -1097,7 +1273,7 @@ class VideoPlayScreenModel : ScreenModel {
             isSearchBook = acceptedIsSearchBook,
             persistProgress = false,
             locateProvider = { consumeLocateWithCommitBarrier(identity) },
-            routeLocateIsCurrent = { locate -> shared.acceptedLocate === locate },
+            routeLocateIsCurrent = { locate -> pendingSelection?.locate === locate },
         )
     }
 
