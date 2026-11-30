@@ -543,7 +543,21 @@ class MangaReaderViewModelShared(
         // 目录选章进度提交: 旧内容退休与旧快照落库完成后、新内容装载前——owner 门禁
         // 临界段 (退休旧采样+await 两列 PATCH, 失败同门禁内恢复旧采样), 发布既有错误并
         // 终止本请求, 不调 success —— 选择留在请求载荷待重试
+        // 云同步跳过判据: 取“点击前真实旧章”。新页无共享运行态, 同书类型互斥且同类页
+        // 复用, 此时库进度即真实旧进度; 复用页取共享当前章 (比库更实时); 换书一律视为异章。
+        // 退出时落库为异步一次本地写, 正常操作间隔远大于该窗口。
+        // 仅在目录选章请求上取旧章 (普通新页/恢复无需该判据, 不查库)。
         var tocChapterChanged = false
+        if (request.tocCommit) {
+            val previousDurIndex = when {
+                previousIdentity == null -> withContext(IoDispatcher) {
+                    AppDbProviders.get().bookDao.getBook(incoming.bookUrl)?.durChapterIndex
+                }
+                previousIdentity.bookUrl == requestContentKey.bookUrl -> _durChapterIndex.value
+                else -> null
+            }
+            tocChapterChanged = previousDurIndex == null || request.overrideIndex != previousDurIndex
+        }
         if (request.tocCommit) {
             when (val committed = commitTocSelection(
                 incoming.bookUrl,
@@ -559,11 +573,10 @@ class MangaReaderViewModelShared(
                     }
                     return
                 }
-                is SelectionCommitResult.SameChapter -> {}
-                SelectionCommitResult.Committed -> tocChapterChanged = true
+                is SelectionCommitResult.SameChapter -> tocChapterChanged = false
+                SelectionCommitResult.Committed -> {}
             }
         }
-        // 目录章节点击已提交且不是真实同章 = 章节跳转: 本次不比对/不拉云进度 (对照 archive)
         this@MangaReaderViewModelShared.chapterChanged = tocChapterChanged
         // 3) Main 卸旧 A (纯内存) — 在任何 B 网络/DB 读取之前
         if (isContentSwitch) {
