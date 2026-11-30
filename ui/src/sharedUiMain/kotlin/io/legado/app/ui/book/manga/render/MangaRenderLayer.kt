@@ -195,7 +195,7 @@ fun MangaRenderLayer(
                 state.discardPendingScroll(pendingScroll)
                 return@LaunchedEffect
             }
-            // 滚动已生效且快照未变: 锁内原子核验登记身份、置空并回执 ——
+            // 滚动已生效且快照未变: 锁内核验登记身份并置空, 随后同步回执 (锁外, 回执链路会进进度门禁)
             // 新登记已出现则提交失败, 不清它也不回执旧页
             state.consumePendingScroll(pendingScroll)
         }

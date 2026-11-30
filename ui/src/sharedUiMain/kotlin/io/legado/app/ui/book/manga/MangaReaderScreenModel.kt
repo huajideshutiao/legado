@@ -325,10 +325,7 @@ class MangaReaderScreenModel : ScreenModel {
      * 供拖动定位 resolve 生效一刻核对真实当前 owner, 也供中心事件入口整条丢弃迟到事件。
      */
     fun isOwnerCurrent(owner: ChapterMoveOwner): Boolean =
-        owner.bookUrl == shared.book.value?.bookUrl &&
-            owner.sourceUrl == shared.bookSource.value?.bookSourceUrl &&
-            owner.generation == shared.generation &&
-            owner.durChapterIndex == shared.durChapterIndex.value
+        shared.matchesOwner(owner)
 
     /**
      * 居中页变化 (对照 app 端 ReadMangaActivity.initRenderLayer 的 onCenterItemChanged):
@@ -442,22 +439,8 @@ class MangaReaderScreenModel : ScreenModel {
      * 页位置写入交给 shared 的 owner 版本: 申请冻结身份作为 owner 同锁内核验并写入,
      * 核验与写入原子; 活动状态已变/页号越界/位置未变均丢弃。
      */
-    fun seekToPage(
-        index: Int,
-        chapterIndex: Int,
-        bookUrl: String,
-        sourceUrl: String?,
-        generation: Int,
-    ) {
-        shared.setDurChapterPos(
-            index,
-            ChapterMoveOwner(
-                bookUrl = bookUrl,
-                sourceUrl = sourceUrl,
-                generation = generation,
-                durChapterIndex = chapterIndex,
-            ),
-        )
+    fun seekToPage(index: Int, owner: ChapterMoveOwner) {
+        shared.setDurChapterPos(index, owner)
     }
 
     /** 图片预加载执行体 (对照 app 端 Coil3 WRITE_ONLY 预载), 平台默认空实现 */

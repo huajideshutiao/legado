@@ -1122,12 +1122,7 @@ class MangaReaderViewModelShared(
         val accepted = progressWriteGate.withLockBlocking {
             // 进锁后实时核对: 等锁期间 setProgress/openChapter/onSourceChanged 可能已改
             // 活动状态, 旧中心页请求不得把目标页应用到新活动章
-            val ownerMatches = owner == null || (
-                owner.bookUrl == _book.value?.bookUrl &&
-                    owner.sourceUrl == _bookSource.value?.bookSourceUrl &&
-                    owner.generation == _generation.value &&
-                    owner.durChapterIndex == _durChapterIndex.value
-                )
+            val ownerMatches = owner == null || matchesOwner(owner)
             if (ownerMatches && _durChapterIndex.value < simulatedChapterSize - 1) {
                 // 普通章节翻动实际获接受时，同段使在飞 TOC handoff 失权
                 tocRequestGeneration = null
@@ -1180,12 +1175,7 @@ class MangaReaderViewModelShared(
     ): Boolean {
         if (targetPos != null && owner == null) return false
         val accepted = progressWriteGate.withLockBlocking {
-            val ownerMatches = owner == null || (
-                owner.bookUrl == _book.value?.bookUrl &&
-                    owner.sourceUrl == _bookSource.value?.bookSourceUrl &&
-                    owner.generation == _generation.value &&
-                    owner.durChapterIndex == _durChapterIndex.value
-                )
+            val ownerMatches = owner == null || matchesOwner(owner)
             if (ownerMatches && _durChapterIndex.value > 0) {
                 // 普通章节翻动实际获接受时，同段使在飞 TOC handoff 失权
                 tocRequestGeneration = null
@@ -1710,12 +1700,14 @@ class MangaReaderViewModelShared(
     }
 
     /**
-     * 居中页变化时同步章内页码 (对应 app 端 `viewModel.durChapterPos = item.index`)。
-     * 不落库, 落库由 [saveRead] 负责。
+     * 当前共享 owner 是否与期望一致 (只读: 仅读共享当前值, 不持锁/不递增 token/无 IO)。
+     * 供曳动定位 resolve 生效一刻校真实当前 owner, 也供中心事件入口整条丢弃迟到事件。
      */
-    fun setDurChapterPos(pos: Int) {
-        _durChapterPos.value = pos
-    }
+    fun matchesOwner(owner: ChapterMoveOwner): Boolean =
+        owner.bookUrl == _book.value?.bookUrl &&
+            owner.sourceUrl == _bookSource.value?.bookSourceUrl &&
+            owner.generation == _generation.value &&
+            owner.durChapterIndex == _durChapterIndex.value
 
     /**
      * 受 owner 保护的章内页位置提交 (中心页同步/拖动定位的最终写入口):
@@ -1726,11 +1718,7 @@ class MangaReaderViewModelShared(
      */
     fun setDurChapterPos(pos: Int, owner: ChapterMoveOwner): Boolean =
         progressWriteGate.withLockBlocking {
-            val ownerMatches =
-                owner.bookUrl == _book.value?.bookUrl &&
-                    owner.sourceUrl == _bookSource.value?.bookSourceUrl &&
-                    owner.generation == _generation.value &&
-                    owner.durChapterIndex == _durChapterIndex.value
+            val ownerMatches = matchesOwner(owner)
             val imageCount = curMangaChapter?.imageCount ?: 0
             if (ownerMatches && pos in 0 until imageCount) {
                 if (pos != _durChapterPos.value) {
@@ -1748,12 +1736,7 @@ class MangaReaderViewModelShared(
      * 无页位写入的中心事件 (章节标题/卷页) 触发预下载前的核验入口。
      */
     fun isCurrentOwner(owner: ChapterMoveOwner): Boolean =
-        progressWriteGate.withLockBlocking {
-            owner.bookUrl == _book.value?.bookUrl &&
-                owner.sourceUrl == _bookSource.value?.bookSourceUrl &&
-                owner.generation == _generation.value &&
-                owner.durChapterIndex == _durChapterIndex.value
-        }
+        progressWriteGate.withLockBlocking { matchesOwner(owner) }
 
     /**
      * VM 销毁时清理资源 (对应 app 端 ReadMangaViewModel.onCleared + Activity.onDestroy)。

@@ -80,7 +80,7 @@ class MangaRenderState {
     // ---- 由调用方注入的回调 ----
     /** 期望 owner 是否与共享实时状态一致 (Content 注入的只读查询, 无锁/token/IO);
      *  拖动定位 resolve 生效一刻与滚动生效回执前核对真实当前 owner */
-    var isOwnerCurrent: (ChapterMoveOwner) -> Boolean = { true }
+    var isOwnerCurrent: (ChapterMoveOwner) -> Boolean = { false }
     var onAction: (Int) -> Unit = {}
     var onLongTap: () -> Boolean = { false }
     /**
@@ -362,20 +362,20 @@ class MangaRenderState {
         }
 
     /**
-     * 只按引用身份提交成功: 身份核验、置空与回执在同一临界区内原子完成 ——
-     * 新登记要么先于本调用出现使提交失败 (旧协程不得清新登记/不得回执旧页),
-     * 要么在本回执之后出现, 不存在中间窗口。
+     * 只按引用身份提交成功: 身份核验与置空在锁内原子完成; 回执在锁外同步执行
+     * (回执链路会进进度门禁, 不得反向嵌套本锁)。登记仅限 Compose UI 线程
+     * (组合/事件回调), 置空与回执之间无挂起点, 不存在新登记插入的窗口;
+     * 新登记已出现时本调用已返回 false (不清新登记/不回执旧页)。
      */
-    fun consumePendingScroll(expected: PendingScroll): Boolean =
-        synchronized(pendingScrollLock) {
-            if (pendingScroll !== expected) {
-                false
-            } else {
-                pendingScroll = null
-                expected.onApplied?.invoke()
-                true
-            }
+    fun consumePendingScroll(expected: PendingScroll): Boolean {
+        val onApplied = synchronized(pendingScrollLock) {
+            if (pendingScroll !== expected) return false
+            pendingScroll = null
+            expected.onApplied
         }
+        onApplied?.invoke()
+        return true
+    }
 
     private fun viewportMainAxisSize(): Int {
         val li = listState.layoutInfo

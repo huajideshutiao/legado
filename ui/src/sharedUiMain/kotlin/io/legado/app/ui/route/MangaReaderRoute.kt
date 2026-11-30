@@ -246,8 +246,8 @@ fun MangaReaderRoute(
             screenModel.onCenterItemChanged(item, reanchored, owner)
         },
         onPositionRequestConsumed = { request -> screenModel.onPositionRequestConsumed(request) },
-        onSeekToPage = { index, chapter, bookUrl, sourceUrl, generation ->
-            screenModel.seekToPage(index, chapter, bookUrl, sourceUrl, generation)
+        onSeekToPage = { index, owner ->
+            screenModel.seekToPage(index, owner)
         },
         isOwnerCurrent = { screenModel.isOwnerCurrent(it) },
         onRetry = { screenModel.dispatch(MangaReaderUiEvent.Retry) },

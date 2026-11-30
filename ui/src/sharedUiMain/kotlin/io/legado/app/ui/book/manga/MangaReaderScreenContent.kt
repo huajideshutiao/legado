@@ -217,7 +217,7 @@ fun MangaReaderScreenContent(
     onCenterItemChanged: (BaseMangaPage, Boolean, ChapterMoveOwner) -> Unit = { _, _, _ -> },
     /** 定位请求已被消费 (回调状态持有者清空请求, 对照官方 UI 事件"消费后回报"口径) */
     onPositionRequestConsumed: (MangaPositionRequest) -> Unit = {},
-    onSeekToPage: (Int, Int, String, String?, Int) -> Unit = { _, _, _, _, _ -> },
+    onSeekToPage: (Int, ChapterMoveOwner) -> Unit = { _, _ -> },
     isOwnerCurrent: (ChapterMoveOwner) -> Boolean = { false },
     onRetry: () -> Unit,
     onRefresh: () -> Unit = {},
@@ -628,8 +628,13 @@ fun MangaReaderScreenContent(
                         }
                     }) {
                         onSeekToPage(
-                            index, expectedChapter, expectedBookUrl,
-                            expectedSourceUrl, expectedGeneration,
+                            index,
+                            ChapterMoveOwner(
+                                bookUrl = expectedBookUrl,
+                                sourceUrl = expectedSourceUrl,
+                                generation = expectedGeneration,
+                                durChapterIndex = expectedChapter,
+                            ),
                         )
                     }
                 }
