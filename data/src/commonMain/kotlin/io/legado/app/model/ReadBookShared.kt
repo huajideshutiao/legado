@@ -131,10 +131,6 @@ open class ReadBookShared : CoroutineScope {
     fun <T> progressState(block: () -> T): T =
         progressWriteGate.withStateBlocking(block)
 
-    /** 目录选章进度提交临界段: owner 门禁内退休旧活动章采样资格并 await 两列 PATCH,
-     *  失败在同一门禁内恢复旧采样后原样抛出 (调用方沿既有错误路径反馈)。
-     *  整段在非 Main 调度器执行: gate 临界段持锁跨 IO, 避免 Main 段 withStateBlocking 的
-     *  runBlocking 与本段互相等死锁。 */
     /** 锁内同章判据: 已发布活动章址与所选章址相同且书键一致 (目录选章同章 no-op 证据)。 */
     fun isPublishedSameChapter(key: BookContentKey, index: Int): Boolean {
         if (bookValue?.let { BookContentKey(it.bookUrl, it.origin) } != key) return false
@@ -317,8 +313,6 @@ open class ReadBookShared : CoroutineScope {
     var simulatedChapterSize: Int = 0
 
     var isLocalBook = true
-
-    var chapterChanged = false
 
     var msg: String? = null
 

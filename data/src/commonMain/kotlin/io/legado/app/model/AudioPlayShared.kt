@@ -236,8 +236,8 @@ object AudioPlayShared {
      *  保持; 否则 await 两列 PATCH, 成功同锁内失效旧活动章并冻结选定地址 (旧 attempt
      *  READY 在 onSessionReady 按冻结地址拦截), 失败内存状态完全不改并返回 [Failed]。
      *  整段在非 Main 调度器执行 (原语内切 Default): 锁跨 IO, 避免 Main 段 withStateBlocking
-     *  的 runBlocking 与本段互等。 */
-    /** [isNewContent] = 换内容接纳: 新书目录尚未装载, TOC raw index 直接两列写库,
+     *  的 runBlocking 与本段互等。
+     *  [isNewContent] = 换内容接纳: 新书目录尚未装载, TOC raw index 直接两列写库,
      *  不用旧书 chapterList/playableIndex/simulatedChapterSize 推导或判同章 (旧 READY
      *  与新书无关); 新书可播映射与定位仍由既有 loader 在新目录 READY 后完成。 */
     suspend fun commitTocSelection(
