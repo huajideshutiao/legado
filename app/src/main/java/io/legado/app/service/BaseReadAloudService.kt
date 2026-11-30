@@ -28,7 +28,6 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.constant.Status
 import io.legado.app.help.MediaHelp
 import io.legado.app.help.config.AppConfig
-import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.i18n.androidAppString
 import io.legado.app.help.media.AudioFocusController
 import io.legado.app.help.tts.ReadAloudChapterCoordinator
@@ -41,7 +40,6 @@ import io.legado.app.help.media.PhoneCallState
 import io.legado.app.help.media.SleepTimer
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
-import io.legado.app.data.entities.Book
 import io.legado.app.model.ActiveReadAloudHostPorts
 import io.legado.app.model.BookCover
 import io.legado.app.model.ReadAloud
@@ -50,7 +48,6 @@ import io.legado.app.model.ReadTimeRecorder
 import io.legado.app.notificationManager
 import io.legado.app.receiver.MediaButtonReceiver
 import io.legado.app.telephonyManager
-import io.legado.app.ui.book.read.HeadlessReadAloud
 import io.legado.app.ui.book.read.page.entities.TextChapterShared
 import io.legado.app.ui.book.read.page.entities.getNeedReadAloud
 import io.legado.app.ui.book.read.page.entities.isReadablePagedChapter
@@ -61,13 +58,10 @@ import io.legado.app.utils.activityPendingIntent
 import io.legado.app.utils.broadcastPendingIntent
 import io.legado.app.utils.observeSharedPreferences
 import io.legado.app.utils.toastOnUi
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * 朗读服务
@@ -203,52 +197,6 @@ abstract class BaseReadAloudService : BaseService() {
         )
     }
 
-    /** 冷启动接手的准备态目标书 (会话挂接前的前台通知/元数据显示源; 挂接完成后清空)。 */
-    @Volatile
-    private var pendingColdStartBook: Book? = null
-
-    /** 通知封面加载请求槽: 新目标取消旧加载 (复用 [Coroutine.cancel]), 旧目标迟到不发布。 */
-    private var coverRequest: Coroutine<Bitmap>? = null
-
-    /** 冷启动接手 owner: 本实例最新 cold token; 旧接手任务取消且各阶段校验。 */
-    private var coldStartOwnerToken = -1L
-    private var coldStartOwnerJob: Job? = null
-
-    /**
-     * 通知/元数据显示的书: 冷启动准备态优先目标书 (已消费的接手书或待接管的分派书,
-     * retained 旧会话不得抢先显示旧书), 普通路径用会话书。
-     */
-    private fun displayBook(): Book? {
-        pendingColdStartBook?.let { return it }
-        HeadlessReadAloud.peekPendingServiceStart(this::class.java.name)?.let { return it }
-        return readBook?.bookValue
-    }
-
-    /** 书籍归属变更后的动态刷新 (听书计时/通知封面/媒体元数据/通知); 组件严格单实例不重建。 */
-    private fun refreshBookDependentState(book: Book) {
-        ReadTimeRecorder.start(ReadTimeRecorder.Source.READ_ALOUD, book.name)
-        loadNotificationCoverFor(book)
-    }
-
-    /**
-     * 按 [displayBook] 身份发布通知封面: 书展示身份变更即先清旧封面 (新书封面未到时显示
-     * 默认态, 不保留别书封面) 并刷新 metadata/通知, 新目标取消旧加载 (owner 槽), 回调再按
-     * 当前展示源身份校验 —— A→B 交接后任何迟到的 A bitmap 不可覆盖 B 的封面。
-     */
-    private fun loadNotificationCoverFor(book: Book) {
-        coverRequest?.cancel()
-        cover = BookCover.notificationDefaultCover
-        upMediaMetadata()
-        upReadAloudNotification()
-        coverRequest = BookCover.loadNotificationCover(this, book.getDisplayCover(), lifecycleScope) {
-            if (displayBook()?.bookUrl == book.bookUrl) {
-                cover = it
-                upMediaMetadata()
-                upReadAloudNotification()
-            }
-        }
-    }
-
     var pageChanged = false
     var readAloudByPage = false
         private set
@@ -292,24 +240,11 @@ abstract class BaseReadAloudService : BaseService() {
     @CallSuper
     override fun onCreate() {
         super.onCreate()
-        // 系统杀进程后重启服务 (无启动意图) 时没有任何可朗读实例: 直接退出, 不挂假"正在朗读"通知;
-        // 冷启动分派端已登记发给本服务类的待接管项 (仅登记, 尚未挂接会话): 保持存活至接手
+        // 系统杀进程后重启服务 (无启动意图) 时没有任何可朗读实例: 直接退出, 不挂假"正在朗读"通知
         if (readBook == null) {
-            if (!HeadlessReadAloud.hasPendingServiceStart(this::class.java.name)) {
-                stopSelf()
-            }
+            stopSelf()
             return
         }
-        initSessionComponents()
-    }
-
-    /** 有可朗读实例后的服务启动件初始化标志 (幂等: 冷启动重入不重复建媒体会话/定时器等)。 */
-    private var sessionComponentsInitialized = false
-
-    /** 有可朗读实例后的服务启动件 (onCreate 正常路径与冷启动接手共用; 幂等, 冷启动重入不重复)。 */
-    private fun initSessionComponents() {
-        if (sessionComponentsInitialized) return
-        sessionComponentsInitialized = true
         _isRunFlow.value = true
         pause = false
         // 控制器读完末章只置终态, 段末推进不经过本服务: 跟随终态收服务, 通知与运行态一起收束
@@ -334,12 +269,18 @@ abstract class BaseReadAloudService : BaseService() {
         noisyReceiver.register(this)
         initPhoneStateListener()
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PLAYING)
+        val book = readBook?.bookValue
+        ReadTimeRecorder.start(ReadTimeRecorder.Source.READ_ALOUD, book?.name ?: "")
         if (AppConfig.ttsTimer > 0) {
             sleepTimer?.set(AppConfig.ttsTimer)
             toastOnUi("朗读定时 ${AppConfig.ttsTimer} 分钟")
         }
-        // 书籍依赖的动态状态走统一展示源 (retained 旧会话在场时冷启动目标书优先显示)
-        displayBook()?.let { refreshBookDependentState(it) }
+        BookCover.loadNotificationCover(this, book?.getDisplayCover(), lifecycleScope) {
+            cover = it
+            upMediaMetadata()
+            upReadAloudNotification()
+        }
+        upMediaMetadata()
     }
 
     private fun observeLiveBus() {
@@ -376,8 +317,6 @@ abstract class BaseReadAloudService : BaseService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null && readBook == null) {
-            // 系统重启服务: 不批量清理待接管项 (同进程其它分派中的合法请求不能被误删),
-            // 残留项由请求 token 精确匹配/进程生命周期自然收场, 本服务按无实例退出
             stopSelf()
             return Service.START_NOT_STICKY
         }
@@ -398,66 +337,6 @@ abstract class BaseReadAloudService : BaseService() {
             IntentAction.addTimer -> sleepTimer?.add()
             IntentAction.setTimer -> sleepTimer?.set(intent.getIntExtra("minute", 0))
             IntentAction.stop -> stopSelf()
-
-            IntentAction.coldStart -> {
-                // 冷启动接手: 按 token/目标书地址/服务类精确消费待接管项, 错配/旧请求不接纳;
-                // 消费成功先落准备态目标书, super 链随即按官方时限晋升前台 (通知显示目标书),
-                // 书籍信息同步装载/会话挂接交服务后台任务, 目录/正文/网络装载在本服务作用域继续
-                val token = intent.getLongExtra("token", -1L)
-                val book = HeadlessReadAloud.consumeServiceStart(
-                    token = token,
-                    bookUrl = intent.getStringExtra("bookUrl").orEmpty(),
-                    serviceKey = this::class.java.name,
-                )
-                if (book == null) {
-                    stopSelf()
-                } else {
-                    // 单槽 owner: 本服务实例内最新 cold token 独占接手与装载, 旧任务取消且
-                    // 挂接/装载各阶段都校验 owner, 旧目标不能成为最后正在跑的目标
-                    coldStartOwnerToken = token
-                    coldStartOwnerJob?.cancel()
-                    pendingColdStartBook = book
-                    var sessionAttached = false
-                    coldStartOwnerJob = lifecycleScope.launch {
-                        try {
-                            withContext(Dispatchers.Default) {
-                                sessionAttached = HeadlessReadAloud.attachSession(book)
-                                // 接手即按本请求目标书重算服务类与引擎实体缓存: 并发分派可能已
-                                // 改写全局缓存, 装载完成后的播放命令必须落在本服务实例
-                                if (sessionAttached) ReadAloud.refreshAloudClass()
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            if (coldStartOwnerToken == token) {
-                                AppLog.put("冷启动接手失败\n${e.message}", e)
-                                pendingColdStartBook = null
-                                stopSelf()
-                            }
-                            return@launch
-                        }
-                        // 同步挂接/书籍信息装载完成前后都校验 owner: 被新请求取代时本次作废,
-                        // 不接管运行态 (会话发布由 HeadlessReadAloud 防旧晚完成覆盖)
-                        if (coldStartOwnerToken != token) return@launch
-                        // 会话发布被拒 (分派/接手间隙用户已打开阅读页, 注册表归属新实例):
-                        // 旧请求按无任务收场, 不接管/不起播
-                        if (!sessionAttached) {
-                            pendingColdStartBook = null
-                            stopSelf()
-                            return@launch
-                        }
-                        pendingColdStartBook = null
-                        val wasInitialized = sessionComponentsInitialized
-                        initSessionComponents()
-                        // 服务已随旧保留会话初始化过 (onCreate 先 init 或复用实例): 幂等跳过后
-                        // 让听书计时/通知封面/元数据/通知跟随新目标书 (组件严格单实例, 不重建)
-                        if (wasInitialized) {
-                            readBook?.bookValue?.let { refreshBookDependentState(it) }
-                        }
-                        if (!HeadlessReadAloud.startSessionLoad() && coldStartOwnerToken == token) stopSelf()
-                    }
-                }
-            }
         }
         return super.onStartCommand(intent, flags, startId)
     }
@@ -633,7 +512,7 @@ abstract class BaseReadAloudService : BaseService() {
      * 只能靠通知文案回落, 内容不稳定 —— 与音频服务同口径 (AudioPlayService.upMediaMetadata)。
      */
     private fun upMediaMetadata() {
-        val book = displayBook()
+        val book = readBook?.bookValue
         val builder = MediaMetadataCompat.Builder()
             .putBitmap(MediaMetadataCompat.METADATA_KEY_ART, cover)
             .putText(
@@ -680,7 +559,7 @@ abstract class BaseReadAloudService : BaseService() {
             pause -> androidAppString("read_aloud_pause")
             current > 0 -> androidAppString("read_aloud_timer", current)
             else -> androidAppString("read_aloud_t")
-        } + ": ${displayBook()?.name.orEmpty()}"
+        } + ": ${readBook?.bookValue?.name.orEmpty()}"
         val subtitle = readBook?.curTextChapter?.value?.title?.takeUnless { it.isBlank() }
             ?: androidAppString("read_aloud_s")
         val playPause = if (pause) {
@@ -740,18 +619,10 @@ abstract class BaseReadAloudService : BaseService() {
     }
 
     override fun startForegroundNotification() {
+        // 挂前台通知的决策点: 没有朗读实例就没有可播内容, 不挂"正在朗读"假通知
+        // (进程重启后权限授予回调也会走到这里, 不能只在 onCreate/onStartCommand 把关)
         if (readBook == null) {
-            if (pendingColdStartBook != null) {
-                // 冷启动准备态: 立即晋升前台 (官方 startForegroundService 时限),
-                // 通知/元数据按目标书显示 (displayBook), 会话挂接完成后再刷为会话态
-                notificationHost.startForeground(this)
-                return
-            }
-            // 没有朗读实例就没有可播内容, 不挂"正在朗读"假通知; 非本类的冷启动待接管项不延寿
-            // (进程重启后权限授予回调也会走到这里, 不能只在 onCreate/onStartCommand 把关)
-            if (!HeadlessReadAloud.hasPendingServiceStart(this::class.java.name)) {
-                stopSelf()
-            }
+            stopSelf()
             return
         }
         notificationHost.startForeground(this)

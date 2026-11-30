@@ -28,9 +28,6 @@ object IntentAction {
     /** 切换桌面歌词浮窗 (服务/媒体自定义动作下发, 关歌词不停止音频) */
     const val lyricOverlay = "lyricOverlay"
 
-    /** 媒体键冷启动的按书装载起播请求 (分派端已精确选定书, 服务接手后复用共享装载链) */
-    const val coldStart = "coldStart"
-
     // ===== MainActivity 通知 contentIntent 身份 action (与 route extra 配套) =====
     // 通知点击统一走 MainActivity → toLaunchRequest → NavigateTo(route); 各通知用不同 action
     // 保证 PendingIntent 身份不同 (FLAG_UPDATE_CURRENT 下 extras 不会被互相覆盖, 对齐 origin

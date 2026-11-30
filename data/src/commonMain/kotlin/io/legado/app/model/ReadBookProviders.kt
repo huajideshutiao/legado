@@ -48,15 +48,6 @@ object ActiveReadBookRegistry {
         _current.value = value
     }
 
-    /**
-     * 条件发布 (原子 CAS): 仅当当前归属仍为 [expect] 时改为 [value]; 并发归属已变更
-     * (新 Reader 页面无条件 attach 等) 时返回 false 不发布。
-     * Reader 页面的无条件 [attach] 保持"更新为最新页面"行为不受影响。
-     * [ReadBookShared] 未覆写 equals, CAS 按引用语义比较。
-     */
-    fun attachIfCurrent(expect: ReadBookShared?, value: ReadBookShared): Boolean =
-        _current.compareAndSet(expect, value)
-
     fun detach(value: ReadBookShared) {
         if (_current.value === value) _current.value = null
     }

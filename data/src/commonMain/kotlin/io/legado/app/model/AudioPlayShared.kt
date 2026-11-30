@@ -156,6 +156,11 @@ object AudioPlayShared {
 
     /** 新内容被接纳: 旧书的就绪身份作废 (目录/媒体尚未就绪)。 */
     fun acceptContent(key: BookContentKey) = progressWriteGate.withStateBlocking {
+        acceptContentLocked(key)
+    }
+
+    /** [acceptContent] 的门内写块: 调用方须已持 [progressWriteGate]。 */
+    private fun acceptContentLocked(key: BookContentKey) {
         // 同内容重入时旧媒体仍是真实已就绪目标: 取消此前被中止的交接门禁。
         val sameReadyTarget = acceptedBookKey == key &&
             readyBookKey == key &&
@@ -272,108 +277,6 @@ object AudioPlayShared {
         directUrl = null
         directTitle = null
         }
-
-    /**
-     * 冷启动的让位校验与请求书登记 (门内原子): 共享内容正被别的活动内容占用 (服务运行中且
-     * 直投/已接纳目标不是请求书, 页面/直投等后发意图优先) 或请求登记后代次已变时不改变任何
-     * 状态返回 false; 否则原子执行请求书登记并返回 true。服务未运行时的死残留不算占用。
-     *
-     * @param expectedEpoch 请求时快照的内容代次 (分派到接手间被接管则拒绝)
-     */
-    fun beginColdStartContent(requestedBook: Book, expectedEpoch: Long): Boolean =
-        progressWriteGate.withStateBlocking {
-            val commander = AudioPlayCommanders.getOrNull()
-            val serviceAlive = commander?.isServiceRunning == true || commander?.isSessionRunning == true
-            val requestKey = BookContentKey(requestedBook.bookUrl, requestedBook.origin)
-            val foreign = serviceAlive &&
-                (directUrl != null || (acceptedBookKey != null && acceptedBookKey != requestKey))
-            if (foreign || contentSessionEpoch != expectedEpoch) return@withStateBlocking false
-            // beginContentSwitch 门内逻辑原样 (冷启动请求书登记为展示态)
-            contentSessionEpoch++
-            progressWriteRetired = true
-            stopPlay()
-            progressWriteRetired = false
-            status = Status.STOP
-            book = requestedBook
-            progressDetached = false
-            pendingChapterSelectionUrl = null
-            chapterList = null
-            bookSource = null
-            durChapter = null
-            durChapterIndex = requestedBook.durChapterIndex
-            durChapterPos = requestedBook.durChapterPos
-            activeChapterUrl = null
-            chapterSize = 0
-            simulatedChapterSize = 0
-            durPlayUrl = ""
-            durAudioSize = 0
-            publishedLrcKey = null
-            durLrc.value = null
-            acceptedBookKey = null
-            readyBookKey = null
-            readyAttempt = null
-            readyChapterUrl = null
-            directUrl = null
-            directTitle = null
-            true
-        }
-
-    /**
-     * 冷启动装载完成的条件接纳+重置 (门内原子 compare+commit): 内容代次仍为 [expectedEpoch]
-     * 才在同一临界区内完成内容身份接纳与整体重置; 不一致不改变任何共享状态返回 null,
-     * 调用方按让位收场 (不启动播放、不记最近书)。替代装载后分离的“先查代次再接纳/重置”
-     * 两段写, 消除页面/新请求在比较与接纳之间、或重置挂起期间接管的窗口。
-     * 目录已在手 ([loadedChapterList]), 门内无挂起; 章节解析仍由服务装载链的 upDurChapter 完成。
-     *
-     * @return 接纳后的内容会话代次; null = 已被新目标接管
-     */
-    suspend fun conditionalAcceptAndReset(
-        expectedEpoch: Long,
-        key: BookContentKey,
-        book: Book,
-        source: BookSource?,
-        loadedChapterList: List<BookChapter>,
-    ): Long? = progressWriteGate.withState {
-        if (contentSessionEpoch != expectedEpoch) return@withState null
-        // ---- 内容身份接纳 (acceptContent 门内逻辑; 换书必换代) ----
-        if (acceptedBookKey != key) {
-            contentSessionEpoch++
-            readyAttempt = null
-            readyChapterUrl = null
-        }
-        acceptedBookKey = key
-        if (readyBookKey != key) {
-            readyBookKey = null
-        }
-        pendingChapterSelectionUrl = null
-        // ---- 整体重置 (resetData 门内写块原样; 章数用已在手目录, 门内无挂起) ----
-        contentSessionEpoch++
-        progressWriteRetired = true
-        stopPlay()
-        progressWriteRetired = false
-        status = Status.STOP
-        this.book = book
-        inBookshelf = !book.isNotShelf
-        progressDetached = false
-        activeChapterUrl = null
-        readyBookKey = null
-        readyAttempt = null
-        readyChapterUrl = null
-        ReadTimeRecorder.setBook(ReadTimeRecorder.Source.AUDIO, book.name)
-        chapterList = loadedChapterList
-        chapterSize = loadedChapterList.size
-        simulatedChapterSize =
-            if (book.readSimulating()) book.simulatedTotalChapterNum() else chapterSize
-        bookSource = source
-        durChapterIndex = book.durChapterIndex
-        durChapterPos = book.durChapterPos
-        durPlayUrl = ""
-        durAudioSize = 0
-        directUrl = null
-        directTitle = null
-        postEvent(EventBus.AUDIO_BUFFER_PROGRESS, 0)
-        contentSessionEpoch
-    }
 
     var chapterSize = 0
     var simulatedChapterSize = 0
@@ -688,17 +591,30 @@ object AudioPlayShared {
 
     /**
      * @param source 书籍对应书源, 由调用方从书籍装载流程取得
+     * @param expectedEpoch 非空时门内校验内容代次; 不一致不改变任何状态返回 false。
+     * @param acceptKey 非空时门内先按该身份接纳内容 (换书必换代), 与 [acceptContent] 同一写块。
+     * @param resolveChapter false = 不在此处解析当前章 (交服务装载链)。
+     * @return false = 内容代次已变 (让位), 未写入任何状态。
      */
     suspend fun resetData(
         book: Book,
         source: BookSource?,
         loadedChapterList: List<BookChapter>? = null,
-    ) {
+        expectedEpoch: Long? = null,
+        acceptKey: BookContentKey? = null,
+        resolveChapter: Boolean = true,
+    ): Boolean {
         // DB 查询在门禁外完成: 门禁内的状态变更不挂起, 避免阻塞 Main 上的阻塞取锁调用
-        val chapterCount = withContext(IoDispatcher) {
-            AppDbProviders.get().bookChapterDao.getChapterCount(book.bookUrl)
-        }
-        val epoch = progressWriteGate.withState {
+        // 目录已在手时章节数直接用列表长度 (于后文), 不再查库
+        val chapterCount = if (loadedChapterList == null) {
+            withContext(IoDispatcher) {
+                AppDbProviders.get().bookChapterDao.getChapterCount(book.bookUrl)
+            }
+        } else 0
+        val epoch: Long? = progressWriteGate.withState {
+        if (expectedEpoch != null && contentSessionEpoch != expectedEpoch) return@withState null
+        acceptKey?.let { acceptContentLocked(it) }
+        if (acceptKey != null) inBookshelf = !book.isNotShelf
         contentSessionEpoch++
         progressWriteRetired = true
         // 换书/换源只停当前播放, 服务保持存活接着装新书: 停服务会让平台在销毁回调与下一条命令
@@ -731,9 +647,10 @@ object AudioPlayShared {
         directTitle = null
         postEvent(EventBus.AUDIO_BUFFER_PROGRESS, 0)
         contentSessionEpoch
-        }
+        } ?: return false
         // resolveChapter 可能查库, 放到门禁外; 内容会话已换代则丢弃这次解析
-        upDurChapter(epoch)
+        if (resolveChapter) upDurChapter(epoch)
+        return true
     }
 
     /**
