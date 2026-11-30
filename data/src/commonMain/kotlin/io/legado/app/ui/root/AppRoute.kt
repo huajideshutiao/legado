@@ -38,8 +38,9 @@ sealed interface AppRoute {
         val book: BookRef,
         val chapterIndex: Int? = null,
         val chapterPos: Int? = null,
-        /** 详情页目录选章的一次性交接代次 (null = 普通路由, 不读固定槽; 只触发消费, 不携带定位) */
-        val tocHandoff: Long? = null,
+        /** 详情页目录章节点击的章位: 不持久化 (导航恢复后丢弃该次点击, 按路由书快照打开) */
+        @Transient val tocChapterIndex: Int? = null,
+        @Transient val tocChapterPos: Int? = null,
     ) : AppRoute
 
     @Serializable
@@ -115,8 +116,9 @@ sealed interface AppRoute {
         val book: BookRef,
         val chapterIndex: Int? = null,
         val chapterPos: Int? = null,
-        /** 详情页目录选章的一次性交接代次 (null = 普通路由, 不读固定槽; 只触发消费, 不携带定位) */
-        val tocHandoff: Long? = null,
+        /** 详情页目录章节点击的章位: 不持久化 (导航恢复后丢弃该次点击, 按路由书快照打开) */
+        @Transient val tocChapterIndex: Int? = null,
+        @Transient val tocChapterPos: Int? = null,
     ) : AppRoute
 
     /**
@@ -161,8 +163,9 @@ sealed interface AppRoute {
          * (desktop 忽略小窗意图, 普通现有窗口播放)。
          */
         val isFloat: Boolean = false,
-        /** 详情页目录选章的一次性交接代次 (null = 普通路由, 不读固定槽; 只触发消费, 不携带定位) */
-        val tocHandoff: Long? = null,
+        /** 详情页目录章节点击的章位: 不持久化 (导航恢复后丢弃该次点击, 按路由书快照打开) */
+        @Transient val tocChapterIndex: Int? = null,
+        @Transient val tocChapterPos: Int? = null,
     ) : AppRoute {
         init {
             // 两个字段都没有 = 快照被写坏/伪造 (本项目两个 writer 都必带 target)。
@@ -195,12 +198,14 @@ sealed interface AppRoute {
                 book: BookRef,
                 chapterIndex: Int? = null,
                 chapterPos: Int? = null,
-                tocHandoff: Long? = null,
+                tocChapterIndex: Int? = null,
+                tocChapterPos: Int? = null,
             ): VideoPlay = VideoPlay(
                 target = VideoPlayTarget.FromBook(book),
                 chapterIndex = chapterIndex,
                 chapterPos = chapterPos,
-                tocHandoff = tocHandoff,
+                tocChapterIndex = tocChapterIndex,
+                tocChapterPos = tocChapterPos,
             )
         }
     }
@@ -211,11 +216,9 @@ sealed interface AppRoute {
         val book: BookRef,
         val chapterIndex: Int? = null,
         val chapterPos: Int? = null,
-        /** 详情页目录选章的一次性交接代次 (null = 普通路由, 不读固定槽; 只触发消费, 不携带定位) */
-        val tocHandoff: Long? = null,
-        /** 详情目录点击的章节跳转标记 (目录快照旧语义, 供漫画云进度同步);
-         *  内存传递不入导航快照, 恢复的路由按默认 false (进度已在库, 按库进度打开) */
-        @Transient val chapterChanged: Boolean = false,
+        /** 详情页目录章节点击的章位: 不持久化 (导航恢复后丢弃该次点击, 按路由书快照打开) */
+        @Transient val tocChapterIndex: Int? = null,
+        @Transient val tocChapterPos: Int? = null,
     ) : AppRoute
 
     @Serializable
@@ -457,14 +460,28 @@ fun SearchBook.toRouteRef(): BookRef = BookRef.Search(this)
 fun Book.toReadRoute(): AppRoute = toRouteRef().toReadRoute()
 
 // 由 BookRef 构造阅读类路由, 保留 chapterIndex/chapterPos (供 OpenBook/OpenReader 外部启动定位章节)
-fun BookRef.toReadRoute(chapterIndex: Int? = null, chapterPos: Int? = null): AppRoute {
+// 与 tocChapterIndex/tocChapterPos (详情页目录章节点击, 不持久化, 进度写入归目标页)
+fun BookRef.toReadRoute(
+    chapterIndex: Int? = null,
+    chapterPos: Int? = null,
+    tocChapterIndex: Int? = null,
+    tocChapterPos: Int? = null,
+): AppRoute {
     val book = asBook()
     return when {
-        book.isAudio -> AppRoute.AudioPlay(this, chapterIndex, chapterPos)
-        book.isVideo -> AppRoute.VideoPlay(this, chapterIndex, chapterPos)
-        book.isImage -> AppRoute.MangaReader(this, chapterIndex, chapterPos)
+        book.isAudio -> AppRoute.AudioPlay(
+            this, chapterIndex, chapterPos, tocChapterIndex, tocChapterPos,
+        )
+        book.isVideo -> AppRoute.VideoPlay(
+            this, chapterIndex, chapterPos, tocChapterIndex, tocChapterPos,
+        )
+        book.isImage -> AppRoute.MangaReader(
+            this, chapterIndex, chapterPos, tocChapterIndex, tocChapterPos,
+        )
         book.isRss -> AppRoute.ReadRss(this)
-        else -> AppRoute.Reader(this, chapterIndex, chapterPos)
+        else -> AppRoute.Reader(
+            this, chapterIndex, chapterPos, tocChapterIndex, tocChapterPos,
+        )
     }
 }
 

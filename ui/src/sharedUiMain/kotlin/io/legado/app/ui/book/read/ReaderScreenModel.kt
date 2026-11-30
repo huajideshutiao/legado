@@ -21,7 +21,6 @@ import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.changeSourceTo
 import io.legado.app.help.book.isLocal
-import io.legado.app.help.TocHandoffConsumer
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
@@ -63,6 +62,7 @@ import io.legado.app.utils.isTrue
 import io.legado.app.utils.mapParallelSafe
 import io.legado.app.utils.stackTraceStr
 import io.legado.app.utils.systemCurrentTimeMillis
+import io.legado.app.utils.systemNanoTime
 import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -840,9 +840,10 @@ class ReaderScreenModel(
         chapterIndex: Int?,
         chapterPos: Int?,
         isSearchBook: Boolean,
-        /** 本次目录选章的交接代次 (fresh 固定槽消费成功才有值; 请求身份, 非持久化) */
-        tocGeneration: Long? = null,
+        /** 详情页目录章节点击: 进度由本页按实际运行章提交 */
+        tocChapter: Boolean = false,
     ) {
+        val tocGeneration = if (tocChapter) systemNanoTime() else null
         val locateIndex = chapterIndex?.takeIf { it >= 0 }
         val locatePos = chapterPos ?: 0
         val replaceTarget = acceptedContentKey != key
@@ -874,12 +875,23 @@ class ReaderScreenModel(
                         // 门禁内判真实活动章已是所选: 零写保持阅读位置, 快照按同一锁内
                         // 捕获的实际章位对齐
                         book.durChapterIndex = committed.actual.index
-                        book.durChapterPos = committed.actual.pos ?: book.durChapterPos
+                        book.durChapterPos = committed.actual.pos
                     }
                     SelectionCommitResult.Superseded -> {}
                     is SelectionCommitResult.Failed -> {
                         AppLog.put("提交选章进度失败\n${committed.error.message}", committed.error)
-                        readBook.upMsg("提交选章进度失败: ${committed.error.message}")
+                        // 写入失败不改库, 仍按所选章施加定位; 仅仍属本次请求时登记并提示
+                        var stillMine = false
+                        readBook.progressGate().withLockBlocking {
+                            stillMine = readBook.tocRequestGeneration == tocGeneration
+                            if (stillMine) {
+                                setPendingLocateLocked(locateIndex, locatePos, tocGeneration)
+                            }
+                        }
+                        if (stillMine) {
+                            readBook.upMsg("提交选章进度失败: ${committed.error.message}")
+                            applyPendingLocate()
+                        }
                     }
                 }
             }
@@ -897,13 +909,6 @@ class ReaderScreenModel(
             setPendingLocateLocked(index, pos, generation)
         },
     )
-
-    /** 详情页目录选章交接门禁 (每实例独立, 不同目标页互不吞请求)。 */
-    private val tocHandoffConsumer = TocHandoffConsumer()
-
-    /** 详情页目录选章交接: 新代次才读固定槽 (读取即删), 同内容键才交出选中章位。 */
-    fun takeTocHandoff(handoff: Long, key: BookContentKey): Pair<Int, Int>? =
-        tocHandoffConsumer.take(handoff, key)
 
     /** 调用方已持进度门禁；目录选章的待定位只在写入成功时登记。 */
     private fun setPendingLocateLocked(index: Int, pos: Int, generation: Long? = null) {
@@ -1029,7 +1034,7 @@ class ReaderScreenModel(
         sameAt?.let { aligned ->
             readBook.bookValue?.let {
                 it.durChapterIndex = aligned.index
-                aligned.pos?.let { pos -> it.durChapterPos = pos }
+                it.durChapterPos = aligned.pos
             }
             return true
         }
@@ -1129,9 +1134,12 @@ class ReaderScreenModel(
                         AppLog.put("提交选章进度失败\n${committed.error.message}", committed.error)
                         readBook.upMsg("提交选章进度失败: ${committed.error.message}")
                     }
-                    return
                 }
-                is SelectionCommitResult.SameChapter -> return
+                is SelectionCommitResult.SameChapter -> {
+                    // 零写保持位置: 装载仍按已发布章位对齐, 不因目录点击回到章首
+                    request.book.durChapterIndex = committed.actual.index
+                    request.book.durChapterPos = committed.actual.pos
+                }
                 SelectionCommitResult.Committed -> Unit
             }
         }

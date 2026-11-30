@@ -67,11 +67,11 @@ import io.legado.app.ui.root.ScreenModelStore
 import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.rememberSharedCoverDestinationBinding
 import io.legado.app.ui.root.toRouteRef
+import io.legado.app.ui.root.toReadRoute
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.ui.widget.dialog.WaitDialogHandle
 import io.legado.app.utils.FlowBus
 import io.legado.app.utils.systemCurrentTimeMillis
-import io.legado.app.utils.systemNanoTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filter
@@ -690,31 +690,19 @@ fun BookInfoRoute(
                             val b = screenModel.state.value.book ?: book
                             if (payload != null) {
                                 // 对照原版 tocActivityResult: 先把 book.durChapterIndex/durChapterPos
-                                // 改为选中章节, 再打开阅读 (只带 chapterChanged, 不带
-                                // chapterIndex/chapterPos 定位 extra) —— 阅读页属正常打开而非跳转,
-                                // 不触发 lastBookProgress 快照机制 (返回不弹"恢复进度"对话框)
+                                // 改为选中章节, 再打开阅读。章节点击的进度写入归目标 owner
+                                // (实际章判定后提交), 详情不再提前 PATCH —— 同章去重时不得把
+                                // 章内位置预写成 0; 书签/RSS 保持既有即时 PATCH
                                 b.durChapterIndex = payload.chapterIndex
                                 b.durChapterPos = payload.chapterPos
-                                // 目录选章的一次性 Book 交接 (对照 archive startReadActivity:
-                                // IntentData.book = book, Intent 只带 chapterChanged): 固定槽写一次,
-                                // 四类内容页按交接代次读一次即删, 选章不进路由持久化定位;
-                                // 章节点击恒交接, 同章去重由目标按实际运行章判定 (快照判据会漏发/误发)
                                 val chapterHandoff =
                                     payload.selectionKind == TocSelectionKind.Chapter && !b.isRss
-                                val tocHandoff = if (chapterHandoff) {
-                                    systemNanoTime().also { IntentData.book = b }
-                                } else null
-                                val target = when {
-                                    b.isAudio -> AppRoute.AudioPlay(b.toRouteRef(), tocHandoff = tocHandoff)
-                                    b.isVideo -> AppRoute.VideoPlay(b.toRouteRef(), tocHandoff = tocHandoff)
-                                    b.isImage -> AppRoute.MangaReader(
-                                        b.toRouteRef(), tocHandoff = tocHandoff,
-                                        // 目录快照旧语义原值随新鲜交接内存传递 (不入导航快照)
-                                        chapterChanged = payload.chapterChanged && chapterHandoff,
-                                    )
-                                    b.isRss -> AppRoute.ReadRss(b.toRouteRef())
-                                    else -> AppRoute.Reader(b.toRouteRef(), tocHandoff = tocHandoff)
-                                }
+                                val target = b.toRouteRef().toReadRoute(
+                                    chapterIndex = payload.chapterIndex.takeIf { !chapterHandoff },
+                                    chapterPos = payload.chapterPos.takeIf { !chapterHandoff },
+                                    tocChapterIndex = payload.chapterIndex.takeIf { chapterHandoff },
+                                    tocChapterPos = payload.chapterPos.takeIf { chapterHandoff },
+                                )
                                 // 目录内存交接 (对照原版 startReadActivity: IntentData.chapterList
                                 // = chapterListData.value)。onTocClick 写入的 IntentData.chapterList
                                 // 已被目录页消费 (取一次即失效), 阅读页打开前重新写入内存目录;

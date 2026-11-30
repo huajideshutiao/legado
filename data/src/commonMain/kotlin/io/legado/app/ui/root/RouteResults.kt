@@ -99,7 +99,6 @@ sealed interface RouteResultPayload {
     data class Toc(
         val chapterIndex: Int,
         val chapterPos: Int,
-        val chapterChanged: Boolean,
         /** 选择来源 (章节点击/书签点击); 章节点击的进度写入归目标内容页判定 */
         val selectionKind: TocSelectionKind = TocSelectionKind.Chapter,
     ) : RouteResultPayload

@@ -10,7 +10,6 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.Bookmark
-import io.legado.app.help.TocHandoffConsumer
 import io.legado.app.help.book.changeSourceTo
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
@@ -35,6 +34,7 @@ import io.legado.app.ui.root.screenModelScope
 import io.legado.app.utils.GSON
 import io.legado.app.utils.format
 import io.legado.app.utils.formatTimeOfDay
+import io.legado.app.utils.systemNanoTime
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.utils.toJson
@@ -691,19 +691,12 @@ class MangaReaderScreenModel : ScreenModel {
     /** 已接纳的书引用 (初始装载失败重试时用它重装本目标, 不回退旧书)。 */
     private var acceptedBookRef: BookRef? = null
 
-    /** 详情页目录选章交接门禁 (每实例独立, 不同目标页互不吞请求)。 */
-    private val tocHandoffConsumer = TocHandoffConsumer()
-
-    /** 详情页目录选章交接: 新代次才读固定槽 (读取即删), 同内容键才交出选中章位。 */
-    fun takeTocHandoff(handoff: Long, key: BookContentKey): Pair<Int, Int>? =
-        tocHandoffConsumer.take(handoff, key)
-
     /**
      * 路由目标 + 定位接纳。
      *
      * 换书: 冻结内容键、作废旧定位、按本次定位暂存后完整装载 (初始定位同经待定位字段)；
      * 同书无定位: 保持当前阅读; 同书新定位: 目录已提交则直接跳章, 否则暂存最新一次。
-     * 目录选章 (tocGeneration 非空) 同章按实际运行章去重 (不重开不归零),
+     * 目录选章 (tocChapter) 同章按实际运行章去重 (不重开不归零),
      * 异章/新目标由本 owner 先提交所选进度再走既有定位。
      */
     suspend fun acceptRouteContent(
@@ -711,11 +704,10 @@ class MangaReaderScreenModel : ScreenModel {
         key: BookContentKey,
         chapterIndex: Int?,
         chapterPos: Int?,
-        /** 本次目录选章的交接代次 (fresh 固定槽消费成功才有值; 请求身份, 非持久化) */
-        tocGeneration: Long? = null,
-        /** 详情目录点击的章节跳转标记 (目录快照旧语义, 供漫画云进度同步); 仅新鲜固定槽消费传入 */
-        chapterChanged: Boolean = false,
+        /** 详情页目录章节点击: 进度由本页按实际运行章提交 */
+        tocChapter: Boolean = false,
     ) {
+        val tocGeneration = if (tocChapter) systemNanoTime() else null
         val locateIndex = chapterIndex?.takeIf { it >= 0 }
         val locatePos = if (locateIndex != null) chapterPos ?: 0 else 0
         // 接纳写资格与提交同用 owner 门禁排序: 条件判定与赋值在同一临界段, A 已持锁
@@ -733,12 +725,11 @@ class MangaReaderScreenModel : ScreenModel {
             pendingLocateIndex = locateIndex
             pendingLocatePos = locatePos
             pendingLocateGeneration = tocGeneration
-            // 目录选章章位随请求进 owner 链 (旧内容退休与旧快照落库后、装载前提交)
+                // 目录选章章位随请求进 owner 链 (旧内容退休与旧快照落库后、装载前提交)
             dispatch(
                 MangaReaderUiEvent.Init(
                     book,
                     replaceContent = true,
-                    chapterChanged = chapterChanged,
                     tocGeneration = if (locateIndex != null) tocGeneration else null,
                 )
             )
@@ -775,7 +766,7 @@ class MangaReaderScreenModel : ScreenModel {
                         }
                         book.asBook().let {
                             it.durChapterIndex = committed.actual.index
-                            it.durChapterPos = committed.actual.pos ?: it.durChapterPos
+                            it.durChapterPos = committed.actual.pos
                         }
                     }
                     SelectionCommitResult.Superseded -> {
@@ -801,7 +792,6 @@ class MangaReaderScreenModel : ScreenModel {
             dispatch(
                 MangaReaderUiEvent.Init(
                     book,
-                    chapterChanged = chapterChanged,
                     tocGeneration = tocGeneration,
                 )
             )
@@ -852,7 +842,7 @@ class MangaReaderScreenModel : ScreenModel {
         if (aligned != null) {
             acceptedBookRef?.asBook()?.let {
                 it.durChapterIndex = aligned.index
-                aligned.pos?.let { pos -> it.durChapterPos = pos }
+                it.durChapterPos = aligned.pos
             }
             return true
         }
@@ -885,10 +875,9 @@ class MangaReaderScreenModel : ScreenModel {
                 // 旧内容退休与旧快照落库后、装载前提交, 失败在链内发布错误不回调 success;
                 // success 只消费该已提交请求的结果, 不读可变的全局待定位
                 val tocIndex = pendingLocateIndex.takeIf { pendingLocateGeneration != null }
-                // chapterChanged 保持目录快照旧语义 (仅供漫画云进度同步), 不由章位存在与否推导
+                // chapterChanged 由本次目录选章提交结果推导 (Committed = 异章), 不再经路由传递
                 shared.initData(
                     book = event.book,
-                    chapterChanged = event.chapterChanged,
                     overrideIndex = tocIndex ?: -1,
                     overridePos = if (tocIndex != null) pendingLocatePos else 0,
                     requestKey = acceptedContentKey,
@@ -924,7 +913,7 @@ class MangaReaderScreenModel : ScreenModel {
                                         }
                                     }
                                 }
-                                jumpAt?.let { target -> target.pos?.let { requestJumpTo(target.index, it) } }
+                                jumpAt?.let { target -> requestJumpTo(target.index, target.pos) }
                                 return@success
                             }
                             if (consumePendingLocateIfReady(allowSameChapterNoOp = !contentSwitch)) {
@@ -1125,8 +1114,6 @@ sealed interface MangaReaderUiEvent {
     data class Init(
         val book: BookRef,
         val replaceContent: Boolean = false,
-        /** 详情目录点击的章节跳转标记 (目录快照旧语义, 供漫画云进度同步) */
-        val chapterChanged: Boolean = false,
         /** 该请求对应的目录选章请求代次 (owner 链内核权用; 重试载荷为 null 不核权) */
         val tocGeneration: Long? = null,
     ) : MangaReaderUiEvent

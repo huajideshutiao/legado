@@ -10,7 +10,6 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.AppWebDavShared
-import io.legado.app.help.TocHandoffConsumer
 import io.legado.app.help.book.BookChapterLoader
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.readSimulating
@@ -32,6 +31,7 @@ import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.screenModelScope
 import io.legado.app.utils.FlowBus
 import io.legado.app.utils.postEvent
+import io.legado.app.utils.systemNanoTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -274,28 +274,22 @@ class AudioPlayScreenModel : ScreenModel {
     /** 当前直投音频地址 (null = 书籍音频态)。 */
     private var directUrl: String? = null
 
-    /** 详情页目录选章交接门禁 (每实例独立, 不同目标页互不吞请求)。 */
-    private val tocHandoffConsumer = TocHandoffConsumer()
-
-    /** 详情页目录选章交接: 新代次才读固定槽 (读取即删), 同内容键才交出选中章位。 */
-    fun takeTocHandoff(handoff: Long, key: BookContentKey): Pair<Int, Int>? =
-        tocHandoffConsumer.take(handoff, key)
-
     /**
      * 路由目标 + 定位接纳。
      *
      * 换书: 冻结内容键、作废旧定位、按本次定位暂存后完整装载 (初始定位同经待定位字段)；
      * 同书无定位: 保持当前播放; 同书新定位: 目录已提交则直接定位, 否则暂存最新一次。
-     * 非空 [tocGeneration] 表示详情目录选章：实际同章保持原位，异章先保存再定位。
+     * 非空 [tocChapter] 表示详情目录章节点击：实际同章保持原位，异章先保存再定位。
      */
     suspend fun acceptRouteContent(
         book: BookRef,
         key: BookContentKey,
         chapterIndex: Int?,
         chapterPos: Int?,
-        /** 本次目录选章的交接代次 (fresh 固定槽消费成功才有值; 请求身份, 非持久化) */
-        tocGeneration: Long? = null,
+        /** 详情页目录章节点击: 进度由本页按实际运行章提交 */
+        tocChapter: Boolean = false,
     ) {
+        val tocGeneration = if (tocChapter) systemNanoTime() else null
         directUrl = null
         val locateIndex = chapterIndex?.takeIf { it >= 0 }
         val locatePos = if (locateIndex != null) chapterPos ?: 0 else 0
@@ -346,12 +340,13 @@ class AudioPlayScreenModel : ScreenModel {
                         }
                         book.asBook().let {
                             it.durChapterIndex = committed.actual.index
-                            it.durChapterPos = committed.actual.pos ?: it.durChapterPos
+                            it.durChapterPos = committed.actual.pos
                         }
                     }
                     SelectionCommitResult.Superseded -> {
                         if (pendingLocateGeneration == commitGeneration) {
                             pendingLocateIndex = null
+                            pendingLocatePos = 0
                             pendingLocateGeneration = null
                         }
                     }
@@ -362,8 +357,8 @@ class AudioPlayScreenModel : ScreenModel {
                 }
             }
         } else if (catalogReady) {
-            takePendingLocate()?.let { (index, pos, fromToc) ->
-                applyLocate(index, pos, fromToc)
+            takePendingLocate()?.let { (index, pos) ->
+                applyLocate(index, pos, fromToc = false)
             }
         }
     }
@@ -378,22 +373,20 @@ class AudioPlayScreenModel : ScreenModel {
             AudioPlayShared.book?.let { BookContentKey(it.bookUrl, it.origin) } == key
 
     /** 取本目标最新待定位并清空 (目录已就绪时才调用)。 */
-    private fun takePendingLocate(): Triple<Int, Int, Boolean>? {
-        val fromToc = pendingLocateGeneration != null
+    private fun takePendingLocate(): Pair<Int, Int>? {
         pendingLocateGeneration = null
         val index = pendingLocateIndex ?: return null
         pendingLocateIndex = null
-        return Triple(index, pendingLocatePos, fromToc)
+        return index to pendingLocatePos
     }
 
     /** 现有轻量定位路径: 切章跳转 / 仅位置调整; READY 真同章已在接纳入口去重,
-     *  提交后的目录选章即使章号与预置值相等也实际启动 (不把预置数字当 no-op)。
-     *  [expectedGeneration] 非空时由 skipTo 在门禁段内原子认领施加资格。 */
-    private fun applyLocate(index: Int, pos: Int, fromToc: Boolean, expectedGeneration: Long? = null) {
+     *  提交后的目录选章即使章号与预置值相等也实际启动 (不把预置数字当 no-op)。 */
+    private fun applyLocate(index: Int, pos: Int, fromToc: Boolean) {
         when {
             index != AudioPlayShared.durChapterIndex ->
-                AudioPlayShared.skipTo(index, pos, expectedGeneration)
-            fromToc -> AudioPlayShared.skipTo(index, pos, expectedGeneration)
+                AudioPlayShared.skipTo(index, pos)
+            fromToc -> AudioPlayShared.skipTo(index, pos)
             pos != AudioPlayShared.durChapterPos -> AudioPlayShared.adjustProgress(pos)
         }
     }
@@ -531,17 +524,7 @@ class AudioPlayScreenModel : ScreenModel {
                                 }
                                 return@launch
                             }
-                            is SelectionCommitResult.SameChapter -> {
-                                AudioPlayShared.progressGate().withLockBlocking {
-                                    if (AudioPlayShared.tocRequestGeneration == chainGeneration) {
-                                        incoming.durChapterIndex = committed.actual.index
-                                        committed.actual.pos?.let { incoming.durChapterPos = it }
-                                        takePendingLocate()
-                                    }
-                                }
-                                return@launch
-                            }
-                            SelectionCommitResult.Committed -> {}
+                            is SelectionCommitResult.SameChapter, SelectionCommitResult.Committed -> {}
                         }
                         AudioPlayShared.progressGate().withLockBlocking {
                             if (pendingLocateGeneration == chainGeneration) {
@@ -706,13 +689,13 @@ class AudioPlayScreenModel : ScreenModel {
                                 }
                             }
                             if (pendingLocateGeneration == commitGeneration && pendingLocateIndex == commitIndex) {
-                                takePendingLocate()?.let { (index, pos, fromToc) ->
-                                    applyLocate(index, pos, fromToc)
+                                takePendingLocate()?.let { (index, pos) ->
+                                    applyLocate(index, pos, fromToc = true)
                                 }
                             }
                         } else {
-                            takePendingLocate()?.let { (index, pos, fromToc) ->
-                                applyLocate(index, pos, fromToc)
+                            takePendingLocate()?.let { (index, pos) ->
+                                applyLocate(index, pos, fromToc = false)
                             }
                         }
                     }

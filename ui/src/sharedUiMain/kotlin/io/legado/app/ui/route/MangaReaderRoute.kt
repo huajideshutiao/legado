@@ -83,19 +83,16 @@ fun MangaReaderRoute(
     // 目标与定位一起交模型: 换书/同书新定位/同书无定位由模型按冻结内容键分类,
     // 定位统一在目标目录提交后才施加 (未就绪时只暂存最新一次)。
     val contentKey = route.book.contentKey
-    LaunchedEffect(contentKey, route.chapterIndex, route.chapterPos, route.tocHandoff) {
-        // 详情页目录选章的一次性 Book 交接: 新代次读固定槽 (读取即删), 同内容键才交出
-        // 选中章位; 槽空/异书/同代次重触发按无定位继续 (recreation 不重放)
-        val tocLocate = route.tocHandoff?.let { screenModel.takeTocHandoff(it, contentKey) }
+    LaunchedEffect(
+        contentKey, route.chapterIndex, route.chapterPos,
+        route.tocChapterIndex, route.tocChapterPos,
+    ) {
         screenModel.acceptRouteContent(
             book = route.book,
             key = contentKey,
-            chapterIndex = tocLocate?.first ?: route.chapterIndex,
-            chapterPos = tocLocate?.second ?: route.chapterPos,
-            // fresh 固定槽消费成功: 交接代次本身即本次选章请求身份 (内存传递, 非持久化)
-            tocGeneration = if (tocLocate != null) route.tocHandoff else null,
-            // 目录快照旧语义 (云进度同步): 仅新鲜固定槽消费成功时生效, 槽空/恢复路由按 false
-            chapterChanged = tocLocate != null && route.chapterChanged,
+            chapterIndex = route.tocChapterIndex ?: route.chapterIndex,
+            chapterPos = route.tocChapterPos ?: route.chapterPos,
+            tocChapter = route.tocChapterIndex != null,
         )
     }
 

@@ -44,8 +44,8 @@ data class ChapterProgressSnapshot(
     val writeTicket: ChapterProgressSnapshotTicket,
 )
 
-/** 同章零写时门禁内捕获的真实章位 ([pos] 为 null = 活动位置未起播, 快照不改写)。 */
-data class ChapterPositionAt(val index: Int, val pos: Int?)
+/** 同章零写时门禁内捕获的真实章位。 */
+data class ChapterPositionAt(val index: Int, val pos: Int)
 
 /** 目录选章提交结果 (四模式共用)。 */
 sealed interface SelectionCommitResult {

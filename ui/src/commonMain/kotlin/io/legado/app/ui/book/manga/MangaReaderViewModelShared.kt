@@ -429,7 +429,6 @@ class MangaReaderViewModelShared(
     /** 一次固定的初始化请求 (最新一个由 [initRequests] 的 collectLatest 独占处理)。 */
     private class InitRequest(
         val book: BookRef,
-        val chapterChanged: Boolean,
         val overrideIndex: Int,
         val overridePos: Int,
         val key: BookContentKey,
@@ -466,10 +465,9 @@ class MangaReaderViewModelShared(
      *
      * app 端从 Intent 解包 chapterChanged/chapterIndex/chapterPos, shared 版本改为
      * 参数注入 (actual 平台薄壳解包 Intent 后调用本方法)。book 取自路由引用 [book],
-     * 在架且来自搜索/发现列表时由装载入口并回库里那本。
+     * 在架且来自搜索/发现列表时由装载入口并回库里那本。chapterChanged 由目录选章提交结果推导。
      *
      * @param book 路由持有的书籍引用 (来源信息保留在 [BookRef] 里, 供装载入口做来源对账)
-     * @param chapterChanged 是否章节跳转 (对应 intent.getBooleanExtra("chapterChanged"))
      * @param overrideIndex 覆盖章节索引, -1 表示不覆盖 (对应 intent.getIntExtra("chapterIndex", -1))
      * @param overridePos 覆盖章节位置 (对应 intent.getIntExtra("chapterPos", 0))
      * @param requestKey 路由冻结的内容身份 (决定换内容判定与交接归属)
@@ -477,7 +475,6 @@ class MangaReaderViewModelShared(
      */
     fun initData(
         book: BookRef,
-        chapterChanged: Boolean = false,
         overrideIndex: Int = -1,
         overridePos: Int = 0,
         requestKey: BookContentKey? = null,
@@ -489,7 +486,6 @@ class MangaReaderViewModelShared(
         // 只提交一个固定请求: 新请求取消并等旧处理真正结束 (装载/交接/接纳全在执行链内)
         initRequests.value = InitRequest(
             book = book,
-            chapterChanged = chapterChanged,
             overrideIndex = overrideIndex,
             overridePos = overridePos,
             key = requestKey ?: BookContentKey(incoming.bookUrl, incoming.origin),
@@ -547,6 +543,7 @@ class MangaReaderViewModelShared(
         // 目录选章进度提交: 旧内容退休与旧快照落库完成后、新内容装载前——owner 门禁
         // 临界段 (退休旧采样+await 两列 PATCH, 失败同门禁内恢复旧采样), 发布既有错误并
         // 终止本请求, 不调 success —— 选择留在请求载荷待重试
+        var tocChapterChanged = false
         if (request.tocCommit) {
             when (val committed = commitTocSelection(
                 incoming.bookUrl,
@@ -562,10 +559,12 @@ class MangaReaderViewModelShared(
                     }
                     return
                 }
-                else -> {}
+                is SelectionCommitResult.SameChapter -> {}
+                SelectionCommitResult.Committed -> tocChapterChanged = true
             }
         }
-        this@MangaReaderViewModelShared.chapterChanged = request.chapterChanged
+        // 目录章节点击已提交且不是真实同章 = 章节跳转: 本次不比对/不拉云进度 (对照 archive)
+        this@MangaReaderViewModelShared.chapterChanged = tocChapterChanged
         // 3) Main 卸旧 A (纯内存) — 在任何 B 网络/DB 读取之前
         if (isContentSwitch) {
             withContext(mainDispatcher) {
@@ -683,9 +682,10 @@ class MangaReaderViewModelShared(
         },
         write = { AppDbProviders.get().bookDao.upDurChapter(bookUrl, index, pos) },
         onCommittedLocked = {
-            val oldUrl = _chapterList.value.getOrNull(index)?.url
-            if (oldUrl != null) {
-                staleProgressChapterUrl = oldUrl
+            // 登记目标章旧地址为 stale: 旧装载任务的迟到发布经 acceptPublishedChapterLocked 拦截
+            val staleUrl = _chapterList.value.getOrNull(index)?.url
+            if (staleUrl != null) {
+                staleProgressChapterUrl = staleUrl
                 staleProgressGeneration = _generation.value
             }
             // 三章清/换代/旧代租约收回复用既有 locked helper (clearMangaChapterLocked

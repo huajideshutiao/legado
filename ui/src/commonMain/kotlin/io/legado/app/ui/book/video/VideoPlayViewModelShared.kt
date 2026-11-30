@@ -577,23 +577,7 @@ class VideoPlayViewModelShared(
         } ?: return
         // 目录已就绪: 取这一刻最新一次定位 (同书初始化期间后到的定位在这里生效)。
         // 片尾编码 -1 被 coerce 抹成 0 = 从头播 (对照原版 position 取 durChapterPos.coerceAtLeast(0))
-        // 定位提供者携带的选章提交失败时以异常中断, 失败留在既有错误态不启动默认装载
-        val latestLocate = try {
-            locateProvider()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: IllegalStateException) {
-            val current = progressWriteGate.withLockBlocking {
-                if (contentEpoch != epoch) {
-                    false
-                } else {
-                    _loadState.value = ChapterLoadState.Error(e.message ?: "提交选章进度失败")
-                    true
-                }
-            }
-            if (current) AppLog.put("${e.message}\n(目录选章提交)", e)
-            return
-        }
+        val latestLocate = locateProvider()
         if (latestLocate != null) {
             publishedResult.book.durChapterIndex = latestLocate.chapterIndex
             publishedResult.book.durChapterPos = latestLocate.chapterPos
@@ -640,8 +624,8 @@ class VideoPlayViewModelShared(
      */
     fun locateChapter(locate: ChapterLocate, expectedGeneration: Long? = null) {
         // 普通/TOC 的失权与后继注册全部并入 loadChapter 同一门禁段 (expectedGeneration
-        // 非空 = TOC 施加, 门内核仍最新; null = 普通页内选择, 门内实际接受时失权),
-        // 消除两次加锁之间 B fresh 插入仍可盖掉的间隙
+        // 非空 = TOC 施加, 代次核验与覆盖写/登记在同一门禁内; null = 普通页内选择,
+        // 门内实际接受时失权), 消除检查与登记之间的插入间隙
         if (isDirect) return
         val book = curBook ?: return
         val chapters = chapterList
@@ -650,11 +634,10 @@ class VideoPlayViewModelShared(
             locate.chapterIndex,
             persistProgress = false,
             seekPositionMs = locate.chapterPos.toLong(),
-            requestGeneration = expectedGeneration,
             clearTocRequest = expectedGeneration == null,
-            needsOverride = true,
             overrideBook = book,
             overridePos = locate.chapterPos,
+            selectionGeneration = expectedGeneration,
         )
     }
 
@@ -704,10 +687,11 @@ class VideoPlayViewModelShared(
         isLatestRequest = { generation == null || tocRequestGeneration == generation },
         isRealSameChapter = {
             val mapped = activeChapterIndex()
-            if (mapped != null && mapped == index && activeChapterUrl != null &&
-                isCurrentContentPublished && hasCurrentInput
+            val currentBook = curBook
+            if (mapped != null && currentBook != null && mapped == index &&
+                activeChapterUrl != null && isCurrentContentPublished && hasCurrentInput
             ) {
-                ChapterPositionAt(mapped, livePos)
+                ChapterPositionAt(mapped, livePos ?: currentBook.durChapterPos)
             } else {
                 null
             }
@@ -850,12 +834,13 @@ class VideoPlayViewModelShared(
         index: Int,
         persistProgress: Boolean = true,
         seekPositionMs: Long = 0L,
-        requestGeneration: Long? = null,
         clearTocRequest: Boolean = false,
-        needsOverride: Boolean = false,
+        /** 非空 = 本选择已实际接受: 覆盖写该书的章节/原始位置 */
         overrideBook: Book? = null,
         /** 覆盖写进 Book.durChapterPos 的原始位置 (保留片尾负值编码); null = 用 seekPositionMs */
         overridePos: Int? = null,
+        /** 目录选章施加资格: 与本次登记同一门禁内核验仍是最新请求 (null = 不核验) */
+        selectionGeneration: Long? = null,
         /** route-provider 装载的现行性核验 (闭包捕获 provider 返回定位, null 亦核);
          *  失败在副作用前零动作, 其余入口不传 */
         requestIsCurrent: (() -> Boolean)? = null,
@@ -873,10 +858,6 @@ class VideoPlayViewModelShared(
         // 旧任务清理与 guarded 登记同锁内 (gate→guard 单向, 收尾回调不回调门禁)
         var accepted = false
         progressWriteGate.withStateBlocking {
-            // 1) 后继注册判据: request generation 已被更新选择写走则本请求零动作退出
-            if (requestGeneration != null && tocRequestGeneration != requestGeneration) {
-                return@withStateBlocking
-            }
             if (requestIsCurrent?.invoke() == false ||
                 (requestIsCurrent != null && initJob?.isActive != true)
             ) return@withStateBlocking
@@ -899,16 +880,19 @@ class VideoPlayViewModelShared(
                 _loadState.value = ChapterLoadState.Error("章节列表为空")
                 return@withStateBlocking
             }
-            // 4) 本次用户章节选择实际被接受时, 在同一门禁段使在飞 TOC handoff 失权
-            // (重试/刷新等非新选择入口不传 clearTocRequest, 不动最新请求)
-            if (needsOverride) {
-                val target = overrideBook ?: curBook
-                if (target == null || curBook !== target) return@withStateBlocking
+            // 4) 目录选章施加资格: 与覆盖写/登记同一门禁内核验仍是最新请求
+            if (selectionGeneration != null && tocRequestGeneration != selectionGeneration) {
+                return@withStateBlocking
+            }
+            // 5) 本次用户章节选择实际被接受时, 在同一门禁段覆盖目标书章位并
+            // 使在飞 TOC handoff 失权 (重试/刷新等非新选择入口不传 override)
+            overrideBook?.let { target ->
+                if (curBook !== target) return@withStateBlocking
                 applyChapterOverrideLocked(target, index, overridePos ?: seekPositionMs.toInt())
             }
             if (clearTocRequest) tocRequestGeneration = null
             // 直接章节选择接管 provider 后续；目录已就绪，不重启目录装载。
-            if (requestIsCurrent == null && (clearTocRequest || requestGeneration != null)) {
+            if (requestIsCurrent == null && clearTocRequest) {
                 initJob?.cancel()
             }
             // 6) 旧任务清理: 旧解析的每次状态发布都要过 loadGuard.withCurrentJob, 资格在

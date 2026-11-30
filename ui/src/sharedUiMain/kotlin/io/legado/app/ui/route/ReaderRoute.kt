@@ -297,21 +297,17 @@ fun ReaderRoute(
     val contentKey = route.book.contentKey
     val textAreaReady = textAreaSize != null
     LaunchedEffect(
-        contentKey, route.chapterIndex, route.chapterPos, route.tocHandoff, textAreaReady,
+        contentKey, route.chapterIndex, route.chapterPos,
+        route.tocChapterIndex, route.tocChapterPos, textAreaReady,
     ) {
         if (!textAreaReady) return@LaunchedEffect
-        // 详情页目录选章的一次性 Book 交接: 新代次读固定槽 (读取即删), 同内容键才交出
-        // 选中章位; 槽空/异书/同代次重触发按无定位继续 (recreation 不重放)。
-        // TOC 来源跳章不建跳前快照 (对照 archive 详情目录路径不弹恢复对话框)
-        val tocLocate = route.tocHandoff?.let { screenModel.takeTocHandoff(it, contentKey) }
         screenModel.acceptRouteContent(
             book = book,
             key = contentKey,
-            chapterIndex = tocLocate?.first ?: route.chapterIndex,
-            chapterPos = tocLocate?.second ?: route.chapterPos,
+            chapterIndex = route.tocChapterIndex ?: route.chapterIndex,
+            chapterPos = route.tocChapterPos ?: route.chapterPos,
             isSearchBook = route.book is BookRef.Search,
-            // fresh 固定槽消费成功: 交接代次本身即本次选章请求身份 (内存传递, 非持久化)
-            tocGeneration = if (tocLocate != null) route.tocHandoff else null,
+            tocChapter = route.tocChapterIndex != null,
         )
     }
 

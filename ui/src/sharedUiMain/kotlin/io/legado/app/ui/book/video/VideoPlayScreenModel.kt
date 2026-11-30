@@ -12,7 +12,6 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.VideoResolution
-import io.legado.app.help.TocHandoffConsumer
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.AppConfigProviders
@@ -34,6 +33,7 @@ import io.legado.app.ui.root.toRouteRef
 import io.legado.app.ui.root.originKey
 import io.legado.app.ui.root.screenModelScope
 import io.legado.app.utils.systemCurrentTimeMillis
+import io.legado.app.utils.systemNanoTime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
@@ -611,13 +611,6 @@ class VideoPlayScreenModel : ScreenModel {
     )
     private var pendingSelection: PendingLocate? = null
 
-    /** 详情页目录选章交接门禁 (每实例独立, 不同目标页互不吞请求)。 */
-    private val tocHandoffConsumer = TocHandoffConsumer()
-
-    /** 详情页目录选章交接: 新代次才读固定槽 (读取即删), 同内容键才交出选中章位。 */
-    fun takeTocHandoff(handoff: Long, key: BookContentKey): Pair<Int, Int>? =
-        tocHandoffConsumer.take(handoff, key)
-
     /**
      * 页内换源接纳入口 (Route CHANGE_SOURCE 专用): 冻结新源身份并按外部章节装载。
      *
@@ -661,17 +654,17 @@ class VideoPlayScreenModel : ScreenModel {
         chapterIndex: Int?,
         chapterPos: Int?,
         isSearchBook: Boolean,
-        forceLocate: Boolean = false,
-        /** 本次目录选章的交接代次 (fresh 固定槽消费成功才有值; 请求身份, 非持久化) */
-        tocGeneration: Long? = null,
+        /** 详情页目录章节点击: 进度由本页按实际运行章提交 */
+        tocChapter: Boolean = false,
     ) {
+        val tocGeneration = if (tocChapter) systemNanoTime() else null
         val identity = identityOf(target)
         val locate = chapterIndex?.takeIf { it >= 0 }?.let { ChapterLocate(it, chapterPos ?: 0) }
         val routeBook = (target as? VideoPlayTarget.FromBook)?.book
         val previous = acceptedIdentity
         if (previous == null || !previous.sameContent(identity)) {
             // 目录选章进度提交随装载进 shared owner 任务链 (旧内容保存与退休完成后、装载前)
-            val tocCommit = if (forceLocate && locate != null && tocGeneration != null) {
+            val tocCommit = if (tocGeneration != null && locate != null) {
                 routeBook?.asBook()?.let {
                     VideoPlayViewModelShared.TocCommitRequest(it.bookUrl, locate, tocGeneration)
                 }
@@ -693,7 +686,7 @@ class VideoPlayScreenModel : ScreenModel {
             acceptedTarget = target
             return
         }
-        if (!forceLocate && locate == shared.acceptedLocate) {
+        if (tocGeneration == null && locate == shared.acceptedLocate) {
             acceptedTarget = target
             return
         }
@@ -708,7 +701,7 @@ class VideoPlayScreenModel : ScreenModel {
                 shared.curBook?.let { it.bookUrl == commitUrl && it.origin == routeBook.asBook().origin } == true
             // carrier 总保留当前 route target (排队或就绪分支都写): TOC 带完整 metadata,
             // ordinary metadata null 供同目标重试
-            pendingSelection = if (forceLocate && commitUrl != null && tocGeneration != null) {
+            pendingSelection = if (commitUrl != null && tocGeneration != null) {
                 PendingLocate(locate, commitUrl, tocGeneration)
             } else {
                 PendingLocate(locate)
@@ -716,7 +709,7 @@ class VideoPlayScreenModel : ScreenModel {
             shared.isInitializing && !targetReady
         }
         if (queued) return
-        if (forceLocate && commitUrl != null && tocGeneration != null) {
+        if (commitUrl != null && tocGeneration != null) {
             // 已就绪目录选章: 门禁内一次性线性化, 提交成功才施加既有定位
             scope.launch {
                 val livePos = withContext(mainDispatcher) { livePosEncoded() }
@@ -747,7 +740,7 @@ class VideoPlayScreenModel : ScreenModel {
                         // 零写保持播放位置, 快照按同一锁内捕获的实际章位对齐
                         routeBook.asBook().let { snapshotBook ->
                             snapshotBook.durChapterIndex = committed.actual.index
-                            committed.actual.pos?.let { snapshotBook.durChapterPos = it }
+                            snapshotBook.durChapterPos = committed.actual.pos
                         }
                     }
                     is SelectionCommitResult.Failed -> {
@@ -799,8 +792,11 @@ class VideoPlayScreenModel : ScreenModel {
         if (!stillMine) return null
         return when (committed) {
             SelectionCommitResult.Committed -> selection.locate
-            is SelectionCommitResult.Failed ->
-                throw IllegalStateException("提交选章进度失败: ${committed.error.message}", committed.error)
+            is SelectionCommitResult.Failed -> {
+                AppLog.put("提交选章进度失败\n${committed.error.message}", committed.error)
+                shared.reportPlayError("提交选章进度失败: ${committed.error.message}")
+                null
+            }
             else -> null
         }
     }
@@ -956,7 +952,6 @@ class VideoPlayScreenModel : ScreenModel {
         pos: Int,
         bookOverride: Book? = null,
         persistProgress: Boolean = true,
-        needsOverride: Boolean = false,
     ) {
         if (shared.curBook == null) return
         shared.progressGate().withStateBlocking {
@@ -967,7 +962,6 @@ class VideoPlayScreenModel : ScreenModel {
             persistProgress = persistProgress,
             // 原行为拆分: durChapterPos 写原始值 (保留片尾负值编码), seek 位置才 coerce
             seekPositionMs = pos.coerceAtLeast(0).toLong(),
-            needsOverride = needsOverride,
             clearTocRequest = true,
             overrideBook = bookOverride,
             overridePos = pos,
@@ -977,7 +971,7 @@ class VideoPlayScreenModel : ScreenModel {
     /** 页内目录/书签选择按既有 Book 覆盖语义加载。 */
     fun onRouteChapterSelected(index: Int, pos: Int) =
         acceptPageChapter(
-            index, pos, bookOverride = shared.curBook, persistProgress = false, needsOverride = true,
+            index, pos, bookOverride = shared.curBook, persistProgress = false,
         )
 
     /** 选集网格点击章节 (对照 Activity openChapter) */
@@ -1214,7 +1208,7 @@ class VideoPlayScreenModel : ScreenModel {
                                 pendingSelection = claimed.copy(bookUrl = null, retryInFlight = false)
                                 (acceptedTarget as? VideoPlayTarget.FromBook)?.book?.asBook()?.let {
                                     it.durChapterIndex = committed.actual.index
-                                    committed.actual.pos?.let { pos -> it.durChapterPos = pos }
+                                    committed.actual.pos.let { pos -> it.durChapterPos = pos }
                                 }
                                 shared.clearTocSelectionError()
                             }
