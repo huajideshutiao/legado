@@ -33,7 +33,6 @@ import io.legado.app.ui.book.read.ReaderDialogEvent
 import io.legado.app.ui.book.read.ReaderPlatformProvider
 import io.legado.app.ui.book.read.ReaderScreenModel
 import io.legado.app.ui.book.read.createReadMenuColors
-import io.legado.app.ui.book.read.hasBgImageByPath
 import io.legado.app.ui.book.read.page.AutoPagerCompose
 import io.legado.app.ui.book.read.page.SelectionGeometry
 import io.legado.app.ui.book.read.readerAutoPageActive
@@ -534,10 +533,6 @@ private class DesktopReadMenuState(
     override val immersive: Boolean get() = menuTheme.immersive
     override val bgColor: Int get() = menuTheme.bgColor
     override val textColor: Int get() = menuTheme.textColor
-
-    // 窗口背景图时顶栏透明让背景图透出; 与 LegadoApp 壁纸层同一数据源
-    override val hasBgImage: Boolean
-        get() = hasBgImageByPath(DesktopThemeStoreProvider().bgImagePath)
 
     override var titleBarAdditionVisible by mutableStateOf(
         runCatching {

@@ -307,10 +307,6 @@ private class IosReadMenuState(
     override val bgColor: Int get() = menuTheme.bgColor
     override val textColor: Int get() = menuTheme.textColor
 
-    // 窗口背景图时顶栏透明让背景图透出; 与 LegadoApp 壁纸层同一数据源
-    override val hasBgImage: Boolean
-        get() = hasBgImageByPath(SharedThemeStoreProvider().bgImagePath)
-
     override fun clickAutoPage() {
         if (autoPage) {
             stopAutoPage()

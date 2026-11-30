@@ -216,9 +216,6 @@ interface ReadMenuState {
     val bgColor: Int
     val textColor: Int
 
-    /** 是否设置了背景图（原 ThemeConfig.curBgImagePath 非空），背景图时顶栏透明 */
-    val hasBgImage: Boolean
-
     // ---- 顶栏 ----
     val title: String?
     val chapterName: String?
@@ -307,7 +304,6 @@ interface ReadMenuState {
 data class ReadMenuPalette(
     val surface: Color,
     val onSurface: Color,
-    val topSurface: Color = surface,
     val secondaryText: Color = onSurface,
 )
 
@@ -316,22 +312,19 @@ fun rememberReadMenuPalette(
     immersive: Boolean,
     bgColor: Int,
     textColor: Int,
-    hasBgImage: Boolean = false,
 ): ReadMenuPalette {
     val eInk = LocalEInk.current
     val colors = AppTheme.colors
-    return remember(eInk, immersive, bgColor, textColor, hasBgImage, colors) {
+    return remember(eInk, immersive, bgColor, textColor, colors) {
         if (eInk) {
             ReadMenuPalette(
                 surface = Color.White,
                 onSurface = Color(0xDE000000),
-                topSurface = Color.White,
                 secondaryText = Color(0x99000000),
             )
         } else {
             val surface = if (immersive) Color(bgColor) else colors.bottomBackground
             val onSurface = if (immersive) Color(textColor) else colors.primaryText
-            val topSurface = if (hasBgImage) Color.Transparent else surface
             val secondaryText = if (immersive) {
                 Color(ColorUtils.withAlpha(ColorUtils.lightenColor(textColor), 0.75f))
             } else {
@@ -340,7 +333,6 @@ fun rememberReadMenuPalette(
             ReadMenuPalette(
                 surface = surface,
                 onSurface = onSurface,
-                topSurface = topSurface,
                 secondaryText = secondaryText,
             )
         }
@@ -351,7 +343,7 @@ fun rememberReadMenuPalette(
  * 阅读菜单状态基类：包含各端通用的状态快照（标题/章节/进度条/顶栏勾选/夜间态）与动作分发
  * （onTopMenuAction 的 20+ 项菜单动作、onSourceAction 的 6 项书源动作、基础跳转导航）。
  *
- * 各平台子类仅需覆盖平台特异性逻辑（如沉浸色计算 menuTheme、自绘背景图判定 hasBgImage、
+ * 各平台子类仅需覆盖平台特异性逻辑（如沉浸色计算 menuTheme、
  * 朗读重定位监听与自动翻页控制器）。
  */
 open class BaseReadMenuState(
@@ -368,7 +360,6 @@ open class BaseReadMenuState(
     override val immersive: Boolean get() = false
     override val bgColor: Int get() = 0
     override val textColor: Int get() = 0
-    override val hasBgImage: Boolean get() = false
 
     override var title: String? by mutableStateOf(null)
         protected set
@@ -813,16 +804,15 @@ fun ReadMenuOverlay(state: ReadMenuState) {
 @Composable
 private fun ReadMenuTopBar(state: ReadMenuState) {
     val eInk = LocalEInk.current
-    // hasBgImage 四端经 ReadMenuState 桥接同源判定 (shared hasBgImageByPath)。
-    // 窗口背景图语义 (原版顶栏透明) 优先于阅读背景取色, 保护原版行为;
+    // 顶栏取与底栏同一 surface, 不折阅读背景透明度; 纯色阅读背景取到背景色时恒不透明
+    // (解析失败回落主题色, 随主题自身透明度), 正文不透过顶栏显形
     // 配色经 [rememberReadMenuPalette] 成对解析, E-Ink 下成对固定白底与深色前景, 避免白底浅色字。
     val palette = rememberReadMenuPalette(
         immersive = state.immersive,
         bgColor = state.bgColor,
         textColor = state.textColor,
-        hasBgImage = state.hasBgImage,
     )
-    val topBg = palette.topSurface
+    val topBg = palette.surface
     val topText = palette.onSurface
     val chapterText = palette.secondaryText
     Column(

@@ -33,7 +33,6 @@ import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ReadBookConfigProviders
-import io.legado.app.help.config.ThemeConfig
 import io.legado.app.help.i18n.androidAppString
 import io.legado.app.help.storage.Backup
 import io.legado.app.lib.theme.bottomBackground
@@ -417,7 +416,6 @@ private class AndroidReaderMenuState(
     override val immersive: Boolean get() = menuTheme.immersive
     override val bgColor: Int get() = menuTheme.bgColor
     override val textColor: Int get() = menuTheme.textColor
-    override var hasBgImage by mutableStateOf(false)
 
     override var titleBarAdditionVisible by mutableStateOf(AppConfig.showReadTitleBarAddition)
 
@@ -461,7 +459,6 @@ private class AndroidReaderMenuState(
     /** 常规菜单展开 (对照原版 readMenu.runMenuIn) */
     private fun showNormalMenu() {
         animate = !AppConfig.isEInkMode
-        upColorConfig()
         refresh()
         visibleState.targetState = true
         // 菜单显示时状态栏/导航栏恢复显示 (对照原版 runMenuIn → upSystemUiVisibility)
@@ -472,14 +469,6 @@ private class AndroidReaderMenuState(
         visibleState.targetState = false
         // 菜单收起后按 hideStatusBar/hideNavigationBar 配置恢复
         activity.upReaderSystemBars(menuVisible = false)
-    }
-
-    // 窗口背景图判定 (色彩已改 [menuTheme] 实时 getter, 不再需要 show 时快照;
-    // 方法名保留 upColorConfig 以对应原版 ReadMenu.upColorConfig 的调用位置)
-    private fun upColorConfig() {
-        // 窗口背景图 (原 ThemeConfig.curBgImagePath 非空) 时顶栏透明, 让窗口背景图透出
-        // (T6: 判定收敛 shared hasBgImageByPath, 与 LocalThemeStoreProvider.current.bgImagePath 同一数据源)
-        hasBgImage = hasBgImageByPath(ThemeConfig.curBgImagePath)
     }
 
     // 章节链接点击: 浏览器或内置 WebView (对照 app 端 ReadMenu.onChapterViewClick)

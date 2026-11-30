@@ -112,7 +112,7 @@ interface SearchMenuState {
     /** 菜单栏是否跟随阅读背景（纯色阅读背景时 true，图片背景回落主题色） */
     val immersive: Boolean
 
-    /** 沉浸式下的背景色（阅读背景色，含 bgAlpha 透明度；E-Ink 模式由 palette 成对覆盖为白底） */
+    /** 沉浸式下的背景色（阅读背景色，恒不透明；E-Ink 模式由 palette 成对覆盖为白底） */
     val bgColor: Int
 
     /** 沉浸式下的文字/图标色（阅读文字色；E-Ink 模式由 palette 成对覆盖为黑色高对比前景，避免白底浅色字） */

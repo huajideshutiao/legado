@@ -8,8 +8,7 @@ import io.legado.app.help.config.ReadStyleConfig
  * # 原版行为（app 端 ReadMenu.upColorConfig）
  *
  * - 沉浸式（阅读背景为纯色，`curBgType() == 0`）：菜单栏背景跟随阅读背景色
- *   （`curBgStr()` 解析，本 helper 额外按 `bgAlpha` 折算透明度，半透明阅读背景时
- *   菜单栏同步半透明，与原版阅读页 `upBg()` 的透明度语义一致）；
+ *   （`curBgStr()` 解析，恒不透明：`bgAlpha` 不参与菜单栏取色）；
  *   文字/图标色用阅读文字色 `curTextColor()`（该色与阅读背景成对设计，对比度有保证）；
  * - 非沉浸式（阅读背景为图片，`curBgType() != 0`）：菜单栏用主题色
  *   （背景 `AppTheme.colors.background` / `bottomBackground`，文字 `primaryText`，
@@ -21,16 +20,11 @@ import io.legado.app.help.config.ReadStyleConfig
  * - [ReadMenuColors.bgColor] / [ReadMenuColors.textColor] →
  *   `ReadMenuState.bgColor` / `textColor`（仅 immersive 时被 [ReadMenuOverlay] 消费，
  *   非沉浸式由 Composable 直接取 AppTheme 色）
- * - `hasBgImage` 不在此 helper 输出：语义为「窗口背景图」（app 端
- *   `ThemeConfig.curBgImagePath` 非空，背景图时顶栏透明），由各平台自行判定，
- *   判定收敛见 [hasBgImageByPath]（Android 用 `ThemeConfig.curBgImagePath`，
- *   与 `LocalThemeStoreProvider.current.bgImagePath` 同一数据源；桌面/iOS/鸿蒙
- *   无窗口背景图概念，[ReadMenuState.hasBgImage] 显式传 false）。
  */
 data class ReadMenuColors(
     /** 菜单栏是否跟随阅读背景（纯色阅读背景；图片背景为 false，回落主题色）。 */
     val immersive: Boolean,
-    /** 顶栏背景色：纯色=阅读背景色（含 bgAlpha 透明度）。 */
+    /** 菜单栏背景色：纯色=阅读背景色（恒不透明）。 */
     val bgColor: Int,
     /** 顶栏文字/图标色：纯色=阅读文字色。 */
     val textColor: Int,
@@ -56,22 +50,12 @@ fun createReadMenuColors(config: ReadStyleConfig, fallbackBgColor: Int): ReadMen
     if (config.curBgType() != 0) {
         return ReadMenuColors(immersive = false, bgColor = 0, textColor = 0)
     }
-    // 纯色背景: curBgColor() 已按 bgAlpha 折算透明度; 解析失败回落主题色
+    // 纯色背景: 菜单栏恒不透明, 去掉 curBgColor() 折算的 bgAlpha; 解析失败回落主题色
     // (对照原版 runCatching { curBgStr().toColorInt() }.getOrDefault)
     val bg = config.curBgColor()
     return ReadMenuColors(
         immersive = true,
-        bgColor = if (bg != 0) bg else fallbackBgColor,
+        bgColor = if (bg != 0) bg or 0xFF000000.toInt() else fallbackBgColor,
         textColor = config.curTextColor(),
     )
 }
-
-/**
- * 统一「窗口背景图」判定（[ReadMenuState.hasBgImage] 的共享推导源）：
- * 背景图路径非空即视为设置了窗口背景图（背景图时顶栏透明，让背景图透出）。
- *
- * 四端统一走本推导, 数据源与 LegadoApp 壁纸层同一份 bgImagePath:
- * - app(Android): `ThemeConfig.curBgImagePath`（Android actual 包装的同一持久层）;
- * - 桌面/iOS/鸿蒙: 各端 ThemeStoreProvider actual 的 bgImagePath。
- */
-fun hasBgImageByPath(bgImagePath: String?): Boolean = !bgImagePath.isNullOrBlank()
