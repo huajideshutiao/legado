@@ -1,19 +1,14 @@
 package io.legado.app.ui.book.explore
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -35,26 +30,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.model.webBook.PluginFilterSession
-import io.legado.app.ui.bookshelf.BookshelfBadge
 import io.legado.app.ui.bookshelf.CoverSlotRatio
-import io.legado.app.ui.bookshelf.KindLabels
 import io.legado.app.ui.bookshelf.LocalCoverRatioLayout
 import io.legado.app.ui.bookshelf.ShelfExploreListItem
 import io.legado.app.ui.bookshelf.ShelfGridItem
 import io.legado.app.ui.bookshelf.coverResourceKey
-import io.legado.app.ui.bookshelf.shelfCoverHeightDp
 import io.legado.app.ui.bookshelf.toCoverBook
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.root.LocalSharedCoverBinding
@@ -63,20 +53,18 @@ import io.legado.app.ui.compose.component.AppTitleBar
 import io.legado.app.ui.compose.component.FastScrollLazyVerticalGrid
 import io.legado.app.ui.compose.component.FastScrollLazyVerticalStaggeredGrid
 import io.legado.app.ui.compose.component.PullToRefreshDefaults
-import io.legado.app.ui.compose.component.listItemFocus
 import io.legado.app.ui.compose.component.OverflowMenu
 import io.legado.app.ui.compose.component.pullToRefresh
 import io.legado.app.ui.compose.component.rememberPullToRefreshState
 import io.legado.app.ui.compose.component.rememberResponsiveColumns
 import io.legado.app.ui.compose.component.rememberResponsiveStaggeredGridColumns
-import io.legado.app.ui.compose.platform.rememberPainter
 import io.legado.app.ui.compose.theme.AppTheme
 import legado.ui.generated.resources.Res
-import legado.ui.generated.resources.explore_cols
+import legado.ui.generated.resources.ic_layout_list
+import legado.ui.generated.resources.ic_layout_video
 import legado.ui.generated.resources.ic_star
 import legado.ui.generated.resources.ic_star_border
 import legado.ui.generated.resources.in_favorites
-import legado.ui.generated.resources.intro_show_null
 import legado.ui.generated.resources.login
 import legado.ui.generated.resources.out_favorites
 import legado.ui.generated.resources.source_filter_rule
@@ -85,7 +73,7 @@ import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
 /*
- * 下沉所需资源 key 清单 (供 ResourceProvider 各平台 actual 补全)
+ * 下沉所需资源 key 清单 (整页含 route 与条目组件; 键值统一由 ui/src/commonMain/composeResources 提供)
  *
  * Painter key (drawable):
  *   - ic_layout_list     列表布局图标
@@ -93,11 +81,12 @@ import org.jetbrains.compose.resources.stringResource
  *   - ic_author          作者图标 (已存在, 复用 BookshelfComposablesShared)
  *   - ic_book_last       最新章节图标 (已存在, 复用 BookshelfComposablesShared)
  *   - ic_bookmark        网格 tier 书架徽标
+ *   - ic_star            已收藏星标图标
+ *   - ic_star_border     未收藏星标图标
  *
  * String key (string):
- *   - discovery          发现页标题
- *   - in_favorites       已收藏 (收藏菜单项文案)
- *   - out_favorites      未收藏 (收藏菜单项文案)
+ *   - in_favorites       已收藏 (星标按钮 contentDescription)
+ *   - out_favorites      未收藏 (星标按钮 contentDescription)
  *   - switchLayout       布局切换 contentDescription
  *   - login              书源登录菜单项 (书源带登录入口时显示)
  *   - source_filter_rule 源过滤规则菜单
@@ -105,24 +94,17 @@ import org.jetbrains.compose.resources.stringResource
  *   - empty              空文案
  *   - error_load_msg     错误加载文案 (带 %s 格式参数, "点击查看详情")
  *   - intro_show_null    简介为空时回退文案 (替 trimIntro 的 context.getString)
+ *   - explore_cols       列数选择对话框标题
+ *   - error              错误详情对话框标题
  *
- * L3 不可下沉项 (保留 app 端, 通过 slot 注入):
- *   - 封面渲染 (原 app 端 ShelfCover)
- *     → coverSlot: @Composable (book, inBookshelf, coverRatio, modifier) -> Unit
- *     (现各端统一默认 SharedBookCover)
- *   - AndroidView { LinearLayout + setUpExploreOptions(viewModel.exploreOptions) }
- *     → optionsRowSlot: @Composable () -> Unit (读当前参数快照 + 调 actions.onExploreOptionChanged)
- *   - AndroidView { ItemExploreVideoBinding } (视频卡 ViewBinding)
- *     → videoItemSlot: @Composable (book, inBookshelf, onClick, onLongClick) -> Unit
+ * 页面插槽 (宿主注入, 各端默认实现均为 shared 组件):
+ *   - coverSlot: 封面 (默认 SharedBookCover)
+ *   - optionsRowSlot: 参数 chip 行, 读当前参数快照 + 调 actions.onExploreOptionChanged
+ *     (默认 ExploreOptionsRow)
+ *   - videoItemSlot: 视频卡 (默认 ShelfVideoItem)
  *
  *   注: AppConfig.bookshelfCoverHeight 已在 shared AppConfigAccessor 暴露, 直接读。
- *
- * Color 复用:
- *   - md_green_600 (#43A047, 书架内绿点) → 内联 Color(0xFF43A047), 复刻 R.color.md_green_600
  */
-
-/** 书架内绿点颜色 (复刻 R.color.md_green_600 = #43A047, Material Green 600) */
-private val InBookshelfDotColor = Color(0xFF43A047)
 
 /** 触底预加载阈值 (倒数第 N 项可见时触发下一页加载) */
 private const val PRELOAD_THRESHOLD = 5
@@ -154,12 +136,12 @@ private sealed interface ExplorePreloadSignal {
 /**
  * 发现结果页展示状态 (KMP 共享)。
  *
- * app 端 `ExploreShowActivity` 在 `Content()` 内将自己的 `mutableStateOf` 字段打包为
- * 本 data class 传入; 桌面/iOS 端可同样构造本类复用 [ExploreShowScreen]。
+ * 由 [ExploreShowScreenModel] 托管, 经路由层收集后传入; 其它端可同样构造本类复用
+ * [ExploreShowScreen]。
  *
  * 字段语义对照 app 端原 `ExploreShowActivity` 同名字段:
  * - [title] / [books] / [exploreStyle] / [isFavorite] / [footerLoading] / [footerText]:
- *   与 Activity 同名字段一一对应
+ *   与原 Activity 同名字段一一对应
  * - [canLogin]: 书源带登录入口 (对照原 hasLoginUrl), 菜单"书源登录"显隐
  * - [bookshelfVersion]: 书架增删时递增驱动重组刷新绿点/徽标
  * - [scrollTopEpoch]: 标题栏点击回顶信号, >0 时触发列表 animateScrollToItem(0)
@@ -196,12 +178,11 @@ data class PluginFilterSource(
 /**
  * 发现结果页用户交互回调 (KMP 共享)。
  *
- * app 端 `ExploreShowActivity` 实现本接口 (已有同名方法直接 `override` 别名桥接);
- * 桌面/iOS 端可自行实现接入各自平台行为。
+ * 由宿主实现, 接入各端导航与数据源。
  *
- * 设计: 返回式回调, 无 Android Context 依赖。所有需要 Android 专属 API 的动作
- * (如 [onBookClick] 跳详情/视频播放、[onShowColumnPicker] 弹 numberPicker)
- * 由 app 端实现内部桥接到 Activity。
+ * 设计: 返回式回调, 无平台上下文依赖。需要平台能力的动作
+ * (如 [onBookClick] 跳详情/视频播放、[onShowColumnPicker] 弹列数选择)
+ * 由宿主实现。
  */
 interface ExploreShowUiActions {
     /** 返回 (标题栏返回箭头 / 系统返回手势) */
@@ -210,7 +191,7 @@ interface ExploreShowUiActions {
     /** 标题栏点击 (对照原 toolbar 点击回顶) */
     fun onTitleClick()
 
-    /** 菜单 - 切换收藏/取消收藏 (原标题栏星标按钮移入菜单) */
+    /** 切换收藏/取消收藏 (星标常显按钮) */
     fun onToggleFavorite()
 
     /** 下拉/F5 刷新列表 (清空 books + 重拉第一页, 对照 registerRefreshHandler 语义) */
@@ -219,7 +200,7 @@ interface ExploreShowUiActions {
     /** 菜单 - 书源登录 (宿主弹登录 Overlay; 仅 canLogin 时菜单显示) */
     fun onLogin()
 
-    /** 切换布局 (list/grid/video) */
+    /** 切换布局 (星标右侧常显按钮, 单击) */
     fun onSwitchLayout()
 
     /** 长按布局图标弹列数选择 */
@@ -260,11 +241,11 @@ interface ExploreShowUiActions {
  *
  * @param state 展示状态
  * @param actions 交互回调
- * @param optionsRowSlot 参数 chip 行 (L3: AndroidView + LinearLayout + setUpExploreOptions)
+ * @param optionsRowSlot 参数 chip 行 (默认 ExploreOptionsRow)
  *   - 内部读当前参数快照 + 调 actions.onExploreOptionChanged
- * @param videoItemSlot 视频卡 (L3: ItemExploreVideoBinding ViewBinding)
+ * @param videoItemSlot 视频卡 (默认 ShelfVideoItem)
  *   - 调用方传入 (book, inBookshelf, onClick, onLongClick)
- * @param coverSlot 封面 (默认 SharedBookCover)
+ * @param coverSlot 封面 (调用方提供, 仓库默认实现为 SharedBookCover)
  *   - 调用方传入 (book, inBookshelf, coverRatio, modifier) 已含尺寸约束
  */
 @Composable
@@ -294,6 +275,8 @@ fun ExploreShowScreen(
     SideEffect { coverRatioState?.updateActiveResources(activeCoverResources) }
     val pullState = rememberPullToRefreshState()
     val isRefreshing = state.books.isEmpty() && state.footerLoading
+    // 手动下拉中的刷新: 顶部已有下拉指示器, 列表不再叠加自己的转圈
+    val pulledRefreshing = isRefreshing && pullState.manualRefreshRequested
     Column(Modifier.fillMaxSize()) {
         AppTitleBar(
             title = state.title,
@@ -316,7 +299,7 @@ fun ExploreShowScreen(
         )
         Box(Modifier.weight(1f)) {
             ResultArea(
-                state, actions, videoItemSlot, coverSlot,
+                state, actions, pulledRefreshing, videoItemSlot, coverSlot,
                 Modifier.fillMaxSize().pullToRefresh(isRefreshing, pullState, onRefresh = actions::onRefresh),
             )
             PullToRefreshDefaults.Indicator(
@@ -328,7 +311,7 @@ fun ExploreShowScreen(
     }
 }
 
-// ===== 菜单 (对齐 explore_bar.xml) =====
+// ===== 标题栏操作 (对齐 explore_bar.xml) =====
 
 @Composable
 private fun ExploreActions(state: ExploreShowUiState, actions: ExploreShowUiActions) {
@@ -345,19 +328,31 @@ private fun ExploreActions(state: ExploreShowUiState, actions: ExploreShowUiActi
             tint = colors.primaryText,
         )
     }
+    // 布局切换: 单击切布局, 长按选列数 (0..6); 图标显示将要切到的布局
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .combinedClickable(
+                role = Role.Button,
+                onClick = actions::onSwitchLayout,
+                onLongClick = actions::onShowColumnPicker,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(
+                if (BookSource.exploreStyleIsVideo(state.exploreStyle)) {
+                    Res.drawable.ic_layout_list
+                } else {
+                    Res.drawable.ic_layout_video
+                }
+            ),
+            contentDescription = stringResource(Res.string.switchLayout),
+            tint = colors.primaryText,
+        )
+    }
     OverflowMenu { dismiss ->
-        // 布局切换移入溢出菜单 (原常显图标按钮, 单击切换布局)
-        DropdownMenuItem(
-            onClick = { dismiss(); actions.onSwitchLayout() },
-        ) {
-            Text(stringResource(Res.string.switchLayout), color = colors.primaryText)
-        }
-        // 列数选择: 原布局切换长按入口 (对齐原 iconItemOnLongClick), 独立成项保留功能
-        DropdownMenuItem(
-            onClick = { dismiss(); actions.onShowColumnPicker() },
-        ) {
-            Text(stringResource(Res.string.explore_cols), color = colors.primaryText)
-        }
         // 书源登录: 常隐, 仅书源带登录入口 (loginUrl/loginUi 非空, 对照原 hasLoginUrl) 时显示
         if (state.canLogin) {
             DropdownMenuItem(
@@ -380,6 +375,7 @@ private fun ExploreActions(state: ExploreShowUiState, actions: ExploreShowUiActi
 private fun ResultArea(
     state: ExploreShowUiState,
     actions: ExploreShowUiActions,
+    pulledRefreshing: Boolean,
     videoItemSlot: @Composable (
         book: SearchBook,
         inBookshelf: Boolean,
@@ -472,7 +468,7 @@ private fun ResultArea(
                     )
                 }
             }
-            item(span = StaggeredGridItemSpan.FullLine) { LoadMoreFooter(state, actions) }
+            item(span = StaggeredGridItemSpan.FullLine) { LoadMoreFooter(state, actions, pulledRefreshing) }
         }
     } else {
         FastScrollLazyVerticalGrid(
@@ -536,14 +532,18 @@ private fun ResultArea(
             }
             // footer 不设 key: 首屏仅 footer 可见时, keyed 锚定会让视口跟随 footer 被顶到列表末尾;
             // 无 key 走位置锚定, 数据到达后停在顶部 (对齐 RecyclerView)
-            item(span = { GridItemSpan(maxLineSpan) }) { LoadMoreFooter(state, actions) }
+            item(span = { GridItemSpan(maxLineSpan) }) { LoadMoreFooter(state, actions, pulledRefreshing) }
         }
     }
 }
 
 /** 对照 LoadMoreView 三态: 加载转圈 / 到底文案 / 错误点击看详情与复制 */
 @Composable
-private fun LoadMoreFooter(state: ExploreShowUiState, actions: ExploreShowUiActions) {
+private fun LoadMoreFooter(
+    state: ExploreShowUiState,
+    actions: ExploreShowUiActions,
+    pulledRefreshing: Boolean,
+) {
     val colors = AppTheme.colors
     Box(
         Modifier
@@ -553,12 +553,14 @@ private fun LoadMoreFooter(state: ExploreShowUiState, actions: ExploreShowUiActi
         contentAlignment = Alignment.Center,
     ) {
         if (state.footerLoading) {
-            CircularProgressIndicator(
-                color = colors.accent,
-                modifier = Modifier
-                    .padding(DesignTokens.spacingDefault)
-                    .size(36.dp),
-            )
+            if (!pulledRefreshing) {
+                CircularProgressIndicator(
+                    color = colors.accent,
+                    modifier = Modifier
+                        .padding(DesignTokens.spacingDefault)
+                        .size(36.dp),
+                )
+            }
         } else {
             state.footerText?.let {
                 Text(
