@@ -36,11 +36,10 @@ private class DesktopUpdateEnvironment : AppUpdateEnvironment {
      * 更新渠道偏好 (其它设置 → 检查更新查找版本)。不读它则该设置项在桌面端形同虚设:
      * 恒查 /releases/latest, 选了"测试版"也拿不到 beta tag 里的 msi/zip/dmg/deb。
      *
-     * 桌面端无签名校验, [currentAppVariant] 恒为 OFFICIAL, 所以 "default_version"
-     * (跟随已装包渠道) 落在正式版 —— 与安卓端 default 语义一致。
+     * 渠道只由该设置决定 (默认正式发布), 与已装包来源无关 (桌面端与安卓端同语义)。
      */
     override val updateToVariant: String
-        get() = PreferenceProviders.get().getString(PreferKey.updateToVariant, "default_version")
+        get() = PreferenceProviders.get().getString(PreferKey.updateToVariant, "official_version")
 }
 
 /** 按当前 OS 选更新平台 (决定 release 资产后缀匹配: msi/exe / dmg / deb-rpm)。 */

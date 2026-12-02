@@ -10,7 +10,8 @@ import kotlinx.serialization.decodeFromString
 /**
  * 查项目自己的 GitHub Release (当前四端共用的检测实现)。
  *
- * 流程: 按渠道取 release → [AppVersions] 比版本号 → 按平台后缀 + 架构挑资产。
+ * 流程: 按设置取 release (正式发布 / beta 滚动 tag) → [AppVersions] 比版本号 → 按平台后缀 + 架构挑资产。
+ * 同一 release 内普通包与共存包并存, 先按已安装包是否共存筛掉另一形态的资产。
  * 挑不到本平台资产时仍返回新版本, 只是 [UpdateCheckInfo.downloadUrl] 为空,
  * 弹窗里只剩“浏览器打开”按钮 (指向 release 页)。
  *
@@ -21,14 +22,13 @@ class GitHubReleaseChecker(
 ) : UpdateChecker {
 
     override suspend fun check(request: UpdateCheckRequest): UpdateCheckResult = runCatching {
-        val checkVariant = request.checkVariant
-        val release = fetchRelease(checkVariant)
+        val release = fetchRelease(request.isBeta)
         val latestVersion = release.releaseVersion
         if (!AppVersions.isNewer(latestVersion, request.currentVersionName)) {
             return UpdateCheckResult.UpToDate
         }
         val asset = release.gitReleaseToAppReleaseInfo(request.platform)
-            .filter { it.appVariant == checkVariant }
+            .filter { it.isCoexist == request.isCoexistPackage }
             .minByOrNull { assetRank(it.name, request.platform, request.supportedAbis) }
         UpdateCheckResult.NewVersion(
             UpdateCheckInfo(
@@ -41,8 +41,8 @@ class GitHubReleaseChecker(
         )
     }.getOrElse { UpdateCheckResult.Failed(it) }
 
-    private suspend fun fetchRelease(checkVariant: AppVariant): GithubRelease {
-        val url = if (checkVariant.isBeta()) {
+    private suspend fun fetchRelease(isBeta: Boolean): GithubRelease {
+        val url = if (isBeta) {
             "https://api.github.com/repos/$repo/releases/tags/beta"
         } else {
             "https://api.github.com/repos/$repo/releases/latest"

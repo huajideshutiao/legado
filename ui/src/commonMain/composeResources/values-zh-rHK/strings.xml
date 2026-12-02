@@ -788,7 +788,6 @@
     <string name="default_version">目前</string>
     <string name="official_version">正式版</string>
     <string name="beta_release_version">測試版</string>
-    <string name="beta_releaseA_version">共存版</string>
     <string name="stream_read_aloud_audio">串流播放音訊</string>
     <string name="stream_read_aloud_audio_summary">即邊下邊播，網路不好時播放會斷斷續續，僅 TTS 源有效</string>
     <string name="pause_read_aloud_while_phone_calls_title">來電期間暫停朗讀</string>

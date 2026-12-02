@@ -774,7 +774,6 @@
     <string name="default_version">Hiện tại</string>
     <string name="official_version">Phiên bản chính thức</string>
     <string name="beta_release_version">Phiên bản beta</string>
-    <string name="beta_releaseA_version">Phiên bản song song</string>
     <string name="stream_read_aloud_audio">Phát âm thanh trực tuyến</string>
     <string name="stream_read_aloud_audio_summary">Tức là vừa tải vừa phát, khi mạng kém thì phát sẽ bị gián đoạn, chỉ có nguồn TTS mới có hiệu lực</string>
     <string name="pause_read_aloud_while_phone_calls_title">Tạm dừng đọc trong khi gọi điện</string>

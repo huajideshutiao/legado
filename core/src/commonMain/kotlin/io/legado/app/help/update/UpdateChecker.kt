@@ -19,31 +19,22 @@ interface UpdateChecker {
  *
  * @param platform          当前平台, 决定资产后缀匹配
  * @param currentVersionName 已安装版本号
- * @param currentAppVariant  已安装渠道变体 (Android release/releaseA/beta)
- * @param updateToVariant    更新渠道偏好 (PreferKey.updateToVariant)
+ * @param isCoexistPackage   已安装包是否共存变体 (包名 `.releaseA`), 决定挑普通资产还是共存资产
+ * @param updateToVariant    更新渠道偏好 (PreferKey.updateToVariant): 测试版取 beta 滚动 tag, 其余值取正式发布
  * @param supportedAbis      设备 ABI/arch (Android Build.SUPPORTED_ABIS / JVM os.arch / arm64)
  */
 data class UpdateCheckRequest(
     val platform: UpdatePlatform,
     val currentVersionName: String,
-    val currentAppVariant: AppVariant = AppVariant.OFFICIAL,
-    val updateToVariant: String = "default_version",
+    val isCoexistPackage: Boolean = false,
+    val updateToVariant: String = "official_version",
     val supportedAbis: List<String> = emptyList(),
 ) {
     /**
-     * 本次要查的渠道 (对照原版 AppUpdate.getCheckVariant):
-     * 用户显式选了渠道就用它, 选了 default 就跟随已安装包的渠道,
-     * 已安装包渠道不明 (签名不匹配) 时归为正式版。
+     * 是否查滚动测试发布: 只有用户显式选了测试版才查 beta tag,
+     * 正式版与历史渠道值 (含 default_version / beta_releaseA_version) 一律查正式发布。
      */
-    val checkVariant: AppVariant
-        get() = when (updateToVariant) {
-            "official_version" -> AppVariant.OFFICIAL
-            "beta_release_version" -> AppVariant.BETA_RELEASE
-            "beta_releaseA_version" -> AppVariant.BETA_RELEASEA
-            else ->
-                if (currentAppVariant == AppVariant.UNKNOWN) AppVariant.OFFICIAL
-                else currentAppVariant
-        }
+    val isBeta: Boolean get() = updateToVariant == "beta_release_version"
 }
 
 /**

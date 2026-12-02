@@ -1,14 +1,15 @@
 package io.legado.app.help.update
 
+import io.legado.app.help.versionNameToVersionCode
+
 /**
  * 版本号比较。
  *
- * 旧实现直接用 `String.compareTo`, 对不等宽数字段与预发布后缀都会判错
- * (如 "3.9.0" > "3.10.0"、"3.25.0-beta1" > "3.25.0")。
- *
- * legado 的版本号是 `3.<yy>.<MMDDHH>` (beta 名 `3.<yy>.<MMDDHHmm>`), 第三段是零填充日期码,
- * 纯数值比较会把 `07152306` 判成大于 `080112`。故按段判别: 零填充段 (含前导 0) 走字符串比较,
- * 普通段走数值比较, 预发布后缀走 semver 规则。
+ * legado 的版本号是 `3.<yy>.<MMDDHH>`, CI 测试构建是分钟码 `3.<yy>.<MMDDHHmm>`,
+ * 第三段是零填充日期码。两个精度不同的版本号不能按数值直接比
+ * (`3.26.11301742` 的数值大于 `3.26.120121`, 后者其实更新), 故沿用
+ * [versionNameToVersionCode] 的定宽位槽编码 (日期码右补零到 8 位) 比较先后;
+ * 编码相同再按 semver 规则比预发布后缀。
  */
 object AppVersions {
 
@@ -18,27 +19,14 @@ object AppVersions {
     fun compare(a: String, b: String): Int {
         val (coreA, preA) = split(a)
         val (coreB, preB) = split(b)
-        val segA = coreA.split('.').map { it.trim() }
-        val segB = coreB.split('.').map { it.trim() }
-        if (segA.any { it.toLongOrNull() == null } || segB.any { it.toLongOrNull() == null }) {
-            return a.compareTo(b)
-        }
-        for (i in 0 until maxOf(segA.size, segB.size)) {
-            val x = segA.getOrNull(i) ?: "0"
-            val y = segB.getOrNull(i) ?: "0"
-            // 零填充日期码 (07152306 / 080112) 左对齐, 只有字符串比较才得出正确先后
-            val cmp = if (isZeroPadded(x) || isZeroPadded(y)) {
-                x.compareTo(y)
-            } else {
-                x.toLong().compareTo(y.toLong())
-            }
-            if (cmp != 0) return cmp
-        }
-        return comparePreRelease(preA, preB)
+        // 非纯数字段 (自定义 tag) 退回字符串比较
+        if (!isNumericVersion(coreA) || !isNumericVersion(coreB)) return a.compareTo(b)
+        val cmp = versionNameToVersionCode(coreA).compareTo(versionNameToVersionCode(coreB))
+        return if (cmp != 0) cmp else comparePreRelease(preA, preB)
     }
 
-    private fun isZeroPadded(segment: String): Boolean =
-        segment.length > 1 && segment[0] == '0'
+    private fun isNumericVersion(version: String): Boolean =
+        version.split('.').all { it.toLongOrNull() != null }
 
     /** 去 v/V 前缀与 build metadata, 拆成 (核心版本, 预发布标识)。 */
     private fun split(version: String): Pair<String, String> {

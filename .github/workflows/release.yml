@@ -96,7 +96,7 @@ jobs:
 
       - name: Build ReleaseA (共存)
         # -PcoexistBuild=true 一并决定 applicationIdSuffix (.releaseA) 与 APK 名后缀 (_releaseA);
-        # 后者是应用内更新识别渠道变体的依据 (AppReleaseInfo), 也让两个变体产物不互相覆盖
+        # 后者是应用内更新挑选共存安装包的依据 (AppReleaseInfo.isCoexist), 也让两个变体产物不互相覆盖
         run: |
           echo "开始${{ env.product }}共存构建"
           ./gradlew assemble${{ env.product }}release -PappVersion=$VERSION -PcoexistBuild=true $GRADLE_ARGS

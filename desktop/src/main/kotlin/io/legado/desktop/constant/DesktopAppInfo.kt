@@ -30,7 +30,7 @@ import java.util.jar.Manifest
  *
  * - app 端 versionCode 为 Long (`PackageManager.longVersionCode`); 桌面端同为 Long
  *   (位槽编码的取值在 1e10 量级, Int 装不下)
- * - app 端 AppInfo 还含 appVariant (签名校验, 桌面端无签名); 桌面端不暴露
+ * - app 端 AppInfo 还含 isCoexist (共存包标记); 桌面端无共存包, 不暴露
  *
  * @see io.legado.app.constant.AppConstAndroid.kt (app 端 appInfo 来源)
  */

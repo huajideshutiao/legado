@@ -330,7 +330,7 @@ fun OtherConfigScreen(
                 summary = summaryUpdateToVariant,
                 entries = variantEntries,
                 values = variantValues,
-                defaultValue = "default_version",
+                defaultValue = "official_version",
             )
             switchPreference(
                 prefKey = PreferKey.autoCheckUpdate,

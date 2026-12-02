@@ -9,29 +9,23 @@ import kotlinx.serialization.Serializable
 
 // @Keep 移除：shared 无 androidx.annotation 依赖；kotlinx.serialization 编解码不依赖反射，
 // JS 桥/Gson 反射保活改由 consumer-rules.pro -keep 登记（照 OldRssSource/StrResponse 先例）。
+/**
+ * 单个 Release 资产。
+ *
+ * [isCoexist] 表示该资产是共存包 (包名 `.releaseA` 的变体)。一个 Release 内普通包与共存包并存,
+ * 各端按自身包名挑对应资产 ([isCoexist] 与 [AppUpdateEnvironment.isCoexistPackage]、
+ * 安装包的 `AppInfo.isCoexist` 是同一概念)。
+ */
 @Serializable
 data class AppReleaseInfo(
-    val appVariant: AppVariant,
     val createdAt: Long,
     val note: String,
     val name: String,
     val downloadUrl: String,
     val assetUrl: String,
-    val versionName: String
+    val versionName: String,
+    val isCoexist: Boolean
 )
-
-@Serializable
-enum class AppVariant {
-    OFFICIAL,
-    BETA_RELEASEA,
-    BETA_RELEASE,
-    UNKNOWN;
-
-    fun isBeta(): Boolean {
-        return this == BETA_RELEASE || this == BETA_RELEASEA
-    }
-
-}
 
 @Serializable
 data class GithubRelease(
@@ -40,8 +34,6 @@ data class GithubRelease(
     val tagName: String?,
     val assets: List<Asset>?,
     val body: String,
-    @SerialName("prerelease")
-    val isPreRelease: Boolean,
     @SerialName("html_url")
     val htmlUrl: String? = null,
 ) {
@@ -61,7 +53,7 @@ data class GithubRelease(
         assets ?: throw NoStackTraceException("获取新版本出错")
         return assets
             .filter { it.isValidFor(platform) }
-            .map { it.assetToAppReleaseInfo(body, releaseVersion, tagName == "beta") }
+            .map { it.assetToAppReleaseInfo(body, releaseVersion) }
     }
 }
 
@@ -92,19 +84,15 @@ data class Asset(
 
     fun assetToAppReleaseInfo(
         note: String,
-        releaseVersion: String,
-        isBetaTag: Boolean
+        releaseVersion: String
     ): AppReleaseInfo {
         // 下沉 commonMain: java.time.Instant (JVM-only) → kotlin.time.Instant (KMP 标准库)
         val instant = Instant.parse(createdAt)
         val timestamp: Long = instant.toEpochMilliseconds()
 
-        val appVariant = when {
-            name.contains("releaseA", ignoreCase = true) -> AppVariant.BETA_RELEASEA
-            isBetaTag -> AppVariant.BETA_RELEASE
-            else -> AppVariant.OFFICIAL
-        }
-
-        return AppReleaseInfo(appVariant, timestamp, note, name, apkUrl, url, releaseVersion)
+        return AppReleaseInfo(
+            timestamp, note, name, apkUrl, url, releaseVersion,
+            name.contains("releaseA", ignoreCase = true)
+        )
     }
 }

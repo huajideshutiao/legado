@@ -20,11 +20,11 @@ fun registerAndroidAppUpdate() {
     AppUpdateManager.register(AndroidUpdateEnvironment)
 }
 
-/** 安卓端运行时信息 (版本号/渠道/ABI 全走 [AppConst.appInfo])。 */
+/** 安卓端运行时信息 (版本号/共存标记/ABI 全走 [AppConst.appInfo])。 */
 private object AndroidUpdateEnvironment : AppUpdateEnvironment {
     override val platform: UpdatePlatform get() = UpdatePlatform.ANDROID
     override val currentVersionName: String get() = AppConst.appInfo.versionName
-    override val currentAppVariant: AppVariant get() = AppConst.appInfo.appVariant
+    override val isCoexistPackage: Boolean get() = AppConst.appInfo.isCoexist
     override val supportedAbis: List<String> get() = android.os.Build.SUPPORTED_ABIS.toList()
-    override val updateToVariant: String get() = AppConfig.updateToVariant ?: "default_version"
+    override val updateToVariant: String get() = AppConfig.updateToVariant ?: "official_version"
 }

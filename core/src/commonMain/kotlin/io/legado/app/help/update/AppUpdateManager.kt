@@ -28,7 +28,7 @@ object UpdateCheckers {
 }
 
 /**
- * 当前端的运行时信息 (平台/版本号/渠道/架构), 由各端启动时注册。
+ * 当前端的运行时信息 (平台/版本号/共存标记/架构), 由各端启动时注册。
  *
  * 关于页"检查更新"入口以 [AppUpdateManager.isAvailable] 为 gate, 未注册的端不显示入口。
  * 当前 Android (App.onCreate) 与 desktop (Main.kt) 已注册; iOS/鸿蒙未注册, 故无此入口
@@ -37,9 +37,10 @@ object UpdateCheckers {
 interface AppUpdateEnvironment {
     val platform: UpdatePlatform
     val currentVersionName: String
-    val currentAppVariant: AppVariant get() = AppVariant.OFFICIAL
+    /** 已安装包是否共存变体; 决定更新时挑普通安装包还是共存安装包。 */
+    val isCoexistPackage: Boolean get() = false
     val supportedAbis: List<String> get() = listOf("arm64")
-    val updateToVariant: String get() = "default_version"
+    val updateToVariant: String get() = "official_version"
 }
 
 /**
@@ -79,7 +80,7 @@ object AppUpdateManager {
             UpdateCheckRequest(
                 platform = env.platform,
                 currentVersionName = env.currentVersionName,
-                currentAppVariant = env.currentAppVariant,
+                isCoexistPackage = env.isCoexistPackage,
                 updateToVariant = env.updateToVariant,
                 supportedAbis = env.supportedAbis,
             )

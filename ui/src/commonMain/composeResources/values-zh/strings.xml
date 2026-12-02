@@ -364,8 +364,8 @@
     <string name="shrink_database_summary">减小数据库文件的大小</string>
     <string name="auto_check_update">自动检查更新</string>
     <string name="check_update">检查更新</string>
-    <string name="update_to_variant_title">检查更新查找版本</string>
-    <string name="update_to_variant_summary">检查更新时查找其他签名版本</string>
+    <string name="update_to_variant_title">更新渠道</string>
+    <string name="update_to_variant_summary">检查更新时查找正式发布还是测试发布</string>
     <string name="pref_cronet_summary">使用 Cronet 网络组件</string>
     <string name="server_config">服务器配置</string>
     <string name="create">新建</string>
@@ -1460,16 +1460,12 @@ Windows: winget install shinchiro.mpv 或 scoop install mpv,
         <item>my</item>
     </string-array>
     <string-array name="default_app_variant">
-        <item>当前</item>
         <item>正式版</item>
         <item>测试版</item>
-        <item>共存版</item>
     </string-array>
     <string-array name="default_app_variant_value">
-        <item>default_version</item>
         <item>official_version</item>
         <item>beta_release_version</item>
-        <item>beta_releaseA_version</item>
     </string-array>
     <string-array name="screen_direction_title">
         <item>跟随系统</item>
@@ -1735,7 +1731,6 @@ Windows: winget install shinchiro.mpv 或 scoop install mpv,
     <string name="default_version">当前</string>
     <string name="official_version">正式版</string>
     <string name="beta_release_version">测试版</string>
-    <string name="beta_releaseA_version">共存版</string>
     <string name="read_aloud_read_phone_state_permission_rationale">阅读需要读取手机状态实现来电期间暂停朗读功能</string>
     <string name="sys_image_picker">系统图片选择器</string>
     <string name="source_filter_rule_filtered_count">筛除 %1$d 本</string>

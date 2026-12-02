@@ -364,8 +364,8 @@
     <string name="shrink_database_summary">Reduce the size of the database file</string>
     <string name="auto_check_update">Auto check for updates</string>
     <string name="check_update">Check for Updates</string>
-    <string name="update_to_variant_title">Check update for variant versions</string>
-    <string name="update_to_variant_summary">Check for other signature versions when updating</string>
+    <string name="update_to_variant_title">Update channel</string>
+    <string name="update_to_variant_summary">Look for official or beta releases when checking updates</string>
     <string name="pref_cronet_summary">use Cronet access network</string>
     <string name="server_config">Server Configuration</string>
     <string name="create">Create</string>
@@ -1393,16 +1393,12 @@
         <item>my</item>
     </string-array>
     <string-array name="default_app_variant">
-        <item>Current</item>
         <item>Official</item>
         <item>Beta</item>
-        <item>Coexist</item>
     </string-array>
     <string-array name="default_app_variant_value">
-        <item>default_version</item>
         <item>official_version</item>
         <item>beta_release_version</item>
-        <item>beta_releaseA_version</item>
     </string-array>
     <string-array name="screen_direction_title">
         <item>Follow system</item>
@@ -1668,7 +1664,6 @@
     <string name="default_version">Current</string>
     <string name="official_version">Official</string>
     <string name="beta_release_version">Beta</string>
-    <string name="beta_releaseA_version">Coexist</string>
     <string name="read_aloud_read_phone_state_permission_rationale">Legado needs phone state permission to pause speech during calls</string>
     <string name="sys_image_picker">System image picker</string>
     <string name="source_filter_rule_filtered_count">Filtered %1$d books</string>

@@ -317,7 +317,8 @@ fun PreferenceScope.listPreference(
     val pref = PreferenceProviders.get()
     var value by rememberPrefState(prefKey) { it.getStringOrNull(prefKey) ?: defaultValue }
     var showDialog by remember { mutableStateOf(false) }
-    val entry = entries.getOrNull(values.indexOf(value)) ?: ""
+    // 持久化值已从 values 移除 (资源删项) 时运行时按 defaultValue 生效, 行尾与弹窗都按该项显示
+    val selectedIndex = values.indexOf(value).takeIf { it >= 0 } ?: values.indexOf(defaultValue)
     PreferenceRow(
         title = title,
         summary = summary,
@@ -325,13 +326,13 @@ fun PreferenceScope.listPreference(
         enabled = enabled,
         isBottomBackground = isBottomBackground,
         onClick = { showDialog = true },
-        widget = { FilletText(entry, isBottomBackground) },
+        widget = { FilletText(entries.getOrNull(selectedIndex).orEmpty(), isBottomBackground) },
     )
     if (showDialog) {
         SingleChoiceDialog(
             title = title,
             entries = entries,
-            selectedIndex = values.indexOf(value),
+            selectedIndex = selectedIndex,
             onDismissRequest = { showDialog = false },
             onSelected = { i ->
                 val v = values[i]
