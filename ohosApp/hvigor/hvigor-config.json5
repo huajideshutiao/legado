@@ -1,4 +1,9 @@
 {
   "modelVersion": "6.1.1",
-  "dependencies": {}
+  "dependencies": {},
+  // 打包压缩级别: fast=1 / standard=5 / ultimate=9 (默认 fast)。
+  // 只影响 HAP 打出来的 deflate 级别, 不改编译产物与运行行为。
+  "properties": {
+    "ohos.pack.compressLevel": "ultimate"
+  }
 }
