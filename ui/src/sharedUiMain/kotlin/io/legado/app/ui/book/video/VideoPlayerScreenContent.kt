@@ -29,13 +29,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.AlertDialog
 import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
 import androidx.compose.material.Text
-import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -63,12 +61,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.VideoResolution
-import io.legado.app.ui.compose.component.AppDialogSizes
+import io.legado.app.ui.compose.component.AlertButton
+import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.component.ChapterLoadStateOverlay
 import io.legado.app.ui.compose.component.AppDropdownMenu
 import io.legado.app.ui.compose.component.AppRadioButton
 import io.legado.app.ui.compose.component.AppTitleBar
-import io.legado.app.ui.compose.component.appDialogSize
 import io.legado.app.ui.compose.platform.rememberColor
 import io.legado.app.ui.compose.platform.rememberPainter
 import io.legado.app.ui.compose.theme.AppTheme
@@ -772,7 +770,7 @@ fun SpeedButton(
 }
 
 /**
- * 档位选择钮 (显示当前档名, 点击弹 AlertDialog 单选; 传"线路"标题即线路钮, 复用同一交互)。
+ * 档位选择钮 (显示当前档名, 点击弹单选对话框; [titleText] 覆盖对话框标题)。
  */
 @Composable
 fun ResolutionButton(
@@ -800,55 +798,46 @@ fun ResolutionButton(
             .padding(DesignTokens.spacingDefault),
     )
     if (showDialog) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showDialog = false },
-            title = { Text(titleText) },
-            text = {
-                // 单选列表 (对照 app 端 VideoPlayActivity.showResolutionDialog 的 singleChoiceItems 交互;
-                // 条目不叠加额外 padding, 最小高度取主题 viewHeightLarge)
-                Column {
-                    resolutions.forEachIndexed { index, resolution ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = DesignTokens.viewHeightLarge)
-                                .selectable(
-                                    selected = index == currentResolutionIndex,
-                                    role = Role.RadioButton,
-                                    onClick = {
-                                        showDialog = false
-                                        if (index != currentResolutionIndex) {
-                                            onSwitchResolution(index)
-                                        }
-                                    },
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacingMd),
-                        ) {
-                            AppRadioButton(
+            title = titleText,
+            cancelButton = AlertButton(stringResource(Res.string.cancel)),
+        ) {
+            // 单选列表 (对照 app 端 VideoPlayActivity.showResolutionDialog 的 singleChoiceItems 交互;
+            // 条目不叠加额外 padding, 最小高度取主题 viewHeightLarge)
+            Column {
+                resolutions.forEachIndexed { index, resolution ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = DesignTokens.viewHeightLarge)
+                            .selectable(
                                 selected = index == currentResolutionIndex,
-                                onClick = null,
-                            )
-                            Text(
-                                text = resolution.name,
-                                color = AppTheme.colors.primaryText,
-                                fontSize = 16.sp,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                                role = Role.RadioButton,
+                                onClick = {
+                                    showDialog = false
+                                    if (index != currentResolutionIndex) {
+                                        onSwitchResolution(index)
+                                    }
+                                },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacingMd),
+                    ) {
+                        AppRadioButton(
+                            selected = index == currentResolutionIndex,
+                            onClick = null,
+                        )
+                        Text(
+                            text = resolution.name,
+                            color = AppTheme.colors.primaryText,
+                            fontSize = 16.sp,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showDialog = false }) {
-                    Text(stringResource(Res.string.cancel))
-                }
-            },
-            modifier = Modifier.appDialogSize(),
-            properties = AppDialogSizes.properties(),
-            shape = DesignTokens.shapeDefault,
-            backgroundColor = AppTheme.colors.background,
-        )
+            }
+        }
     }
 }
 
