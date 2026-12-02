@@ -1,13 +1,7 @@
 package io.legado.app.ui.replace
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.Icon
@@ -21,43 +15,34 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.ui.compose.component.AlertButton
 import io.legado.app.ui.compose.component.AppAlertDialog
-import io.legado.app.ui.compose.component.AppCheckbox
 import io.legado.app.ui.compose.component.AppDropdownMenu
 import io.legado.app.ui.compose.component.AppSearchField
-import io.legado.app.ui.compose.component.AppSwitch
 import io.legado.app.ui.compose.component.AppTitleBar
+import io.legado.app.ui.compose.component.ManageRuleItem
 import io.legado.app.ui.compose.component.OverflowMenu
 import io.legado.app.ui.compose.component.RuleManageScaffold
 import io.legado.app.ui.compose.component.SelectAction
 import io.legado.app.ui.compose.component.SelectActionBar
 import io.legado.app.ui.compose.component.dragSelectable
 import io.legado.app.ui.compose.theme.AppTheme
-import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.add_replace_rule
 import legado.ui.generated.resources.cancel
 import legado.ui.generated.resources.delete
 import legado.ui.generated.resources.disable_selection
 import legado.ui.generated.resources.draw
-import legado.ui.generated.resources.edit
 import legado.ui.generated.resources.enable_selection
 import legado.ui.generated.resources.export_selection
 import legado.ui.generated.resources.group_manage
 import legado.ui.generated.resources.help
-import legado.ui.generated.resources.ic_edit
 import legado.ui.generated.resources.ic_groups
-import legado.ui.generated.resources.ic_more_vert
 import legado.ui.generated.resources.import_local
 import legado.ui.generated.resources.import_on_line
 import legado.ui.generated.resources.menu_action_group
-import legado.ui.generated.resources.more_menu
 import legado.ui.generated.resources.no_group
 import legado.ui.generated.resources.ok
 import legado.ui.generated.resources.replace_purify
@@ -69,7 +54,6 @@ import legado.ui.generated.resources.to_bottom
 import legado.ui.generated.resources.to_top
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
-import sh.calvin.reorderable.ReorderableCollectionItemScope
 
 /**
  * 替换规则列表 Screen (KMP 版, commonMain 共享)。
@@ -177,12 +161,19 @@ fun ReplaceRuleListScreen(
             )
         },
     ) { item ->
-        ReplaceRuleItem(
-            item = item,
+        ManageRuleItem(
+            name = item.getDisplayNameGroup(),
             checked = selected.contains(item.id),
-            viewModel = viewModel,
-            onEdit = onEditRule,
-            onDelete = { pendingDeleteRule.value = item },
+            enabled = item.isEnabled,
+            menuItems = listOf(
+                stringResource(Res.string.to_top) to { viewModel.toTop(item) },
+                stringResource(Res.string.to_bottom) to { viewModel.toBottom(item) },
+                stringResource(Res.string.delete) to { pendingDeleteRule.value = item },
+            ),
+            onToggleSelect = { viewModel.toggleSelected(item.id, it) },
+            onToggleEnabled = { viewModel.update(item.copy(isEnabled = it)) },
+            onEdit = { onEditRule(item.id) },
+            onDragStopped = { viewModel.persistOrder() },
         )
     }
 
@@ -301,78 +292,3 @@ private fun ReplaceRuleActions(
     }
 }
 
-/**
- * 单条规则项: 复选框 + 名称(分组) + 启用开关 + 编辑按钮 + 更多菜单(置顶/置底/删除)。
- * 长按空白把手区触发拖拽排序 (longPressDraggableHandle 来自 reorderable 库)。
- */
-@Composable
-private fun ReorderableCollectionItemScope.ReplaceRuleItem(
-    item: ReplaceRule,
-    checked: Boolean,
-    viewModel: ReplaceRuleListViewModel,
-    onEdit: (Long) -> Unit,
-    onDelete: () -> Unit,
-) {
-    val colors = AppTheme.colors
-    var showMenu by remember { mutableStateOf(false) }
-    // 按压整行触发切换选中, 子按钮 (Switch/Edit/More) 自身消费点击不冒泡
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .longPressDraggableHandle(onDragStopped = { viewModel.persistOrder() })
-            .clickable { viewModel.toggleSelected(item.id, !checked) }
-            .padding(horizontal = DesignTokens.spacingDefault, vertical = DesignTokens.spacingXs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AppCheckbox(
-            checked = checked,
-            onCheckedChange = { viewModel.toggleSelected(item.id, it) },
-        )
-        Text(
-            text = item.getDisplayNameGroup(),
-            color = colors.primaryText,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        AppSwitch(
-            checked = item.isEnabled,
-            onCheckedChange = { viewModel.update(item.copy(isEnabled = it)) },
-        )
-        Spacer(Modifier.width(DesignTokens.spacingDefault))
-        IconButton(onClick = { onEdit(item.id) }) {
-            Icon(
-                painter = painterResource(Res.drawable.ic_edit),
-                contentDescription = stringResource(Res.string.edit),
-                tint = colors.primaryText,
-            )
-        }
-        Box {
-            IconButton(onClick = { showMenu = true }) {
-                Icon(
-                    painter = painterResource(Res.drawable.ic_more_vert),
-                    contentDescription = stringResource(Res.string.more_menu),
-                    tint = colors.primaryText,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-            AppDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                DropdownMenuItem(
-                    onClick = { showMenu = false; viewModel.toTop(item) },
-                ) {
-                    Text(stringResource(Res.string.to_top), color = colors.primaryText)
-                }
-                DropdownMenuItem(
-                    onClick = { showMenu = false; viewModel.toBottom(item) },
-                ) {
-                    Text(stringResource(Res.string.to_bottom), color = colors.primaryText)
-                }
-                DropdownMenuItem(
-                    onClick = { showMenu = false; onDelete() },
-                ) {
-                    Text(stringResource(Res.string.delete), color = colors.primaryText)
-                }
-            }
-        }
-    }
-}

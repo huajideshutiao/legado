@@ -386,7 +386,10 @@ private fun ReorderableCollectionItemScope.BookItem(
                 onDragStopped = callbacks.onPersistOrder,
             )
             .clickable { callbacks.onToggle(book, !checked) }
-            .padding(DesignTokens.spacingDefault),
+            .padding(
+                top = DesignTokens.spacingDefault,
+                bottom = DesignTokens.spacingDefault,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // 原 checkbox 上下约束到 parent → 垂直居中
@@ -402,7 +405,6 @@ private fun ReorderableCollectionItemScope.BookItem(
         Box(
             modifier = Modifier
                 .align(Alignment.CenterVertically)
-                .padding(start = DesignTokens.spacingDefault)
                 .width(60.dp)
                 .height(80.dp)
                 .clickable { callbacks.onOpenBook(book, coverBinding.pageToken) },

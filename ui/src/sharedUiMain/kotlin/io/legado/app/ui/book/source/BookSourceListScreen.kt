@@ -487,7 +487,7 @@ private fun ReorderableCollectionItemScope.BookSourceItem(
                 enabled = canDrag,
                 onDragStopped = { callbacks.onPersistOrder() },
             )
-            .padding(horizontal = DesignTokens.spacingDefault, vertical = DesignTokens.spacingXs),
+            .padding(vertical = DesignTokens.spacingXs),
     ) {
         // 按压整行触发切换选中, 子按钮 (Switch/Edit/More) 自身消费点击不冒泡
         Row(
@@ -543,6 +543,7 @@ private fun ReorderableCollectionItemScope.BookSourceItem(
                     Box(
                         Modifier
                             .align(Alignment.TopEnd)
+                            .padding(end = DesignTokens.spacingXs)
                             .size(8.dp)
                             .clip(CircleShape)
                             .background(if (item.enabledExplore) Color(0xFF43A047) else Color(0xFFE53935)),

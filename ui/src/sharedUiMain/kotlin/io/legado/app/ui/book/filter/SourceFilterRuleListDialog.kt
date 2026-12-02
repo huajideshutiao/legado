@@ -180,7 +180,7 @@ private fun SourceFilterRuleListItem(
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = DesignTokens.spacingLg, vertical = DesignTokens.spacingDefault),
+            .padding(horizontal = DesignTokens.spacingDefault, vertical = DesignTokens.spacingXs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

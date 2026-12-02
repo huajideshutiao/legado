@@ -1,65 +1,45 @@
 package io.legado.app.ui.dict.rule
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import io.legado.app.data.entities.DictRule
 import io.legado.app.ui.compose.component.AlertButton
 import io.legado.app.ui.compose.component.AppAlertDialog
-import io.legado.app.ui.compose.component.AppCheckbox
-import io.legado.app.ui.compose.component.AppDropdownMenu
-import io.legado.app.ui.compose.component.AppSwitch
 import io.legado.app.ui.compose.component.AppTitleBar
+import io.legado.app.ui.compose.component.ManageRuleItem
 import io.legado.app.ui.compose.component.OverflowMenu
 import io.legado.app.ui.compose.component.RuleManageScaffold
 import io.legado.app.ui.compose.component.SelectAction
 import io.legado.app.ui.compose.component.SelectActionBar
 import io.legado.app.ui.compose.component.dragSelectable
 import io.legado.app.ui.compose.theme.AppTheme
-import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.create
 import legado.ui.generated.resources.delete
 import legado.ui.generated.resources.dict_rule
 import legado.ui.generated.resources.disable_selection
 import legado.ui.generated.resources.draw
-import legado.ui.generated.resources.edit
 import legado.ui.generated.resources.enable_selection
 import legado.ui.generated.resources.export_selection
 import legado.ui.generated.resources.help
 import legado.ui.generated.resources.ic_add
-import legado.ui.generated.resources.ic_edit
-import legado.ui.generated.resources.ic_more_vert
 import legado.ui.generated.resources.import_default_rule
 import legado.ui.generated.resources.import_local
 import legado.ui.generated.resources.import_on_line
-import legado.ui.generated.resources.more_menu
 import legado.ui.generated.resources.no
 import legado.ui.generated.resources.sure_del
 import legado.ui.generated.resources.yes
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
-import sh.calvin.reorderable.ReorderableCollectionItemScope
 
 /**
  * 字典规则管理 Screen (KMP 版, sharedUiMain 共享)。
@@ -220,11 +200,17 @@ fun DictRuleScreen(
             )
         },
     ) { item ->
-        DictRuleItem(
-            item = item,
+        ManageRuleItem(
+            name = item.name,
             checked = selectedSet.contains(item.name),
-            actions = actions,
-            onDelete = { pendingDeleteRule.value = item },
+            enabled = item.enabled,
+            menuItems = listOf(
+                stringResource(Res.string.delete) to { pendingDeleteRule.value = item },
+            ),
+            onToggleSelect = { actions.onToggleSelected(item, it) },
+            onToggleEnabled = { actions.onUpdateRuleEnabled(item, it) },
+            onEdit = { actions.onEditRule(item.name) },
+            onDragStopped = { actions.onPersistOrder() },
         )
     }
 
@@ -291,70 +277,3 @@ private fun DictRuleActions(actions: DictRuleUiActions) {
     }
 }
 
-/**
- * 单条规则项: 复选框 + 名称 + 启用开关 + 编辑按钮 + 更多菜单(删除)。
- * 长按空白把手区触发拖拽排序 (longPressDraggableHandle 来自 reorderable 库)。
- */
-@Composable
-private fun ReorderableCollectionItemScope.DictRuleItem(
-    item: DictRule,
-    checked: Boolean,
-    actions: DictRuleUiActions,
-    onDelete: () -> Unit,
-) {
-    val colors = AppTheme.colors
-    var showMenu by remember { mutableStateOf(false) }
-    // 按压整行触发切换选中, 子按钮 (Switch/Edit/More) 自身消费点击不冒泡
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .longPressDraggableHandle(onDragStopped = { actions.onPersistOrder() })
-            .clickable { actions.onToggleSelected(item, !checked) }
-            .padding(horizontal = DesignTokens.spacingDefault, vertical = DesignTokens.spacingXs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AppCheckbox(
-            checked = checked,
-            onCheckedChange = { actions.onToggleSelected(item, it) },
-        )
-        Text(
-            text = item.name,
-            color = colors.primaryText,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        AppSwitch(
-            checked = item.enabled,
-            onCheckedChange = { actions.onUpdateRuleEnabled(item, it) },
-        )
-        Spacer(Modifier.width(DesignTokens.spacingDefault))
-        IconButton(onClick = { actions.onEditRule(item.name) }) {
-            Icon(
-                painter = painterResource(Res.drawable.ic_edit),
-                contentDescription = stringResource(Res.string.edit),
-                tint = colors.primaryText,
-            )
-        }
-        Box {
-            IconButton(onClick = { showMenu = true }) {
-                Icon(
-                    painter = painterResource(Res.drawable.ic_more_vert),
-                    contentDescription = stringResource(Res.string.more_menu),
-                    tint = colors.primaryText,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-            AppDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                DropdownMenuItem(
-                    onClick = {
-                        showMenu = false
-                        onDelete()
-                    },
-                ) {
-                    Text(stringResource(Res.string.delete), color = colors.primaryText)
-                }
-            }
-        }
-    }
-}
