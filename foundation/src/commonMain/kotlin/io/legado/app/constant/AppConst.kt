@@ -46,6 +46,7 @@ object AppConst {
         SORT("sort"),
         REVIEW_ID("reviewId"),
         SELECTED("selected"),
+        TAGS("tags"),
     }
 
 }

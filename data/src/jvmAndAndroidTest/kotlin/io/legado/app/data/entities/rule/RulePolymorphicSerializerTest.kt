@@ -24,8 +24,8 @@ class RulePolymorphicSerializerTest {
 
     @Test
     fun `SearchRule 字段数不变保障`() {
-        // 13 字段: checkKeyWord + 12 个 BookListRule override (含 nextPageUrl)
-        assertEquals(13, SearchRule::class.memberProperties.size,
+        // 14 字段: checkKeyWord + searchTags + 12 个 BookListRule override (含 nextPageUrl)
+        assertEquals(14, SearchRule::class.memberProperties.size,
             "SearchRule 字段数变了, 请检查 RulePolymorphicSerializer 是否需要更新")
     }
 
@@ -70,6 +70,7 @@ class RulePolymorphicSerializerTest {
     fun `SearchRule 全字段往返`() {
         val original = SearchRule(
             checkKeyWord = "kw",
+            searchTags = "tagJs",
             hasMoreRule = "hasMore",
             bookList = "bl",
             name = "n",
@@ -312,8 +313,8 @@ class RulePolymorphicSerializerTest {
         // descriptor 复用 tSerializer.descriptor, elementsCount 即字段数
         // 这是字段数断言的另一种方式 (kotlinx.serialization 路径, 不依赖反射)
         val searchSerializer = RulePolymorphicSerializer(SearchRule.serializer())
-        assertEquals(13, searchSerializer.descriptor.elementsCount,
-            "SearchRule descriptor.elementsCount 应为 13 (与反射一致)")
+        assertEquals(14, searchSerializer.descriptor.elementsCount,
+            "SearchRule descriptor.elementsCount 应为 14 (与反射一致)")
         val tocSerializer = RulePolymorphicSerializer(TocRule.serializer())
         assertEquals(9, tocSerializer.descriptor.elementsCount,
             "TocRule descriptor.elementsCount 应为 9 (与反射一致)")

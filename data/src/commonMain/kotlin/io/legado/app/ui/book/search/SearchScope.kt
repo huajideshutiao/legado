@@ -105,9 +105,10 @@ data class SearchScope(private var scope: String) {
     }
 
     /**
-     * 搜索范围书源
+     * 搜索范围书源。
+     * [persist] = false 只解析本实例并回退自身, 不写全局配置/状态 (供轮次快照使用)。
      */
-    suspend fun getBookSources(): List<BookSource> {
+    suspend fun getBookSources(persist: Boolean = true): List<BookSource> {
         // 按 bookSourceUrl 去重 (身份语义): 多分组范围下同一书源会被多个 group 查询重复返回。
         // 不用 HashSet —— BookSource 字段是 var 且结构 hashCode 会随 respondTime 等回写漂移
         val list = LinkedHashMap<String, BookSource>()
@@ -130,15 +131,19 @@ data class SearchScope(private var scope: String) {
                     bookSources.isNotEmpty()
                 }
                 if (oldScope.size != newScope.size) {
-                    update(newScope)
-                    stateLiveData.value = scope
+                    if (persist) {
+                        update(newScope)
+                        stateLiveData.value = scope
+                    } else {
+                        scope = newScope.joinToString(",")
+                    }
                 }
             }
             if (list.isEmpty()) {
                 scope = ""
                 AppDbProviders.get().bookSourceDao.allEnabled().let {
                     if (it.isNotEmpty()) {
-                        stateLiveData.value = scope
+                        if (persist) stateLiveData.value = scope
                         addAll(it)
                     }
                 }

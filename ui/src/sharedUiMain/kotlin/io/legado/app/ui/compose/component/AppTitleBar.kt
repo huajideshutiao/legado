@@ -3,6 +3,7 @@ package io.legado.app.ui.compose.component
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -30,6 +33,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,6 +50,7 @@ import io.legado.app.ui.compose.theme.LocalEInk
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.back
 import legado.ui.generated.resources.clear
+import legado.ui.generated.resources.delete_tag
 import legado.ui.generated.resources.ic_arrow_back
 import legado.ui.generated.resources.ic_baseline_close
 import legado.ui.generated.resources.ic_more_vert
@@ -171,6 +180,11 @@ fun AppSearchField(
     modifier: Modifier = Modifier,
     textFieldModifier: Modifier = Modifier,
     onSearch: (() -> Unit)? = null,
+    /** 已选搜索标签: 以特殊块显示在输入框内, 不进入文本值。 */
+    tags: List<String> = emptyList(),
+    onRemoveTag: (Int) -> Unit = {},
+    /** 物理键盘退格删除最后一个标签; 软键盘不产生可拦截事件。 */
+    onBackspaceTag: () -> Unit = {},
 ) {
     val colors = AppTheme.colors
     // transparent10: light #10000000 / dark #10ffffff
@@ -192,34 +206,62 @@ fun AppSearchField(
             tint = colors.secondaryText,
             modifier = Modifier.size(18.dp),
         )
-        Box(Modifier.weight(1f).padding(start = DesignTokens.spacingDefault), contentAlignment = Alignment.CenterStart) {
-            if (value.isEmpty()) {
-                Text(hint, color = colors.secondaryText, fontSize = 14.sp, maxLines = 1)
+        Row(
+            Modifier
+                .weight(1f)
+                .padding(start = DesignTokens.spacingDefault),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (tags.isNotEmpty()) {
+                Row(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tags.forEachIndexed { index, tag ->
+                        SearchTagChip(tag) { onRemoveTag(index) }
+                    }
+                }
             }
-            // 保留 BasicTextField: 外层 Row 已自绘圆角描边/背景/搜索图标/清除按钮,
-            // AppTextField 自带下划线/浮动 label 语义不符
-            val state = rememberSyncedTextFieldState(value, onValueChange)
-            BasicTextField(
-                state = state,
-                lineLimits = TextFieldLineLimits.SingleLine,
-                textStyle = TextStyle(color = colors.primaryText, fontSize = 16.sp),
-                cursorBrush = SolidColor(colors.accent),
-                keyboardOptions = if (onSearch != null) {
-                    KeyboardOptions(imeAction = ImeAction.Search)
-                } else {
-                    KeyboardOptions.Default
-                },
-                // 新版 onKeyboardAction 不区分 ImeAction (仅给 performDefaultAction);
-                // 字段已配置 imeAction=Search, 触发即等价旧 onSearch 回调
-                onKeyboardAction = if (onSearch != null) {
-                    { onSearch() }
-                } else {
-                    null
-                },
-                modifier = textFieldModifier
-                    .fillMaxWidth()
-                    .singleLineVerticalKeyGuard(true),
-            )
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty() && tags.isEmpty()) {
+                    Text(hint, color = colors.secondaryText, fontSize = 14.sp, maxLines = 1)
+                }
+                // 保留 BasicTextField: 外层 Row 已自绘圆角描边/背景/搜索图标/清除按钮,
+                // AppTextField 自带下划线/浮动 label 语义不符
+                val state = rememberSyncedTextFieldState(value, onValueChange)
+                BasicTextField(
+                    state = state,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    textStyle = TextStyle(color = colors.primaryText, fontSize = 16.sp),
+                    cursorBrush = SolidColor(colors.accent),
+                    keyboardOptions = if (onSearch != null) {
+                        KeyboardOptions(imeAction = ImeAction.Search)
+                    } else {
+                        KeyboardOptions.Default
+                    },
+                    // 新版 onKeyboardAction 不区分 ImeAction (仅给 performDefaultAction);
+                    // 字段已配置 imeAction=Search, 触发即等价旧 onSearch 回调
+                    onKeyboardAction = if (onSearch != null) {
+                        { onSearch() }
+                    } else {
+                        null
+                    },
+                    modifier = textFieldModifier
+                        .fillMaxWidth()
+                        .singleLineVerticalKeyGuard(true)
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown &&
+                                event.key == Key.Backspace &&
+                                value.isEmpty() && tags.isNotEmpty()
+                            ) {
+                                onBackspaceTag()
+                                true
+                            } else false
+                        },
+                )
+            }
         }
         if (value.isNotEmpty()) {
             IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(24.dp)) {
@@ -231,6 +273,39 @@ fun AppSearchField(
                 )
             }
         }
+    }
+}
+
+/** 输入框内的已选标签块: 显示名 + 删除按钮, 点击不改变输入文本。 */
+@Composable
+private fun SearchTagChip(text: String, onRemove: () -> Unit) {
+    val colors = AppTheme.colors
+    val fill = if (colors.isDark) Color(0x20ffffff) else Color(0x14000000)
+    Row(
+        Modifier
+            .padding(end = 4.dp)
+            .clip(DesignTokens.shapeDefault)
+            .background(fill)
+            .padding(start = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            color = colors.primaryText,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 120.dp),
+        )
+        Icon(
+            painter = painterResource(Res.drawable.ic_baseline_close),
+            contentDescription = stringResource(Res.string.delete_tag, text),
+            tint = colors.secondaryText,
+            modifier = Modifier
+                .size(18.dp)
+                .clip(DesignTokens.shapeDefault)
+                .clickable(onClick = onRemove),
+        )
     }
 }
 

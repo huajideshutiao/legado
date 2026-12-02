@@ -102,6 +102,7 @@ type RawBookSource = Omit<
 
 type SearchRule = {
   checkKeyWord?: string
+  searchTags?: string
   hasMoreRule?: string
   nextPageUrl?: string
   bookList?: string

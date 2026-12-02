@@ -9,6 +9,10 @@ import kotlinx.serialization.Serializable
 data class SearchRule(
     /**校验关键字**/
     var checkKeyWord: String? = null,
+
+    /**搜索标签词表 (纯 JS, 入参 key, 返回 {显示名: 标签值} 对象, 非对象视为无结果)**/
+    var searchTags: String? = null,
+
     /**是否还有下一页（请求级 JS 规则，result 为整页响应 body）**/
     override var hasMoreRule: String? = null,
 

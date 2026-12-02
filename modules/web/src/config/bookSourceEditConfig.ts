@@ -149,6 +149,13 @@ export default {
         hint: '校验关键字，强烈建议填写',
       },
       {
+        title: '搜索标签（searchTags）',
+        namespace: 'ruleSearch',
+        id: 'searchTags',
+        type: 'String',
+        hint: '纯 JS, 入参 key, 返回 {显示名: 标签值} 对象',
+      },
+      {
         title: '列表规则',
         namespace: 'ruleSearch',
         id: 'bookList',

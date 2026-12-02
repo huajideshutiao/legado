@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import io.legado.app.help.toast.Toasters
+import io.legado.app.ui.book.search.SearchTagItem
 import io.legado.app.ui.book.source.debug.BookSourceDebugScreen
 import io.legado.app.ui.book.source.debug.BookSourceDebugScreenModel
 import io.legado.app.ui.book.source.debug.BookSourceDebugUiActions
@@ -192,6 +193,14 @@ fun BookSourceDebugRoute(
 
             override fun onResetOption(name: String) {
                 screenModel.dispatch(BookSourceDebugUiEvent.ResetOption(name))
+            }
+
+            override fun onTagClick(tag: SearchTagItem) {
+                screenModel.dispatch(BookSourceDebugUiEvent.TagClick(tag))
+            }
+
+            override fun onRemoveTag(tag: SearchTagItem) {
+                screenModel.dispatch(BookSourceDebugUiEvent.RemoveTag(tag))
             }
         }
     }

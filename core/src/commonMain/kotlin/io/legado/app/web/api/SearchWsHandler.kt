@@ -4,15 +4,18 @@ import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.model.webBook.SearchModel
+import io.legado.app.model.webBook.SearchRequest
 import io.legado.app.ui.book.search.SearchScope
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.isJson
-import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.utils.toJson
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
 /**
@@ -32,55 +35,122 @@ class SearchWsHandler(
     private val searchModel = SearchModel(this, this)
 
     private val searchFinish = "Search finish"
-    private var customScope: String? = null
+    private val roundLock = SynchronizedObject()
+    private var currentRound: SearchRequest? = null
+    /** 已进入关闭流程: 之后到达的消息不得再开新搜索, 避免旧关闭动作误关新会话。 */
+    private var closing = false
+
+    private val messageQueue = Channel<String>(Channel.UNLIMITED)
+
+    init {
+        // 单消费者串行处理消息: 轮次设置/取消旧搜索/启动新搜索严格按接收顺序执行。
+        launch(IoDispatcher) {
+            for (text in messageQueue) {
+                handleMessage(text)
+            }
+        }
+    }
 
     override fun onMessage(text: String) {
-        launch(IoDispatcher) {
-            kotlin.runCatching {
-                if (!text.isJson()) {
-                    session.send("数据必须为Json格式")
+        messageQueue.trySend(text)
+    }
+
+    private suspend fun handleMessage(text: String) {
+        kotlin.runCatching {
+            if (!text.isJson()) {
+                markClosing()
+                session.send("数据必须为Json格式")
+                session.close(searchFinish)
+                return
+            }
+            val searchMap =
+                GSON.fromJsonObject<Map<String, String>>(text).getOrNull()
+            if (searchMap != null) {
+                val key = searchMap["key"]
+                if (key.isNullOrBlank()) {
+                    markClosing()
+                    session.send(cannotEmptyMsg)
                     session.close(searchFinish)
-                    return@launch
+                    return
                 }
-                val searchMap =
-                    GSON.fromJsonObject<Map<String, String>>(text).getOrNull()
-                if (searchMap != null) {
-                    val key = searchMap["key"]
-                    if (key.isNullOrBlank()) {
-                        session.send(cannotEmptyMsg)
-                        session.close(searchFinish)
-                        return@launch
+                val scope = searchMap["scope"]
+                val round = SearchRequest(
+                    key,
+                    emptyList<String?>(),
+                    scope?.takeIf { it.isNotBlank() }?.let { SearchScope(it) }
+                        ?: SearchScope(AppConfigProviders.get().searchScope),
+                )
+                val accepted = synchronized(roundLock) {
+                    if (closing) {
+                        false
+                    } else {
+                        currentRound = round
+                        true
                     }
-                    val scope = searchMap["scope"]
-                    customScope = scope?.takeIf { it.isNotBlank() }
-                    searchModel.search(systemCurrentTimeMillis(), key)
                 }
+                if (!accepted) return
+                if (!isCurrentRequest(round)) return
+                searchModel.cancelSearch()
+                searchModel.search(round)
             }
         }
     }
 
     override fun onClose() {
+        markClosing()
+        messageQueue.close()
         cancel()
         searchModel.close()
+    }
+
+    private fun markClosing() {
+        synchronized(roundLock) {
+            closing = true
+            currentRound = null
+        }
     }
 
     override fun onException() {
 
     }
 
-    override fun getSearchScope(): SearchScope =
-        customScope?.let { SearchScope(it) } ?: SearchScope(AppConfigProviders.get().searchScope)
+    override fun isCurrentRequest(request: SearchRequest): Boolean =
+        synchronized(roundLock) { currentRound === request }
 
-    override fun onSearchStart() {
+    override fun onSearchStart(request: SearchRequest) {
 
     }
 
-    override fun onSearchSuccess(searchBooks: List<SearchBook>) {
-        session.send(GSON.toJson(searchBooks))
+    override fun onSearchSuccess(request: SearchRequest, searchBooks: List<SearchBook>) {
+        synchronized(roundLock) {
+            if (closing || currentRound !== request) return
+            session.send(GSON.toJson(searchBooks))
+        }
     }
 
-    override fun onSearchFinish(isEmpty: Boolean, hasMore: Boolean) = session.close(searchFinish)
+    override fun onSearchFinish(request: SearchRequest, isEmpty: Boolean, hasMore: Boolean) {
+        val shouldClose = synchronized(roundLock) {
+            if (currentRound !== request) {
+                false
+            } else {
+                closing = true
+                currentRound = null
+                true
+            }
+        }
+        if (shouldClose) session.close(searchFinish)
+    }
 
-    override fun onSearchCancel(exception: Throwable?) =
-        session.close(exception?.toString() ?: searchFinish)
+    override fun onSearchCancel(request: SearchRequest?, exception: Throwable?) {
+        val shouldClose = synchronized(roundLock) {
+            if (request == null || currentRound !== request) {
+                false
+            } else {
+                closing = true
+                currentRound = null
+                true
+            }
+        }
+        if (shouldClose) session.close(exception?.toString() ?: searchFinish)
+    }
 }

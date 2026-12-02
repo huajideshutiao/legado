@@ -756,6 +756,9 @@
     <string name="bookmark_content">Content</string>
     <string name="bookmark_note">Note</string>
     <string name="search_scope">Search scope</string>
+    <string name="search_tags">Tags</string>
+    <string name="search_tags_rule">Search tags (searchTags)</string>
+    <string name="delete_tag">Delete tag %1$s</string>
     <string name="source_variable_tab">Source variable</string>
     <string name="book_variable_tab">Book variable</string>
     <string name="variable_key">Variable name</string>

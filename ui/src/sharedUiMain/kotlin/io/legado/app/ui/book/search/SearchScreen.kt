@@ -126,6 +126,7 @@ import legado.ui.generated.resources.search_result_empty
 import legado.ui.generated.resources.search_result_empty_close_precision
 import legado.ui.generated.resources.search_result_empty_switch_all
 import legado.ui.generated.resources.search_scope
+import legado.ui.generated.resources.search_tags
 import legado.ui.generated.resources.source_filter_rule
 import legado.ui.generated.resources.stop
 import org.jetbrains.compose.resources.stringResource
@@ -244,6 +245,8 @@ fun SearchScreen(
     val query by viewModel.query.collectAsState()
     val inputHelpVisible by viewModel.inputHelpVisible.collectAsState()
     val historyKeys by viewModel.historyKeys.collectAsState()
+    val selectedTags by viewModel.selectedTags.collectAsState()
+    val tagSuggestions by viewModel.tagSuggestions.collectAsState()
     val bookshelfBooks by viewModel.bookshelfBooks.collectAsState()
     val resultBooks by viewModel.searchBooks.collectAsState(initial = emptyList())
     val searchGroups by viewModel.searchGroups.collectAsState(initial = emptyList<SourceSearchGroup>())
@@ -275,10 +278,13 @@ fun SearchScreen(
     val shelfHelpGridState = rememberLazyGridState()
     val historyHelpScrollState = rememberScrollState()
     val focusManager = LocalFocusManager.current
+    // 输入框当前是否持有焦点: 删标签时据此决定立即重搜还是等提交
+    var fieldFocused by remember { mutableStateOf(false) }
 
     // 搜索框焦点变化 (对照原版 setOnQueryTextFocusChangeListener):
     // 搜索中, 或"失焦且结果非空且关键词非空且帮助列表未滚动"时收起输入帮助, 其余显示
     val onFieldFocusChange: (Boolean) -> Unit = { focused ->
+        fieldFocused = focused
         val hasResult = resultBooks.isNotEmpty() || searchGroups.isNotEmpty()
         val hideHelp = isSearching || (
             !focused && hasResult && query.isNotBlank() &&
@@ -349,6 +355,17 @@ fun SearchScreen(
                         focusManager.clearFocus()
                         viewModel.onQuerySubmit()
                     },
+                    tags = selectedTags.map { it.display },
+                    onRemoveTag = { index ->
+                        selectedTags.getOrNull(index)?.let { tag ->
+                            viewModel.removeTag(tag, fieldFocused)
+                        }
+                    },
+                    onBackspaceTag = {
+                        selectedTags.lastOrNull()?.let { tag ->
+                            viewModel.removeTag(tag, fieldFocused)
+                        }
+                    },
                     focusEpoch = focusEpoch,
                     onFocusChange = onFieldFocusChange,
                     modifier = Modifier.weight(1f),
@@ -377,6 +394,10 @@ fun SearchScreen(
                             navCallbacks = navCallbacks,
                             bookshelfBooks = bookshelfBooks,
                             historyKeys = historyKeys,
+                            tagSuggestions = tagSuggestions,
+                            onTagClick = { tag ->
+                                viewModel.selectTag(tag)
+                            },
                             spanCount = spanCount,
                             styleIsVideo = styleIsVideo,
                             styleCols = styleCols,
@@ -466,7 +487,7 @@ fun SearchScreen(
             StartStopFab(
                 // 对照 searchFinally: 手动停止后按钮隐藏, 不显示"继续搜索"
                 visible = isSearching ||
-                    (!manualStopped && hasMore && viewModel.searchKey.isNotEmpty()),
+                    (!manualStopped && hasMore && viewModel.hasSearchCondition),
                 showStop = isSearching,
                 onClick = viewModel::onFabClick,
                 modifier = Modifier.align(Alignment.BottomEnd),
@@ -482,6 +503,9 @@ private fun SearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     onQuerySubmit: () -> Unit,
+    tags: List<String>,
+    onRemoveTag: (Int) -> Unit,
+    onBackspaceTag: () -> Unit,
     focusEpoch: Int,
     onFocusChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -505,6 +529,9 @@ private fun SearchField(
         onValueChange = onQueryChange,
         hint = stringResource(Res.string.search_book_key),
         onSearch = onQuerySubmit,
+        tags = tags,
+        onRemoveTag = onRemoveTag,
+        onBackspaceTag = onBackspaceTag,
         modifier = modifier,
         textFieldModifier = Modifier
             .focusRequester(focusRequester)
@@ -577,6 +604,20 @@ private fun CheckMenuItem(text: String, checked: Boolean, onClick: () -> Unit) {
 
 // ===== 输入帮助: 书架命中区与历史词互斥 =====
 
+/** 标签建议量超过该值时改用懒加载列表; 仅决定布局方式, 不截断标签。 */
+private const val TAG_LAZY_THRESHOLD = 32
+
+/** 懒加载列表每块的标签数: 控制单次组合量, 同时保留 FlowRow 的自然宽度。 */
+private const val TAG_LAZY_CHUNK = 16
+
+@Composable
+private fun TagSuggestionChip(tag: SearchTagItem, onClick: (SearchTagItem) -> Unit) {
+    AppFilletTextButton(
+        text = tag.display,
+        onClick = { onClick(tag) },
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ColumnScope.InputHelp(
@@ -584,6 +625,8 @@ private fun ColumnScope.InputHelp(
     navCallbacks: SearchNavCallbacks,
     bookshelfBooks: List<io.legado.app.data.entities.Book>,
     historyKeys: List<SearchKeyword>,
+    tagSuggestions: List<SearchTagItem>,
+    onTagClick: (SearchTagItem) -> Unit,
     spanCount: Int,
     styleIsVideo: Boolean,
     styleCols: Int,
@@ -607,6 +650,48 @@ private fun ColumnScope.InputHelp(
                 )
             }
         }
+    if (tagSuggestions.isNotEmpty()) {
+        Text(
+            text = stringResource(Res.string.search_tags),
+            color = colors.primaryText,
+            fontSize = 14.sp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(DesignTokens.spacingDefault),
+        )
+        if (tagSuggestions.size <= TAG_LAZY_THRESHOLD) {
+            FlowRow(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 160.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = DesignTokens.spacingDefault),
+            ) {
+                tagSuggestions.forEach { tag ->
+                    TagSuggestionChip(tag, onTagClick)
+                }
+            }
+        } else {
+            // 大词表按固定条数分块交给 LazyColumn 虚拟化, 只组合可见块; 不截断任何标签。
+            val chunkCount = (tagSuggestions.size + TAG_LAZY_CHUNK - 1) / TAG_LAZY_CHUNK
+            LazyColumn(
+                Modifier
+                    .fillMaxWidth()
+                    .height(160.dp)
+                    .padding(horizontal = DesignTokens.spacingDefault),
+            ) {
+                items(count = chunkCount) { chunkIndex ->
+                    val from = chunkIndex * TAG_LAZY_CHUNK
+                    val to = minOf(from + TAG_LAZY_CHUNK, tagSuggestions.size)
+                    FlowRow(Modifier.fillMaxWidth()) {
+                        for (index in from until to) {
+                            TagSuggestionChip(tagSuggestions[index], onTagClick)
+                        }
+                    }
+                }
+            }
+        }
+    }
     if (bookshelfBooks.isNotEmpty()) {
         Text(
             text = stringResource(Res.string.bookshelf),

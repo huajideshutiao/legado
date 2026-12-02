@@ -11,6 +11,8 @@ import io.legado.app.help.source.exploreKinds
 import io.legado.app.model.Debug
 import io.legado.app.model.webBook.ExploreOptionUiState
 import io.legado.app.model.webBook.mergeExploreOptionDefinitions
+import io.legado.app.ui.book.search.SearchTagItem
+import io.legado.app.ui.book.search.evalSearchTags
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineStart
@@ -19,6 +21,7 @@ import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.screenModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,6 +81,7 @@ class BookSourceDebugScreenModel(
     private var debugKey: String? = null
     private var exploreOptionList: List<ExploreOptionUiState> = emptyList()
     private var debugJob: Job? = null
+    private var tagSuggestJob: Job? = null
     private var debugRequestId = 0L
 
     /** 启动调试出错 (如 bookSource 为 null) 时触发, 由 Activity 注入 toast 副作用 */
@@ -133,6 +137,7 @@ class BookSourceDebugScreenModel(
                 _uiState.update { state -> state.copy(textMy = it) }
             }
         }
+        requestTagSuggestions(_uiState.value.query)
         initExploreKinds()
     }
 
@@ -237,6 +242,7 @@ class BookSourceDebugScreenModel(
         _uiState.update { it.copy(exploreOptions = options, loading = true) }
         return scope.launch(IoDispatcher, start = CoroutineStart.LAZY) {
             try {
+                val tags = _uiState.value.selectedTags.map { it.value }
                 Debug.startDebug(
                     this,
                     bookSource!!,
@@ -244,6 +250,7 @@ class BookSourceDebugScreenModel(
                     selections,
                     requestId,
                     this@BookSourceDebugScreenModel,
+                    tags,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -348,8 +355,10 @@ class BookSourceDebugScreenModel(
     fun dispatch(event: BookSourceDebugUiEvent) {
         when (event) {
             is BookSourceDebugUiEvent.Init -> init(event.sourceUrl)
-            is BookSourceDebugUiEvent.QueryChange ->
+            is BookSourceDebugUiEvent.QueryChange -> {
                 _uiState.update { it.copy(query = event.text) }
+                requestTagSuggestions(event.text)
+            }
 
             BookSourceDebugUiEvent.SubmitQuery -> setQuery(_uiState.value.query, true)
             is BookSourceDebugUiEvent.SearchFocusChanged -> {
@@ -359,7 +368,11 @@ class BookSourceDebugScreenModel(
                 if (event.focused || hasFocusEver) {
                     _uiState.update { it.copy(helpVisible = event.focused) }
                 }
+                if (event.focused) requestTagSuggestions(_uiState.value.query)
             }
+
+            is BookSourceDebugUiEvent.TagClick -> selectTag(event.tag)
+            is BookSourceDebugUiEvent.RemoveTag -> removeTag(event.tag)
 
             BookSourceDebugUiEvent.ChipMyClick -> setQuery(_uiState.value.textMy, true)
             BookSourceDebugUiEvent.ChipSystemClick -> setQuery(systemText, true)
@@ -415,6 +428,7 @@ class BookSourceDebugScreenModel(
 
     private fun setQuery(text: String, submit: Boolean) {
         _uiState.update { it.copy(query = text) }
+        requestTagSuggestions(text)
         if (submit) {
             // 对齐 app 端: 空白 query 用默认搜索词兜底, 始终走完整提交流程
             _uiState.update { it.copy(helpVisible = false) }
@@ -432,6 +446,57 @@ class BookSourceDebugScreenModel(
                 setQuery("$prefix$q", true)
             } else {
                 setQuery(q, true)
+            }
+        }
+    }
+
+    private fun selectTag(tag: SearchTagItem) {
+        if (_uiState.value.selectedTags.any {
+                it.display == tag.display && it.value == tag.value
+            }
+        ) {
+            return
+        }
+        tagSuggestJob?.cancel()
+        _uiState.update { state ->
+            state.copy(
+                selectedTags = state.selectedTags + tag,
+                query = "",
+                tagSuggestions = emptyList(),
+            )
+        }
+    }
+
+    private fun removeTag(tag: SearchTagItem) {
+        _uiState.update { state ->
+            state.copy(selectedTags = state.selectedTags.filterNot {
+                it.display == tag.display && it.value == tag.value
+            })
+        }
+    }
+
+    /** 调试关键字变化时执行单源 searchTags; 结果只对当前关键字生效。 */
+    private fun requestTagSuggestions(key: String) {
+        tagSuggestJob?.cancel()
+        val source = bookSource
+        val script = source?.searchRule?.searchTags?.takeIf { it.isNotBlank() }
+        if (source == null || script == null || key.isBlank()) {
+            _uiState.update { it.copy(tagSuggestions = emptyList()) }
+            return
+        }
+        val sourceUrl = source.bookSourceUrl
+        tagSuggestJob = scope.launch(IoDispatcher) {
+            delay(300)
+            val tags = try {
+                evalSearchTags(source, script, key)
+            } catch (e: Exception) {
+                withContext(mainDispatcher) {
+                    logs.add("搜索标签解析失败: ${e.message}")
+                }
+                emptyList()
+            }
+            if (key == _uiState.value.query && sourceUrl == bookSource?.bookSourceUrl) {
+                _uiState.update { it.copy(tagSuggestions = tags) }
             }
         }
     }
@@ -486,4 +551,6 @@ sealed interface BookSourceDebugUiEvent {
     data class SelectOption(val name: String, val value: String) : BookSourceDebugUiEvent
     data class SelectOptions(val name: String, val values: Set<String>) : BookSourceDebugUiEvent
     data class ResetOption(val name: String) : BookSourceDebugUiEvent
+    data class TagClick(val tag: SearchTagItem) : BookSourceDebugUiEvent
+    data class RemoveTag(val tag: SearchTagItem) : BookSourceDebugUiEvent
 }

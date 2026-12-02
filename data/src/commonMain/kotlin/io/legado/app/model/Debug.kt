@@ -251,6 +251,7 @@ object Debug {
         optionSelections: Map<String, ExploreOptionSelection>? = null,
         requestId: Long = 0L,
         callback: Callback? = null,
+        tags: List<String?>? = null,
     ): Long {
         var session = 0L
         var boundCallback: Callback? = null
@@ -343,6 +344,7 @@ object Debug {
                     optionSelections ?: emptyMap(),
                     session,
                     boundCallback,
+                    tags,
                 )
             }
         }
@@ -406,6 +408,7 @@ object Debug {
         optionSelections: Map<String, ExploreOptionSelection>? = null,
         requestId: Long,
         callback: Callback?,
+        tags: List<String?>? = null,
     ) {
         if (!isCurrentSession(requestId)) return
         logFor(requestId, debugSource, "︾开始解析搜索页")
@@ -415,6 +418,7 @@ object Debug {
                 key,
                 1,
                 optionSelections = optionSelections,
+                tags = tags,
                 onUrlResolved = { analyzeUrl ->
                     if (synchronized(lock) {
                             sessionActive && activeRequestId == requestId

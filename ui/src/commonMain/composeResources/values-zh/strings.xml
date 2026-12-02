@@ -756,6 +756,9 @@
     <string name="bookmark_content">内容</string>
     <string name="bookmark_note">备注内容</string>
     <string name="search_scope">搜索范围</string>
+    <string name="search_tags">标签</string>
+    <string name="search_tags_rule">搜索标签（searchTags）</string>
+    <string name="delete_tag">删除标签 %1$s</string>
     <string name="source_variable_tab">源变量</string>
     <string name="book_variable_tab">书籍变量</string>
     <string name="variable_key">变量名</string>

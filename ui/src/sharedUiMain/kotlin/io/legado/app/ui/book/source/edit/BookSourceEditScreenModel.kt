@@ -170,6 +170,7 @@ class BookSourceEditScreenModel(
             when (it.key) {
                 "searchUrl" -> source.searchUrl = it.text
                 "checkKeyWord" -> searchRule.checkKeyWord = it.text
+                "searchTags" -> searchRule.searchTags = it.text
                 "bookList" -> searchRule.bookList = it.text
                 "name" -> searchRule.name = it.text
                 "author" -> searchRule.author = it.text
@@ -314,6 +315,7 @@ class BookSourceEditScreenModel(
         searchEntities.apply {
             add(EditEntity("searchUrl", bs.searchUrl, "r_search_url"))
             add(EditEntity("checkKeyWord", sr.checkKeyWord, "check_key_word"))
+            add(EditEntity("searchTags", sr.searchTags, "search_tags_rule"))
             add(EditEntity("bookList", sr.bookList, "r_book_list"))
             add(EditEntity("name", sr.name, "r_book_name"))
             add(EditEntity("author", sr.author, "r_author"))

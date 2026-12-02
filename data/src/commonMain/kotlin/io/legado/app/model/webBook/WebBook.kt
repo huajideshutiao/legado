@@ -98,6 +98,8 @@ object WebBook {
         onUrlResolved: ((AnalyzeUrlCore) -> Unit)? = null,
         selectedOptions: Map<String, String>? = null,
         optionSelections: Map<String, ExploreOptionSelection>? = null,
+        /** 搜索已选标签值; 仅搜索路径注入, 未传时按空数组注入。 */
+        tags: List<String?>? = null,
         pluginFilters: PluginFilterSession? = null,
         nextPageUrl: String? = null,
         /** 主模板第 1 页: 声明变化时按本次解析出的有效默认继续请求，而不是把整轮停住。 */
@@ -122,6 +124,7 @@ object WebBook {
         val variables = buildMap<AppConst.JsVarName, Any> {
             if (isSearch) put(AppConst.JsVarName.KEY, key)
             if (page != null) put(AppConst.JsVarName.PAGE, page)
+            if (isSearch) put(AppConst.JsVarName.TAGS, tags ?: emptyList<String?>())
         }
         val analyzeUrl = AnalyzeUrlFactories.create(
             rawUrl = url,

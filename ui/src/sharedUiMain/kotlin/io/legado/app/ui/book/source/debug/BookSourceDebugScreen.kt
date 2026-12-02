@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.data.entities.rule.ExploreKind
 import io.legado.app.model.webBook.ExploreOptionUiState
+import io.legado.app.ui.book.search.SearchTagItem
 import io.legado.app.ui.compose.component.AppFilletTextButton
 import io.legado.app.ui.compose.component.AppSearchField
 import io.legado.app.ui.compose.component.AppTitleBar
@@ -62,6 +64,7 @@ import legado.ui.generated.resources.refresh_explore
 import legado.ui.generated.resources.review_src
 import legado.ui.generated.resources.search_book_key
 import legado.ui.generated.resources.search_src
+import legado.ui.generated.resources.search_tags
 import legado.ui.generated.resources.system
 import legado.ui.generated.resources.toc_src
 import org.jetbrains.compose.resources.stringResource
@@ -95,6 +98,10 @@ data class BookSourceDebugUiState(
     val exploreKinds: List<ExploreKind> = emptyList(),
     /** 本次调试地址里的只读参数行快照 (无声明为空)。 */
     val exploreOptions: List<ExploreOptionUiState> = emptyList(),
+    /** 当前调试关键字对应的 searchTags 建议。 */
+    val tagSuggestions: List<SearchTagItem> = emptyList(),
+    /** 已选调试标签 (显示名 + 值)。 */
+    val selectedTags: List<SearchTagItem> = emptyList(),
 )
 
 /**
@@ -140,6 +147,10 @@ interface BookSourceDebugUiActions {
     fun onSelectOption(name: String, value: String)
     fun onSelectOptions(name: String, values: Set<String>)
     fun onResetOption(name: String)
+
+    /** 点选/移除 searchTags 建议标签; 默认空实现兼容旧宿主。 */
+    fun onTagClick(tag: SearchTagItem) {}
+    fun onRemoveTag(tag: SearchTagItem) {}
 }
 
 // ===== BookSourceDebugScreen =====
@@ -190,6 +201,10 @@ fun BookSourceDebugScreen(
                 AppSearchField(
                     value = state.query,
                     onValueChange = { actions.onQueryChange(it) },
+                    tags = state.selectedTags.map { it.display },
+                    onRemoveTag = { index ->
+                        state.selectedTags.getOrNull(index)?.let(actions::onRemoveTag)
+                    },
                     hint = stringResource(Res.string.search_book_key),
                     textFieldModifier = Modifier
                         .focusRequester(searchFocus)
@@ -309,6 +324,14 @@ private fun HelpPanel(state: BookSourceDebugUiState, actions: BookSourceDebugUiA
             .verticalScroll(rememberScrollState())
             .padding(DesignTokens.spacingLg),
     ) {
+        if (state.tagSuggestions.isNotEmpty()) {
+            HelpLabel(stringResource(Res.string.search_tags))
+            LazyRow(Modifier.fillMaxWidth()) {
+                items(state.tagSuggestions) { tag ->
+                    FilletChip(tag.display) { actions.onTagClick(tag) }
+                }
+            }
+        }
         HelpLabel(stringResource(Res.string.debug_search_hint))
         Row {
             FilletChip(state.textMy) { actions.onChipMyClick() }
