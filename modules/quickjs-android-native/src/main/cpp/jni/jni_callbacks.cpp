@@ -186,6 +186,7 @@ void initCtxOpaque(JSContext *ctx) {
     // Symbol.iterator 是 well-known symbol, JS_NewAtom 只查 STRING 表拿不到内部数值,
     // 必须走 globalThis.Symbol.iterator -> JS_ValueToAtom。
     data->symbolIteratorAtom = JS_ATOM_NULL;
+    data->symbolToPrimitiveAtom = JS_ATOM_NULL;
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue symbolObj = JS_GetPropertyStr(ctx, global, "Symbol");
     JS_FreeValue(ctx, global);
@@ -195,6 +196,11 @@ void initCtxOpaque(JSContext *ctx) {
             data->symbolIteratorAtom = JS_ValueToAtom(ctx, iterSymbol);
         }
         JS_FreeValue(ctx, iterSymbol);
+        JSValue primSymbol = JS_GetPropertyStr(ctx, symbolObj, "toPrimitive");
+        if (JS_VALUE_GET_TAG(primSymbol) == JS_TAG_SYMBOL) {
+            data->symbolToPrimitiveAtom = JS_ValueToAtom(ctx, primSymbol);
+        }
+        JS_FreeValue(ctx, primSymbol);
     }
     JS_FreeValue(ctx, symbolObj);
     JS_SetContextOpaque(ctx, data);
@@ -216,6 +222,7 @@ void freeCtxOpaque(JSContext *ctx) {
         }
         if (!JS_IsUndefined(data->arrayProto)) JS_FreeValue(ctx, data->arrayProto);
         if (data->symbolIteratorAtom != JS_ATOM_NULL) JS_FreeAtom(ctx, data->symbolIteratorAtom);
+        if (data->symbolToPrimitiveAtom != JS_ATOM_NULL) JS_FreeAtom(ctx, data->symbolToPrimitiveAtom);
         std::free(data);
         JS_SetContextOpaque(ctx, nullptr);
     }
@@ -299,7 +306,10 @@ static JSValue jsMethodCallable(JSContext *ctx, JSValueConst this_val,
 
     // "返回 this" 复用: sb.append/list.add 这类方法 result 与 javaObj 同一对象时,
     // 直接 dup this_val, 省一次 wrap (NewGlobalRef + JS_NewObjectClass)。
-    if (result && env->IsSameObject(result, javaObj)) {
+    // 但 String/包装类的 toString() 也返回自身, 复用包装交回的是对象而非原语,
+    // JS ToPrimitive 拿不到原语会继续试 valueOf, 零参调用上直接抛错 —— 这些类别走值转换。
+    if (result && env->IsSameObject(result, javaObj)
+            && !JniValueConvert::isPrimitiveConvertible(env, javaObj)) {
         env->DeleteLocalRef(result);
         return JS_DupValue(ctx, this_val);
     }

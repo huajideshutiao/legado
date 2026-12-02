@@ -41,11 +41,37 @@ public:
      *   java.lang.Integer -> JS_NewInt32
      *   java.lang.Double -> JS_NewFloat64
      *   java.lang.String -> JS_NewString
+     *   java.lang.Long / java.lang.Float -> JS_NewFloat64 (float64 数值, 避免 Long 溢出)
+     *   java.lang.Byte / java.lang.Short -> JS_NewInt32
      *   其他 Java 对象 -> JavaObjectClass.wrap (走 exotic trap)
      *
      * 返回的 JSValue 需调用方 FreeValue。
      */
     static JSValue fromJavaObject(JSContext *ctx, JNIEnv *env, jobject javaObj);
+
+    /**
+     * 该对象是否属于 [fromJavaObject] 会直接转成 JS 基本类型的类别
+     * (String/Boolean/Integer/Long/Double/Float/Byte/Short)。
+     *
+     * 外部约束: 类别名单须与 [fromJavaObject] 的原语分支同步增删。
+     */
+    static bool isPrimitiveConvertible(JNIEnv *env, jobject javaObj);
+
+    /**
+     * 若对象是 java.lang.Number 实例, 取其数值 (doubleValue)。
+     *
+     * @param out 非空时写入数值 (仅返回 true 时有效)
+     * @return 是否为数值类且取到值
+     */
+    static bool numberValue(JNIEnv *env, jobject javaObj, double *out);
+
+    /**
+     * 若对象是 java.lang.Boolean 实例, 取其布尔值。
+     *
+     * @param out 非空时写入布尔值 (仅返回 true 时有效)
+     * @return 是否为布尔类且取到值
+     */
+    static bool booleanValue(JNIEnv *env, jobject javaObj, bool *out);
 
     /**
      * 获取 JSValue 的类型标签 (供 Java 侧 getTypeTag)。

@@ -221,10 +221,15 @@ namespace {
         return data && data->symbolIteratorAtom != JS_ATOM_NULL &&
                atom == data->symbolIteratorAtom;
     }
-    // 已知: hasProperty / getOwnProperty trap 未接同一分支, 所以
-    // `'Symbol.iterator' in list` / `Reflect.has` / `getOwnPropertyDescriptor` 会返回 false。
-    // for..of / [...list] / 解构 / Array.from 等真实迭代都走 getProperty, 不受影响;
-    // 书源无人写此类自检, 暂不修。
+    // 已知: hasProperty / getOwnProperty trap 未接 Symbol 分支, 所以
+    // `Symbol.iterator in list` / `Reflect.has` 会返回 false, getOwnPropertyDescriptor 拿到 undefined。
+    // 迭代与取原语都走 getProperty, 不受影响; 书源无人写此类自检, 暂不修。
+
+    inline bool isSymbolToPrimitive(JSContext *ctx, JSAtom atom) {
+        auto *data = (CtxOpaqueData *) JS_GetContextOpaque(ctx);
+        return data && data->symbolToPrimitiveAtom != JS_ATOM_NULL &&
+               atom == data->symbolToPrimitiveAtom;
+    }
 
     // atom 是否为 tagged int 编码 (数组索引): 最高位 (1<<31) 置位, 低 31 位即 uint32 索引。
     // 这是 quickjs-ng 内部约定 (__JS_AtomIsTaggedInt 是 static inline, 未公开导出),
@@ -808,6 +813,57 @@ int JavaObjectClass::hasProperty(JSContext *ctx, JSValueConst obj, JSAtom prop) 
     return result ? 1 : 0;
 }
 
+// Java 对象被当原语取值的统一入口, 口径对齐 rhino NativeJavaObject.getDefaultValue:
+// 取值意图由引擎传入 ("string" / "number" / "default")。
+// - string: 一律取 Java 侧文本
+// - number: Number 取数值, Boolean 折成 1/0, 其余取文本
+// - default (字符串拼接/松散比较): Number 取数值, Boolean 取布尔, 其余取文本
+//
+// 引擎的取值流程原本会探 obj.toString / obj.valueOf, 静态同名方法也算同名成员,
+// 零参调用找不到匹配重载就硬抛; 给出本入口后引擎直接拿到原语, 不再走属性探测。
+static JSValue jsJavaToPrimitive(JSContext *ctx, JSValueConst this_val,
+                                 int argc, JSValueConst *argv) {
+    JNIEnv *env = getJniEnv();
+    if (!env) {
+        return JS_ThrowInternalError(ctx, "JNI env unavailable for Symbol.toPrimitive");
+    }
+    jobject javaObj = JavaObjectClass::getJavaObject(ctx, this_val);
+    if (!javaObj) {
+        return JS_ThrowTypeError(ctx, "Symbol.toPrimitive on non-Java object");
+    }
+
+    const char *hint = nullptr;
+    if (argc > 0 && JS_IsString(argv[0])) {
+        hint = JS_ToCString(ctx, argv[0]);
+        if (!hint) return JS_EXCEPTION;
+    }
+    bool wantString = hint && std::strcmp(hint, "string") == 0;
+    bool wantNumber = hint && std::strcmp(hint, "number") == 0;
+
+    JSValue ret = JS_UNDEFINED;
+    double numValue = 0;
+    bool boolValue = false;
+    if (!wantString) {
+        if (JniValueConvert::numberValue(env, javaObj, &numValue)) {
+            ret = JS_NewFloat64(ctx, numValue);
+        } else if (JniValueConvert::booleanValue(env, javaObj, &boolValue)) {
+            ret = wantNumber ? JS_NewFloat64(ctx, boolValue ? 1.0 : 0.0)
+                             : JS_NewBool(ctx, boolValue);
+        }
+    }
+    if (hint) JS_FreeCString(ctx, hint);
+    if (!JS_IsUndefined(ret)) return ret;
+
+    // 其余对象: 调 toString() 取文本, 复用方法 callable (this 自动绑定, 返回值经同一套转换)
+    JSAtom toStringAtom = JS_NewAtom(ctx, "toString");
+    JSValue fn = getOrCreateMethodCallable(ctx, toStringAtom);
+    JS_FreeAtom(ctx, toStringAtom);
+    if (JS_IsException(fn)) return fn;
+    ret = JS_Call(ctx, fn, this_val, 0, nullptr);
+    JS_FreeValue(ctx, fn);
+    return ret;
+}
+
 JSValue JavaObjectClass::getProperty(JSContext *ctx, JSValueConst obj, JSAtom atom,
                                      JSValueConst receiver) {
     JNIEnv *env = getJniEnv();
@@ -834,6 +890,12 @@ JSValue JavaObjectClass::getProperty(JSContext *ctx, JSValueConst obj, JSAtom at
         }
         // 非 List/Array 对象访问 Symbol.iterator 返回 undefined (走标准 JS 行为)
         return JS_UNDEFINED;
+    }
+
+    // Symbol.toPrimitive: Java 对象被当原语用 (字符串拼接/比较/Number()) 时引擎直接取本入口,
+    // 预期是得到字符串或数值, 而不是先探 toString/valueOf 再因静态同名方法抛错。
+    if (isSymbolToPrimitive(ctx, atom)) {
+        return JS_NewCFunction(ctx, jsJavaToPrimitive, "[Symbol.toPrimitive]", 1);
     }
 
     jobject javaObj = getJavaObject(ctx, obj);

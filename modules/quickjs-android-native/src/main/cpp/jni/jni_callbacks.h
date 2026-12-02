@@ -43,6 +43,8 @@ struct CtxOpaqueData {
     // 必须从 globalThis.Symbol.iterator -> JS_ValueToAtom 拿, JS_NewAtom("Symbol.iterator")
     // 只查 STRING atom 表, 与 SYMBOL 型 well-known atom 数值不等。
     JSAtom symbolIteratorAtom;
+    // well-known Symbol.toPrimitive atom, 同上来历; 供 Java 对象被当原语取值时的 trap 判断。
+    JSAtom symbolToPrimitiveAtom;
 };
 
 // JNI_OnLoad 阶段预热 callback 相关类。幂等。

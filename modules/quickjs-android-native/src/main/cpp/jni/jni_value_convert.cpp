@@ -39,6 +39,9 @@ namespace {
     jmethodID g_NativeObjectPut = nullptr;     // put(Object,Object)Object - 复用 Map.put
     jmethodID g_BooleanValueOf = nullptr;
     jmethodID g_BooleanValue = nullptr;
+    // Number 类缓存 (取原语时对任意数值子类取 doubleValue; 含 BigDecimal/Atomic* 等非具体包装类)
+    jclass g_NumberCls = nullptr;
+    jmethodID g_NumberDoubleValue = nullptr;
     jmethodID g_IntegerValueOf = nullptr;
     jmethodID g_IntegerValue = nullptr;
     jmethodID g_DoubleValueOf = nullptr;
@@ -81,6 +84,11 @@ namespace {
             g_DoubleValueOf = env->GetStaticMethodID(g_DoubleCls, "valueOf",
                                                      "(D)Ljava/lang/Double;");
             g_DoubleValue = env->GetMethodID(g_DoubleCls, "doubleValue", "()D");
+            // Number (取原语时任意数值子类都走 doubleValue)
+            jclass localNumber = env->FindClass("java/lang/Number");
+            g_NumberCls = (jclass) env->NewGlobalRef(localNumber);
+            env->DeleteLocalRef(localNumber);
+            g_NumberDoubleValue = env->GetMethodID(g_NumberCls, "doubleValue", "()D");
             // Long (用于句柄包装)
             jclass localLong = env->FindClass("java/lang/Long");
             g_LongCls = (jclass) env->NewGlobalRef(localLong);
@@ -452,6 +460,55 @@ JSValue JniValueConvert::fromJavaObject(JSContext *ctx, JNIEnv *env, jobject jav
 
     // 其他 Java 对象 -> JavaObjectClass.wrap (走 exotic trap)
     return JavaObjectClass::wrap(ctx, env, javaObj);
+}
+
+bool JniValueConvert::isPrimitiveConvertible(JNIEnv *env, jobject javaObj) {
+    if (javaObj == nullptr) return false;
+    ensureClassCache(env);
+    jclass cls = env->GetObjectClass(javaObj);
+    if (cls == nullptr) return false;
+    // 限定与 [fromJavaObject] 的原语分支同一批类别: 这些类的 toString() 返回自身,
+    // 走包装交回的是对象, JS ToPrimitive 拿不到原语。
+    bool primitive = env->IsSameObject(cls, g_StringCls)
+            || env->IsSameObject(cls, g_IntegerCls)
+            || env->IsSameObject(cls, g_BooleanCls)
+            || env->IsSameObject(cls, g_DoubleCls)
+            || env->IsSameObject(cls, g_LongCls)
+            || env->IsSameObject(cls, g_FloatCls)
+            || env->IsSameObject(cls, g_ByteCls)
+            || env->IsSameObject(cls, g_ShortCls);
+    env->DeleteLocalRef(cls);
+    return primitive;
+}
+
+bool JniValueConvert::numberValue(JNIEnv *env, jobject javaObj, double *out) {
+    if (javaObj == nullptr || out == nullptr) return false;
+    ensureClassCache(env);
+    if (!env->IsInstanceOf(javaObj, g_NumberCls)) return false;
+    jdouble value = env->CallDoubleMethod(javaObj, g_NumberDoubleValue);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+    }
+    *out = (double) value;
+    return true;
+}
+
+bool JniValueConvert::booleanValue(JNIEnv *env, jobject javaObj, bool *out) {
+    if (javaObj == nullptr || out == nullptr) return false;
+    ensureClassCache(env);
+    jclass cls = env->GetObjectClass(javaObj);
+    if (cls == nullptr) return false;
+    bool isBoxed = env->IsSameObject(cls, g_BooleanCls);
+    env->DeleteLocalRef(cls);
+    if (!isBoxed) return false;
+    jboolean value = env->CallBooleanMethod(javaObj, g_BooleanValue);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+    }
+    *out = (value == JNI_TRUE);
+    return true;
 }
 
 int JniValueConvert::getTypeTag(JSContext *ctx, JSValueConst value) {
