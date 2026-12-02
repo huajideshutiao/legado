@@ -151,6 +151,8 @@
     <string name="download_count">Descargando %1$d/%2$d</string>
     <string name="import_select_book">Importar libro(s) seleccionado(s)</string>
     <string name="threads_num_title">Número de tareas en simultáneo</string>
+    <string name="default_concurrent_rate">Tasa de concurrencia predeterminada</string>
+    <string name="default_concurrent_rate_s">Tasa de concurrencia usada cuando la fuente no define una</string>
     <string name="change_icon">Cambiar ícono</string>
     <string name="remove_from_bookshelf">Quitar</string>
     <string name="start_read">Iniciar lectura</string>
@@ -464,7 +466,7 @@
     <string name="error">Error</string>
     <string name="language">Idioma</string>
     <string name="read_record">Leer historial</string>
-    <string name="thread_count">Recuento de subprocesos</string>
+    <string name="thread_count">Subprocesos y tasa de concurrencia</string>
     <string name="all_read_time">Tiempo total de lectura</string>
     <string name="import_str">Importar</string>
     <string name="export_str">Exportar</string>

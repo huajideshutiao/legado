@@ -26,6 +26,8 @@ import legado.ui.generated.resources.click_book_open_read_summary
 import legado.ui.generated.resources.custom_page_key
 import legado.ui.generated.resources.default_app_variant
 import legado.ui.generated.resources.default_app_variant_value
+import legado.ui.generated.resources.default_concurrent_rate
+import legado.ui.generated.resources.default_concurrent_rate_s
 import legado.ui.generated.resources.default_home_page
 import legado.ui.generated.resources.default_home_page_value
 import legado.ui.generated.resources.direct_link_upload_rule
@@ -93,6 +95,7 @@ fun OtherConfigScreen(
     onClearWebViewData: () -> Unit,
     onShrinkDatabase: () -> Unit,
     onThreadCount: () -> Unit,
+    onDefaultConcurrentRate: () -> Unit,
     onCustomPageKey: () -> Unit,
     /** 唤醒锁两项是否显示 (仅 Android 真持锁; 对照 PlatformCapabilities.wakeLockSupported) */
     showWakeLock: Boolean = false,
@@ -170,6 +173,8 @@ fun OtherConfigScreen(
     val titleCloseToTray = stringResource(Res.string.close_to_tray_title)
     val summaryCloseToTray = stringResource(Res.string.close_to_tray_summary)
     val titleThreadCount = stringResource(Res.string.threads_num_title)
+    val titleDefaultConcurrentRate = stringResource(Res.string.default_concurrent_rate)
+    val summaryDefaultConcurrentRate = stringResource(Res.string.default_concurrent_rate_s)
     val titleProcessText = stringResource(Res.string.add_to_text_context_menu_t)
     val summaryProcessText = stringResource(Res.string.add_to_text_context_menu_s)
     val titleRecordLog = stringResource(Res.string.record_log)
@@ -361,6 +366,11 @@ fun OtherConfigScreen(
                 title = titleThreadCount,
                 summary = threadCountSummary,
                 onClick = onThreadCount,
+            )
+            preference(
+                title = titleDefaultConcurrentRate,
+                summary = summaryDefaultConcurrentRate,
+                onClick = onDefaultConcurrentRate,
             )
             // 文字操作菜单: 对应 Android PROCESS_TEXT activity-alias。
             // checked 读组件真实启用态而不是 pref (对照原版 onCreatePreferences 里

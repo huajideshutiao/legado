@@ -151,6 +151,8 @@
     <string name="download_count">Downloaded %1$d/%2$d</string>
     <string name="import_select_book">Import selected book(s)</string>
     <string name="threads_num_title">Number of concurrent tasks</string>
+    <string name="default_concurrent_rate">既定の同時実行率</string>
+    <string name="default_concurrent_rate_s">書源で同時実行率が未設定の場合に使用する同時実行率</string>
     <string name="change_icon">Change icon</string>
     <string name="remove_from_bookshelf">Remove</string>
     <string name="start_read">Start reading</string>
@@ -464,7 +466,7 @@
     <string name="error">Error</string>
     <string name="language">Language</string>
     <string name="read_record">Read record</string>
-    <string name="thread_count">Thread count</string>
+    <string name="thread_count">スレッド数と同時実行率</string>
     <string name="all_read_time">Total read time</string>
     <string name="import_str">Import</string>
     <string name="export_str">Export</string>

@@ -53,6 +53,7 @@ object PreferKey {
     const val fontFolder = "fontFolder"
     const val restoreIgnore = "restoreIgnore"
     const val threadCount = "threadCount"
+    const val defaultConcurrentRate = "defaultConcurrentRate"
     const val webPort = "webPort"
     const val keepLight = "keep_light"
     const val webService = "webService"

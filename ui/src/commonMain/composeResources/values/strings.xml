@@ -356,6 +356,8 @@
     <string name="predictive_back_summary">Effective on Android 14 and later.</string>
     <string name="user_agent">User agent</string>
     <string name="threads_num_title">Number of concurrent tasks</string>
+    <string name="default_concurrent_rate">Default concurrency rate</string>
+    <string name="default_concurrent_rate_s">Concurrency rate used when a book source has none</string>
     <string name="clear_cache">Clear cache</string>
     <string name="clear_cache_summary">Clear the cache of the downloaded books and fonts</string>
     <string name="clear_webview_data">Clear WebView Data</string>
@@ -1269,7 +1271,7 @@
     <string name="toc_updateing">Updating Chapters</string>
     <string name="webdav_application_authorization_error">Fail to authorize WebDav application</string>
     <string name="replace_rule_invalid">Pattern rule is empty or does not conform the regex specification.</string>
-    <string name="thread_count">Thread count</string>
+    <string name="thread_count">Threads and concurrency rate</string>
     <string name="delete_book_file">Delete source file</string>
     <string name="cloud_progress_exceeds_current">The cloud progress exceeds the current progress. Do you want to synchronize?</string>
     <string name="reply_review_to">Reply: %1$s</string>

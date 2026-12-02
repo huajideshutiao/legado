@@ -356,6 +356,8 @@
     <string name="predictive_back_summary">Android 14 及以上生效。</string>
     <string name="user_agent">用户代理</string>
     <string name="threads_num_title">更新和搜索线程数（太多会卡顿）</string>
+    <string name="default_concurrent_rate">默认并发率</string>
+    <string name="default_concurrent_rate_s">书源未设置并发率时使用的并发率</string>
     <string name="clear_cache">清理缓存</string>
     <string name="clear_cache_summary">清除已下载书籍和字体缓存</string>
     <string name="clear_webview_data">清除 WebView 数据</string>
@@ -1336,7 +1338,7 @@ Windows: winget install shinchiro.mpv 或 scoop install mpv,
     <string name="toc_updateing">更新目录中</string>
     <string name="webdav_application_authorization_error">webDav应用验证失败</string>
     <string name="replace_rule_invalid">替换规则为空或者不满足正则表达式要求</string>
-    <string name="thread_count">线程数</string>
+    <string name="thread_count">线程数与并发率</string>
     <string name="delete_book_file">删除源文件</string>
     <string name="cloud_progress_exceeds_current">云端进度超过当前进度，是否同步？</string>
     <string name="reply_review_to">回复: %1$s</string>

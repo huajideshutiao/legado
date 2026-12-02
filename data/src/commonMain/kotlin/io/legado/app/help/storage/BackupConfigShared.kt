@@ -55,15 +55,13 @@ object BackupConfigShared {
     private const val coverConfigKey = "coverConfig"
     private const val localBookKey = "localBook"
 
-    //配置忽略key
+    //配置忽略key (与 ignoreTitle 按下标逐项对应)
     val ignoreKeys = arrayOf(
         readConfigKey,
         PreferKey.themeMode,
         themeConfigKey,
         coverConfigKey,
         PreferKey.bookshelfLayout,
-        PreferKey.bookshelfFixedWidthMode,
-        PreferKey.bookshelfGridWidth,
         PreferKey.threadCount,
         localBookKey
     )
@@ -168,7 +166,7 @@ object BackupConfigShared {
             ignoreCoverConfig && coverPrefKeys.contains(key) -> false
             PreferKey.themeMode == key && ignoreThemeMode -> false
             (key == PreferKey.bookshelfLayout || key == PreferKey.bookshelfFixedWidthMode || key == PreferKey.bookshelfGridWidth) && ignoreBookshelfLayout -> false
-            PreferKey.threadCount == key && ignoreThreadCount -> false
+            (key == PreferKey.threadCount || key == PreferKey.defaultConcurrentRate) && ignoreThreadCount -> false
             else -> true
         }
     }

@@ -2,8 +2,11 @@
 
 package io.legado.app.help.coroutine
 
+import io.legado.app.constant.PreferKey
 import io.legado.app.data.entities.BaseSource
+import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.ConcurrentException
+import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.model.analyzeRule.ConcurrentRecord
 import io.legado.app.utils.concurrent.newConcurrentMap
 import io.legado.app.utils.platformSleep
@@ -17,6 +20,7 @@ import kotlin.time.Clock
  * (零行为变化)。
  *
  * - 按 [source.concurrentRate] 配置限流: 单纯"毫秒间隔"或"次数/毫秒"双模式。
+ * - 书源未设置并发率 (空或 "0") 时按默认并发率 [PreferKey.defaultConcurrentRate] 限流, 语法同上。
  * - [concurrentRecordMap] 按 [BaseSource.getKey] 隔离每个源的限流状态。
  * - suspend 路径走 [delay], 阻塞路径 (JsExtensions.get/head/post 非 suspend 调用) 走 [platformSleep]
  *   (JVM/Android actual 委托 Thread.sleep, commonMain 无 Thread.sleep 故抽出 expect/actual)。
@@ -41,16 +45,24 @@ class ConcurrentRateLimiter(val source: BaseSource?) {
     @Throws(ConcurrentException::class)
     private fun fetchStart(): ConcurrentRecord? {
         source ?: return null
-        val concurrentRate = source.concurrentRate
+        val sourceRate = source.concurrentRate
+        val concurrentRate =
+            if (source is BookSource && (sourceRate.isNullOrEmpty() || sourceRate == "0")) {
+                PreferenceProviders.get().getStringOrNull(PreferKey.defaultConcurrentRate)
+            } else {
+                sourceRate
+            }
         if (concurrentRate.isNullOrEmpty() || concurrentRate == "0") {
             return null
         }
         val rateIndex = concurrentRate.indexOf("/")
+        // 模式与当前并发率不一致时重建记录: 记录在建时固定了限流模式, 换模式 (如 "200" → "2/1000")
+        // 后沿用旧记录会走错分支, 被 catch 吞掉后静默变成不限流
         var fetchRecord = concurrentRecordMap[source.getKey()]
-        if (fetchRecord == null) {
+        if (fetchRecord?.isConcurrent != (rateIndex > 0)) {
             synchronized(mapLock) {
                 fetchRecord = concurrentRecordMap[source.getKey()]
-                if (fetchRecord == null) {
+                if (fetchRecord?.isConcurrent != (rateIndex > 0)) {
                     fetchRecord = ConcurrentRecord(rateIndex > 0, Clock.System.now().toEpochMilliseconds(), 1)
                     concurrentRecordMap[source.getKey()] = fetchRecord
                     return fetchRecord

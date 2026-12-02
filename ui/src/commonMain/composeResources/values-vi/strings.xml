@@ -150,6 +150,8 @@
     <string name="download_count">Đã tải %1$d/%2$d</string>
     <string name="import_select_book">Nhập sách đã chọn</string>
     <string name="threads_num_title">Số luồng đồng thời</string>
+    <string name="default_concurrent_rate">Tỷ lệ đồng thời mặc định</string>
+    <string name="default_concurrent_rate_s">Tỷ lệ đồng thời dùng khi nguồn sách chưa đặt</string>
     <string name="change_icon">Thay đổi biểu tượng</string>
     <string name="remove_from_bookshelf">Xóa khỏi tủ sách</string>
     <string name="start_read">Bắt đầu đọc</string>
@@ -465,7 +467,7 @@
     <string name="error">Lỗi</string>
     <string name="language">Ngôn ngữ</string>
     <string name="read_record">Lịch sử đọc</string>
-    <string name="thread_count">Số luồng</string>
+    <string name="thread_count">Số luồng và tỷ lệ đồng thời</string>
     <string name="all_read_time">Tổng thời gian đọc</string>
     <string name="import_str">Nhập</string>
     <string name="export_str">Xuất</string>

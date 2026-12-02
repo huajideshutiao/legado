@@ -38,6 +38,9 @@ import legado.ui.generated.resources.cancel
 import legado.ui.generated.resources.clear_cache
 import legado.ui.generated.resources.clear_cache_success
 import legado.ui.generated.resources.clear_webview_data
+import legado.ui.generated.resources.concurrent_rate
+import legado.ui.generated.resources.default_concurrent_rate
+import legado.ui.generated.resources.default_concurrent_rate_s
 import legado.ui.generated.resources.ok
 import legado.ui.generated.resources.other_setting
 import legado.ui.generated.resources.pre_download
@@ -98,6 +101,7 @@ fun OtherConfigRoute(
     var showPreDownloadPicker by remember { mutableStateOf(false) }
     var showWebPortPicker by remember { mutableStateOf(false) }
     var showThreadCountPicker by remember { mutableStateOf(false) }
+    var showDefaultConcurrentRateDialog by remember { mutableStateOf(false) }
     var showCustomPageKey by remember { mutableStateOf(false) }
     var showLocalPasswordDialog by remember { mutableStateOf(false) }
     // 文字操作菜单开启态: 读组件真实启用态 (对照原版 onCreatePreferences 里的回填),
@@ -169,6 +173,7 @@ fun OtherConfigRoute(
             onClearWebViewData = { showClearWebViewConfirm = true },
             onShrinkDatabase = { showShrinkDatabaseConfirm = true },
             onThreadCount = { showThreadCountPicker = true },
+            onDefaultConcurrentRate = { showDefaultConcurrentRateDialog = true },
             onCustomPageKey = { showCustomPageKey = true },
             // 唤醒锁两项只在真持锁的端显示 (Android 前台 WebService / AudioPlayService)
             showWakeLock = platform.wakeLockSupported,
@@ -262,6 +267,21 @@ fun OtherConfigRoute(
                 )
             },
             onDismiss = { showThreadCountPicker = false },
+        )
+    }
+
+    // 默认并发率: 书源未设置/无限制时使用, 值按源并发率同一语法解析 (空 = 不限制)
+    if (showDefaultConcurrentRateDialog) {
+        TextInputDialog(
+            title = stringResource(Res.string.default_concurrent_rate),
+            message = stringResource(Res.string.default_concurrent_rate_s),
+            initialValue = pref.getStringOrNull(PreferKey.defaultConcurrentRate).orEmpty(),
+            hint = stringResource(Res.string.concurrent_rate),
+            onConfirm = { value ->
+                pref.putString(PreferKey.defaultConcurrentRate, value.trim().ifEmpty { null })
+                showDefaultConcurrentRateDialog = false
+            },
+            onDismiss = { showDefaultConcurrentRateDialog = false },
         )
     }
 

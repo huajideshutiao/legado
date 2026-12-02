@@ -154,6 +154,8 @@
     <string name="download_count">已下載 %1$d/%2$d</string>
     <string name="import_select_book">匯入選擇書籍</string>
     <string name="threads_num_title">更新和搜尋執行緒數，太多會卡頓</string>
+    <string name="default_concurrent_rate">預設並發率</string>
+    <string name="default_concurrent_rate_s">書源未設定並發率時使用的並發率</string>
     <string name="change_icon">切換圖示</string>
     <string name="remove_from_bookshelf">刪除書籍</string>
     <string name="start_read">開始閱讀</string>
@@ -470,7 +472,7 @@
     <string name="error">錯誤</string>
     <string name="language">語言</string>
     <string name="read_record">閱讀記錄</string>
-    <string name="thread_count">執行緒數</string>
+    <string name="thread_count">執行緒數與並發率</string>
     <string name="all_read_time">總閱讀時間</string>
     <string name="read_record_today_total">當日 %1$s / 總 %2$s</string>
     <string name="import_str">匯入</string>
