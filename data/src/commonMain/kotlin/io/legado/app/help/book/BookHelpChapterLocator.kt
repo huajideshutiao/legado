@@ -45,6 +45,12 @@ object BookHelpChapterLocator {
                 if (temp > nameSim) {
                     nameSim = temp
                     newIndex = i
+                } else if (temp == nameSim && oldChapterNum > 0 &&
+                    getChapterNum(newChapterList[i].title) == oldChapterNum &&
+                    getChapterNum(newChapterList[newIndex].title) != oldChapterNum
+                ) {
+                    // 清理后并列时按章节号裁决, 取章节号一致者
+                    newIndex = i
                 }
             }
         }
