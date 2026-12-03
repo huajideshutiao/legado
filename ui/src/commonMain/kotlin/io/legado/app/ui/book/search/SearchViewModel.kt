@@ -362,6 +362,14 @@ class SearchViewModel {
     val searchKey: String
         get() = currentRound.value?.key.orEmpty()
 
+    /** 当前轮次已选标签值 (只读快照; 与 [searchKey] 同源)。 */
+    internal val searchTagValues: List<String?>
+        get() = currentRound.value?.tagValues.orEmpty()
+
+    /** 当前轮次已选标签显示名 (只读快照; 仅展示用, 与 [searchTagValues] 同序)。 */
+    internal val searchTagNames: List<String>
+        get() = currentRound.value?.tagNames.orEmpty()
+
     /** 是否存在可搜输入 (当前轮次令牌非空)。 */
     private fun hasSearchInput(): Boolean = currentRound.value != null
 
@@ -653,7 +661,7 @@ class SearchViewModel {
         if (searchKey.isNotEmpty()) {
             saveSearchKey(searchKey)
         }
-        search(searchKey, tagValues)
+        search(searchKey, tagValues, selectedTagNames())
         inputHelpVisible.value = false
     }
 
@@ -700,6 +708,9 @@ class SearchViewModel {
     /** 已选标签值数组; 每次提交/重搜现取, 显示名不进入搜索模板。 */
     private fun selectedTagValues(): List<String?> = _selectedTags.value.map { it.value }
 
+    /** 已选标签显示名数组; 与 [selectedTagValues] 同序, 仅随搜索轮次快照展示。 */
+    private fun selectedTagNames(): List<String> = _selectedTags.value.map { it.display }
+
     /** 点选标签: 清空输入框文本 (词已转为标签, 不再作为普通输入), 文本编辑不参与标签值。 */
     fun selectTag(tag: SearchTagItem) {
         if (_selectedTags.value.any { it.display == tag.display && it.value == tag.value }) return
@@ -733,7 +744,7 @@ class SearchViewModel {
         }
         // 失焦删除即重搜: 先收起帮助区, 否则新结果被帮助内容挡在下面
         inputHelpVisible.value = false
-        search(key, tagValues)
+        search(key, tagValues, selectedTagNames())
     }
 
     /** 切换搜索范围: 作废当前轮次与已有结果, 避免新范围沿用旧源旧标签。 */
@@ -815,12 +826,14 @@ class SearchViewModel {
     /**
      * 开始搜索。
      * @param key 搜索关键词。空字符串且 [tagValues] 为空表示触底续搜 (沿用上次条件)。
-     * @param tagValues 已选标签值; 显示名不进入搜索模板。
+     * @param tagValues 已选标签值; 仅值进入搜索模板。
+     * @param tagNames 已选标签显示名; 仅展示用, 不进入搜索模板。
      * @param resetOptions 是否重置搜索选项 (单源搜索声明的可选项)。
      */
     fun search(
         key: String,
         tagValues: List<String?> = emptyList(),
+        tagNames: List<String> = emptyList(),
         resetOptions: Boolean = true,
     ) {
         val newRound = key.isNotEmpty() || tagValues.isNotEmpty()
@@ -834,7 +847,7 @@ class SearchViewModel {
             }
             return
         }
-        val round = SearchRequest(key, tagValues, SearchScope(searchScope.toString()))
+        val round = SearchRequest(key, tagValues, SearchScope(searchScope.toString()), tagNames)
         currentRound.value = round
         synchronized(resultLock) {
             _searchBooks.tryEmit(emptyList())
@@ -927,7 +940,7 @@ class SearchViewModel {
     fun onSearchEmptyConfirmDisablePrecision() {
         AppConfigProviders.get().setPrecisionSearch(false)
         precisionSearch.value = false
-        search(query.value.trim(), selectedTagValues())
+        search(query.value.trim(), selectedTagValues(), selectedTagNames())
     }
 
     // ---- 内部 ----
@@ -938,7 +951,7 @@ class SearchViewModel {
             val key = query.value.trim()
             val tagValues = selectedTagValues()
             if (key.isNotEmpty() || tagValues.isNotEmpty()) {
-                search(key, tagValues)
+                search(key, tagValues, selectedTagNames())
             }
         }
     }

@@ -16,4 +16,6 @@ class SearchRequest(
     /** 已选标签值, 按选择顺序保留; 仅值进入搜索模板, 显示名留在 UI 层。 */
     val tagValues: List<String?>,
     val scope: SearchScope,
+    /** 已选标签显示名, 与 [tagValues] 同序; 仅用于界面展示, 不进入搜索模板。 */
+    val tagNames: List<String> = emptyList(),
 )

@@ -406,7 +406,7 @@ private fun PinnedSection(pinned: List<PinnedExplore>, actions: ExploreUiActions
         FlowRow(Modifier.fillMaxWidth()) {
             pinned.forEach { pin ->
                 AppFilletTextButton(
-                    text = "${pin.sourceName}-${pin.categoryName}",
+                    text = "${pin.sourceName}-${pin.categoryName}${pin.tagSuffix()}",
                     onClick = { actions.onOpenPinned(pin) },
                     onLongClick = { actions.onRemovePinned(pin) },
                 )

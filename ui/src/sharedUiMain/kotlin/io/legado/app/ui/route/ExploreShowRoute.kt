@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import io.legado.app.constant.BookType
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.SearchBook
+import io.legado.app.data.entities.tagFilterText
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isRss
@@ -91,12 +92,16 @@ fun ExploreShowRoute(
     val errorTitle = stringResource(Res.string.error)
 
     // 标题初始化 (对照原 Activity intent exploreName / discovery; ByUrl 变体 extra 可为空;
-    // SourceSearchShow 用源名)
+    // SourceSearchShow 用搜索词, 搜索词为空时用标签显示名, 无显示名时用标签值, 均空退回源名)
     // route 由 RouteContent 保证只分派三变体, else 分支不可达 (穷尽性占位)
     val title = when (route) {
         is AppRoute.ExploreShow -> route.title
         is AppRoute.ExploreShowByUrl -> route.title.orEmpty()
-        is AppRoute.SourceSearchShow -> route.source.bookSourceName
+        is AppRoute.SourceSearchShow -> route.keyword.ifBlank {
+            route.tagNames.tagFilterText()
+                .ifBlank { route.tagValues.tagFilterText() }
+                .ifBlank { route.source.bookSourceName }
+        }
         else -> ""
     }
     LaunchedEffect(title) {
@@ -115,7 +120,9 @@ fun ExploreShowRoute(
                 route.sourceUrl
             )
             // 搜索模式: 数据走书源 searchUrl 搜索规则
-            is AppRoute.SourceSearchShow -> vm.initDataSearch(route.source, route.keyword)
+            is AppRoute.SourceSearchShow -> vm.initDataSearch(
+                route.source, route.keyword, route.tagValues, route.tagNames
+            )
             // 不可达 (RouteContent 仅分派三变体); 占位保证 when 穷尽
             else -> Unit
         }

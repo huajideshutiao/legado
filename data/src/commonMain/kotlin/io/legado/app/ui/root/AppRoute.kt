@@ -90,6 +90,10 @@ sealed interface AppRoute {
     data class SourceSearchShow(
         val source: BookSource,
         val keyword: String,
+        /** 搜索页已选标签值: 随搜索请求注入, 与搜索页按源区块同条件; 无标签入口为空。 */
+        val tagValues: List<String?> = emptyList(),
+        /** 搜索页已选标签显示名: 仅用于界面展示 (无词时作标题), 不进入请求。 */
+        val tagNames: List<String> = emptyList(),
     ) : AppRoute
 
     @Serializable

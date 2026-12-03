@@ -287,6 +287,7 @@ class HomeViewModelShared(
                 source, section.searchKey ?: section.exploreUrl, 1,
                 isSearch = section.searchKey != null,
                 allowFreshInvalidatedOptions = true,
+                tags = section.tagValues,
                 optionSelections = options.associate { it.name to it.selectionSnapshot() },
                 onUrlResolved = { analyzeUrl ->
                     synchronized(state.stateLock) {
@@ -526,6 +527,7 @@ class HomeViewModelShared(
                 isSearch = section.searchKey != null,
                 nextPageUrl = nextPageUrl,
                 allowFreshInvalidatedOptions = fresh,
+                tags = section.tagValues,
                 optionSelections = options.associate { it.name to it.selectionSnapshot() },
                 onUrlResolved = { analyzeUrl ->
                     synchronized(state.stateLock) {
@@ -635,7 +637,8 @@ class HomeViewModelShared(
             val contentChanged = old == null ||
                 old.sourceUrl != section.sourceUrl ||
                 old.exploreUrl != section.exploreUrl ||
-                old.searchKey != section.searchKey
+                old.searchKey != section.searchKey ||
+                old.tagValues != section.tagValues
             val styleChanged = old?.style != section.style
             if (contentChanged || styleChanged) {
                 state.sectionJobs.remove(section.id)?.cancel()

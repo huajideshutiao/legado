@@ -15,7 +15,11 @@ data class HomeSection(
     /** 封面比例：false=小说(3:4)，true=视频(16:9) */
     val coverVideo: Boolean = false,
     /** 非空 = 搜索类展示项 (exploreUrl 存书源 searchUrl, 加载走搜索模式 key=searchKey, 与发现类同链路分流) */
-    val searchKey: String? = null
+    val searchKey: String? = null,
+    /** 非空 = 搜索类展示项的已选标签值, 加载时随搜索请求注入 */
+    val tagValues: List<String?> = emptyList(),
+    /** 非空 = 搜索类展示项的已选标签显示名 (与 [tagValues] 同序), 展示用 */
+    val tagNames: List<String> = emptyList()
 ) {
     companion object {
         const val STYLE_COVER_ROW = 0

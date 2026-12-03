@@ -173,8 +173,13 @@ fun SearchRoute(
             }
 
             // 按源分类区块标题: 进单源搜索结果页 (发现 show 界面, 数据走搜索 url)
-            override fun onSourceSectionClick(source: BookSource, keyword: String) {
-                navigator.push(AppRoute.SourceSearchShow(source, keyword))
+            override fun onSourceSectionClick(
+                source: BookSource,
+                keyword: String,
+                tagValues: List<String?>,
+                tagNames: List<String>,
+            ) {
+                navigator.push(AppRoute.SourceSearchShow(source, keyword, tagValues, tagNames))
             }
 
             override fun onAlertSearchScope() {

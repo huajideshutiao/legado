@@ -603,7 +603,7 @@ private suspend fun openExploreShow(section: HomeSection, navigator: AppNavigato
     if (source != null) {
         val searchKey = section.searchKey
         if (searchKey != null) {
-            navigator.push(AppRoute.SourceSearchShow(source, searchKey))
+            navigator.push(AppRoute.SourceSearchShow(source, searchKey, section.tagValues, section.tagNames))
         } else {
             navigator.push(AppRoute.ExploreShow(source, section.exploreName, section.exploreUrl))
         }
@@ -1267,7 +1267,7 @@ private fun ExploreTabContent(
                     if (source != null) {
                         val searchKey = pin.searchKey
                         if (searchKey != null) {
-                            navigator.push(AppRoute.SourceSearchShow(source, searchKey))
+                            navigator.push(AppRoute.SourceSearchShow(source, searchKey, pin.tagValues, pin.tagNames))
                         } else {
                             navigator.push(
                                 AppRoute.ExploreShow(
@@ -1361,7 +1361,7 @@ private fun ExploreTabContent(
         AppAlertDialog(
             onDismissRequest = { pendingRemovePin = null },
             title = stringResource(Res.string.draw),
-            message = stringResource(Res.string.sure_del) + "\n${pin.sourceName}-${pin.categoryName}",
+            message = stringResource(Res.string.sure_del) + "\n${pin.sourceName}-${pin.categoryName}${pin.tagSuffix()}",
             okButton = AlertButton(stringResource(Res.string.ok)) {
                 screenModel.dispatch(ExploreUiEvent.RemovePinned(pin))
             },

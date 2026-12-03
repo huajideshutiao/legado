@@ -145,8 +145,14 @@ interface SearchNavCallbacks {
     /** 点击书籍 (补 notShelf type 后进详情, 宿主实现跳转); [sharedToken] = 被点封面自签的共享配对 token。 */
     fun onBookClick(book: BaseBook, longClick: Boolean = false, sharedToken: String? = null)
 
-    /** 按源分类区块标题点击: 进单源搜索结果页 (发现 show 界面, 数据走 [source] 的搜索 url)。 */
-    fun onSourceSectionClick(source: BookSource, keyword: String)
+    /** 按源分类区块标题点击: 进单源搜索结果页 (发现 show 界面, 数据走 [source] 的搜索 url);
+     *  [tagValues]/[tagNames] 为本次搜索的已选标签值与显示名。 */
+    fun onSourceSectionClick(
+        source: BookSource,
+        keyword: String,
+        tagValues: List<String?>,
+        tagNames: List<String>,
+    )
 
     /** 进入书源管理页。 */
     fun onManageBookSources()
@@ -177,7 +183,12 @@ interface SearchNavCallbacks {
 object NoOpSearchNavCallbacks : SearchNavCallbacks {
     override fun onBack() {}
     override fun onBookClick(book: BaseBook, longClick: Boolean, sharedToken: String?) {}
-    override fun onSourceSectionClick(source: BookSource, keyword: String) {}
+    override fun onSourceSectionClick(
+        source: BookSource,
+        keyword: String,
+        tagValues: List<String?>,
+        tagNames: List<String>,
+    ) {}
     override fun onManageBookSources() {}
     override fun onAlertSearchScope() {}
     override fun onShowSourceFilterRule() {}
@@ -1089,7 +1100,10 @@ private fun SourceSection(
             .padding(top = DesignTokens.spacingDefault, bottom = DesignTokens.spacingXs),
     ) {
         SectionTitleRow(source.bookSourceName) {
-            navCallbacks.onSourceSectionClick(source, viewModel.searchKey)
+            // 标签与关键词同取当前轮次快照: 即所点区块的搜索条件
+            navCallbacks.onSourceSectionClick(
+                source, viewModel.searchKey, viewModel.searchTagValues, viewModel.searchTagNames
+            )
         }
         // 插件源筛选入口 (仅插件源声明了筛选器时一行): 紧跟源标题, 在参数选项行之上
         PluginSearchFilterRow(

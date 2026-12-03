@@ -32,6 +32,7 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.HomeSection
 import io.legado.app.data.entities.PinnedExplore
+import io.legado.app.data.entities.tagFilterSuffix
 import io.legado.app.help.HomeTabHelpShared
 import io.legado.app.help.PinnedExploreHelp
 import io.legado.app.help.coroutine.IoDispatcher
@@ -100,6 +101,8 @@ fun HomeSectionEditDialog(
     var selectedExploreUrl by remember(editing) { mutableStateOf(editing?.exploreUrl) }
     var selectedExploreName by remember(editing) { mutableStateOf(editing?.exploreName) }
     var selectedSearchKey by remember(editing) { mutableStateOf(editing?.searchKey) }
+    var selectedSearchTagValues by remember(editing) { mutableStateOf(editing?.tagValues.orEmpty()) }
+    var selectedSearchTagNames by remember(editing) { mutableStateOf(editing?.tagNames.orEmpty()) }
     var pinnedExplores by remember { mutableStateOf<List<PinnedExplore>>(emptyList()) }
 
     // 三个选择器各自的候选项 (非空即展示对应选择弹窗)
@@ -139,7 +142,9 @@ fun HomeSectionEditDialog(
         selectedExploreName == null -> stringResource(Res.string.current_selection, sourceName)
         else -> stringResource(
             Res.string.current_selection,
-            "$sourceName · ${selectedExploreName.orEmpty()}",
+            "$sourceName · ${selectedExploreName.orEmpty()}" +
+                selectedSearchTagNames.tagFilterSuffix()
+                    .ifEmpty { selectedSearchTagValues.tagFilterSuffix() },
         )
     }
 
@@ -169,6 +174,8 @@ fun HomeSectionEditDialog(
             sortOrder = editing?.sortOrder ?: HomeTabHelpShared.getSections(tabTitle).size,
             coverVideo = coverVideo,
             searchKey = selectedSearchKey,
+            tagValues = selectedSearchTagValues,
+            tagNames = selectedSearchTagNames,
         )
         if (newSection.style == HomeSection.STYLE_INFINITE_GRID) {
             val existingInfinite = HomeTabHelpShared.getSections(tabTitle)
@@ -365,7 +372,7 @@ fun HomeSectionEditDialog(
         HomeSearchPickDialog(
             title = pickFavoriteText,
             items = options,
-            label = { "${it.sourceName} · ${it.categoryName}" },
+            label = { "${it.sourceName} · ${it.categoryName}${it.tagSuffix()}" },
             onDismiss = { favoriteOptions = null },
         ) { fav ->
             favoriteOptions = null
@@ -381,6 +388,8 @@ fun HomeSectionEditDialog(
                 selectedExploreUrl = fav.categoryUrl
                 selectedExploreName = fav.categoryName
                 selectedSearchKey = fav.searchKey
+                selectedSearchTagValues = fav.tagValues
+                selectedSearchTagNames = fav.tagNames
             }
         }
     }
@@ -401,6 +410,8 @@ fun HomeSectionEditDialog(
                 selectedExploreUrl = null
                 selectedExploreName = null
                 selectedSearchKey = null
+                selectedSearchTagValues = emptyList()
+                selectedSearchTagNames = emptyList()
             }
         }
     }
@@ -415,6 +426,8 @@ fun HomeSectionEditDialog(
             selectedExploreUrl = kind.url
             selectedExploreName = kind.title
             selectedSearchKey = null
+            selectedSearchTagValues = emptyList()
+            selectedSearchTagNames = emptyList()
         }
     }
 }
