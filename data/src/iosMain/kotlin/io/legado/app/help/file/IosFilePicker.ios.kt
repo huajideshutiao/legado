@@ -31,8 +31,8 @@ import io.legado.app.utils.File
  * iOS 端文件选择器桥接: 用 [UIDocumentPickerViewController] 选文件, suspend 封装回调。
  *
  * # 模式参考
- * - [io.legado.app.help.toast.IosToaster]: `dispatch_async(dispatch_get_main_queue())` 主线程切换 +
- *   [topMostViewController] present 弹窗 (共用 [IosPlatformOps.ios.kt] 下沉的顶层函数);
+ * - UIKit present 必须主线程: `dispatch_async(dispatch_get_main_queue())` 切主线程 +
+ *   [topMostViewController] 取顶层 vc (共用 [IosPlatformOps.ios.kt] 下沉的顶层函数);
  * - [io.legado.app.help.http.OkHttpUtils.kt] `KmpCall.await`: `suspendCancellableCoroutine`
  *   回调转 suspend 模式。
  *

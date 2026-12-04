@@ -1,4 +1,4 @@
-package io.legado.desktop.ui
+package io.legado.app.ui.compose.toast
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
@@ -31,32 +31,34 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * 桌面端 Toast 消息 (单槽: 后到的消息替换未消失的前一条, 对齐 app 端 Toast 语义)。
+ * 窗口内 Toast 消息。
+ *
+ * 不用 data class: 等值只按实例身份算, 每次投递即一次新的显示会话。
+ * 否则前一条仍在显示时重复投递同文案同长短, [UiToasts.current] 会按等值合并
+ * 丢掉后一条 (不重组、不重置计时), 表现为提示没反应。
  */
-data class DesktopToastMsg(
+class UiToastMsg(
     val text: String,
     val long: Boolean,
-    val time: Long,
 )
 
 /**
- * 桌面端 Toast 请求队列 (单槽)。
+ * 窗口内 Toast 请求队列 (单槽)。
  *
- * 供 [io.legado.desktop.help.ui.DesktopToastProviderImpl] (JS `java.toast` /
- * ToastProviders 链路, 已合并入 Toasters) 与 shared jvmMain `DesktopTrayNotifier.uiSender`
- * (Toaster 链路, 登录对话框"没有请求头！"等) 统一收口。
+ * 供桌面端 (Toaster 链路经 `DesktopTrayNotifier.uiSender`) 与 iOS 端 `IosToaster` 统一收口,
+ * 由各端宿主在 Compose 根挂 [UiToastHost] 呈现。
  *
- * 呈现 = 窗口内底部 toast (app 端 Toast 语义): 主题底栏色底主文本色圆角, 自动消失。
- * 不依赖托盘气泡 (托盘图标空闲期不驻留, 且受 Windows 通知设置影响, 曾表现为
- * "JS 里调用 toast 没反应")。
+ * 呈现 = 窗口内底部 toast (app 端 Toast 语义): 深色半透明胶囊 + 白字, 自动消失, 不拦截点击。
+ * 不走模态弹窗: iOS 无系统 toast 组件, 曾用 UIAlertController 代替, 每条都要用户点"确定",
+ * 打断当前操作且期间后续提示只能落日志。
  */
-object DesktopToasts {
+object UiToasts {
 
-    private val _current = MutableStateFlow<DesktopToastMsg?>(null)
-    val current: StateFlow<DesktopToastMsg?> = _current.asStateFlow()
+    private val _current = MutableStateFlow<UiToastMsg?>(null)
+    val current: StateFlow<UiToastMsg?> = _current.asStateFlow()
 
     fun show(msg: String, long: Boolean) {
-        _current.value = DesktopToastMsg(msg, long, System.currentTimeMillis())
+        _current.value = UiToastMsg(msg, long)
     }
 
     fun dismiss() {
@@ -64,22 +66,22 @@ object DesktopToasts {
     }
 }
 
-/** 退场淡出时长, 与宿主等待移除 Popup 的时间一致, 否则动画会被中途掐断。 */
+/** 退场淡出时长; 淡出跑完才清空单槽, 否则动画会被中途掐断。 */
 private const val TOAST_EXIT_MILLIS = 200
 
 /**
- * 桌面端 Toast 宿主, 由 desktop Main.kt 挂在主窗口 Compose 根容器顶层 (与 LegadoApp 处于同一根 Box)。
+ * 窗口内 Toast 宿主, 由各端宿主挂在 Compose 根容器顶层 (与主内容处于同一根 Box, 排在最后)。
  *
  * 采用 Compose 顶层 Overlay 呈现: 位于最外层 Box 顶层 (Z-Order 天然最高),
- * 锚定主窗口底部居中 (48dp safe padding), 点击事件天然穿透到底层页面,
- * 不依赖 AWT/Swing Popup 跨层图层, 避免图层边界与时序异常。
+ * 锚定窗口底部居中 (48dp safe padding), 点击事件天然穿透到底层页面。
+ * 当前由桌面端与 iOS 端挂载 (Android 用系统 `Toast`, 鸿蒙用 `promptAction.showToast`)。
  * 外观对齐 Android 原版 Toast 标准语义 (高对比度深色半透明胶囊 + 白色文本)。
  */
 @Composable
-fun DesktopToastHost(
+fun UiToastHost(
     modifier: Modifier = Modifier,
 ) {
-    val msg by DesktopToasts.current.collectAsState()
+    val msg by UiToasts.current.collectAsState()
     // 委托属性无法 smart cast, 局部捕获
     val current = msg
 
@@ -92,7 +94,7 @@ fun DesktopToastHost(
             delay(if (current.long) 3500L else 2500L)
             visibleState.targetState = false
             delay(TOAST_EXIT_MILLIS.toLong())
-            DesktopToasts.dismiss()
+            UiToasts.dismiss()
         }
         Box(
             modifier = modifier

@@ -85,6 +85,8 @@ import io.legado.app.ui.compose.platform.SharedEventBusProvider
 import io.legado.app.ui.compose.platform.syncGetString
 import io.legado.app.ui.compose.platform.rememberString
 import io.legado.app.ui.compose.theme.AppTheme
+import io.legado.app.ui.compose.toast.UiToastHost
+import io.legado.app.ui.compose.toast.UiToasts
 import io.legado.app.ui.reader.ReaderDictWord
 import io.legado.app.ui.reader.ReaderImageActionMenu
 import io.legado.app.ui.about.preferenceUpVersionStore
@@ -141,9 +143,7 @@ import io.legado.desktop.ui.DesktopNativeChromeHost
 import io.legado.desktop.ui.DesktopPlatformCapabilities
 import io.legado.desktop.ui.DesktopPlatformServices
 import io.legado.desktop.ui.DesktopTitleBar
-import io.legado.desktop.ui.DesktopToastHost
 import io.legado.desktop.ui.DesktopMediaRuntimeHost
-import io.legado.desktop.ui.DesktopToasts
 import io.legado.desktop.ui.DesktopWindowChrome
 import io.legado.desktop.ui.DesktopWindowChromeNative
 import io.legado.desktop.ui.DesktopWindowHandle
@@ -384,7 +384,7 @@ internal fun offerDroppedFiles(files: List<String>) {
     val rejected = if (accepted.size == files.size) return else files - accepted.toSet()
     val name = rejected.first().trimEnd('/', '\\')
         .substringAfterLast('/').substringAfterLast('\\')
-    DesktopToasts.show(
+    UiToasts.show(
         if (rejected.size == 1) "不支持的文件: $name" else "不支持的文件 (${rejected.size} 项)",
         true
     )
@@ -487,11 +487,11 @@ private fun runDesktopApp() = application {
     // 闪屏是无任务栏按钮的 JWindow, 不受此约束。
     DesktopAppUserModelId.ensureProcessAppId()
     // Toaster 链路 (登录对话框"没有请求头！"等) 统一收口到主窗口 UI toast
-    // (DesktopToasts → DesktopToastHost), 不再只依赖托盘气泡 (Windows 通知设置
+    // (UiToasts → UiToastHost), 不再只依赖托盘气泡 (Windows 通知设置
     // 会静默拦截 TrayIcon.displayMessage, 曾表现为 toast 无反应)
     // (Toaster/NotificationProgress provider 本体注册在上方 DesktopCore.registerCoreProviders)
     DesktopTrayNotifier.uiSender = { msg, isLong ->
-        DesktopToasts.show(msg, isLong)
+        UiToasts.show(msg, isLong)
         true
     }
     // 弹窗预览入口 (共享预览页在 :ui, 进入前要切数据根并重启, 故由本端注入)
@@ -1027,8 +1027,8 @@ private fun runDesktopApp() = application {
                         // 拖放反馈遮罩: 文件被拖进窗口期间盖在页面之上的一层 (落下/拖出即撤销);
                         // 放 Toast 宿主之前 = 高亮不会压住 Toast 文案 (如"不支持的文件")
                         FileDropHintOverlay(fileDropHint)
-                        // 桌面端 Toast 宿主: 顶层 Overlay 渲染 (居底 48dp, 独立层不被页面覆盖, 天然穿透点击)
-                        DesktopToastHost()
+                        // 窗口内 Toast 宿主: 顶层 Overlay 渲染 (居底 48dp, 独立层不被页面覆盖, 天然穿透点击)
+                        UiToastHost()
                         // 媒体播放组件按需下载弹框宿主 (视频页与桌面音频共用一套 mpv natives, 两处都由
                         // DesktopMediaRuntime 推同一个状态; 挂最后 = Z 序高于 Toast, 进度不会被气泡遮住)
                         DesktopMediaRuntimeHost()

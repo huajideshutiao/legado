@@ -1,7 +1,7 @@
 package io.legado.app
 
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -50,6 +50,7 @@ import io.legado.app.ui.compose.platform.SharedAppConfigProvider
 import io.legado.app.ui.compose.platform.SharedEventBusProvider
 import io.legado.app.ui.compose.platform.SharedThemeStoreProvider
 import io.legado.app.ui.compose.theme.AppTheme
+import io.legado.app.ui.compose.toast.UiToastHost
 import io.legado.app.ui.reader.ReaderDictWord
 import io.legado.app.ui.reader.ReaderImageActionMenu
 import io.legado.app.ui.root.AppFontScaleScope
@@ -140,7 +141,9 @@ fun MainViewController(): UIViewController {
             AppFontScaleScope {
                 // 对话框尺寸锚点取宿主窗口可用区 (对话框层读到的是对话框自己的窗口, 会与内容互相反馈)
                 AppTheme(anchor = LocalWindowInfo.current.containerSize) {
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    // 根容器用 Box 而非 Column: 下方各宿主 (文本菜单/查词/Toast) 靠 Z 序叠在页面上,
+                    // Column 的兄弟节点永不重叠, 宿主拿不到可覆盖页面的布局空间
+                    Box(modifier = Modifier.fillMaxSize()) {
                         // 零薄壳: shared LegadoApp 统一管理导航栈 + ScreenModel 生命周期,
                         // 所有路由由 shared RouteContent 直接渲染; 根级键盘焦点由 shared 内部处理
                         // (handleBackKey 与焦点节点同链, 无控件持焦时键盘事件仍可达)
@@ -228,6 +231,9 @@ fun MainViewController(): UIViewController {
                     ReaderImageActionMenu.Host()
                     // 阅读页文本操作菜单查词宿主 (四端同一份, 见 shared ReaderDictWord)
                     ReaderDictWord.Host()
+                    // 窗口内 Toast 宿主 (与桌面端同一份): 底部居中胶囊, 自动消失, 不拦截点击。
+                    // 挂最后 = Z 序最高, 不被上面各宿主与页面盖住
+                    UiToastHost()
                 }
             }
         }

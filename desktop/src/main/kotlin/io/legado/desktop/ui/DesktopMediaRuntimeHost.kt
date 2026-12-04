@@ -15,7 +15,7 @@ import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.desktop.media.DesktopMediaRuntime
 
 /**
- * 媒体播放组件按需下载的弹框宿主, 由 Main.kt 挂在主窗口 Compose 根容器 (与 DesktopToastHost 同级)。
+ * 媒体播放组件按需下载的弹框宿主, 由 Main.kt 挂在主窗口 Compose 根容器 (与 UiToastHost 同级)。
  *
  * 为什么要一个全局宿主: 需要这套 native 的入口不止一个 —— 视频页 (`MediampVideoPlayPlatformProvider`)
  * 与桌面音频引擎 (`DesktopAudioPlayer`) 共用同一套 mpv/FFmpeg, 两处各自弹框会出现两层对话框、

@@ -173,7 +173,7 @@ ComposeUIViewController
 | TTS                 | `IosSystemTtsEngine.kt` (AVSpeechSynthesizer)                                                                 |
 | 图片加载                | `IosBitmapProvider.kt` + `BookImageLoader.ios.kt` + `ImageBitmapLoader.ios.kt`                                |
 | 图片操作                | `IosImageOps.kt` (UIImage + UIGraphics 真实像素操作: decode/encode/split/stitch/crop/size)                          |
-| Toast               | `Toaster.ios.kt` (dispatch_async 主线程 + UIAlertController present, NSLog 兜底)                                   |
+| Toast               | `Toaster.ios.kt` (:ui, 投递到共享窗口内 toast 宿主 `UiToastHost`, 底部胶囊自动消失)                              |
 | 进度通知                | `NotificationProgress.ios.kt` (UNUserNotificationCenter 本地通知 + 权限请求, NSLog 兜底)                                |
 | Crypto              | `NativeSignOps.ios.kt` / `NativeKryptoOps.ios.kt` / `NativeAsymmetricCryptoOps.ios.kt` / `IosCryptoNative.kt` |
 | 其他                  | `IosFilePicker.ios.kt` / `IosImagePicker.ios.kt` / `IosOpenUrlProvider.kt` / `NativeUserAgentProvider.kt` 等   |

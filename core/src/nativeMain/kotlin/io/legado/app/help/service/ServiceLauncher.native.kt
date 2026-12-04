@@ -88,7 +88,7 @@ class NativeServiceLauncher(
  *
  * # 背景
  * 原为 stub (println), 仅打日志不触达用户。iOS 端已注册 [io.legado.app.help.notification.IosNotificationProgress]
- * (UNUserNotificationCenter) 与 [io.legado.app.help.toast.IosToaster] (UIAlertController);
+ * (UNUserNotificationCenter) 与 [io.legado.app.help.toast.IosToaster] (窗口内 Compose 浮层);
  * 鸿蒙端 KP7+ 已注册 [io.legado.app.help.notification.OhosNotificationProgress] (notificationManager)
  * 与 [io.legado.app.help.toast.OhosToaster] (promptAction.showToast) 真实实现,
  * 经 napi 桥接 ArkTS 系统能力。

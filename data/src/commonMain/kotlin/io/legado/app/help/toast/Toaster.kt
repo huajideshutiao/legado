@@ -7,14 +7,14 @@ import kotlin.concurrent.Volatile
  *
  * # 背景
  * 安卓端 `Context.toastOnUi` 依赖 `android.widget.Toast` + `appCtx`, 不能下沉
- * commonMain。桌面 JVM 端用 `java.awt.SystemTray` 显示通知, iOS 端用 UIAlertController,
+ * commonMain。桌面 JVM 端与 iOS 端用窗口内 Compose 浮层显示提示 (:ui 的 UiToastHost),
  * 鸿蒙端经 napi 桥接 `promptAction.showToast`。
  * 通过本接口在 commonMain 解耦, 各端注册 actual 实现。
  *
  * # 设计
  * - `resId` 用 String 而非 Int: Android 资源 ID 平台特定, commonMain 不可见
  *   安卓端实现可自行从资源名解析, 桌面端直接当字符串显示
- * - 调用线程不限: 安卓实现内部切到主线程, 桌面端在 AWT 事件分发线程显示
+ * - 调用线程不限: 安卓实现内部切到主线程, 桌面端与 iOS 端只写单槽状态, 由 Compose 侧呈现
  *
  * 模式参考 [io.legado.app.help.config.AppConfigProviders]。
  */

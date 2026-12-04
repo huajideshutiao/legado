@@ -57,7 +57,7 @@ fun readFromClipboard(): String? {
  * 获取最顶层 [UIViewController]: 从 keyWindow.rootViewController
  * 遍历 presentedViewController 链取最顶层的 vc。
  *
- * 供 [IosToaster] / [IosFilePicker] 等需 present 的组件共用 (避免各自重复实现)。
+ * 供 [IosFilePicker] 等需 present 的组件共用 (避免各自重复实现)。
  * 拿不到 keyWindow/rootVc 时返回 null, 调用方自行降级。
  */
 fun topMostViewController(): UIViewController? {

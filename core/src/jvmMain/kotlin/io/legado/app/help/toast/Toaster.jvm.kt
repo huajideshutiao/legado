@@ -17,7 +17,7 @@ object DesktopTrayNotifier {
     var sender: ((message: String) -> Boolean)? = null
 
     /**
-     * 主窗口内 toast 宿主 (desktop 模块 DesktopToasts 注入), 优先于托盘气泡:
+     * 窗口内 toast 宿主 (:ui 的 UiToasts 注入), 优先于托盘气泡:
      * 托盘通知受 Windows 通知设置/专注助手影响经常静默不显示, 窗口内 UI toast
      * 才是与 app 端 Toast 语义一致的可靠反馈; 窗口最小化时由宿主自行转 [sender]。
      */
