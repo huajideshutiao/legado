@@ -1,6 +1,5 @@
 package io.legado.app.ui.bookshelf
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -831,12 +830,14 @@ fun ShelfLastUpdateText(time: Long, timeTick: State<Int>) {
  *
  * 对照原版 `iv_in_bookshelf` (item_bookshelf_grid / item_explore_video): 尺寸由调用方给
  * (网格档随封面宽度等比 0.22, 视频档固定 30dp), 由调用方贴在封面左上角。
+ * 条目内着色为主题色。
  */
 @Composable
 fun BookshelfBadge(modifier: Modifier = Modifier) {
-    Image(
+    Icon(
         painter = painterResource(Res.drawable.ic_bookmark),
         contentDescription = null,
+        tint = AppTheme.colors.accent,
         modifier = modifier,
     )
 }
