@@ -3,12 +3,8 @@ package io.legado.app.ui.book.info
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -19,7 +15,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -32,12 +27,10 @@ import coil3.size.Scale
 import coil3.toBitmap
 import io.legado.app.data.entities.Book
 import io.legado.app.help.image.BookImageLoaders
-import io.legado.app.help.image.ImageBitmapLoader
 import io.legado.app.help.image.sourceOrigin
 import io.legado.app.model.stackBlurBitmap
 import io.legado.app.ui.book.info.bookInfoBgOverlay
 import io.legado.app.ui.compose.platform.rememberString
-import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -49,11 +42,10 @@ import kotlinx.coroutines.withContext
  *
  * 包含:
  * - [BookInfoBlurCoverBg]: 模糊封面背景 (Coil3 位图管线模糊 + Compose Image 渲染)
- * - [BookInfoIntroImage]: 简介内整宽图 (Coil3 execute suspend 取 Bitmap)
  *
  * 原 app 端 BookInfoScreen.kt 中的对应私有 Composable 已删除, 视觉/逻辑完全等价保留。
  * (书籍详情封面原也有 app 端 BookInfoCover 透传实现, 已随封面统一 SharedBookCover 删除,
- * 现直接走 shared 端 [io.legado.app.ui.book.info.BookInfoCover] 统一实现。)
+ * 简介内整宽图同样已改走 shared `SharedIntroImage`。)
  *
  * getDisplayCover / getRealAuthor 扩展直接复用 shared commonMain 的同名扩展,
  * 无需在 app 端重新定义 (shared 已下沉)。
@@ -144,45 +136,3 @@ private const val BG_BLUR_RADIUS = 20
 
 /** 工作纹理长边上限: 未变换原图量级的采样上限, 与容器尺寸无关。 */
 private const val BG_WORK_MAX_LONG_SIDE = 1600
-
-/**
- * 简介内整宽图: Glide 异步加载 Bitmap, 渲染为 Compose Image (可点击查看大图)。
- *
- * 替代原 `IntroImage(src, onClick)`, 视觉/逻辑等价保留。
- *
- * @param src 图片 URL
- * @param onClick 点击查看大图回调 (派发到 actions.onShowPhoto(src))
- */
-@Composable
-fun BookInfoIntroImage(
-    src: String,
-    onClick: () -> Unit,
-) {
-    var bitmap by remember(src) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(src) {
-        // 走 ImageBitmapLoader (内置栅格解码 + androidsvg 兜底, 与图片查看器同链路); data: URI 早返回
-        val bmp = ImageBitmapLoader().loadBitmap(
-            url = src,
-            book = null,
-            bookSource = null,
-            isCover = false,
-            widthPx = 0,
-            heightPx = 0,
-            useBitmapCache = true,
-        )
-        bitmap = bmp?.asAndroidBitmap()
-    }
-    bitmap?.let {
-        DisableSelection {
-            Image(
-                bitmap = it.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.FillWidth,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = DesignTokens.spacingXs)
-                    .clickable(onClick = onClick),
-            )
-        }
-    }
-}

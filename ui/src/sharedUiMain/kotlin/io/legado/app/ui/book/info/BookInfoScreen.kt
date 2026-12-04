@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.info
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,6 +38,7 @@ import androidx.compose.material.IconButton
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -49,6 +51,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
@@ -83,6 +87,7 @@ import io.legado.app.ui.compose.platform.platformStatusBarHeight
 import io.legado.app.ui.compose.platform.platformStatusBarPadding
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
+import io.legado.app.ui.reader.ReaderImageActionMenu
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.splitNotBlank
 import legado.ui.generated.resources.Res
@@ -149,10 +154,7 @@ import org.jetbrains.compose.resources.stringResource
  *     → blurCoverBgSlot: @Composable (Modifier) -> Unit
  *   - InfoCover 中的封面渲染 (原 app 端 ShelfCover)
  *     → coverSlot: @Composable (Book?, Modifier) -> Unit (现默认 SharedBookCover)
- *   - IntroImage: Glide + asBitmap + CustomTarget<Bitmap>
- *     → introImageSlot: @Composable (src: String, onClick: () -> Unit) -> Unit
  */
-
 /**
  * 书籍详情页展示状态。
  *
@@ -265,10 +267,10 @@ val LocalBookInfoActions = compositionLocalOf<BookInfoUiActions> {
  * 竖屏=模糊封面背景+纵向头部(bookInfoHorizontalLayout 时横向)，横屏=左右分栏。
  *
  * 下沉自 app 端原 `BookInfoScreen(activity: BookInfoActivity)`，将 `BookInfoActivity`
- * 直接依赖拆为 [state] (展示状态) + [actions] (交互回调) + 三个 slot (Android 专属
- * Glide/AndroidView 注入)，去除 Android `Context` / `AppConfig` / `activity` 依赖。
+ * 直接依赖拆为 [state] (展示状态) + [actions] (交互回调) + 两个 slot (模糊背景由平台注入,
+ * 封面渲染委托 `LocalBookCoverSlot`)，去除 Android `Context` / `AppConfig` / `activity` 依赖。
  *
- * 视觉/布局/动画/手势/状态管理完全与 app 端原版一致 (宽高/边距/颜色/层级)。
+ * 视觉/布局/动画/手势/状态管理对照 app 端原版 (简介图未出图时的占位属本仓新增, 原版无占位)。
  *
  * @param blurCoverBgSlot 模糊封面背景 (位图模糊 + 绘制期压暗/渐变蒙版, L3)
  *   - 调用方传入 modifier 已经包含尺寸约束 (fillMaxSize / fillMaxWidth+height(300.dp))
@@ -276,8 +278,6 @@ val LocalBookInfoActions = compositionLocalOf<BookInfoUiActions> {
  * @param coverSlot 书籍封面 (默认 SharedBookCover)
  *   - 调用方传入的 modifier 已包含 height(144.dp)/clip/background/clickable
  *   - slot 内部自行从 state 读 coverTick/inBookshelf 等
- * @param introImageSlot 简介内整宽图 (Glide + CustomTarget<Bitmap>, L3)
- *   - 调用方只传 src 和点击回调, slot 内部自行处理加载与渲染
  * @param onBlurCoverPaintedChange 模糊封面背景是否已绘制: 由本页面按 slot 的绘制事实上报,
  *   路由层据此定页顶状态栏图标明暗
  */
@@ -287,7 +287,6 @@ fun BookInfoScreen(
     actions: BookInfoUiActions,
     blurCoverBgSlot: @Composable (Modifier, Boolean) -> Unit,
     coverSlot: @Composable (Book?, Modifier) -> Unit,
-    introImageSlot: @Composable (String, () -> Unit) -> Unit,
     /**
      * 模糊封面背景是否已绘制。页面按它定状态栏图标明暗 (原版该分支页顶是深色封面背景,
      * 图标必须用浅色), 故由路由层据本回调下发给窗口。
@@ -328,22 +327,47 @@ fun BookInfoScreen(
         blurredCoverPainted -> palette?.topBarFg ?: Color.White
         else -> AppTheme.colors.primaryText
     }
+    // 菜单生命周期绑本页: 返回/旋转等任何摘除路径都要关掉它, 否则浮层会留在下一屏
+    DisposableEffect(Unit) {
+        onDispose { ReaderImageActionMenu.dismiss() }
+    }
     CompositionLocalProvider(
         LocalBookInfoActions provides actions,
         LocalBookCoverPalette provides palette,
         LocalBlurCoverPainted provides blurPainted,
         LocalCoverLoaded provides onCoverLoaded,
     ) {
-        if (state.isLandscape) {
-            LandscapeLayout(
-                state, actions, titleColor,
-                blurCoverBgSlot, coverSlot, introImageSlot,
-            )
-        } else {
-            PortraitLayout(
-                state, actions, titleColor,
-                blurCoverBgSlot, coverSlot, introImageSlot,
-            )
+        Box(
+            Modifier
+                .fillMaxSize()
+                // 尺寸变化后锚点坐标失效 (桌面缩放/分屏): 直接关菜单, 重新长按即可
+                // (dismiss 幂等, 菜单未开时写入 null 不产生变化通知)
+                .onSizeChanged { ReaderImageActionMenu.dismiss() },
+        ) {
+            if (state.isLandscape) {
+                LandscapeLayout(
+                    state, actions, titleColor,
+                    blurCoverBgSlot, coverSlot,
+                )
+            } else {
+                PortraitLayout(
+                    state, actions, titleColor,
+                    blurCoverBgSlot, coverSlot,
+                )
+            }
+            // 图片长按菜单的取消入口: 阅读页由页内手势层负责点卡外关闭, 详情页没有该层,
+            // 故菜单显示期间铺一层拦截 —— 点空白处只关菜单, 不触发页面动作。
+            // 代价: 菜单开着时本页不可滚动/不可下拉刷新, 与阅读页"手势继续"不同 (对齐原版
+            // 浮动 ActionMode 吞外部触摸并关闭的行为)。
+            if (ReaderImageActionMenu.request != null) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures { ReaderImageActionMenu.dismiss() }
+                        },
+                )
+            }
         }
     }
 }
@@ -355,7 +379,6 @@ private fun PortraitLayout(
     titleColor: Color,
     blurCoverBgSlot: @Composable (Modifier, Boolean) -> Unit,
     coverSlot: @Composable (Book?, Modifier) -> Unit,
-    introImageSlot: @Composable (String, () -> Unit) -> Unit,
 ) {
     val pullState = rememberPullToRefreshState()
     val isRefreshing = state.refreshing
@@ -391,7 +414,7 @@ private fun PortraitLayout(
                         ActionsRow(state, actions, Modifier.padding(horizontal = DesignTokens.spacingDefault))
                         KindsSection(state, actions, Modifier.padding(horizontal = DesignTokens.spacingDefault))
                         IntroSection(
-                            state, actions, introImageSlot,
+                            state, actions,
                             Modifier.padding(start = DesignTokens.spacingLg, end = DesignTokens.spacingDefault, bottom = DesignTokens.spacingDefault),
                         )
                         // 底部按钮悬浮，滚动内容留出等高空间(原 scrollView bottom padding)
@@ -419,7 +442,6 @@ private fun LandscapeLayout(
     titleColor: Color,
     blurCoverBgSlot: @Composable (Modifier, Boolean) -> Unit,
     coverSlot: @Composable (Book?, Modifier) -> Unit,
-    introImageSlot: @Composable (String, () -> Unit) -> Unit,
 ) {
     Row(Modifier.fillMaxSize()) {
         // 左半:模糊背景铺满 + 标题栏 + 居中头部
@@ -468,7 +490,7 @@ private fun LandscapeLayout(
                     Spacer(Modifier.height(platformStatusBarHeight()))
                     ActionsRow(state, actions, Modifier)
                     KindsSection(state, actions, Modifier)
-                    IntroSection(state, actions, introImageSlot, Modifier.padding(start = DesignTokens.spacingDefault, bottom = DesignTokens.spacingDefault))
+                    IntroSection(state, actions, Modifier.padding(start = DesignTokens.spacingDefault, bottom = DesignTokens.spacingDefault))
                     Spacer(Modifier.height(64.dp))
                     Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
                 }
@@ -947,7 +969,6 @@ private class IntroImagePart(val src: String, val onclick: String? = null) : Int
 private fun IntroSection(
     state: BookInfoUiState,
     actions: BookInfoUiActions,
-    introImageSlot: @Composable (String, () -> Unit) -> Unit,
     modifier: Modifier,
 ) {
     val intro = state.book?.getDisplayIntro()
@@ -972,9 +993,9 @@ private fun IntroSection(
                     is IntroImagePart -> {
                         // 源站自定义 onclick: 与 button 同通道执行 evalJS; 无则查看大图
                         if (!part.onclick.isNullOrBlank()) {
-                            introImageSlot(part.src) { actions.onDispatchIntroAction(part.onclick) }
+                            SharedIntroImage(part.src) { actions.onDispatchIntroAction(part.onclick) }
                         } else {
-                            introImageSlot(part.src) { actions.onShowPhoto(part.src) }
+                            SharedIntroImage(part.src) { actions.onShowPhoto(part.src) }
                         }
                     }
                 }

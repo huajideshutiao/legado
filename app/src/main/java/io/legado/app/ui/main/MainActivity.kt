@@ -79,9 +79,7 @@ import io.legado.app.ui.association.LegadoDeepLinkHandler
 import io.legado.app.ui.book.audio.AudioPlayPlatformProviders
 import io.legado.app.ui.book.audio.SharedAudioPlayPlatformProvider
 import io.legado.app.ui.book.info.BookInfoBlurCoverBg
-import io.legado.app.ui.book.info.BookInfoIntroImage
 import io.legado.app.ui.book.info.LocalBlurCoverBgSlot
-import io.legado.app.ui.book.info.LocalIntroImageSlot
 import io.legado.app.ui.book.manga.AndroidMangaReaderPlatform
 import io.legado.app.ui.book.manga.MangaReaderScreenModel
 import io.legado.app.ui.book.manga.extension.MangaExtensionServiceProviders
@@ -539,10 +537,6 @@ class MainActivity : BaseComposeActivity(imageBg = false) {
                 // 注入 app 端 BookInfoBlurCoverBg 到 shared 路由 (详情页模糊背景), 覆盖 LocalBlurCoverBgSlot 兜底
                 LocalBlurCoverBgSlot provides { book, coverTick, inBookshelf, isEInkMode, modifier, land ->
                     BookInfoBlurCoverBg(book, coverTick, inBookshelf, isEInkMode, modifier, land)
-                },
-                // 注入 app 端 BookInfoIntroImage 到 shared 路由 (详情页简介图), 覆盖 LocalIntroImageSlot 兜底
-                LocalIntroImageSlot provides { src, onClick ->
-                    BookInfoIntroImage(src, onClick)
                 },
             ) {
                 LegadoApp(

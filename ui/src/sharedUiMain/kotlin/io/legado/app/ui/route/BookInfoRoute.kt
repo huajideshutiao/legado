@@ -41,7 +41,6 @@ import io.legado.app.ui.book.info.BookInfoScreenModel
 import io.legado.app.ui.book.info.BookInfoUiActions
 import io.legado.app.ui.book.info.BookInfoUiEvent
 import io.legado.app.ui.book.info.LocalBlurCoverBgSlot
-import io.legado.app.ui.book.info.LocalIntroImageSlot
 import io.legado.app.ui.book.manage.ShelfDeleteConfirmDialog
 import io.legado.app.ui.book.manage.ShelfDeleteRequest
 import io.legado.app.ui.book.manage.confirmShelfDelete
@@ -805,11 +804,10 @@ fun BookInfoRoute(
         launch { FlowBus.with(EventBus.BOOKSHELF_REFRESH).collect { coverConfigTick++ } }
     }
 
-    // L3: 模糊封面背景 / 简介图依赖平台 Glide/AndroidView, 由平台通过 CompositionLocal 注入;
-    // 封面统一走 BookInfoCover (内部委托 LocalBookCoverSlot 默认 SharedBookCover)
+    // 模糊封面背景依赖平台 Glide/AndroidView, 由平台通过 CompositionLocal 注入;
+    // 封面统一走 BookInfoCover (内部委托 LocalBookCoverSlot 默认 SharedBookCover), 简介图各端共用 SharedIntroImage
     val isEInkMode = screenState.isEInkMode
     val blurCoverBgSlot = LocalBlurCoverBgSlot.current
-    val introImageSlot = LocalIntroImageSlot.current
     // 本页封面端点在这里认下共享身份: 页转场 token 来自 entry (发起方卡片交出), 大图 token 本页自签
     // 状态栏图标明暗: 页顶展示模糊封面背景图时用浅色图标 (图上叠了压暗蒙层), 否则按主题底色
     // 亮度定 (底色浅 → 深色图标), 对齐原版 applyDevFeatLayout 的两支 setLightStatusBar。
@@ -848,9 +846,6 @@ fun BookInfoRoute(
             BookInfoCover(book, state.coverTick + coverConfigTick, modifier)
         },
         onBlurCoverPaintedChange = { blurCoverPainted = it },
-        introImageSlot = { src, onClick ->
-            introImageSlot(src, onClick)
-        },
     )
     } // CompositionLocalProvider(封面共享身份)
 

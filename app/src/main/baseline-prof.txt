@@ -24720,7 +24720,6 @@ HSPLio/legado/app/ui/book/group/GroupViewModelShared;-><init>(Lkotlinx/coroutine
 Lio/legado/app/ui/book/info/LocalBookInfoSlotsKt;
 HSPLio/legado/app/ui/book/info/LocalBookInfoSlotsKt;-><clinit>()V
 HSPLio/legado/app/ui/book/info/LocalBookInfoSlotsKt;->getLocalBlurCoverBgSlot()Landroidx/compose/runtime/ProvidableCompositionLocal;
-HSPLio/legado/app/ui/book/info/LocalBookInfoSlotsKt;->getLocalIntroImageSlot()Landroidx/compose/runtime/ProvidableCompositionLocal;
 Lio/legado/app/ui/book/info/LocalBookInfoSlotsKt$$ExternalSyntheticLambda0;
 HSPLio/legado/app/ui/book/info/LocalBookInfoSlotsKt$$ExternalSyntheticLambda0;-><init>()V
 Lio/legado/app/ui/book/info/LocalBookInfoSlotsKt$$ExternalSyntheticLambda1;

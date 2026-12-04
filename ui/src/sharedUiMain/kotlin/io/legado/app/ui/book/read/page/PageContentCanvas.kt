@@ -107,12 +107,7 @@ fun PageContentCanvas(
         ensureTextLayoutCache(textPage, textMeasurer, style, density)
     }
 
-    // 正文图失败占位: 对齐原版 ImageProvider.errorBitmap (image_loading_error 资源图)。
-    // 组合期解码一次并缓存 (Canvas onDraw 非组合上下文不能加载资源, 也避免每帧解码);
-    // 解码完成后重组触发 Canvas 重绘, 失败图从灰块切换到错误图。
-    val failedImage by produceState<ImageBitmap?>(null) {
-        value = runCatching { Res.readBytes("drawable/image_loading_error.png").decodeToImageBitmap() }.getOrNull()
-    }
+    val failedImage = rememberImageErrorPlaceholder()
     // 本页的图片引用: 本渲染位持有当前可见的每一张图 (含来自字节表的), 字节表只是复用池。
     // 生命周期 = 本页在本渲染窗口内的可见期, 页切走/槽销毁/会话变化即重新同步。
     val pageImages = rememberRenderedPageImages()
@@ -641,7 +636,6 @@ private fun DrawScope.drawBasePageContent(
                     column = column,
                     lineTop = lineTop,
                     lineHeight = lineHeight,
-                    placeholderColor = style.textColor,
                     failedImage = failedImage,
                     renderedImage = renderedImages(column.src),
                 )
@@ -870,7 +864,7 @@ private fun DrawScope.drawTextColumn(
  * 超出字节预算的图不进表, 由本渲染位（组合内的持有）自己持有, 随页/槽离开即释放;
  * 多个同时可见的图各持各的，不会互相顶掉。
  *
- * 加载中画灰色占位块，取图失败绘制 image_loading_error 错误图
+ * 未取到图时不铺底色；取图失败绘制 image_loading_error 错误图
  * （对照 app 端 ImageProvider 的 errorBitmap，按原图占位矩形等比居中）。
  *
  * 缩放比例：保持原图宽高比，按 containerW/containerH 中较小者缩放，
@@ -880,7 +874,6 @@ private fun DrawScope.drawImageColumn(
     column: ImageColumn,
     lineTop: Float,
     lineHeight: Float,
-    placeholderColor: Color,
     failedImage: ImageBitmap?,
     renderedImage: ImageBitmap?,
 ) {
@@ -890,7 +883,7 @@ private fun DrawScope.drawImageColumn(
     val bitmap = renderedImage ?: ReaderImageCache.peek(column.src)
     if (bitmap == null) {
         val failed = ReaderImageCache.isFailed(column.src)
-        drawImagePlaceholder(column.start, lineTop, containerW, containerH, placeholderColor, failed, failedImage)
+        drawImagePlaceholder(column.start, lineTop, containerW, containerH, failed, failedImage)
         return
     }
     val bW = bitmap.width.toFloat()
@@ -914,27 +907,18 @@ private fun DrawScope.drawImageColumn(
     )
 }
 
-/** 图片占位：加载中为浅色实块（本地增强，原版无加载中占位）；失败时再叠错误图
- * （对齐原版 ImageProvider 的 errorBgPaint 灰底 + errorBitmap 直画语义）。 */
+/** 图片占位：未取到图时不铺底色；取图失败画错误图（按自身宽高比在容器矩形内等比居中）。 */
 private fun DrawScope.drawImagePlaceholder(
     left: Float,
     top: Float,
     width: Float,
     height: Float,
-    color: Color,
     failed: Boolean,
     errorImage: ImageBitmap?,
 ) {
     if (width <= 0f || height <= 0f) return
-    drawRect(
-        color = color.copy(alpha = 0.08f),
-        topLeft = Offset(left, top),
-        size = Size(width, height),
-    )
     if (!failed) return
     val image = errorImage ?: return
-    // 对齐原版 drawBitmap(bitmap, null, cachedRectF, paint) 语义: 错误图按自身宽高比在
-    // 容器矩形内等比居中 (image_loading_error 512×512 即正方形), 与正常图片列居中缩放算法一致
     val scale = (width / image.width).coerceAtMost(height / image.height)
     val drawW = image.width * scale
     val drawH = image.height * scale
@@ -995,3 +979,16 @@ private fun DrawScope.drawReviewColumn(
     // 缓存布局零 measure 重放
     drawText(layout.layout, topLeft = countTopLeft)
 }
+
+/**
+ * 正文图失败占位位图: 组合期解码一次并缓存。
+ *
+ * Canvas 的绘制期不能加载资源, 每帧解码又是纯浪费; 解码完成后重组触发重绘, 失败图才画得出来。
+ */
+@Composable
+internal fun rememberImageErrorPlaceholder(): ImageBitmap? =
+    produceState<ImageBitmap?>(null) {
+        value = runCatching {
+            Res.readBytes("drawable/image_loading_error.png").decodeToImageBitmap()
+        }.getOrNull()
+    }.value

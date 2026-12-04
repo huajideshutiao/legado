@@ -1,36 +1,62 @@
 package io.legado.app.ui.book.info
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.text.style.TextOverflow
 import io.legado.app.data.entities.Book
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.image.ImageBitmapLoader
+import io.legado.app.help.image.clearImageLoadFailed
+import io.legado.app.help.toast.Toasters
 import io.legado.app.ui.bookshelf.CoverSlotRatio
 import io.legado.app.ui.bookshelf.LocalBookCoverSlot
+import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
+import io.legado.app.ui.reader.ReaderImageActionMenu
+import io.legado.app.ui.reader.ReaderImageActions
+import io.legado.app.ui.reader.readerMenuAnchor
+import io.legado.app.ui.root.PlatformServiceProviders
+import io.legado.app.ui.root.imageSaveFileName
+import kotlinx.coroutines.launch
+import legado.ui.generated.resources.Res
+import legado.ui.generated.resources.image_loading_error
+import legado.ui.generated.resources.loading_error
+import org.jetbrains.compose.resources.painterResource
+import org.jetbrains.compose.resources.stringResource
 
 /*
- * BookInfoScreen L3 slot 的 CompositionLocal: 模糊封面背景 + 简介内整宽图。
+ * BookInfoScreen L3 slot 的 CompositionLocal: 模糊封面背景。
  *
  * 宿主端用 [CompositionLocalProvider] 覆盖注入平台实现 —— 模糊封面背景: app `BookInfoBlurCoverBg`,
- * desktop/iOS/鸿蒙 `SharedBlurCoverBg`; 简介内整宽图: 各端共用 `SharedIntroImage`。
+ * desktop/iOS/鸿蒙 `SharedBlurCoverBg`。简介内整宽图各端共用 `SharedIntroImage`, 不经 slot。
  * 供 shared 路由 [io.legado.app.ui.route.BookInfoRoute] 渲染, 避免 shared 路由硬编码平台组件。
  *
  * 模式参考 [io.legado.app.ui.bookshelf.LocalBookCoverSlot] / [io.legado.app.ui.browser.LocalWebViewSlot]。
@@ -78,22 +104,11 @@ fun BookInfoCover(
 }
 
 /**
- * 简介内整宽图 slot。
+ * 简介内整宽图: 走 [ImageBitmapLoader] 加载, 渲染为 Compose Image。
  *
- * 签名 `(String, () -> Unit) -> Unit` 对齐 [BookInfoScreen] 的 introImageSlot:
- * - String: 图片 URL/路径
- * - () -> Unit: 点击查看大图回调
- */
-val LocalIntroImageSlot =
-    staticCompositionLocalOf<@Composable (String, () -> Unit) -> Unit> {
-        @Composable { src, onClick -> SharedIntroImage(src, onClick) }
-    }
-
-/**
- * 简介内整宽图默认实现: 走 [BookImageLoaders] 加载, 失败/未注册时回退文本占位。
- *
- * 各端已注册自己的 [BookImageLoader] (desktop/iOS 为 Coil3 版, 鸿蒙为图像管线版);
- * 加载中或失败时显示浅灰底占位。
+ * 单击查看大图; 长按弹与正文图片同一套浮动菜单 (查看/刷新/保存), 见 [ReaderImageActionMenu]。
+ * 未出图分两态, 共用同一占位高度 (不跳变): 加载中显示截断的图片地址, 加载失败显示错误图。
+ * 两态均不铺底色。
  */
 @Composable
 fun SharedIntroImage(
@@ -101,10 +116,17 @@ fun SharedIntroImage(
     onClick: () -> Unit,
 ) {
     var bitmap by remember(src) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(src) {
+    var failed by remember(src) { mutableStateOf(false) }
+    // 刷新: 撤销失败记录后重跑一次加载 (失败表会挡下 10 分钟内的重试)
+    var reloadTick by remember(src) { mutableIntStateOf(0) }
+    var rootOffset by remember { mutableStateOf(Offset.Zero) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(src, reloadTick) {
         if (src.isBlank()) return@LaunchedEffect
+        bitmap = null
+        failed = false
         // 走 ImageBitmapLoader (内置栅格解码 + svg 兜底, 各端一致); data: URI 早返回解析
-        bitmap = ImageBitmapLoader().loadBitmap(
+        val bmp = ImageBitmapLoader().loadBitmap(
             url = src,
             book = null,
             bookSource = null,
@@ -113,7 +135,59 @@ fun SharedIntroImage(
             heightPx = 0,
             useBitmapCache = true,
         )
+        bitmap = bmp
+        failed = bmp == null
     }
+    // 单击与长按由同一个点击识别器处理 (两个识别器叠加会让内层先消费按下, 单击失效);
+    // 长按点由 Initial 通道的观察节点记录 —— 该通道不消费事件, 不影响点击识别
+    val currentOnClick by rememberUpdatedState(onClick)
+    val pressPoint = remember { mutableStateOf(Offset.Zero) }
+    val imageInput = Modifier
+        .onGloballyPositioned { rootOffset = it.positionInRoot() }
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                pressPoint.value = awaitFirstDown(pass = PointerEventPass.Initial).position
+            }
+        }
+        .combinedClickable(
+            onClick = { currentOnClick() },
+            onLongClick = {
+                val point = rootOffset + pressPoint.value
+                ReaderImageActionMenu.show(
+                    // 与正文图片长按同一锚点规则 (长按点周围 40px 方区)
+                    anchor = readerMenuAnchor(point.x, point.y),
+                    actions = ReaderImageActions(
+                        view = { currentOnClick() },
+                        refresh = {
+                            clearImageLoadFailed(src)
+                            reloadTick++
+                        },
+                        save = {
+                            scope.launch {
+                                val bytes = ImageBitmapLoader()
+                                    .loadBytes(src, null, null, isCover = false)
+                                if (bytes == null) {
+                                    Toasters.get().toast("保存图片失败")
+                                } else {
+                                    val files = PlatformServiceProviders.get().files
+                                    when (
+                                        files.saveImageToUser(
+                                            imageSaveFileName(src, bytes), bytes
+                                        )
+                                    ) {
+                                        true -> Toasters.get().toast("保存成功")
+                                        false -> Toasters.get().toast("保存图片失败")
+                                        else -> Unit
+                                    }
+                                }
+                            }
+                        },
+                    ),
+                    // 详情页不在阅读页内, 不走阅读页的"取消选择"收尾
+                    onFinish = {},
+                )
+            },
+        )
     val bmp = bitmap
     if (bmp != null) {
         DisableSelection {
@@ -124,26 +198,37 @@ fun SharedIntroImage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = DesignTokens.spacingXs)
-                    .clickable(onClick = onClick),
+                    .then(imageInput),
             )
         }
     } else {
-        // 占位: 加载中/失败/无 loader 时显示浅灰底
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = DesignTokens.spacingXs)
-                .background(Color(0xFFEEEEEE))
-                .clickable(onClick = onClick),
-            contentAlignment = Alignment.Center,
-        ) {
-            // 不引入新 string key, 直接用 src 截断显示
-            val display = src.takeIf { it.isNotBlank() }
-                ?.let { if (it.length > 40) it.take(40) + "..." else it } ?: ""
-            androidx.compose.material.Text(
-                text = display,
-                color = Color(0xFF666666),
-            )
+        // 未出图: 两态共用同一高度且不铺底色, 加载完成/失败切换时简介不抽动
+        DisableSelection {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(DesignTokens.viewHeightMax)
+                    .then(imageInput),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (failed) {
+                    Image(
+                        painter = painterResource(Res.drawable.image_loading_error),
+                        contentDescription = stringResource(Res.string.loading_error),
+                        modifier = Modifier.size(DesignTokens.viewHeightMax),
+                    )
+                } else {
+                    // 不引入新 string key: 只显示地址前段, 超长由 ellipsis 收尾
+                    // (data: URI 会很长, 整段交给单行排版只是浪费); 截到代理对前避免半个字符
+                    Text(
+                        text = src.take(40).dropLastWhile { it.isHighSurrogate() },
+                        color = AppTheme.colors.primaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = DesignTokens.spacingDefault),
+                    )
+                }
+            }
         }
     }
 }

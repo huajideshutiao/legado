@@ -62,3 +62,8 @@ fun markImageLoadFailed(key: String) {
         }
     }
 }
+
+/** 撤销该 key 的失败记录 (用户显式重试时调用, 使其立即可重新请求)。 */
+fun clearImageLoadFailed(key: String) {
+    failedRef.casUpdate { cur -> if (cur.containsKey(key)) cur - key else cur }
+}

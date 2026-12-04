@@ -45,15 +45,18 @@ class ReaderImageActions(
 )
 
 /**
- * 统一装配查看/刷新/保存/可选目录动作，固定顺序并保证动作异常时仍关闭菜单、取消页内选择。
+ * 统一装配查看/刷新/保存/可选目录动作，固定顺序并保证动作异常时仍关闭菜单。
+ *
+ * @param onFinish 菜单收尾 (默认取消阅读页选择; 非阅读页调用方传空实现)
  */
 fun buildReaderImageActionMenuRequest(
     anchor: Rect,
     actions: ReaderImageActions,
+    onFinish: () -> Unit = { ReadBookEvents.postSelectionCancel() },
 ): ImageActionMenuRequest {
     fun finish() {
         ReaderImageActionMenu.dismiss()
-        ReadBookEvents.postSelectionCancel()
+        onFinish()
     }
 
     fun entry(labelKey: String, action: () -> Unit) =
@@ -84,8 +87,8 @@ object ReaderImageActionMenu {
         this.request = request
     }
 
-    fun show(anchor: Rect, actions: ReaderImageActions) {
-        show(buildReaderImageActionMenuRequest(anchor, actions))
+    fun show(anchor: Rect, actions: ReaderImageActions, onFinish: () -> Unit = { ReadBookEvents.postSelectionCancel() }) {
+        show(buildReaderImageActionMenuRequest(anchor, actions, onFinish))
     }
 
     fun dismiss() {
