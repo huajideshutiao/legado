@@ -88,30 +88,7 @@ interface BaseSource : JsExtensionsCommon {
         return this
     }
 
-    fun loginUi(): List<RowUi>? {
-        val uiStr = loginUi ?: return null
-        val json = try {
-            when {
-                uiStr.startsWith("@js:") -> evalJS(uiStr.substring(4)).toString()
-                uiStr.startsWith("<js>") -> evalJS(
-                    uiStr.substring(4, uiStr.lastIndexOf("<"))
-                ).toString()
-
-                else -> uiStr
-            }
-        } catch (e: Exception) {
-            AppLog.put("执行登录UI规则出错\n$e", e)
-            return null
-        }
-        // 复刻原 GSON.fromJsonArray<RowUi>(json).onFailure { it.printStackTraceOnDebug() }.getOrNull()
-        // KS_JSON.decodeFromString 抛异常时打印 debug 并返回 null
-        return try {
-            KS_JSON.decodeFromString<List<RowUi>>(json)
-        } catch (e: Exception) {
-            e.printStackTraceOnDebug()
-            null
-        }
-    }
+    fun loginUi(): List<RowUi>? = loginUi {}
 
     fun getLoginJs(): String? {
         val loginJs = loginUrl
@@ -126,20 +103,7 @@ interface BaseSource : JsExtensionsCommon {
     /**
      * 调用login函数 实现登录请求
      */
-    fun login() {
-        val loginJs = getLoginJs()
-        if (!loginJs.isNullOrBlank()) {
-            // 移除 @Language("js") (org.intellij.lang.annotations 为 JDK 注解, commonMain 不可用)
-            val js = """$loginJs
-                if(typeof login=='function'){
-                    login.apply(this);
-                } else {
-                    throw('Function login not implements!!!')
-                }
-            """.trimIndent()
-            evalJS(js)
-        }
-    }
+    fun login() = login {}
 
     /**
      * 解析header规则
@@ -339,5 +303,42 @@ interface BaseSource : JsExtensionsCommon {
      */
     fun showSourceVariableDialog() {
         FlowBus.with(EventBus.SOURCE_UI_REQUEST).tryEmit(SourceUiRequest.SourceVariable(this))
+    }
+}
+
+fun BaseSource.loginUi(bindingsConfig: JsBindings.() -> Unit): List<RowUi>? {
+    val uiStr = loginUi ?: return null
+    val json = try {
+        when {
+            uiStr.startsWith("@js:") -> evalJS(uiStr.substring(4), bindingsConfig).toString()
+            uiStr.startsWith("<js>") -> evalJS(
+                uiStr.substring(4, uiStr.lastIndexOf("<")), bindingsConfig
+            ).toString()
+
+            else -> uiStr
+        }
+    } catch (e: Exception) {
+        AppLog.put("执行登录UI规则出错\n$e", e)
+        return null
+    }
+    return try {
+        KS_JSON.decodeFromString<List<RowUi>>(json)
+    } catch (e: Exception) {
+        e.printStackTraceOnDebug()
+        null
+    }
+}
+
+fun BaseSource.login(bindingsConfig: JsBindings.() -> Unit) {
+    val loginJs = getLoginJs()
+    if (!loginJs.isNullOrBlank()) {
+        val js = """$loginJs
+            if(typeof login=='function'){
+                login.apply(this);
+            } else {
+                throw('Function login not implements!!!')
+            }
+        """.trimIndent()
+        evalJS(js, bindingsConfig)
     }
 }

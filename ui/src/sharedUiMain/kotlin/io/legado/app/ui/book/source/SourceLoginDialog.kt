@@ -32,12 +32,15 @@ import io.legado.app.constant.EventBus
 import io.legado.app.data.entities.BaseBook
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.login
+import io.legado.app.data.entities.loginUi
 import io.legado.app.data.entities.rule.FlexChildStyle
 import io.legado.app.data.entities.rule.RowUi
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.coroutine.printStackTraceOnDebug
 import io.legado.app.help.toast.Toasters
+import io.legado.app.model.script.JsBindings
 import io.legado.app.model.script.runScriptWithContext
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.compose.component.AppAlertDialog
@@ -196,6 +199,7 @@ class SourceLoginFormState {
  * @param onOpenUrl 按钮行 action 为绝对 URL 时调用, 由各端打开浏览器/WebView
  * @param book JS 上下文 book 绑定 (可空, 对应 app 端 IntentData.book)
  * @param chapter JS 上下文 chapter 绑定 (可空, 对应 app 端 IntentData.chapter)
+ * @param baseUrl 登录脚本的页面地址，未提供时使用源地址
  */
 @Composable
 fun SourceLoginDialog(
@@ -207,6 +211,7 @@ fun SourceLoginDialog(
     // 表单状态 (登录数据/行) 由调用方持有: 对话框被挂起 (登录 JS startBrowser 推 WebView
     // 路由盖住) 再恢复时保留用户已输入的值, 对照原版 DialogFragment 存活语义
     formState: SourceLoginFormState = remember { SourceLoginFormState() },
+    baseUrl: String? = null,
 ) {
     val colors = AppTheme.colors
     // 登录/按钮 JS 需在对话框关闭后继续执行 (登录流程打开内部浏览器时会先关闭对话框,
@@ -231,8 +236,12 @@ fun SourceLoginDialog(
     var headerToShow by remember { mutableStateOf<String?>(null) }
     var showAppLog by remember { mutableStateOf(false) }
 
+    val bindingsConfig: JsBindings.() -> Unit = {
+        baseUrl?.let { put("baseUrl", it) }
+    }
+
     suspend fun rebuild() {
-        formState.loginUi = runCatching { source.loginUi() }.getOrNull()
+        formState.loginUi = runCatching { source.loginUi(bindingsConfig) }.getOrNull()
         val info = source.getLoginInfoMap()
         loginData.clear()
         formState.loginUi?.forEach { rowUi ->
@@ -275,6 +284,7 @@ fun SourceLoginDialog(
                 runCatching {
                     runScriptWithContext {
                         source.evalJS("$loginJS\n$buttonFunctionJS") {
+                            bindingsConfig()
                             put("result", { formState.collectLoginData() })
                             put("book", book)
                             put("chapter", chapter)
@@ -302,7 +312,7 @@ fun SourceLoginDialog(
                 return@launch
             }
             try {
-                runScriptWithContext { source.login() }
+                runScriptWithContext { source.login(bindingsConfig) }
                 Toasters.get().toast(successText)
                 withContext(mainDispatcher) { onDismiss() }
             } catch (e: Exception) {

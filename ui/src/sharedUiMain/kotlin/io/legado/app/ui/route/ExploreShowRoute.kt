@@ -233,7 +233,7 @@ fun ExploreShowRoute(
             // 菜单 - 书源登录: 统一登录入口, URL 登录桌面端直开登录窗口 (2026-08-07)
             override fun onLogin() {
                 val source = vm.bookSource ?: return
-                showSourceLogin(source.bookSourceUrl, source)
+                showSourceLogin(source.bookSourceUrl, source, baseUrl = vm.loginBaseUrl)
             }
 
             // 对照 Activity.switchLayout: viewModel.switchLayout() + exploreStyle 更新

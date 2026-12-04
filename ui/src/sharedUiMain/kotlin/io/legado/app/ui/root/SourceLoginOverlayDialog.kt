@@ -166,6 +166,7 @@ internal fun SourceLoginOverlayContent(overlay: AppOverlay.Dialog, navigator: Ap
         book = book,
         chapter = chapter,
         formState = loginFormState,
+        baseUrl = context?.baseUrl,
     )
 }
 

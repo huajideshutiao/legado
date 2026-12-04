@@ -25,6 +25,7 @@ data class SourceLoginContext(
     val source: BaseSource,
     val book: BaseBook? = null,
     val chapter: BookChapter? = null,
+    val baseUrl: String? = null,
 ) {
     companion object {
         /** 存入 [IntentData] 并返回 Overlay payload 用的 key */
@@ -32,7 +33,8 @@ data class SourceLoginContext(
             source: BaseSource,
             book: BaseBook? = null,
             chapter: BookChapter? = null,
-        ): String = IntentData.put(SourceLoginContext(source, book, chapter))
+            baseUrl: String? = null,
+        ): String = IntentData.put(SourceLoginContext(source, book, chapter, baseUrl))
 
         /** 取出并从 [IntentData] 移除（one-shot，与原版 `IntentData.get` 一致） */
         fun take(key: String?): SourceLoginContext? = IntentData.get(key)
@@ -43,7 +45,7 @@ data class SourceLoginContext(
  * 构造登录 Overlay (key="sourceLogin") 的 payload: {url, dataKey}。
  *
  * url 供 [io.legado.app.ui.root.SourceLoginOverlayContent] 在 dataKey 失效（进程重建等）时按库
- * 回查源；dataKey 指向 [SourceLoginContext] 内存上下文（源对象 + book/chapter），仅 URL 的入口
+ * 回查源；dataKey 指向 [SourceLoginContext] 内存上下文（源对象 + book/chapter/baseUrl），仅 URL 的入口
  * （深链/列表页）可不传。纯 URL 编码的 JSON map，与 Overlay payload 字符串契约一致。
  */
 fun sourceLoginOverlayPayload(sourceUrl: String, dataKey: String? = null): String =
@@ -71,15 +73,17 @@ fun sourceLoginOverlayPayload(sourceUrl: String, dataKey: String? = null): Strin
  * @param source 内存中的源对象 (为空时按 [sourceUrl] 查库)
  * @param book 登录 JS 的 book 绑定 (对照原版 IntentData.nowBook)
  * @param chapter 登录 JS 的 chapter 绑定 (对照原版 IntentData.nowChapter)
+ * @param baseUrl 登录 JS 的页面地址，未提供时使用源地址
  */
 fun showSourceLogin(
     sourceUrl: String,
     source: BaseSource? = null,
     book: BaseBook? = null,
     chapter: BookChapter? = null,
+    baseUrl: String? = null,
 ) {
     if (source != null) {
-        dispatchSourceLogin(sourceUrl, source, book, chapter)
+        dispatchSourceLogin(sourceUrl, source, book, chapter, baseUrl)
         return
     }
     if (sourceUrl.isBlank()) return
@@ -87,7 +91,7 @@ fun showSourceLogin(
         if (resolved == null) {
             Toasters.get().toast("未找到书源")
         } else {
-            dispatchSourceLogin(sourceUrl, resolved, book, chapter)
+            dispatchSourceLogin(sourceUrl, resolved, book, chapter, baseUrl)
         }
     }
 }
@@ -98,6 +102,7 @@ private fun dispatchSourceLogin(
     source: BaseSource,
     book: BaseBook?,
     chapter: BookChapter?,
+    baseUrl: String?,
 ) {
     if (source is BookSource && source.isVirtualPluginSource()) {
         // 插件虚拟源: 登录 = 直接弹归属扩展自带设置对话框 (行 loginUrl 存包名, 仅可配置
@@ -132,7 +137,7 @@ private fun dispatchSourceLogin(
             key = "sourceLogin",
             payload = sourceLoginOverlayPayload(
                 sourceUrl,
-                SourceLoginContext.put(source, book, chapter),
+                SourceLoginContext.put(source, book, chapter, baseUrl),
             ),
             // 登录对话框被 push 路由 (登录 JS startBrowser → WebView) 盖住时保留 Overlay,
             // 由 SourceLoginOverlayContent 自管挂起/恢复 (对照原版 DialogFragment 被新

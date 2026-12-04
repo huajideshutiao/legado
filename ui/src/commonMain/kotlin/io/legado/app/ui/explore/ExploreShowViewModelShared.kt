@@ -166,6 +166,11 @@ class ExploreShowViewModelShared(
     /** 原始发现 URL (含参数 chip, 解析后填入 [exploreOptions])。 */
     private var rawExploreUrl: String? = null
 
+    private var responseUrl: String? = null
+
+    /** 当前发现页响应地址，与列表规则的 baseUrl 一致。 */
+    val loginBaseUrl: String? get() = synchronized(stateLock) { responseUrl }
+
     /** 发现分类名 (PinnedExplore.categoryName 用)。 */
     var exploreName: String? = null
         private set
@@ -340,6 +345,7 @@ class ExploreShowViewModelShared(
             pluginExploreFilters = null
             bookSource = null
             rawExploreUrl = null
+            responseUrl = null
             exploreName = null
             isSearchMode = false
             searchKeyword = null
@@ -597,6 +603,7 @@ class ExploreShowViewModelShared(
                 paginationInterrupted = false
                 pager.reset()
                 books.clear()
+                responseUrl = null
             }
             val source = bookSource
             if (source == null) {
@@ -679,6 +686,13 @@ class ExploreShowViewModelShared(
                     },
                     optionSelections = request.selections,
                     tags = request.tags,
+                    onResponse = { response ->
+                        synchronized(stateLock) {
+                            if (requestId == request.id && !request.isSearch) {
+                                responseUrl = response.url
+                            }
+                        }
+                    },
                 )
             }
             val (items, filteredCount) = SearchBookFilter.apply(pageResult.books)
@@ -713,6 +727,7 @@ class ExploreShowViewModelShared(
                 if (requestId != request.id) return
                 val message = "参数选择已失效，请刷新或重新选择"
                 books.clear()
+                responseUrl = null
                 pager.reset()
                 _pageState.value = ExplorePageState(
                     requestId = request.id,
