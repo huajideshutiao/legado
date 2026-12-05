@@ -13,6 +13,7 @@ import io.legado.desktop.help.webview.mac.ObjC.ObjCBlock.Companion.live
 import io.legado.desktop.help.webview.mac.ObjC.newDelegateClass
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * JNA + Objective-C runtime 直绑 (macOS 系统框架, 零体积增量)。
@@ -254,6 +255,9 @@ internal object ObjC {
 
     // ==================== 动态子类 ====================
 
+    /** 动态类名序号: objc_allocateClassPair 对已注册类名返回 nil, 后续 objc_registerClassPair(nil) 解引用崩溃。 */
+    private val delegateClassSeq = AtomicInteger()
+
     /**
      * 创建 NSObject 动态子类并返回一个实例。
      * [methods] 的 value 为方法 type encoding (如 "v@:@@"); 每个方法由 [impl] 分发
@@ -265,7 +269,8 @@ internal object ObjC {
         impl: (method: String, self: Pointer, args: List<Any?>) -> Unit,
     ): Pointer {
         val lib = objc()
-        val cls = lib.objc_allocateClassPair(cls("NSObject"), className, 0)
+        val uniqueName = className + "_" + delegateClassSeq.incrementAndGet()
+        val cls = lib.objc_allocateClassPair(cls("NSObject"), uniqueName, 0)
         for ((name, types) in methods) {
             val invoke = object : Callback {
                 fun invoke(
