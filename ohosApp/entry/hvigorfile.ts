@@ -21,8 +21,9 @@ function legadoNativeLibrariesPlugin(): HvigorPlugin {
           // 源 .so/API 头更新时会自动覆盖; 旧逻辑会让 HAP 一直打包上一次的 .so。
           // Windows 上 node 的 execFile 不能直接执行 .bat/.cmd (EINVAL/ENOENT),
           // 统一经 powershell.exe 的调用运算符 & 执行 gradlew.bat (cmd/powershell 均可, 选 ps1 以兼容含空格路径)。
+          // 子构建必须 --no-daemon：常驻 daemon 会继承输出管道，使 execFileAsync 无法结束。
           const gradleArgs =
-            'stageOhosNativeLibraries -PenableOhosTarget=true -PrendererBackend=fusion-renderer';
+            'stageOhosNativeLibraries -PenableOhosTarget=true -PrendererBackend=fusion-renderer --no-daemon --console=plain';
           const { stdout, stderr } = await execFileAsync(
             'powershell.exe',
             [
