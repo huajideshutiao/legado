@@ -446,7 +446,7 @@ sealed interface ReadRecordUiEvent {
 
 private fun daysFromCivil(year: Int, month: Int, day: Int): Long {
     val y = if (month <= 2) year - 1 else year
-    val m = if (month > 2) month else month + 9
+    val m = if (month > 2) month else month + 12
     val era = if (y >= 0) y / 400 else (y - 399) / 400
     val yoe = y - era * 400
     val doy = (153 * (m - 3) + 2) / 5 + day - 1
