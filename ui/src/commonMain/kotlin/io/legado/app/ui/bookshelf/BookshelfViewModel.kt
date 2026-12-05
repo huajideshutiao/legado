@@ -387,14 +387,15 @@ class BookshelfViewModel {
      * `markGroupAutoUpdated(groupId) && AppConfig.autoRefreshBook` 才 scheduleAutoUpdate)。
      *
      * 全局开关、有效列表非空与分组资格全部通过后才消耗一次性标记并调 scheduleAutoUpdate:
-     * 关闭状态不消耗标记, 打开后仍可由流更新重评补触发; 固定虚拟组无分组开关, 只受全局
-     * 开关控制 (对照原版), 普通组读分组快照的开关, 不逐次查库。
+     * 关闭状态不消耗标记, 打开后仍可由流更新重评补触发。分组资格读分组快照里该页自身的
+     * 开关, 全部/本地/未分组/更新失败这些虚拟页与普通页同样按自身开关判定, 不逐次查库;
+     * 样式2 根级没有分组行, 只受全局开关控制。
      * markGroupAutoUpdated 每分组每进程只返回一次 true, 避免重组/翻页反复触发。
      */
     private suspend fun autoUpdateGroup(groupId: Long, books: List<Book>) {
         val shared = updateBookShared ?: return
         if (books.isEmpty() || !appConfig.autoRefreshBook) return
-        val groupEnabled = groupId < 0 ||
+        val groupEnabled = groupId == BookGroup.IdRoot ||
             _bookGroups.value.find { it.groupId == groupId }?.enableRefresh == true
         if (!groupEnabled) return
         if (shared.markGroupAutoUpdated(groupId)) {
