@@ -80,6 +80,15 @@ interface BookImageLoader {
         heightPx: Int = 0,
     ): ImageBitmap? = loadImageOrNull(url, sourceOrigin, widthPx, heightPx)
 
+    /** 书架封面专用加载入口, Coil 端以真实请求缓存键登记封面身份。 */
+    suspend fun loadCoverForReuseOrNull(
+        url: String,
+        sourceOrigin: String?,
+        widthPx: Int = 0,
+        heightPx: Int = 0,
+        persistent: Boolean,
+    ): ImageBitmap?
+
     /**
      * 背景层专用预模糊: 绘制期模糊不生效的端 (见 PlatformCapabilities.drawBlurSupported)
      * 在加载后一次性算好, 背景层直接画这张图。
@@ -120,16 +129,6 @@ interface BookImageLoader {
      */
     fun peekRegisteredCover(url: String, origin: String?, persistent: Boolean?): ImageBitmap? =
         error("本端未提供封面复用 owner: ${this::class}")
-
-    /** URL 级封面登记: 来源与分区都未给出, 按未知范围登记。 */
-    fun recordRegisteredCoverByUrl(url: String, bitmap: ImageBitmap) {
-        error("本端未提供封面复用 owner: ${this::class}")
-    }
-
-    /** 身份级实际封面登记: 逻辑地址 + 真实来源 (null = 无来源) + 真实分区。 */
-    fun recordRegisteredCover(url: String, origin: String?, persistent: Boolean, bitmap: ImageBitmap) {
-        error("本端未提供封面复用 owner: ${this::class}")
-    }
 
     /** 清掉本端已登记的封面用途条目 (设置页清缓存); 不动普通图片条目与磁盘内容。 */
     fun clearRegisteredCovers() {

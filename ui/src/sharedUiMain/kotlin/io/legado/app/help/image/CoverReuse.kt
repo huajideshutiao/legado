@@ -43,15 +43,21 @@ internal data class CoverUsage(
     val scope: CoverScope,
 )
 
-/**
- * 规范资源键: 逻辑地址 + 自己的登记范围。
- *
- * 存储方按它定条目, 因此不同来源/分区天然落在不同条目上, 不依赖调用方随手传的键。
- */
-internal data class CoverKey(
-    val url: String,
-    val scope: CoverScope,
-)
+internal const val COVER_REUSE_KEY_TAG = "legado#cover"
+internal const val COVER_REUSE_KEY_URL = "legado#coverUrl"
+internal const val COVER_REUSE_KEY_ORIGIN_KIND = "legado#coverOriginKind"
+internal const val COVER_REUSE_KEY_ORIGIN_VALUE = "legado#coverOriginValue"
+internal const val COVER_REUSE_KEY_PARTITION = "legado#coverPartition"
+
+internal object CoverReuseCacheKey {
+    fun extras(url: String, origin: String?, persistent: Boolean): Map<String, String> = mapOf(
+        COVER_REUSE_KEY_TAG to "true",
+        COVER_REUSE_KEY_URL to url,
+        COVER_REUSE_KEY_ORIGIN_KIND to if (origin == null) "none" else "known",
+        COVER_REUSE_KEY_ORIGIN_VALUE to origin.orEmpty(),
+        COVER_REUSE_KEY_PARTITION to if (persistent) "persistent" else "ephemeral",
+    )
+}
 
 /** 封面复用查询范围。 */
 internal sealed interface CoverQuery {
@@ -84,17 +90,9 @@ internal interface CoverReuseStore {
     /**
      * 在真实缓存 owner 锁内执行登记决策与提交。
      *
-     * 解码主表实现就是表自己的 owner 锁, 与它的 get/put/clear/resize 是同一把;
-     * Coil 实现只串行本适配器的用途登记操作, 库自身的引擎写入与内存 LRU 另有自己的锁。
+     * 各端的请求写入、淘汰、登记和清理都通过同一 owner 边界。
      */
     fun <T> withOwnerLock(block: () -> T): T
-
-    /**
-     * 本次登记域 (url, scope) 内该底层图的现有记录; 不在本域返回 null。
-     *
-     * 带上本次域是为了让库内有界实现只需读本域规范键, 不必扫全库把别的封面预热。
-     */
-    fun slotOfNative(url: String, scope: CoverScope, native: Any): CoverEntry?
 
     /** 该真实登记范围下的现有记录 (可能为空)。 */
     fun slotsOf(url: String, scope: CoverScope): List<CoverEntry>
@@ -106,24 +104,8 @@ internal interface CoverReuseStore {
      */
     fun candidates(query: CoverQuery): List<CoverEntry>
 
-    /** 该条目的槽是否就是本范围自己的规范槽 (决定换图时能否就地替换而不丢别的域)。 */
-    fun isCanonicalSlot(entry: CoverEntry, url: String, scope: CoverScope): Boolean
-
-    /**
-     * 为本范围落一条新记录。
-     *
-     * @return 是否真的被缓存接收 (单张超上限等按库契约拒收时返回 false)
-     */
-    fun putNew(url: String, scope: CoverScope, bitmap: ImageBitmap, usages: Set<CoverUsage>): Boolean
-
-    /**
-     * 把某条**规范封面槽**里记录的显示复用换成 [bitmap]。
-     *
-     * 只对规范封面槽调用: 解码约束槽的像素是其约束的原产物, 不在本操作里替换。
-     *
-     * @return 是否真的换成并被缓存接收
-     */
-    fun replace(entry: CoverEntry, bitmap: ImageBitmap, usages: Set<CoverUsage>): Boolean
+    /** 槽包含该次成功请求的缓存键与资源身份; 主表端使用自身的解码槽。 */
+    fun record(bitmap: ImageBitmap, url: String, scope: CoverScope, slot: Any?)
 
     /** 只更新某个已有槽的完整关联 (不动位图)。 */
     fun updateUsages(entry: CoverEntry, usages: Set<CoverUsage>)
@@ -159,16 +141,14 @@ internal object CoverReuse {
     }
 
     /**
-     * 登记一份已解出的封面结果。这是四端唯一的封面登记入口。
-     *
-     * 1) 该底层图在本次范围已有记录 (同一解码结果换包装): 只并入关联, 不存第二份;
-     * 2) 该范围已有记录: 更小的不替代更大 (关联仍并入), 同面积/更大则在原槽换图;
-     * 3) 都没有: 在该范围的规范槽上新建记录 (同一底层图落在别的范围时各自一条, 由库真实计费)。
+     * 1) 同一真实缓存记录只并入用途关联;
+     * 2) 同一范围按面积选择显示图;
+     * 3) 新结果只通过存储自己的真实缓存入口登记。
      *
      * 不同来源/分区是不同范围, 因此另一范围的旧图不会被本范围登记冒用。
      */
     fun record(
-        store: CoverReuseStore,
+        store: DecodedCoverTable,
         bitmap: ImageBitmap,
         url: String,
         scope: CoverScope,
@@ -178,22 +158,7 @@ internal object CoverReuse {
         store.withOwnerLock {
             val sameNative = store.slotOfNative(url, scope, native)
             if (sameNative != null) {
-                // 该图在本域已有记录: 只并入本次关联, 不存第二份
-                if (usage !in sameNative.usages) store.updateUsages(sameNative, sameNative.usages + usage)
-                // 本域更小的变体: 关联保留在该变体自己的记录上 (它确实是封面用途),
-                // 但显示复用仍按面积选更大的那张, 不做交接
-                val candidates = store.slotsOf(url, scope)
-                val winner = candidates.maxByOrNull { it.area() }
-                if (winner == null || winner.area() <= sameNative.area()) {
-                    // 同面积/更大: 本域显示复用交接给这张图, 其它记录不再对这个域作保
-                    handOver(store, url, scope, keep = sameNative)
-                } else {
-                    // 库里还有更大的图 (仍按最大显示): 但它不能替同尺寸的旧记录作保,
-                    // 同面积的旧候选必须把本域交给这次的新结果
-                    val area = sameNative.area()
-                    candidates.filter { it.slot != sameNative.slot && it.area() == area }
-                        .forEach { store.updateUsages(it, it.usages - usage) }
-                }
+                recordExisting(store, sameNative, usage)
                 return@withOwnerLock
             }
             val target = store.slotsOf(url, scope).maxByOrNull { it.area() }
@@ -222,6 +187,19 @@ internal object CoverReuse {
                 return@withOwnerLock
             }
             store.putNew(url, scope, bitmap, setOf(usage))
+        }
+    }
+
+    /** 调用方持 owner 锁; 同面积新结果接替旧关联, 更小结果不替代大图。 */
+    fun recordExisting(store: CoverReuseStore, entry: CoverEntry, usage: CoverUsage) {
+        if (usage !in entry.usages) store.updateUsages(entry, entry.usages + usage)
+        val candidates = store.slotsOf(usage.url, usage.scope)
+        val winner = candidates.maxByOrNull { it.area() }
+        if (winner == null || winner.area() <= entry.area()) {
+            handOver(store, usage.url, usage.scope, keep = entry)
+        } else {
+            candidates.filter { it.slot != entry.slot && it.area() == entry.area() }
+                .forEach { store.updateUsages(it, it.usages - usage) }
         }
     }
 }

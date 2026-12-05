@@ -30,12 +30,10 @@ import kotlinx.atomicfu.locks.synchronized
  * - [ImageBytesCache] (字节层): 本缓存在其之上, 只缓存解码结果, 字节缓存不变
  * - 封面管线: Android/Desktop/iOS 三端真封面走 Coil 自身内存/磁盘缓存, **不进解码主表**
  *   (那些条目只给大图 / 阅读背景 / 漫画的解码复用用); OHOS 无 Coil3, 真封面经
- *   [ImageBitmapLoader] 解码后落本主表, 由封面用途登记区分。例外两类由 [io.legado.app.ui.bookshelf.SharedCoverContent]
- *   在本类上手工挂账: ① **默认封面占位**位图挂进主表 (避免每条封面为占位再走一遍
- *   图片管线, key 额外拼上封面重载信号) —— 书籍与分组封面都挂; ② **真封面解码结果**挂进单列
- *   已登记的封面用途 (见 [peekCover] / [recordCover]), 让同一张封面在书架↔详情↔列表间
- *   同步取回, 首帧不再摆默认封面 —— 只有书籍封面挂 (分组封面无跨页复用方); 大图链路
- *   ([findByUrl]) 不读封面用途条目, 因为里面可能是按列表尺寸解的缩略图
+ *   [ImageBitmapLoader] 解码后落本主表, 由封面用途登记区分。默认封面占位由
+ *   [io.legado.app.ui.bookshelf.SharedCoverContent] 写入主表; 真封面用途由加载器登记到真实
+ *   请求缓存项, 供 [peekCover] 在书架↔详情↔列表之间同步取回。分组封面不登记;
+ *   大图链路 ([findByUrl]) 不读封面用途条目, 避免把缩略图当成高清图。
  *
  * 清缓存入口按语义分两档: 设置页"清缓存" ([io.legado.app.ui.route.OtherConfigRoute]) 清全部
  * ([clear]); 退出阅读的 `clearImageCache` 在 iOS/鸿蒙/桌面三端只清解码主表 ([clearDecoded])
@@ -120,18 +118,7 @@ object DecodedBitmapCache {
         return CoverReuseEntry.peekQualified(store, url, origin, persistent)
     }
 
-    /**
-     * URL 级封面登记: 来源与分区都未给出, 按未知范围登记。
-     *
-     * 只有真实的封面消费点调用它; 背景/头像/默认封面等通用解码走 [put], 不标封面用途。
-     */
-    fun recordCover(url: String, bitmap: ImageBitmap) {
-        if (url.isEmpty()) return
-        val store = io.legado.app.help.image.coverReuseStoreForWrite()
-        CoverReuseEntry.recordByUrl(store, url, bitmap)
-    }
-
-    /** 身份级实际封面登记: 逻辑地址 + 真实来源 (null = 无来源) + 真实分区。 */
+    /** 已登记封面复用: 同步取回首帧, 成功加载后关联到本端的真实缓存项。 */
     fun recordCover(url: String, origin: String?, persistent: Boolean, bitmap: ImageBitmap) {
         if (url.isEmpty()) return
         val store = io.legado.app.help.image.coverReuseStoreForWrite()

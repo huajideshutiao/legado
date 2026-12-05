@@ -194,11 +194,17 @@ internal fun SharedCoverContent(
         // (对照原版 ImageView 加载期间保留上一帧 drawable); 确实无图可显示才铺默认封面消空白。
         coroutineScope {
             val real = async {
-                if (source.persistentCover) {
-                    // 书架书封面落持久区: 书源失效后封面不可重获, 清缓存不得把它清掉
+                if (source.shareDecodedCover) {
+                    loader.loadCoverForReuseOrNull(
+                        coverUrl,
+                        source.origin,
+                        decodeSize.width,
+                        decodeSize.height,
+                        persistent = source.persistentCover,
+                    )
+                } else if (source.persistentCover) {
                     loader.loadCoverOrNull(coverUrl, source.origin, decodeSize.width, decodeSize.height)
                 } else {
-                    // 非书架书 (搜索/发现/主页结果) 只落临时区, 不占书架持久区
                     loader.loadImageOrNull(coverUrl, source.origin, decodeSize.width, decodeSize.height)
                 }
             }
@@ -208,11 +214,6 @@ internal fun SharedCoverContent(
             val bmp = real.await()
             // 失败保持当前图不变 (对照原版 BookCover.load 的 .error(newDefaultDrawable))
             if (bmp != null) {
-                if (source.shareDecodedCover) {
-                    // 按真实来源与分区把这张已解出的封面登记到本端现有有界缓存, 供
-                    // 书架↔详情↔列表同步取回; 是否留得住由库自身预算与策略决定
-                    DecodedBitmapCache.recordCover(coverUrl, source.origin, source.persistentCover, bmp)
-                }
                 if (coverRatio == CoverSlotRatio.AUTO) {
                     // 登记的是 AUTO 已实际决议的布局比例; 固定档裁剪产物无 AUTO 决议,
                     // 不登记不覆盖 (固定档显示仍恒常量比例), 默认封面与失败不写
@@ -304,8 +305,8 @@ private fun Modifier.coverSizeModifier(ratio: CoverRatio): Modifier =
  * - [cacheKey]: 参与 `remember`/`LaunchedEffect` key 的附加维度。书籍需带上 `origin`
  *   (同 URL 不同来源是不同资源), 分组无此维度
  * - [defaultCoverSeed]: 默认封面选图种子 (书籍取书名、无书名回落封面路径; 分组取组名)
- * - [shareDecodedCover]: 是否参与 [DecodedBitmapCache] 的"已解码封面"小表 (组合期同步取回首帧 +
- *   加载成功后登记)。书籍在书架↔详情↔列表间复用同一份位图故开启; 分组封面无跨页复用方
+ * - [shareDecodedCover]: 是否登记到本端的真实有界缓存 (组合期同步取回首帧 +
+ *   加载成功后登记)。书籍在书架↔详情↔列表间复用; 分组封面不登记
  * - [persistentCover]: 真封面落持久磁盘区 (书架书) 还是临时区 (搜索/发现结果)
  * - [sharedTransition]: 是否挂共享元素转场端点 (仅书籍封面有配对目标)
  * - [title] / [author]: 默认封面叠字内容 ([author] 为 null 表示不叠字, 如分组)

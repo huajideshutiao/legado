@@ -65,6 +65,7 @@ internal val jvmBookImageLoader: ImageLoader by lazy {
                 )
             )
         }
+        .memoryCache { buildCoverMemoryCache(PlatformContext.INSTANCE) }
         .diskCache {
             buildImageDiskCache(File(desktopAppCacheDir(), "image_cache").absolutePath)
         }
@@ -92,16 +93,6 @@ class JvmBookImageLoader : BookImageLoader {
 
     override fun peekRegisteredCover(url: String, origin: String?, persistent: Boolean?): ImageBitmap? =
         currentCoverReuseStore()?.let { CoverReuseEntry.peekQualified(it, url, origin, persistent) }
-
-    override fun recordRegisteredCoverByUrl(url: String, bitmap: ImageBitmap) {
-        val store = coverReuseStoreForWrite()
-        CoverReuseEntry.recordByUrl(store, url, bitmap)
-    }
-
-    override fun recordRegisteredCover(url: String, origin: String?, persistent: Boolean, bitmap: ImageBitmap) {
-        val store = coverReuseStoreForWrite()
-        CoverReuseEntry.recordQualified(store, url, origin, persistent, bitmap)
-    }
 
     override fun clearRegisteredCovers() {
         currentCoverReuseStore()?.clearCoverEntries()
@@ -138,6 +129,17 @@ class JvmBookImageLoader : BookImageLoader {
         heightPx: Int,
     ): ImageBitmap? = execute(url, sourceOrigin, widthPx, heightPx, persistent = true)
 
+    override suspend fun loadCoverForReuseOrNull(
+        url: String,
+        sourceOrigin: String?,
+        widthPx: Int,
+        heightPx: Int,
+        persistent: Boolean,
+    ): ImageBitmap? {
+        coverReuseStoreForWrite()
+        return execute(url, sourceOrigin, widthPx, heightPx, persistent, coverReuse = true)
+    }
+
     /**
      * 仅读 Coil3 磁盘缓存字节（不触发网络/解码）：先查封面解密历史 key（"coverDecode:$url",
      * 旧版手写落盘兼容, 新写入已由 [SourceHeaderNetworkClient] 解密后落在裸 url key 下）,
@@ -169,14 +171,19 @@ class JvmBookImageLoader : BookImageLoader {
         widthPx: Int,
         heightPx: Int,
         persistent: Boolean,
+        coverReuse: Boolean = false,
     ): ImageBitmap? =
         BookImageLoadDedup.singleFlight(
-            "${url}\u0000${sourceOrigin ?: ""}\u0000${widthPx}x$heightPx\u0000$persistent"
+            "${url}\u0000${sourceOrigin ?: ""}\u0000${widthPx}x$heightPx\u0000$persistent\u0000$coverReuse\u0000${coverReuse && sourceOrigin == null}"
         ) {
             val request = ImageRequest.Builder(PlatformContext.INSTANCE)
                 .data(url)
                 .sourceOrigin(sourceOrigin)
                 .apply {
+                    if (coverReuse) {
+                        CoverReuseCacheKey.extras(url, sourceOrigin, persistent)
+                            .forEach { (key, value) -> memoryCacheKeyExtra(key, value) }
+                    }
                     if (persistent) {
                         diskCacheKey(coverDiskCacheKey(url))
                     }
@@ -188,9 +195,15 @@ class JvmBookImageLoader : BookImageLoader {
                     }
                 }
                 .build()
-            val result = jvmBookImageLoader.execute(request)
-            val bitmap = (result as? SuccessResult)?.image?.toBitmap() ?: return@singleFlight null
-            bitmap.asComposeImageBitmap()
+            val result = jvmBookImageLoader.execute(request) as? SuccessResult ?: return@singleFlight null
+            val bitmap = result.image.toBitmap().asComposeImageBitmap()
+            if (coverReuse) {
+                CoverReuseEntry.recordQualified(
+                    coverReuseStoreForWrite(), url, sourceOrigin, persistent, bitmap,
+                    result.memoryCacheKey?.let { CoilCoverSlot(it, result.image) },
+                )
+            }
+            bitmap
         }
 }
 

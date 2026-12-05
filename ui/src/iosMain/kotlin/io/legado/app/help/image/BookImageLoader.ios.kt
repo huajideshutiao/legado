@@ -6,7 +6,6 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.annotation.ExperimentalCoilApi
-import coil3.memory.MemoryCache
 import coil3.network.ktor3.asNetworkClient
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -50,16 +49,6 @@ class IosBookImageLoader : BookImageLoader {
     override fun peekRegisteredCover(url: String, origin: String?, persistent: Boolean?): ImageBitmap? =
         currentCoverReuseStore()?.let { CoverReuseEntry.peekQualified(it, url, origin, persistent) }
 
-    override fun recordRegisteredCoverByUrl(url: String, bitmap: ImageBitmap) {
-        val store = coverReuseStoreForWrite()
-        CoverReuseEntry.recordByUrl(store, url, bitmap)
-    }
-
-    override fun recordRegisteredCover(url: String, origin: String?, persistent: Boolean, bitmap: ImageBitmap) {
-        val store = coverReuseStoreForWrite()
-        CoverReuseEntry.recordQualified(store, url, origin, persistent, bitmap)
-    }
-
     override fun clearRegisteredCovers() {
         currentCoverReuseStore()?.clearCoverEntries()
     }
@@ -97,6 +86,17 @@ class IosBookImageLoader : BookImageLoader {
     ): ImageBitmap? =
         execute(url, sourceOrigin, widthPx, heightPx, persistent = true)
 
+    override suspend fun loadCoverForReuseOrNull(
+        url: String,
+        sourceOrigin: String?,
+        widthPx: Int,
+        heightPx: Int,
+        persistent: Boolean,
+    ): ImageBitmap? {
+        coverReuseStoreForWrite()
+        return execute(url, sourceOrigin, widthPx, heightPx, persistent, coverReuse = true)
+    }
+
     /**
      * 仅读 Coil3 磁盘缓存字节（不触发网络/解码）：查裸 url key（解密书源的字节为解密后内容,
      * 由 [SourceHeaderNetworkClient] 解密后写入; 书架封面 #covers 持久区由 [MultiDiskCache] 裸 key
@@ -125,15 +125,20 @@ class IosBookImageLoader : BookImageLoader {
         widthPx: Int,
         heightPx: Int,
         persistent: Boolean,
+        coverReuse: Boolean = false,
     ): ImageBitmap? =
         // 同 URL 并发请求经 BookImageLoadDedup 单飞去重 (I6, 与 jvm/android 端一致)
         BookImageLoadDedup.singleFlight(
-            "${url}\u0000${sourceOrigin ?: ""}\u0000${widthPx}x$heightPx\u0000$persistent"
+            "${url}\u0000${sourceOrigin ?: ""}\u0000${widthPx}x$heightPx\u0000$persistent\u0000$coverReuse\u0000${coverReuse && sourceOrigin == null}"
         ) {
             val request = ImageRequest.Builder(PlatformContext.INSTANCE)
                 .data(url)
                 .sourceOrigin(sourceOrigin)
                 .apply {
+                    if (coverReuse) {
+                        CoverReuseCacheKey.extras(url, sourceOrigin, persistent)
+                            .forEach { (key, value) -> memoryCacheKeyExtra(key, value) }
+                    }
                     if (persistent) {
                         diskCacheKey(coverDiskCacheKey(url))
                     }
@@ -145,9 +150,15 @@ class IosBookImageLoader : BookImageLoader {
                     }
                 }
                 .build()
-            val result = iosCoilImageLoader.execute(request)
-            val bitmap = (result as? SuccessResult)?.image?.toBitmap() ?: return@singleFlight null
-            bitmap.asComposeImageBitmap()
+            val result = iosCoilImageLoader.execute(request) as? SuccessResult ?: return@singleFlight null
+            val bitmap = result.image.toBitmap().asComposeImageBitmap()
+            if (coverReuse) {
+                CoverReuseEntry.recordQualified(
+                    coverReuseStoreForWrite(), url, sourceOrigin, persistent, bitmap,
+                    result.memoryCacheKey?.let { CoilCoverSlot(it, result.image) },
+                )
+            }
+            bitmap
         }
 }
 
@@ -196,9 +207,7 @@ private fun buildIosBookImageLoader(): ImageLoader {
                 )
             )
         }
-        .memoryCache {
-            MemoryCache.Builder().maxSizePercent(PlatformContext.INSTANCE).build()
-        }
+        .memoryCache { buildCoverMemoryCache(PlatformContext.INSTANCE) }
         .diskCache {
             // 双区 (MultiDiskCache): 封面落持久区 Documents/covers (commonMain bookCoverCacheDir
             // 默认实现, NativeDataStorage 未 override), 其余图落 Library/Caches/image_cache;

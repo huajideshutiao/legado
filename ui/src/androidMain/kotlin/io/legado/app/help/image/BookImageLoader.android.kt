@@ -63,16 +63,6 @@ class AndroidBookImageLoader(
     override fun peekRegisteredCover(url: String, origin: String?, persistent: Boolean?): ImageBitmap? =
         currentCoverReuseStore()?.let { CoverReuseEntry.peekQualified(it, url, origin, persistent) }
 
-    override fun recordRegisteredCoverByUrl(url: String, bitmap: ImageBitmap) {
-        val store = coverReuseStoreForWrite(context)
-        CoverReuseEntry.recordByUrl(store, url, bitmap)
-    }
-
-    override fun recordRegisteredCover(url: String, origin: String?, persistent: Boolean, bitmap: ImageBitmap) {
-        val store = coverReuseStoreForWrite(context)
-        CoverReuseEntry.recordQualified(store, url, origin, persistent, bitmap)
-    }
-
     override fun clearRegisteredCovers() {
         currentCoverReuseStore()?.clearCoverEntries()
     }
@@ -107,6 +97,17 @@ class AndroidBookImageLoader(
         widthPx: Int,
         heightPx: Int,
     ): ImageBitmap? = execute(url, sourceOrigin, widthPx, heightPx, persistent = true)
+
+    override suspend fun loadCoverForReuseOrNull(
+        url: String,
+        sourceOrigin: String?,
+        widthPx: Int,
+        heightPx: Int,
+        persistent: Boolean,
+    ): ImageBitmap? {
+        coverReuseStoreForWrite(context)
+        return execute(url, sourceOrigin, widthPx, heightPx, persistent, coverReuse = true)
+    }
 
     /**
      * Android 12 (API 31) 以下框架的模糊修饰符无效, 在加载后一次性算好模糊。
@@ -177,9 +178,10 @@ class AndroidBookImageLoader(
         widthPx: Int,
         heightPx: Int,
         persistent: Boolean,
+        coverReuse: Boolean = false,
     ): ImageBitmap? =
         BookImageLoadDedup.singleFlight(
-            "${url}\u0000${sourceOrigin ?: ""}\u0000${widthPx}x$heightPx\u0000$persistent"
+            "${url}\u0000${sourceOrigin ?: ""}\u0000${widthPx}x$heightPx\u0000$persistent\u0000$coverReuse\u0000${coverReuse && sourceOrigin == null}"
         ) {
             // 手动封面 (图集引用) 优先读缓存烘焙产物, 减轻大图原图解码
             val displayUrl = resolveCoverBakedForDisplay(url, widthPx, heightPx)
@@ -187,6 +189,10 @@ class AndroidBookImageLoader(
                 .data(displayUrl)
                 .sourceOrigin(sourceOrigin)
                 .apply {
+                    if (coverReuse) {
+                        CoverReuseCacheKey.extras(url, sourceOrigin, persistent)
+                            .forEach { (key, value) -> memoryCacheKeyExtra(key, value) }
+                    }
                     if (persistent) {
                         diskCacheKey(coverDiskCacheKey(url))
                     }
@@ -198,9 +204,15 @@ class AndroidBookImageLoader(
                     }
                 }
                 .build()
-            val result = imageLoader.execute(request)
-            val bitmap = (result as? SuccessResult)?.image?.toBitmap() ?: return@singleFlight null
-            bitmap.asImageBitmap()
+            val result = imageLoader.execute(request) as? SuccessResult ?: return@singleFlight null
+            val bitmap = result.image.toBitmap().asImageBitmap()
+            if (coverReuse) {
+                CoverReuseEntry.recordQualified(
+                    coverReuseStoreForWrite(context), url, sourceOrigin, persistent, bitmap,
+                    result.memoryCacheKey?.let { CoilCoverSlot(it, result.image) },
+                )
+            }
+            bitmap
         }
 
 }
@@ -300,6 +312,7 @@ internal fun buildBookImageLoader(
             }
             additionalComponents()
         }
+        .memoryCache { buildCoverMemoryCache(context) }
         .diskCache {
             buildImageDiskCache(File(context.cacheDir, "image_cache").absolutePath)
         }

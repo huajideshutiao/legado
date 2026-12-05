@@ -34,15 +34,6 @@ internal object CoverReuseEntry {
     )
 
     /**
-     * 原 URL 级登记: 来源与分区都没有给出。
-     *
-     * 按"来源未知 + 分区未知"的真实范围登记, 不冒充已知来源或明确无来源。
-     */
-    fun recordByUrl(store: CoverReuseStore, url: String, bitmap: ImageBitmap) {
-        CoverReuse.record(store, bitmap, url, CoverScope(CoverOrigin.Unknown, CoverPartition.Unknown))
-    }
-
-    /**
      * 身份级实际封面登记: 逻辑地址 + 真实来源 (null = 无来源) + 真实分区。
      *
      * 只有真实的封面消费点才调用它; 背景/头像/默认封面等通用解码不标封面用途。
@@ -53,8 +44,9 @@ internal object CoverReuseEntry {
         origin: String?,
         persistent: Boolean,
         bitmap: ImageBitmap,
+        slot: Any? = null,
     ) {
-        CoverReuse.record(store, bitmap, url, CoverScope(originOf(origin), partitionOf(persistent)))
+        store.record(bitmap, url, CoverScope(originOf(origin), partitionOf(persistent)), slot)
     }
 
     /** 只有明确 null 表示"没有来源"; 非 null 的原始字段一律按已知来源登记。 */

@@ -32,16 +32,6 @@ class OhosBookImageLoader : BookImageLoader {
     override fun peekRegisteredCover(url: String, origin: String?, persistent: Boolean?): ImageBitmap? =
         currentCoverReuseStore()?.let { CoverReuseEntry.peekQualified(it, url, origin, persistent) }
 
-    override fun recordRegisteredCoverByUrl(url: String, bitmap: ImageBitmap) {
-        val store = coverReuseStoreForWrite()
-        CoverReuseEntry.recordByUrl(store, url, bitmap)
-    }
-
-    override fun recordRegisteredCover(url: String, origin: String?, persistent: Boolean, bitmap: ImageBitmap) {
-        val store = coverReuseStoreForWrite()
-        CoverReuseEntry.recordQualified(store, url, origin, persistent, bitmap)
-    }
-
     override fun clearRegisteredCovers() {
         currentCoverReuseStore()?.clearCoverEntries()
     }
@@ -82,6 +72,16 @@ class OhosBookImageLoader : BookImageLoader {
         widthPx: Int,
         heightPx: Int,
     ): ImageBitmap? = loadInternal(url, sourceOrigin, widthPx, heightPx, persistent = true)
+
+    override suspend fun loadCoverForReuseOrNull(
+        url: String,
+        sourceOrigin: String?,
+        widthPx: Int,
+        heightPx: Int,
+        persistent: Boolean,
+    ): ImageBitmap? = loadInternal(url, sourceOrigin, widthPx, heightPx, persistent)?.also {
+        DecodedBitmapCache.recordCover(url, sourceOrigin, persistent, it)
+    }
 
     private suspend fun loadInternal(
         url: String,

@@ -111,8 +111,11 @@ internal class DecodedCoverTable(
     private fun slotOf(entry: CoverEntry): TableKey =
         entry.slot as? TableKey ?: error("封面条目的槽身份不属于本表: ${entry.slot}")
 
+    override fun record(bitmap: ImageBitmap, url: String, scope: CoverScope, slot: Any?) =
+        CoverReuse.record(this, bitmap, url, scope)
+
     /** 主表认同 Native 的那一条现有记录 (非变更快照, 不为它另开槽/索引)。 */
-    override fun slotOfNative(url: String, scope: CoverScope, native: Any): CoverEntry? = synchronized(lock) {
+    fun slotOfNative(url: String, scope: CoverScope, native: Any): CoverEntry? = synchronized(lock) {
         cache.snapshot().entries
             .firstOrNull { (_, entry) -> entry.native == native }
             ?.let { (key, entry) -> CoverEntry(key, entry.bitmap, entry.usages.orEmpty()) }
@@ -137,7 +140,7 @@ internal class DecodedCoverTable(
         }
     }
 
-    override fun isCanonicalSlot(entry: CoverEntry, url: String, scope: CoverScope): Boolean =
+    fun isCanonicalSlot(entry: CoverEntry, url: String, scope: CoverScope): Boolean =
         slotOf(entry) == TableKey.Cover(url, scope.origin, scope.partition)
 
     /**
@@ -146,7 +149,7 @@ internal class DecodedCoverTable(
      * 规范槽已被另一个底层图占用 (它还在服务别的真实域) 时, 本图落在自己按资源身份
      * 命名的槽上; 不覆盖那条记录、不复制它的像素, 两者都受同一个 LRU 预算。
      */
-    override fun putNew(url: String, scope: CoverScope, bitmap: ImageBitmap, usages: Set<CoverUsage>): Boolean =
+    fun putNew(url: String, scope: CoverScope, bitmap: ImageBitmap, usages: Set<CoverUsage>): Boolean =
         synchronized(lock) {
             if (bitmap.byteSizeInt() > cache.maxSize()) return false
             val native = bitmap.resourceIdentity()
@@ -162,7 +165,7 @@ internal class DecodedCoverTable(
      *
      * 只对规范封面槽调用: 解码约束槽的像素是它自己的 URL/来源/采样产物, 不在这里替换。
      */
-    override fun replace(entry: CoverEntry, bitmap: ImageBitmap, usages: Set<CoverUsage>): Boolean =
+    fun replace(entry: CoverEntry, bitmap: ImageBitmap, usages: Set<CoverUsage>): Boolean =
         synchronized(lock) {
             val key = slotOf(entry)
             require(key is TableKey.Cover) { "只有规范封面槽可以被就地换图: $key" }

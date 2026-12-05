@@ -1,8 +1,6 @@
 package io.legado.app.help.image
 
 import androidx.compose.ui.graphics.asComposeImageBitmap
-import androidx.compose.ui.graphics.asSkiaBitmap
-import coil3.asImage
 import coil3.toBitmap
 
 /** 唯一适配器: 与 iOS 真实请求共用同一 iosCoilImageLoader 的 memoryCache。 */
@@ -11,7 +9,6 @@ private val coverStore: Lazy<CoverReuseStore> = lazy {
         ?: error("封面复用需要现有图片缓存: iosCoilImageLoader 未启用内存缓存")
     CoilCoverReuseStore(
         memoryCache = cache,
-        toCoilImage = { it.asSkiaBitmap().asImage() },
         toImageBitmap = { it.toBitmap().asComposeImageBitmap() },
     )
 }

@@ -1,9 +1,7 @@
 package io.legado.app.help.image
 
 import android.content.Context
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import coil3.asImage
 import coil3.memory.MemoryCache
 import coil3.toBitmap
 import io.legado.app.ui.platform.sharedAppContext
@@ -30,7 +28,6 @@ private val coverStore: Lazy<CoverReuseStore> = lazy {
         ?: error("封面复用需要现有图片缓存: 实际请求库未建立且没有可用的应用 Context")
     CoilCoverReuseStore(
         memoryCache = cache,
-        toCoilImage = { it.asAndroidBitmap().asImage() },
         toImageBitmap = { it.toBitmap().asImageBitmap() },
     )
 }
