@@ -198,6 +198,24 @@ object DesktopVerificationUiProvider : VerificationUiProvider {
                         }
                     }
                 } else null,
+                onPageCloseRequested = if (verification) {
+                    {
+                        if (delivered.compareAndSet(false, true)) {
+                            scope.launch {
+                                saveVerificationResult(
+                                    sourceKey = sourceKey,
+                                    url = url,
+                                    refetchAfterSuccess = refetchAfterSuccess,
+                                    headerMap = headerMap,
+                                    html = { handle?.currentHtml() },
+                                )
+                                handle?.close()
+                            }
+                        }
+                    }
+                } else {
+                    { handle?.close() }
+                },
                 onClosed = if (verification) {
                     {
                         // F74 关窗回传语义; "确定"已回传过则跳过

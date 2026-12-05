@@ -339,6 +339,9 @@ private class GtkWindowHandle(
                 }
             }
             created.onClosed = { close() }
+            created.onPageCloseRequested = {
+                request.onPageCloseRequested?.invoke() ?: close()
+            }
             // 页面元素全屏状态 → 窗口请求回调 (DesktopWebViewSlot 桥接回 WebViewScreen:
             // 顶栏隐藏 + 返回键优先退出全屏)
             created.onFullscreenChanged = { full -> request.onFullScreenChanged(full) }

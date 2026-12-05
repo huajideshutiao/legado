@@ -334,6 +334,9 @@ private class WebView2WindowHandle(
             }
         }
         created.onWindowClose = { close() }
+        created.onWindowCloseRequested = {
+            request.onPageCloseRequested?.invoke() ?: close()
+        }
         // 初始加载: 在 loop 内直接应用当前窗口请求 (初始 UA 为请求的 effectiveUserAgent)
         WebView2Loop.post {
             instance?.let { created -> applyWindowRequest(created, request) }

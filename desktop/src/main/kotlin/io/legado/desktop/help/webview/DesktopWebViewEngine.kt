@@ -106,7 +106,8 @@ class WebViewFetchResult(
  * 时额外显示"确定"按钮 (对照原版 `menu_ok`):
  * - [isLogin]: 点击提示并 reload, 下次导航完成自动关窗 (对照原版 check_host_cookie 分支);
  * - [saveResult]: 点击时引擎先抓取当前页 outerHTML (页面仍存活) 回传 [onSaveResult],
- *   由调用方决定关窗 (对照原版 `saveVerificationResult` 后 finish)。
+ *   由调用方决定关窗 (对照原版 `saveVerificationResult` 后 finish); 页面自身调用
+ *   `window.close()` 时先回传 [onPageCloseRequested], 由调用方抓源码后关窗。
  *
  * @param html 渲染内容 (对照 app 端 `loadDataWithBaseURL` 分支): POST / dataUri / 非 http 源
  *   由调用方先抓取解码后传入; 非空时引擎渲染 html 而非 [url]。三端均以 [url] 作 base 原点
@@ -127,6 +128,8 @@ class WebViewFetchResult(
  * @param sourceName 书源名 (删除源确认弹窗显示, 对照原版 sure_del + sourceName; 空时回退 cookieTag)
  * @param onSaveResult 验证回传回调 (仅 [saveResult] 时接线; 参数为页面存活时抓取的
  *   outerHTML, 引擎关闭后不可再取, 故在关窗前调用)
+ * @param onPageCloseRequested 页面请求关窗回调 (页面调用 `window.close()` 时触发, 此时页面
+ *   仍存活; 调用方须在关窗前完成验证回传或关闭动作)
  * @param onNavigated 每次导航完成回调 (参数为当前地址), cookie 回写已由引擎完成
  * @param onClosed 窗口关闭回调 (用户点 X 或代码 close 都会触发, 保证只回调一次)
  * @param onFullScreenChanged 页面元素全屏状态变化回调 (HTML5 Fullscreen API, 对照 Android
@@ -151,6 +154,7 @@ data class WebViewWindowRequest(
     val isLogin: Boolean = false,
     val saveResult: Boolean = false,
     val onSaveResult: ((String?) -> Unit)? = null,
+    val onPageCloseRequested: (() -> Unit)? = null,
     val onNavigated: (String) -> Unit = {},
     val onClosed: () -> Unit = {},
     val onFullScreenChanged: (Boolean) -> Unit = {},

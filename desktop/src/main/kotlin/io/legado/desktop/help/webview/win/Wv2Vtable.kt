@@ -59,6 +59,9 @@ internal object Wv2 {
     const val WV_ADD_WEB_RESOURCE_REQUESTED = 55
     const val WV_ADD_WEB_RESOURCE_REQUESTED_FILTER = 57
 
+    /** ICoreWebView2::add_WindowCloseRequested (IDL 第 57 项, 首槽 3 → 59)。 */
+    const val WV_ADD_WINDOW_CLOSE_REQUESTED = 59
+
     // ICoreWebView2_2 (接在 ICoreWebView2 的 58 项之后, 首槽 61)
     const val WV2_GET_COOKIE_MANAGER = 66
 

@@ -81,8 +81,11 @@ internal class GtkSession private constructor(
      */
     var onResourceStarted: ((url: String, headers: () -> Map<String, String>) -> Unit)? = null
 
-    /** 窗口关闭回调 (用户点 X / 页面 window.close()/destroy), 触发句柄 close 语义。 */
+    /** 窗口关闭回调 (用户点 X / destroy), 触发句柄 close 语义。 */
     var onClosed: (() -> Unit)? = null
+
+    /** 页面调用 window.close() 的回调 (页面仍存活, 调用方先回传结果再关窗)。 */
+    var onPageCloseRequested: (() -> Unit)? = null
 
     /** 页面元素全屏状态变化回调 (GTK 线程), 对应 WebKitWebView::fullscreen-changed。 */
     var onFullscreenChanged: ((Boolean) -> Unit)? = null
@@ -183,7 +186,7 @@ internal class GtkSession private constructor(
 
     private val closeCb = object : GtkLibs.WebViewCloseCallback {
         override fun invoke(view: Pointer, userData: Pointer?): Int {
-            runCatching { onClosed?.invoke() }
+            runCatching { onPageCloseRequested?.invoke() ?: onClosed?.invoke() }
             return 0
         }
     }

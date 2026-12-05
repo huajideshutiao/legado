@@ -235,6 +235,10 @@ internal class WebView2Instance private constructor(
     @Volatile
     var onWindowClose: (() -> Unit)? = null
 
+    /** 页面调用 window.close() 的回调 (页面仍存活, 调用方先回传结果再关窗)。 */
+    @Volatile
+    var onWindowCloseRequested: (() -> Unit)? = null
+
     /** 可见窗口的 CustomTab 工具栏 (无头实例为 null)。loop 线程创建, 之后只读。 */
     @Volatile
     var toolbar: WebView2Toolbar? = null
@@ -654,6 +658,15 @@ internal class WebView2Instance private constructor(
         vtbl(webview, Wv2.WV_ADD_NAVIGATION_STARTING, navStarting.pointer, token)
         navStarting.disown()
 
+        val windowCloseRequested = ComHandler(object : ComInvokeEventCb {
+            override fun callback(self: Pointer, sender: Pointer?, args: Pointer?): Int {
+                runCatching { onWindowCloseRequested?.invoke() }
+                return S_OK
+            }
+        })
+        vtbl(webview, Wv2.WV_ADD_WINDOW_CLOSE_REQUESTED, windowCloseRequested.pointer, token)
+        windowCloseRequested.disown()
+
         // 资源嗅探才装: 全量拦截每个子请求开销不小, 非 sourceRegex 场景不需要
         if (!sniffResources) {
             return
@@ -894,7 +907,7 @@ internal class WebView2Instance private constructor(
                                 if (errorCode == S_OK && result != null) {
                                     vtbl(result, 1)
                                     cont.resume(hwnd to result) { _, resource, _ ->
-                                        resource?.let { (window, nativeController) ->
+                                        resource.let { (window, nativeController) ->
                                             WebView2Loop.post {
                                                 vtbl(nativeController, Wv2.CTRL_CLOSE)
                                                 comRelease(nativeController)

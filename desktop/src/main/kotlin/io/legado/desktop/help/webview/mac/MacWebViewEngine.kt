@@ -320,8 +320,14 @@ internal class MacSession private constructor(
     /** 窗口关闭回调 (主线程)。 */
     var onClosed: (() -> Unit)? = null
 
-    /** delegate 强引用 (navigationDelegate 是 weak, 被 GC 后回调即断)。 */
+    /** 页面调用 window.close() 的回调 (主线程, 页面仍存活)。 */
+    var onPageCloseRequested: (() -> Unit)? = null
+
+    /** delegate 强引用 (navigationDelegate/UIDelegate 是 weak, 被 GC 后回调即断)。 */
     private lateinit var navDelegate: Pointer
+
+    /** UIDelegate 强引用 (window.close() 经 webViewDidClose: 回调)。 */
+    private lateinit var uiDelegate: Pointer
 
     /** 窗口 delegate 强引用 (同上)。 */
     private var windowDelegate: Pointer? = null
@@ -437,6 +443,14 @@ internal class MacSession private constructor(
                     }
                 }
                 void(webView, "setNavigationDelegate:", session.navDelegate)
+
+                session.uiDelegate = ObjC.newDelegateClass(
+                    "LegadoUiDelegate",
+                    listOf("webViewDidClose:" to "v@:@"),
+                ) { _, _, _ ->
+                    sessionRef.get()?.onPageCloseRequested?.invoke()
+                }
+                void(webView, "setUIDelegate:", session.uiDelegate)
 
                 if (visible) {
                     session.windowDelegate = ObjC.newDelegateClass(
@@ -821,6 +835,9 @@ private class MacWindowHandle(
                 }
             }
             created.onClosed = { close() }
+            created.onPageCloseRequested = {
+                request.onPageCloseRequested?.invoke() ?: close()
+            }
             // 初始加载: 本收尾已在 CocoaLoop 上, 直接应用当前窗口请求 (初始 UA 为请求的 effectiveUserAgent)
             applyWindowRequest(created, request)
         }

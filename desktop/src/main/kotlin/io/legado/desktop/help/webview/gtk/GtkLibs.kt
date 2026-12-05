@@ -491,7 +491,7 @@ internal object GtkLibs {
         fun invoke(obj: Pointer, pspec: Pointer, userData: Pointer?)
     }
 
-    /** WebKitWebView::close → gboolean */
+    /** WebKitWebView::close → void (回调返回值被忽略) */
     interface WebViewCloseCallback : Callback {
         fun invoke(view: Pointer, userData: Pointer?): Int
     }
