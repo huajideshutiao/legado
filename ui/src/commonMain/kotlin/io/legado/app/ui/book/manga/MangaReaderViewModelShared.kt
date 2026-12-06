@@ -110,7 +110,7 @@ data class ChapterMoveOwner(
  *
  * @param hideMangaTitle 是否隐藏漫画标题 (对应 AppConfig.hideMangaTitle), 默认 false
  * @param preDownloadNum 页级图片预载页数 (对应 AppConfig.mangaPreDownloadNum, 原版
- *   setRecyclerViewPreloader 的预载窗口; -1 表示数量不限制, 0 关闭, 1..30 为有限窗口;
+ *   setRecyclerViewPreloader 的预载窗口; 0 表示数量不限制, 1..30 为有限窗口 (在途容量 1.5N);
  *   章节批量预下载原版走小说的 AppConfig.preDownloadNum, 不在本配置内,
  *   见 [MangaReaderViewModelShared.preDownload]), 默认 10
  * @param syncBookProgressPlus 是否启用增强版进度同步 (对应 AppConfig.syncBookProgressPlus), 默认 false

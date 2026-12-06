@@ -343,31 +343,17 @@ fun MangaReaderRoute(
         )
     }
 
-    // 页级图片预载数量: 0 关闭, 1..30 有限窗口, -1 由中性按钮写入“不限制”。
-    // 当前为 -1 时 Picker 显示 0、标题标示不限制; 只有用户实际编辑输入/step/滑条
-    // (包括显式选当前 0) 才落有限值; 未触碰直接确认保留 -1。
+    // 页级图片预载数量: 0 不限制, 1..30 有限窗口; 选到 0 时标题标示不限制。
     if (showPreDownloadDialog) {
-        val unlimitedCurrent = state.preDownloadNum < 0
-        val title = if (unlimitedCurrent) {
-            stringResource(Res.string.pre_download) + " · " + stringResource(Res.string.unlimited)
-        } else {
-            stringResource(Res.string.pre_download)
-        }
-        var userTouched by remember { mutableStateOf(false) }
+        var picked by remember { mutableStateOf(state.preDownloadNum) }
         NumberPickerDialog(
-            title = title,
-            value = state.preDownloadNum.coerceIn(0, 30),
+            title = stringResource(Res.string.pre_download) +
+                if (picked == 0) " · " + stringResource(Res.string.unlimited) else "",
+            value = picked,
             range = 0..30,
-            onUserInput = { userTouched = true },
-            neutralButtonText = stringResource(Res.string.unlimited),
-            onNeutral = {
-                screenModel.setPreDownloadNum(-1)
-                showPreDownloadDialog = false
-            },
-            onConfirm = { picked ->
-                screenModel.setPreDownloadNum(
-                    if (unlimitedCurrent && !userTouched) -1 else picked
-                )
+            onValueChange = { picked = it },
+            onConfirm = {
+                screenModel.setPreDownloadNum(it)
                 showPreDownloadDialog = false
             },
             onDismiss = { showPreDownloadDialog = false },

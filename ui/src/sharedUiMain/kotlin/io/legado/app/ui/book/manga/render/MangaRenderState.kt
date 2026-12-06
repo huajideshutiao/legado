@@ -465,12 +465,12 @@ class MangaRenderState {
     // 平台无关的区间簿记 + 调用 [preloadExecutor] 执行实际图片预加载(Android/iOS/desktop 用 Coil3,
     // 鸿蒙回填磁盘缓存)
 
-    var preloadCount = 0
     /**
-     * -1 不限制预载数量: 范围仍按 [onVisibleRangeChanged] 的现有方向取到 items 边界,
-     * 不改变触发时机, 也不预扫整本书。0 关闭, 1..30 为有限窗口 (在途容量 1.5N)。
+     * 预载设置值。0 不限制: 窗口按阅读方向取到 items 边界, 不设容量、不挤出。
+     * 1..30 为 N: 在途容量 1.5N; 核心区 = 可见区间前后各 N/2 页, 永不被挤出;
+     * 阅读方向额外给 N − N/2 页, 容量不足时非阅读方向远端先让位。
      */
-    var preloadUnlimited = false
+    var preloadCount = 0
     /**
      * 已预载批次的归属 (contentBookUrl to contentGeneration); null = 尚未为任何批次预载。
      * 只用于簿记收敛: 批次一变就丢弃已完成记录 (在途任务保留), 避免记录随阅读会话无限增长。
@@ -486,7 +486,7 @@ class MangaRenderState {
      * 容量满时只挤比新页更不重要的在途任务, 挤不出就不提交 (下次触发再试)。
      */
     fun onVisibleRangeChanged(layoutFirst: Int, layoutLast: Int) {
-        if (layoutFirst < 0 || (!preloadUnlimited && preloadCount <= 0)) return
+        if (layoutFirst < 0) return
         // 头部占位占一个布局位: 预载范围按 items 下标算, 占位自身越界由 getOrNull 跳过
         val first = (layoutFirst - headerCount).coerceAtLeast(0)
         val last = layoutLast - headerCount
@@ -508,9 +508,9 @@ class MangaRenderState {
         val source = bookSource
         val exec = preloadExecutor ?: return
         val scope = scope ?: return
-        val n = if (preloadUnlimited) 0 else preloadCount
+        val n = preloadCount
         val half = n / 2
-        // 无限: forward 取当前可见末页之后到 items 末页, reverse 取 items 首页到当前可见首页之前
+        // 0: forward 取当前可见末页之后到 items 末页, reverse 取 items 首页到当前可见首页之前
         // (items 是已装载窗口, 有限边界自然收敛, 不预扫整本书)。
         val range = when {
             n == 0 && forward -> (last + 1)..snapshot.lastIndex

@@ -317,9 +317,8 @@ fun MangaReaderScreenContent(
     renderState.grayEnabled = grayEnabled
     // 对照 app 端 initRenderLayer: GIF 播完翻页只在横向模式生效
     renderState.gifAutoNext = gifAutoNext && horizontal
-    // -1 不限制预载数量 (方向和触发仍由可见区间驱动); 正数按运行时有效值收敛到 0..30
-    renderState.preloadCount = preDownloadNum.coerceIn(0, 30)
-    renderState.preloadUnlimited = preDownloadNum < 0
+    // 0 不限制预载数量 (方向和触发仍由可见区间驱动); 取值由配置层钳制在 0..30
+    renderState.preloadCount = preDownloadNum
     renderState.preloadExecutor = preloadImage
 
     /**
@@ -1092,7 +1091,7 @@ private fun MangaOverflowMenu(
     onAddBookmark: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val preDownloadText = if (preDownloadNum < 0) {
+    val preDownloadText = if (preDownloadNum == 0) {
         stringResource(Res.string.unlimited)
     } else {
         stringResource(Res.string.pre_download_m, preDownloadNum)

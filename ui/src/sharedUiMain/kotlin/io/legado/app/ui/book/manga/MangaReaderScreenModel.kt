@@ -158,8 +158,8 @@ class MangaReaderScreenModel : ScreenModel {
             val prefs = PreferenceProviders.get()
             return MangaReaderConfig(
                 hideMangaTitle = prefs.getBoolean(PreferKey.hideMangaTitle, false),
-                // 旧版可写入大于 30 的值, 读入时按运行时有效值收敛到 30; -1 表示不限制
-                preDownloadNum = prefs.getInt(PreferKey.mangaPreDownloadNum, 10).coerceIn(-1, 30),
+                // 旧版可写入大于 30 的值, 读入时按运行时有效值收敛到 0..30; 0 表示不限制
+                preDownloadNum = prefs.getInt(PreferKey.mangaPreDownloadNum, 10).coerceIn(0, 30),
                 syncBookProgressPlus = prefs.getBoolean(PreferKey.syncBookProgressPlus, false),
                 horizontal = true,
                 autoPageSpeed = prefs.getInt(PreferKey.mangaAutoPageSpeed, 3),
@@ -542,11 +542,10 @@ class MangaReaderScreenModel : ScreenModel {
         refreshSharedConfig()
     }
 
-    /** 设置页级图片预载数量并持久化 (0 关闭, -1 不限制, 1..30 有限窗口) */
+    /** 设置页级图片预载数量并持久化 (0 不限制, 1..30 有限窗口) */
     fun setPreDownloadNum(num: Int) {
-        val effective = num.coerceIn(-1, 30)
-        PreferenceProviders.get().putInt(PreferKey.mangaPreDownloadNum, effective)
-        _state.update { it.copy(preDownloadNum = effective) }
+        PreferenceProviders.get().putInt(PreferKey.mangaPreDownloadNum, num)
+        _state.update { it.copy(preDownloadNum = num) }
         refreshSharedConfig()
     }
 
@@ -1090,7 +1089,7 @@ data class MangaReaderUiState(
     val hideMangaTitle: Boolean = false,
     val disablePageAnim: Boolean = false,
     val gifAutoNext: Boolean = false,
-    /** 页级图片预载数量: -1 不限制, 0 关闭, 1..30 有限窗口 */
+    /** 页级图片预载数量: 0 不限制, 1..30 有限窗口 */
     val preDownloadNum: Int = 10,
     val hasReview: Boolean = false,
     val clickActionConfig: ClickActionConfig = ClickActionConfig(),
