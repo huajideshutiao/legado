@@ -31,11 +31,13 @@ private val OverlayActionColor = Color(0xFF165DFF)
  * 章节加载中覆盖层 (漫画 / 音频 用: 转圈 + "加载中"文案)。
  *
  * @param indicator 自定义指示器 (视频侧传缓冲圈, 保持其原有样式)
+ * @param text 转圈下方文案 (漫画前后章占位条传拼接文案)
  */
 @Composable
 fun ChapterLoadingOverlay(
     modifier: Modifier = Modifier,
     indicator: (@Composable () -> Unit)? = null,
+    text: String = stringResource(Res.string.loading),
 ) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (indicator != null) {
@@ -48,7 +50,7 @@ fun ChapterLoadingOverlay(
                 modifier = Modifier.size(48.dp),
             )
             Text(
-                text = stringResource(Res.string.loading),
+                text = text,
                 color = Color.White,
                 modifier = Modifier.padding(top = DesignTokens.spacingMd),
             )

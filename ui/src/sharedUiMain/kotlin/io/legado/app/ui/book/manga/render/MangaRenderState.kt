@@ -63,6 +63,10 @@ class MangaRenderState {
     val listState = LazyListState()
 
     var items by mutableStateOf<List<BaseMangaPage>>(emptyList())
+    /** 列表最前占位占的布局位数 (0/1, 渲染层组合期赋值): 布局下标减它才是 [items] 下标 */
+    var headerCount = 0
+    /** 定位请求在途 (组合期赋值): 初始打开/菜单切章/重载的定位生效前, 列表停在起始下标不算用户停到占位上 */
+    var jumpPending = false
     /** [items] 所属内容批次的归属书籍 (同一组合赋值): 定位生效一刻核对请求是否仍与内容同源 */
     var contentBookUrl by mutableStateOf("")
     /** [items] 所属内容批次的装载代际 (同一组合赋值), 与 [contentBookUrl] 配套核对 */
@@ -315,11 +319,15 @@ class MangaRenderState {
 
     // ---- 列表定位/翻页(原 Activity 直调 RV) ----
 
+    /**
+     * 视口中心所在项的 items 下标 (已扣除头部占位占的布局位); 中心落在首/尾占位条上时分别为
+     * -1 / items.size, 调用方按越界处理
+     */
     fun centerItemIndex(): Int {
         val li = listState.layoutInfo
         val center = (li.viewportStartOffset + li.viewportEndOffset) / 2
         return li.visibleItemsInfo.firstOrNull { center >= it.offset && center < it.offset + it.size }
-            ?.index ?: -1
+            ?.index?.minus(headerCount) ?: -1
     }
 
     fun canScroll(direction: Int): Boolean =
@@ -482,8 +490,11 @@ class MangaRenderState {
      */
     private val preloadTargets = LinkedHashSet<Job>()
 
-    fun onVisibleRangeChanged(first: Int, last: Int) {
-        if (first < 0 || (!preloadUnlimited && preloadCount <= 0)) return
+    fun onVisibleRangeChanged(layoutFirst: Int, layoutLast: Int) {
+        if (layoutFirst < 0 || (!preloadUnlimited && preloadCount <= 0)) return
+        // 头部占位占一个布局位: 预载范围按 items 下标算, 占位自身越界由 getOrNull 跳过
+        val first = (layoutFirst - headerCount).coerceAtLeast(0)
+        val last = layoutLast - headerCount
         // 换批 (换书/换源): 同坐标页也要按新书源重新预载 —— 只按整数区间去重会漏掉它们。
         // 判定只用批次归属/代际, 不用 contentEpoch (同代每页进度发布会反复重置)。
         // 空批 (换源后正文未就绪, first 不合法) 在上一行已早退, 不会消耗这次重置。

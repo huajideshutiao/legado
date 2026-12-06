@@ -230,8 +230,11 @@ class MangaReaderScreenModel : ScreenModel {
         combine(
             shared.book, shared.durChapter,
             combine(shared.mangaContent, shared.contentEpoch) { content, epoch -> content to epoch },
-            shared.durChapterIndex, shared.loadState,
-        ) { book, durChapter, (mangaContent, contentEpoch), durChapterIndex, loadState ->
+            shared.durChapterIndex,
+            combine(shared.loadState, shared.prevLoadState, shared.nextLoadState) { l, p, n ->
+                Triple(l, p, n)
+            },
+        ) { book, durChapter, (mangaContent, contentEpoch), durChapterIndex, (loadState, prevLoadState, nextLoadState) ->
             // VM 侧的值在发射时刻取好, 不留到 update{} 里读 (update 失败重试会重复读)
             val imageCount = shared.currentImageCount
             val chapterSize = shared.chapterSize
@@ -254,6 +257,8 @@ class MangaReaderScreenModel : ScreenModel {
                     currentPage = durChapterPos.coerceIn(0, (imageCount - 1).coerceAtLeast(0)),
                     pageCount = imageCount,
                     loadState = loadState,
+                    prevLoadState = prevLoadState,
+                    nextLoadState = nextLoadState,
                     hasReview = hasReview,
                     contentEpoch = contentEpoch,
                     contentBookUrl = mangaContent?.bookUrl.orEmpty(),
@@ -1056,6 +1061,10 @@ data class MangaReaderUiState(
     val autoPageSpeed: Int = 0,
     /** 章节装载状态 (空闲/加载中/失败, 单一状态源: shared VM 的 loadState 直传) */
     val loadState: ChapterLoadState = ChapterLoadState.Idle,
+    /** 前一章装载状态 (非 Idle 时列表最前显示占位条) */
+    val prevLoadState: ChapterLoadState = ChapterLoadState.Idle,
+    /** 后一章装载状态 (非 Idle 时列表最后显示占位条) */
+    val nextLoadState: ChapterLoadState = ChapterLoadState.Idle,
     /** 一次性定位请求 (初始打开/菜单切章/目录选章/书签跳转/刷新/云进度/换源发出) */
     val positionRequest: MangaPositionRequest? = null,
     /** 已发出的最后一个请求 id (单调真源): 与 positionRequest 分开持有, 消费清空后不复位 */

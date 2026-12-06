@@ -11,7 +11,6 @@ data class MangaContent(
     val pos: Int,
     val items: List<Any>,
     val curFinish: Boolean,
-    val nextFinish: Boolean,
     /** 与 [bookUrl] 同一快照的取图书籍 (产出 [items] 的章节快照); 空批为 null */
     val book: Book? = null,
     /** 与 [book] 同批固定的书源; 空批为 null */
