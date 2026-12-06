@@ -77,19 +77,6 @@ internal class MangaPageDecoder(private val result: SourceFetchResult) : Decoder
     }
 }
 
-/**
- * 漫画页内存缓存 key: 显式指定给 Coil (见 `MemoryCacheService.newCacheKey` 的
- * `request.memoryCacheKey != null` 快路径), 这样 [peekMangaPage] 能自己同步命中,
- * 翻页时一帧转圈都不会闪。网络页按地址本身 (普通网络图缓存键规则不变), 书内归档页按书 +
- * 页地址 (包内页地址是条目名, 两本书的同名页不得互串); 再叠加书源维度隔离
- * (同 url 不同源互不污染)。
- */
-internal fun mangaPageCacheKey(book: Book, url: String, source: BookSource?): String {
-    val pageKey = pageImageCacheKey(book.bookUrl, url)
-    val origin = source?.bookSourceUrl
-    return if (origin.isNullOrEmpty()) pageKey else "$pageKey\u0000$origin"
-}
-
 /** 漫画页请求 (原尺寸不缩放; 预载与显示必须同 key 才命中同一条内存缓存)。 */
 private fun mangaPageRequest(
     context: PlatformContext,
@@ -132,7 +119,8 @@ internal suspend fun ImageLoader.loadMangaPage(
 
 /**
  * 预载一页漫画 (对齐 app 端 `AndroidMangaReaderPlatform.preloadImage`):
- * 只写内存缓存不读, 结果丢弃; 翻到该页时 [loadMangaPage] 直接命中, 不再现场解码。
+ * 内存缓存读开启, 已在缓存的页直接命中返回; 未命中才取数解码并写缓存, 结果丢弃;
+ * 翻到该页时 [loadMangaPage] 直接命中, 不再现场解码。
  */
 internal suspend fun ImageLoader.preloadMangaPage(
     context: PlatformContext,
@@ -141,7 +129,7 @@ internal suspend fun ImageLoader.preloadMangaPage(
     source: BookSource?,
 ) {
     val request = mangaPageRequest(context, url, book, source)
-        .memoryCachePolicy(CachePolicy.WRITE_ONLY)
+        .memoryCachePolicy(CachePolicy.ENABLED)
         .build()
     execute(request)
 }

@@ -169,7 +169,7 @@ private val mangaMenuKey = listOf(AppShortcut(Key.Menu))
  * @param onAddBookmark 添加书签
  * @param onSaveImage 长按图片保存 (参数为图片 url)
  * @param onToggleHorizontal 切换横/纵向翻页
- * @param preloadImage 图片预加载执行体 (对照 app 端 Coil3 WRITE_ONLY 预载, 未提供则不预载)
+ * @param preloadImage 图片预加载执行体 (缓存未命中才取数解码写内存缓存, 未提供则不预载)
  * @param imageSlot 平台图片渲染插槽：(url, modifier, horizontal, colorFilterConfig, grayEnabled, onLoadState, retryTick) -> Compose 图片组件;
  *    onLoadState 由平台上报单元格加载状态, retryTick 供"重新加载"点击驱动平台重试 (对照 app 端 MangaPageImageView.retry())
  */

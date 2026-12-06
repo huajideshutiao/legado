@@ -51,7 +51,7 @@ class MangaModelFetcher(
 
 /**
  * [MangaModel] 的内存缓存 Keyer: 按 url 稳定命中 (对齐原版 Glide `ObjectKey(model.url)`)。
- * 缺 Keyer 时 Coil3 内存缓存 key 无效, 预加载 (WRITE_ONLY) 结果无法被翻页请求命中。
+ * 缺 Keyer 时 Coil3 内存缓存 key 无效, 预加载结果无法被翻页请求命中。
  */
 class MangaModelKeyer : Keyer<MangaModel> {
     override fun key(data: MangaModel, options: Options): String = data.url

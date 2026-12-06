@@ -27,6 +27,7 @@ import androidx.compose.ui.util.lerp
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.help.image.mangaPageCacheKey
 import io.legado.app.ui.book.manga.ChapterMoveOwner
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
 import io.legado.app.ui.book.manga.entities.BaseMangaPage
@@ -54,7 +55,7 @@ import kotlin.math.ceil
  * 平台注入点（app/desktop 各自提供）：
  * - [clickActionAt]：点击九宫格动作判定（app 用 ClickArea+AppConfig，desktop 默认无点击动作）。
  * - [onContainerSizeExtra]：容器尺寸变化时的额外回调（app 用来重设 ClickArea 矩形）。
- * - [preloadExecutor]：图片预加载执行体（Android/iOS/desktop 经 Coil3 WRITE_ONLY 预载到内存缓存;
+ * - [preloadExecutor]：图片预加载执行体（Android/iOS/desktop 经 Coil3 预载到内存缓存, 已缓存的页直接命中;
  *   鸿蒙无 coil3 变体, 预载回填共享磁盘缓存）。
  * - [MangaPageRenderer]：GIF 单元格渲染器接口（app 用 MangaDrawableGifPlayer，desktop 用 MangaAnimatedImageRenderer）。
  */
@@ -105,7 +106,7 @@ class MangaRenderState {
     var clickActionAt: (Float, Float) -> Int = { _, _ -> -1 }
     /** 容器尺寸变化的额外回调（app 用来重设 ClickArea 矩形） */
     var onContainerSizeExtra: ((IntSize) -> Unit)? = null
-    /** 图片预加载执行体（app 用 Coil3 WRITE_ONLY 写内存缓存，desktop 不预加载） */
+    /** 图片预加载执行体（缓存未命中才取数解码写内存缓存） */
     var preloadExecutor: (suspend (url: String, book: Book, source: BookSource?) -> Unit)? = null
 
     // ---- 组合期注入 ----
@@ -467,99 +468,136 @@ class MangaRenderState {
     var preloadCount = 0
     /**
      * -1 不限制预载数量: 范围仍按 [onVisibleRangeChanged] 的现有方向取到 items 边界,
-     * 不改变触发时机, 也不预扫整本书。
+     * 不改变触发时机, 也不预扫整本书。0 关闭, 1..30 为有限窗口 (在途容量 1.5N)。
      */
     var preloadUnlimited = false
     /**
      * 已预载批次的归属 (contentBookUrl to contentGeneration); null = 尚未为任何批次预载。
-     *
-     * 只用于预载簿记: 换书/换源后首尾可见 index 可能一模一样, 但同坐标页属于新书源,
-     * 必须重新提交预载, 故批次身份一变就作废 [preloadedRange]。
+     * 只用于簿记收敛: 批次一变就丢弃已完成记录 (在途任务保留), 避免记录随阅读会话无限增长。
      */
     private var preloadedOwner: Pair<String, Int>? = null
     private var lastVisibleFirst = -1
-    private var lastVisibleLast = -1
-    private var preloadedRange = IntRange.EMPTY
-    private val preloadTargetsLock = SynchronizedObject()
-    /**
-     * 预载任务表, 按提交顺序 FIFO。
-     * - 有限 1..30 保持原队列生命周期, 超限时淘汰最早任务;
-     * - -1 由完成/取消回调及时移除, 不按数量取消。
-     * LinkedHashSet 的 remove(element) 为 O(1), firstOrNull() 取最早任务;
-     * 无上限模式不必再用线性 remove 扫描。
-     */
-    private val preloadTargets = LinkedHashSet<Job>()
+    private val preloadLock = SynchronizedObject()
+    /** 预载簿记表: 页键 (内存缓存 key) → 在途任务 (null = 已完成)。同页只提交一次, 完成不占容量, 被挤出才删除 */
+    private val preloaded = HashMap<String, Job?>()
 
+    /**
+     * 可见区间变化时按窗口补交预载: 窗口 = 核心区 + 阅读方向额外 N/2 页。
+     * 容量满时只挤比新页更不重要的在途任务, 挤不出就不提交 (下次触发再试)。
+     */
     fun onVisibleRangeChanged(layoutFirst: Int, layoutLast: Int) {
         if (layoutFirst < 0 || (!preloadUnlimited && preloadCount <= 0)) return
         // 头部占位占一个布局位: 预载范围按 items 下标算, 占位自身越界由 getOrNull 跳过
         val first = (layoutFirst - headerCount).coerceAtLeast(0)
         val last = layoutLast - headerCount
-        // 换批 (换书/换源): 同坐标页也要按新书源重新预载 —— 只按整数区间去重会漏掉它们。
+        // 换批 (换书/换源): 页键含书与书源, 同坐标页属于新书源时键不同, 自然重新预载。
         // 判定只用批次归属/代际, 不用 contentEpoch (同代每页进度发布会反复重置)。
         // 空批 (换源后正文未就绪, first 不合法) 在上一行已早退, 不会消耗这次重置。
         val owner = contentBookUrl to contentGeneration
         if (owner != preloadedOwner) {
             preloadedOwner = owner
-            // 旧预载任务已按旧 owner/source 捕获, 无须取消; 这里只作废区间簿记
-            preloadedRange = IntRange.EMPTY
+            synchronized(preloadLock) { preloaded.entries.removeAll { it.value == null } }
             lastVisibleFirst = -1
         }
         val forward = first >= lastVisibleFirst
         lastVisibleFirst = first
-        lastVisibleLast = last
         val snapshot = items
         val book = book ?: return
         // 书源与 book/items 同批冻结: 换源后 bookSource 是活字段, 在 IO lambda 内晚读会把
         // 旧批次图片交给新书源去取图/写缓存
         val source = bookSource
         val exec = preloadExecutor ?: return
-        // -1 只在数量上不设上限, 方向/重叠簿记仍沿用现有逻辑:
-        // forward 取当前可见末页之后到 items 末页, reverse 取 items 首页到当前可见首页之前。
-        // items 是已装载窗口, 有限边界自然收敛; 不预扫整本书, 也不使用 Int.MAX。
+        val scope = scope ?: return
+        val n = if (preloadUnlimited) 0 else preloadCount
+        val half = n / 2
+        // 无限: forward 取当前可见末页之后到 items 末页, reverse 取 items 首页到当前可见首页之前
+        // (items 是已装载窗口, 有限边界自然收敛, 不预扫整本书)。
         val range = when {
-            preloadUnlimited && forward -> (last + 1)..snapshot.lastIndex
-            preloadUnlimited -> 0 until first
-            forward -> (last + 1)..(last + preloadCount)
-            else -> (first - preloadCount) until first
+            n == 0 && forward -> (last + 1)..snapshot.lastIndex
+            n == 0 -> 0 until first
+            forward -> (first - half)..(last + n)
+            else -> (first - n)..(last + half)
+        }
+        // 挤出要按页在当前 items 里的下标算距离 (换章/插入后下标会漂移), 只在容量满时现算
+        val indexByKey by lazy {
+            snapshot.withIndex()
+                .filter { it.value is MangaPage }
+                .associate { (i, page) -> mangaPageCacheKey(book, (page as MangaPage).mImageUrl, source) to i }
         }
         for (pos in range) {
-            if (pos in preloadedRange) continue
+            // 可见页由显示请求负责, 不重复预载
+            if (pos in first..last) continue
             val item = snapshot.getOrNull(pos) as? MangaPage ?: continue
-            // 必须切 IO: [scope] 来自 rememberCoroutineScope, 上下文是 UI 调度器, 而预载执行体
-            // 里是阻塞的整体读盘/socket 读取/解密 JS/写盘 (desktop/iOS/鸿蒙都直连字节链路),
-            // 留在 UI 线程上跑 = 预载几张图就卡几张图的时间
-            val job = scope?.launch(IoDispatcher) { exec(item.mImageUrl, book, source) }
-                ?: return
-            synchronized(preloadTargetsLock) { preloadTargets.add(job) }
-            if (preloadUnlimited) {
-                // -1: 完成/取消即移出任务表, N 个任务不会永久积累已完成 Job。
-                // 该回调在 IO 线程执行, 与 UI 侧 add 共用短锁。
-                job.invokeOnCompletion {
-                    synchronized(preloadTargetsLock) { preloadTargets.remove(job) }
+            val key = mangaPageCacheKey(book, item.mImageUrl, source)
+            var evicted: Job? = null
+            val job = synchronized(preloadLock) {
+                if (preloaded.containsKey(key)) return@synchronized null
+                if (n > 0 && preloaded.count { it.value != null } >= n + half) {
+                    val victim = leastValuable(indexByKey, first, last, half, forward, key)
+                        ?: return@synchronized null
+                    evicted = preloaded.remove(victim)
                 }
-            } else {
-                // 有限窗口保留原有阈值与任务表生命周期: 超限才取消最早的预载请求。
-                trimPreloadTargets(preloadCount)
+                // 准入了才起协程; 必须切 IO: [scope] 来自 rememberCoroutineScope, 上下文是 UI 调度器,
+                // 而预载执行体里是阻塞的整体读盘/socket 读取/解密 JS/写盘 (四端都直连字节链路),
+                // 留在 UI 线程上跑 = 预载几张图就卡几张图的时间。IO 调度器只排队不就地执行, 锁内 launch 安全
+                scope.launch(IoDispatcher) { exec(item.mImageUrl, book, source) }
+                    .also { preloaded[key] = it }
+            }
+            // 锁外取消, 避免取消回调在持锁期间重入
+            evicted?.cancel()
+            if (job == null) continue
+            // 完成/取消即释放容量 (null 仍占簿记位, 同批不再重提); 回调在 IO 线程执行。
+            // 按引用比对: 本任务被挤出后同页已重提新任务时不得误记新任务已完成
+            job.invokeOnCompletion {
+                synchronized(preloadLock) { if (preloaded[key] === job) preloaded[key] = null }
             }
         }
-        preloadedRange = range
     }
 
-    /** 有限数量窗口的任务表上限 (与原 preloadCount 语义一致); -1 由完成回调自行移除。 */
-    private fun trimPreloadTargets(limit: Int) {
-        if (limit <= 0) return
-        val canceledJobs = mutableListOf<Job>()
-        synchronized(preloadTargetsLock) {
-            while (preloadTargets.size > limit) {
-                // LinkedHashSet 按插入顺序迭代: 最早任务即队首
-                val oldest = preloadTargets.firstOrNull() ?: break
-                preloadTargets.remove(oldest)
-                canceledJobs.add(oldest)
-            }
+    /**
+     * 页相对可见区的重要性 (side, dist): side 0 = 不在 items 里 (换批残留), 1 = 非阅读方向远端,
+     * 2 = 阅读方向远端; 同 side 距可见区越远越不重要 (见 [lessImportant])。
+     * 核心区 (可见区间前后各 [half] 页) 返回 null, 永不挤出。
+     */
+    private fun importance(
+        pos: Int?,
+        first: Int,
+        last: Int,
+        half: Int,
+        forward: Boolean,
+    ): Pair<Int, Int>? {
+        if (pos == null) return 0 to 0
+        val dist = when {
+            pos < first -> first - pos
+            pos > last -> pos - last
+            else -> 0
         }
-        // 锁外取消, 避免取消回调在持锁期间重入
-        canceledJobs.forEach { it.cancel() }
+        if (dist <= half) return null
+        val nonReadingSide = if (forward) pos < first else pos > last
+        return (if (nonReadingSide) 1 else 2) to dist
+    }
+
+    private fun lessImportant(a: Pair<Int, Int>, b: Pair<Int, Int>): Boolean =
+        a.first < b.first || (a.first == b.first && a.second > b.second)
+
+    /** 容量满时挑最不重要的在途任务; 没有比新页 [newKey] 更不重要的返回 null */
+    private fun leastValuable(
+        indexByKey: Map<String, Int>,
+        first: Int,
+        last: Int,
+        half: Int,
+        forward: Boolean,
+        newKey: String,
+    ): String? {
+        // 新页在核心区时比一切都重要
+        val newRank = importance(indexByKey[newKey], first, last, half, forward) ?: (3 to 0)
+        var worst: Pair<String, Pair<Int, Int>>? = null
+        for ((key, job) in preloaded) {
+            if (job == null) continue
+            val rank = importance(indexByKey[key], first, last, half, forward) ?: continue
+            if (worst == null || lessImportant(rank, worst.second)) worst = key to rank
+        }
+        return worst?.takeIf { lessImportant(it.second, newRank) }?.first
     }
 
     // ---- GIF 播完翻页装填注册表(原 Activity 遍历 RV children) ----

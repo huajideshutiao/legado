@@ -1,6 +1,7 @@
 package io.legado.app.help.image
 
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookSource
 
 /**
  * 书内页图身份: 书 + 页地址。
@@ -27,3 +28,16 @@ fun pageImageCacheKey(bookUrl: String, src: String): String =
  */
 fun mangaPageProgressKey(book: Book?, url: String): String =
     if (book == null) url else pageImageCacheKey(book.bookUrl, url)
+
+/**
+ * 漫画页内存缓存 key: 网络页按地址本身 (普通网络图缓存键规则不变), 书内归档页按书 + 页地址
+ * (包内页地址是条目名, 两本书的同名页不得互串); 再叠加书源维度隔离 (同 url 不同源互不污染)。
+ * Coil 端显式指定给请求 (内存缓存读/预载同 key 才命中), 预载簿记按它去重。
+ *
+ * 放在 commonMain: 预载簿记在 sharedUiMain, 鸿蒙的 UI 源集看不到 nonOhosUiMain。
+ */
+fun mangaPageCacheKey(book: Book, url: String, source: BookSource?): String {
+    val pageKey = pageImageCacheKey(book.bookUrl, url)
+    val origin = source?.bookSourceUrl
+    return if (origin.isNullOrEmpty()) pageKey else "$pageKey\u0000$origin"
+}

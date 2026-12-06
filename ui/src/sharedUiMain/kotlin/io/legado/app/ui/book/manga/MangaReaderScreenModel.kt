@@ -106,7 +106,7 @@ class MangaReaderScreenModel : ScreenModel {
         ): Boolean? = false
 
         /**
-         * 预加载图片到内存缓存 (对照 app 端 Coil3 memoryCachePolicy(WRITE_ONLY) 预载)。
+         * 预加载图片到内存缓存 (Coil3 端命中内存缓存直接返回, 未命中才取数解码并写缓存)。
          * 默认空实现: 不支持预载的平台照常按需加载。
          */
         suspend fun preloadImage(
@@ -448,7 +448,7 @@ class MangaReaderScreenModel : ScreenModel {
         shared.setDurChapterPos(index, owner)
     }
 
-    /** 图片预加载执行体 (对照 app 端 Coil3 WRITE_ONLY 预载), 平台默认空实现 */
+    /** 图片预加载执行体 (缓存未命中才取数解码写内存缓存), 平台默认空实现 */
     val preloadImage: (suspend (String, Book, BookSource?) -> Unit)?
         get() = platform?.let { p -> { url, book, source -> p.preloadImage(url, book, source) } }
 
