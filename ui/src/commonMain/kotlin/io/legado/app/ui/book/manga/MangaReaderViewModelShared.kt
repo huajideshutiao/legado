@@ -884,6 +884,8 @@ class MangaReaderViewModelShared(
      * 经 [loadGuard] 记账: 同章新任务取消并替换旧任务, 窗口外的在途任务切章时被取消。
      */
     private fun loadContent(index: Int) {
+        // 负章号无章可装: 查不到章节会落到 upToc(true) 强制刷目录
+        if (index < 0) return
         // 任务发起代际: 回调结果以此与 [contentLoadFinish] 对账, 换代后的旧回调不得冒充新代发布
         val generation = _generation.value
         // 本次任务实际持有的守卫: 换代/换书后 [loadGuard] 会被换掉, 释放必须回到旧实例,
