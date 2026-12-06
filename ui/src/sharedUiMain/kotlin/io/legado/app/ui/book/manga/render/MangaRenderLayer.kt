@@ -109,8 +109,17 @@ fun MangaRenderLayer(
                 fun centerInfo() = li.visibleItemsInfo.firstOrNull {
                     center >= it.offset && center < it.offset + it.size
                 }
-                // 横向/纵向均取视口中心所在项 (纵向页位改动单独成颗)
-                val info = centerInfo()
+                val info = if (state.horizontal) {
+                    // 横向: 吸附页即当前页, 取视口中心所在项
+                    centerInfo()
+                } else {
+                    // 纵向 (用户拍板): 取底边已进入视口的最后一张图片 (已读完的最后一页; 章节标题条
+                    // 不算), 滚到章末末张底边贴视口底 → 页位 = 末张, 进度可到 100%;
+                    // 可见图都未读完时回退中心规则
+                    li.visibleItemsInfo.lastOrNull {
+                        it.offset + it.size <= li.viewportEndOffset && itemAt(it) is MangaPage
+                    } ?: centerInfo()
+                }
                 val item = info?.let { itemAt(it) }
                 val firstInfo = li.visibleItemsInfo.firstOrNull()
                 // 空批 (换书/换代清空) 作废记录; 只记首次停到占位上时的活动章, 活动章已变而
