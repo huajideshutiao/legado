@@ -298,7 +298,7 @@ object IosAudioLyricOverlayHost {
         val text = style.displayMode.resolve(lrc.lines.getOrNull(index)?.text)
         view.update(
             primary = text,
-            secondary = lrc.nextLineText(style, index).orEmpty(),
+            secondary = lrc.nextLineText(style, index),
             style = style,
         )
     }
@@ -348,7 +348,7 @@ internal class LyricPipOverlayView : UIView {
         setNeedsLayout()
     }
 
-    fun update(primary: String, secondary: String, style: LyricOverlayStyle) {
+    fun update(primary: String, secondary: String?, style: LyricOverlayStyle) {
         if (primary == appliedPrimary && secondary == appliedSecondary &&
             style == appliedStyle
         ) {
@@ -357,8 +357,8 @@ internal class LyricPipOverlayView : UIView {
         appliedPrimary = primary
         appliedSecondary = secondary
         primaryLabel.text = primary
-        secondaryLabel.text = secondary
-        secondaryLabel.hidden = secondary.isEmpty()
+        secondaryLabel.text = secondary.orEmpty()
+        secondaryLabel.hidden = secondary == null
         applyStyle(style)
         appliedStyle = style
         setNeedsLayout()
@@ -370,15 +370,11 @@ internal class LyricPipOverlayView : UIView {
         val (width, height) = bounds.useContents { size.width to size.height }
         val padX = 12.0
         val usableWidth = (width - padX * 2).coerceAtLeast(1.0)
-        val primaryHeight = primaryLabel.sizeThatFits(
-            CGSizeMake(usableWidth, 1_000_000.0)
-        ).useContents { height }
+        val primaryHeight = labelHeight(primaryLabel, usableWidth)
         val secondaryHeight = if (secondaryLabel.hidden) {
             0.0
         } else {
-            secondaryLabel.sizeThatFits(
-                CGSizeMake(usableWidth, 1_000_000.0)
-            ).useContents { height } + 4.0
+            labelHeight(secondaryLabel, usableWidth) + 4.0
         }
         val totalHeight = primaryHeight + secondaryHeight
         val top = ((height - totalHeight) / 2.0).coerceAtLeast(8.0)
@@ -393,6 +389,13 @@ internal class LyricPipOverlayView : UIView {
                 secondaryHeight - 4.0,
             ))
         }
+    }
+
+    private fun labelHeight(label: UILabel, width: Double): Double {
+        val measured = label.sizeThatFits(
+            CGSizeMake(width, 1_000_000.0)
+        ).useContents { height }
+        return measured.coerceAtLeast(label.font?.lineHeight ?: 0.0)
     }
 
     private fun argbToColor(argb: Int): UIColor {

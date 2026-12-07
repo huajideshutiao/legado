@@ -137,14 +137,13 @@ fun LyricOverlayDisplayMode.resolve(text: String?): String {
 }
 
 /**
- * 次行要显示的下一句: 开关关闭、当前行未开始、末句或下一句空白都为 null。
- * 下一句按与当前行相同的显示模式解析。
+ * 次行要显示的下一句: 开关关闭、当前行未开始或末句都为 null。
+ * 有时间的空白歌词不作跳过, 仍按上述模式解析并占次行。
  */
 fun Lrc?.nextLineText(style: LyricOverlayStyle, index: Int): String? {
     if (!style.showNextLine || index < 0) return null
     return this?.lines?.getOrNull(index + 1)
         ?.let { style.displayMode.resolve(it.text) }
-        ?.takeIf { it.isNotBlank() }
 }
 
 /**
