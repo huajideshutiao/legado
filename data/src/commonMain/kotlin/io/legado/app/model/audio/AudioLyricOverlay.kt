@@ -32,6 +32,7 @@ object AudioLyricOverlay {
         PreferKey.audioLyricOverlayFontSize,
         PreferKey.audioLyricOverlayTextColor,
         PreferKey.audioLyricOverlayBackgroundAlpha,
+        PreferKey.audioLyricOverlayShowNextLine,
     )
 
     /** 样式首次读取延后到实际消费时: 偏好 provider 在宿主启动序列里晚于音频 provider 注册。 */
@@ -70,6 +71,7 @@ object AudioLyricOverlay {
         prefs.putInt(PreferKey.audioLyricOverlayFontSize, next.fontSizeSp)
         prefs.putInt(PreferKey.audioLyricOverlayTextColor, next.textColorArgb)
         prefs.putInt(PreferKey.audioLyricOverlayBackgroundAlpha, next.backgroundAlphaPercent)
+        prefs.putBoolean(PreferKey.audioLyricOverlayShowNextLine, next.showNextLine)
         styleState.value = next
     }
 
@@ -97,12 +99,17 @@ object AudioLyricOverlay {
                 PreferKey.audioLyricOverlayBackgroundAlpha,
                 LyricOverlayStyle.DEFAULT_BACKGROUND_ALPHA_PERCENT,
             ),
+            showNextLine = prefs.getBoolean(
+                PreferKey.audioLyricOverlayShowNextLine,
+                LyricOverlayStyle.DEFAULT_SHOW_NEXT_LINE,
+            ),
         ).normalized()
     }
 }
 
 /**
- * 浮窗显示内容: 只解析当前歌词条目的 [io.legado.app.model.LrcLine.text], 不看下一句。
+ * 浮窗显示内容: 只解析单个歌词条目的 [io.legado.app.model.LrcLine.text], 不合并相邻句。
+ * 次行是否显示下一句由 [LyricOverlayStyle.showNextLine] 决定。
  *
  * 原文是 `\n` 之前的第一段, 译文是 `\n` 之后追加的全部内容。
  */
@@ -127,6 +134,17 @@ fun LyricOverlayDisplayMode.resolve(text: String?): String {
             raw.substringAfter('\n', "").takeIf { it.isNotBlank() }
                 ?: raw.substringBefore('\n')
     }
+}
+
+/**
+ * 次行要显示的下一句: 开关关闭、当前行未开始、末句或下一句空白都为 null。
+ * 下一句按与当前行相同的显示模式解析。
+ */
+fun Lrc?.nextLineText(style: LyricOverlayStyle, index: Int): String? {
+    if (!style.showNextLine || index < 0) return null
+    return this?.lines?.getOrNull(index + 1)
+        ?.let { style.displayMode.resolve(it.text) }
+        ?.takeIf { it.isNotBlank() }
 }
 
 /**
@@ -172,6 +190,7 @@ private fun formatLrcTime(ms: Int): String {
  * @param fontSizeSp 字号
  * @param textColorArgb 文字颜色 (ARGB)
  * @param backgroundAlphaPercent 背景黑色不透明度百分比 0..100
+ * @param showNextLine 次行是否显示下一句歌词
  */
 data class LyricOverlayStyle(
     val displayMode: LyricOverlayDisplayMode = LyricOverlayDisplayMode.BILINGUAL,
@@ -179,6 +198,7 @@ data class LyricOverlayStyle(
     val fontSizeSp: Int = DEFAULT_FONT_SIZE_SP,
     val textColorArgb: Int = DEFAULT_TEXT_COLOR,
     val backgroundAlphaPercent: Int = DEFAULT_BACKGROUND_ALPHA_PERCENT,
+    val showNextLine: Boolean = DEFAULT_SHOW_NEXT_LINE,
 ) {
 
     /** 把越界值 (含偏好里被手改的旧值) 收进合法区间。 */
@@ -200,5 +220,6 @@ data class LyricOverlayStyle(
         const val DEFAULT_TEXT_COLOR = -1
         const val MIN_BACKGROUND_ALPHA_PERCENT = 0
         const val DEFAULT_BACKGROUND_ALPHA_PERCENT = 30
+        const val DEFAULT_SHOW_NEXT_LINE = false
     }
 }

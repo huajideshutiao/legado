@@ -9,6 +9,7 @@ import io.legado.app.model.AudioPlayShared
 import io.legado.app.model.Lrc
 import io.legado.app.model.audio.AudioLyricOverlay
 import io.legado.app.model.audio.LyricOverlayStyle
+import io.legado.app.model.audio.nextLineText
 import io.legado.app.model.audio.resolve
 import io.legado.app.ui.compose.platform.syncGetString
 import kotlinx.cinterop.CValue
@@ -295,7 +296,11 @@ object IosAudioLyricOverlayHost {
         val position = AudioPlayCommanders.getOrNull()?.positionMs ?: AudioPlayShared.durChapterPos
         val index = lrc.indexAt(position + Lrc.OFFSET_MS)
         val text = style.displayMode.resolve(lrc.lines.getOrNull(index)?.text)
-        view.update(primary = text, secondary = "", style = style)
+        view.update(
+            primary = text,
+            secondary = lrc.nextLineText(style, index).orEmpty(),
+            style = style,
+        )
     }
 }
 

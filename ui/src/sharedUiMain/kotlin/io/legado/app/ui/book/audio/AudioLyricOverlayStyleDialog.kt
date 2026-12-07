@@ -13,8 +13,8 @@ import io.legado.app.ui.compose.platform.rememberString
 /**
  * 歌词外观设置对话框 (Android 透明 Activity / iOS / 鸿蒙共用)。
  *
- * 画中画窗口尺寸由系统决定时隐藏宽度, 系统歌词组件不开放样式时只保留显示内容;
- * 平台能力决定这两个开关, 不按端硬编码。
+ * 画中画窗口尺寸由系统决定时隐藏宽度; 系统歌词组件自绘整段歌词时隐藏样式与下一句开关。
+ * 平台能力决定这两组控件, 不按端硬编码。
  */
 @Composable
 fun AudioLyricOverlayStyleDialog(

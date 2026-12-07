@@ -515,7 +515,7 @@ interface PlatformCapabilities {
     /** 异步能力查询结果流 (鸿蒙 isDesktopLyricSupported); null = 该端能力是静态的。 */
     val audioLyricOverlaySupportFlow: StateFlow<Boolean>? get() = null
 
-    /** 浮窗字号/颜色/背景是否可调 (鸿蒙系统歌词组件不开放样式时为 false)。 */
+    /** 浮窗字号/颜色/背景控件与次行开关是否可用 (鸿蒙系统歌词组件自绘整段 LRC 时为 false)。 */
     val audioLyricOverlayVisualStyleSupported: Boolean get() = true
 
     /** 是否需要在音频页溢出菜单里额外提供"歌词外观"入口 (浮窗自身没有设置按钮的端)。 */

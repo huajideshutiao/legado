@@ -244,6 +244,7 @@
     <string name="audio_lyric_overlay_bilingual">原文和翻译</string>
     <string name="audio_lyric_overlay_original_only">只显示原文</string>
     <string name="audio_lyric_overlay_translation_preferred">优先显示翻译</string>
+    <string name="audio_lyric_overlay_show_next_line">显示下一句歌词</string>
     <string name="audio_lyric_overlay_width">宽度 %1$d dp</string>
     <string name="audio_lyric_overlay_font_size">字号 %1$d sp</string>
     <string name="audio_lyric_overlay_background_alpha">背景不透明度 %1$d%</string>

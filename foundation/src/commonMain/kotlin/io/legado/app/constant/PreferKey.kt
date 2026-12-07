@@ -156,6 +156,7 @@ object PreferKey {
     const val audioLyricOverlayFontSize = "audioLyricOverlayFontSize"
     const val audioLyricOverlayTextColor = "audioLyricOverlayTextColor"
     const val audioLyricOverlayBackgroundAlpha = "audioLyricOverlayBackgroundAlpha"
+    const val audioLyricOverlayShowNextLine = "audioLyricOverlayShowNextLine"
     const val progressBarBehavior = "progressBarBehavior"
     const val sourceEditMaxLine = "sourceEditMaxLine"
     const val ttsTimer = "ttsTimer"

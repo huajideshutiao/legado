@@ -346,7 +346,7 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
         get() = AVPictureInPictureController.isPictureInPictureSupported()
     override fun hasAudioLyricOverlayPermission(): Boolean = true
 
-    // 画中画窗口尺寸由系统按视频比例决定, 不能任意调宽; 字号/颜色/背景仍可自定义
+    // 画中画窗口尺寸由系统按视频比例决定, 不能任意调宽; 字号/颜色/背景控件与次行开关仍可用
     override val audioLyricOverlayWidthSupported: Boolean get() = false
     override val audioLyricOverlayStyleInAppMenu: Boolean get() = true
 

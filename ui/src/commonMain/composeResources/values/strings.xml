@@ -244,6 +244,7 @@
     <string name="audio_lyric_overlay_bilingual">Original and translation</string>
     <string name="audio_lyric_overlay_original_only">Original only</string>
     <string name="audio_lyric_overlay_translation_preferred">Prefer translation</string>
+    <string name="audio_lyric_overlay_show_next_line">Show next line</string>
     <string name="audio_lyric_overlay_width">Width %1$d dp</string>
     <string name="audio_lyric_overlay_font_size">Font size %1$d sp</string>
     <string name="audio_lyric_overlay_background_alpha">Background opacity %1$d%</string>
