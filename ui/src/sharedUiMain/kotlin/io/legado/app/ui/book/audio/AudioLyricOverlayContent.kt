@@ -259,9 +259,16 @@ internal fun AudioLyricOverlayStylePanel(
             label = rememberString("audio_lyric_overlay_text_mode"),
             labelFontSize = 15.sp,
         )
+        if (showVisualStyle) {
+            AppSwitchRow(
+                label = rememberString("audio_lyric_overlay_show_next_line"),
+                checked = style.showNextLine,
+                onCheckedChange = { apply(style.copy(showNextLine = it)) },
+            )
+        }
         if (showWidth) {
             LyricOverlaySlider(
-                label = rememberString("audio_lyric_overlay_width", style.widthDp),
+                label = { rememberString("audio_lyric_overlay_width", it) },
                 value = style.widthDp,
                 min = LyricOverlayStyle.MIN_WIDTH_DP,
                 max = LyricOverlayStyle.MAX_WIDTH_DP,
@@ -269,23 +276,15 @@ internal fun AudioLyricOverlayStylePanel(
             )
         }
         if (showVisualStyle) {
-            AppSwitchRow(
-                label = rememberString("audio_lyric_overlay_show_next_line"),
-                checked = style.showNextLine,
-                onCheckedChange = { apply(style.copy(showNextLine = it)) },
-            )
             LyricOverlaySlider(
-                label = rememberString("audio_lyric_overlay_font_size", style.fontSizeSp),
+                label = { rememberString("audio_lyric_overlay_font_size", it) },
                 value = style.fontSizeSp,
                 min = LyricOverlayStyle.MIN_FONT_SIZE_SP,
                 max = LyricOverlayStyle.MAX_FONT_SIZE_SP,
                 onValueChangeFinished = { apply(style.copy(fontSizeSp = it)) },
             )
             LyricOverlaySlider(
-                label = rememberString(
-                    "audio_lyric_overlay_background_alpha",
-                    style.backgroundAlphaPercent,
-                ),
+                label = { rememberString("audio_lyric_overlay_background_alpha", it) },
                 value = style.backgroundAlphaPercent,
                 min = LyricOverlayStyle.MIN_BACKGROUND_ALPHA_PERCENT,
                 max = 100,
@@ -341,19 +340,20 @@ internal fun AudioLyricOverlayStylePanel(
 
 @Composable
 private fun LyricOverlaySlider(
-    label: String,
+    label: @Composable (Int) -> String,
     value: Int,
     min: Int,
     max: Int,
     onValueChangeFinished: (Int) -> Unit,
 ) {
+    var dragValue by remember(value) { mutableStateOf<Int?>(null) }
     Column(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = DesignTokens.spacingDefault),
     ) {
         Text(
-            text = label,
+            text = label(dragValue ?: value),
             color = AppTheme.colors.primaryText,
             fontSize = 15.sp,
         )
@@ -361,7 +361,11 @@ private fun LyricOverlaySlider(
             value = value,
             min = min,
             max = max,
-            onValueChangeFinished = onValueChangeFinished,
+            onValueChange = { dragValue = it },
+            onValueChangeFinished = {
+                dragValue = null
+                onValueChangeFinished(it)
+            },
         )
     }
 }
