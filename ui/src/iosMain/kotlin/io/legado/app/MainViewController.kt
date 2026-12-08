@@ -60,8 +60,11 @@ import io.legado.app.ui.root.LegadoApp
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.PlatformServiceProviders
 import io.legado.app.ui.root.ScreenModelStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import platform.UIKit.UIViewController
 
@@ -184,6 +187,8 @@ fun MainViewController(): UIViewController {
                                 if (AppWebDavShared.authorization == null) {
                                     runCatching { AppWebDavShared.upConfig() }
                                         .onFailure {
+                                            if (it is CancellationException) throw it
+                                            currentCoroutineContext().ensureActive()
                                             AppLog.put("启动期 WebDav 认证失败\n${it.message}", it)
                                         }
                                 }

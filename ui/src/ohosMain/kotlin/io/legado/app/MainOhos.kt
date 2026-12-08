@@ -66,6 +66,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.initMainHandler
 import kotlinx.coroutines.withContext
 import platform.ArkTS.ArkTS_Napi_NativeModule.napi_env
@@ -198,6 +200,8 @@ fun MainOhos() {
                             if (AppWebDavShared.authorization == null) {
                                 runCatching { AppWebDavShared.upConfig() }
                                     .onFailure {
+                                        if (it is CancellationException) throw it
+                                        currentCoroutineContext().ensureActive()
                                         AppLog.put("启动期 WebDav 认证失败\n${it.message}", it)
                                     }
                             }
