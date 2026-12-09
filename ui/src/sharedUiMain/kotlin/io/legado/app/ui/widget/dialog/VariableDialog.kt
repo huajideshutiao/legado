@@ -13,8 +13,10 @@
 //     注释 = variableComment + "书籍变量可在js中通过book.getVariable(\"custom\")获取",
 //     确定 putCustomVariable(v) 写回 "custom" 键 (其他键保留), 再持久化整个 variable JSON
 
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
@@ -115,49 +117,47 @@ private fun VariableEditDialogContent(
         okButton = AlertButton(text = stringResource(Res.string.ok)) { onSave() },
         cancelButton = AlertButton(text = stringResource(Res.string.cancel)) { onDismiss() },
     ) {
-        Column(
+        BoxWithConstraints(
             Modifier
                 .fillMaxWidth()
-                // 对齐 dialog_variable.xml: root LinearLayout 仅水平 padding (arco_spacing_default), 无垂直 padding
                 .padding(horizontal = DesignTokens.spacingDefault),
         ) {
-            // 变量原文编辑框 (对照 TextInputLayout + tv_variable: hint "variable" 浮动 label,
-            // TextInputLayout 为 match_parent: 输入框吃满对话框剩余高度, 内容超长在框内滚动,
-            // 说明区恒在输入框下方可见 —— 不能随内容撑高把说明区压出弹窗)
-            AppUnderlineTextField(
-                value = text,
-                onValueChange = onTextChange,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false),
-                singleLine = false,
-                label = "variable",
-            )
-            // 注释区 (对照原版 NestedScrollView 包 AccentTextView + tv_comment):
-            // wrap_content, 超高时在输入框吃剩的剩余空间内滚动, 不挤死输入框;
-            // SelectableText (readOnly BasicTextField): 长按拖选/拖手柄越界自动滚动
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                // 注释标题 (对照 AccentTextView: accent 色跟随主题 + 4dp 四周 padding = arco_spacing_xs)
-                Text(
-                    text = stringResource(Res.string.variable_comment),
-                    color = AppTheme.colors.accent,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(DesignTokens.spacingXs),
-                )
-                // 注释正文 (对照 tv_comment: secondaryText + 默认 14sp + 4dp 四周 padding)
-                SelectableText(
-                    text = comment.orEmpty(),
-                    color = AppTheme.colors.secondaryText,
-                    fontSize = 14.sp,
+            val commentMaxHeight = maxHeight / 2
+            Column {
+                // 编辑框随内容增长，占用说明区之外的剩余高度，超出后内部滚动。
+                AppUnderlineTextField(
+                    value = text,
+                    onValueChange = onTextChange,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(DesignTokens.spacingXs),
+                        .weight(1f, fill = false),
+                    singleLine = false,
+                    label = "variable",
                 )
+                // 说明区按内容收缩，最多占正文可用高度的一半。
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = commentMaxHeight)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    // 注释标题 (对照 AccentTextView: accent 色跟随主题 + 4dp 四周 padding = arco_spacing_xs)
+                    Text(
+                        text = stringResource(Res.string.variable_comment),
+                        color = AppTheme.colors.accent,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(DesignTokens.spacingXs),
+                    )
+                    // 注释正文 (对照 tv_comment: secondaryText + 默认 14sp + 4dp 四周 padding)
+                    SelectableText(
+                        text = comment.orEmpty(),
+                        color = AppTheme.colors.secondaryText,
+                        fontSize = 14.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(DesignTokens.spacingXs),
+                    )
+                }
             }
         }
     }
