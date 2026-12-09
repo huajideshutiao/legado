@@ -1,6 +1,5 @@
 package io.legado.app.ui.book.filter
 
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.Icon
@@ -16,7 +15,6 @@ import androidx.compose.ui.Modifier
 import io.legado.app.data.entities.SourceFilterRule
 import io.legado.app.ui.compose.component.AlertButton
 import io.legado.app.ui.compose.component.AppAlertDialog
-import io.legado.app.ui.compose.component.AppDropdownMenu
 import io.legado.app.ui.compose.component.AppSearchField
 import io.legado.app.ui.compose.component.AppTitleBar
 import io.legado.app.ui.compose.component.ManageRuleItem
@@ -30,11 +28,11 @@ import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.add
 import legado.ui.generated.resources.cancel
 import legado.ui.generated.resources.delete
-import legado.ui.generated.resources.delete_all
 import legado.ui.generated.resources.disable_selection
 import legado.ui.generated.resources.draw
 import legado.ui.generated.resources.enable_selection
 import legado.ui.generated.resources.export_selection
+import legado.ui.generated.resources.help
 import legado.ui.generated.resources.ic_add
 import legado.ui.generated.resources.import_local
 import legado.ui.generated.resources.import_on_line
@@ -43,8 +41,6 @@ import legado.ui.generated.resources.search
 import legado.ui.generated.resources.selection_to_bottom
 import legado.ui.generated.resources.selection_to_top
 import legado.ui.generated.resources.source_filter_rule
-import legado.ui.generated.resources.source_filter_rule_delete_all_confirm
-import legado.ui.generated.resources.source_filter_rule_empty
 import legado.ui.generated.resources.sure_del
 import legado.ui.generated.resources.to_bottom
 import legado.ui.generated.resources.to_top
@@ -52,19 +48,8 @@ import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * 源过滤规则列表 Screen (KMP 版, sharedUiMain 共享)。
- *
- * 对照 app 端 `SourceFilterRuleActivity.Content` 下沉, 复用 shared/compose/component 的
- * `RuleManageScaffold` 骨架 + 通用组件 (AppTitleBar/AppSearchField/AppDropdownMenu/
- * OverflowMenu/SelectActionBar/AppCheckbox/AppSwitch/dragSelectable 等):
- * - 数据/选中/查询状态由调用方(Activity 壳层)持有并打包成 [SourceFilterRuleUiState],
- *   本 Composable 纯渲染 + 通过 [SourceFilterRuleUiActions] 回调驱动平台层
- * - 路由跳转 / appDb / showDialogFragment / alert 全部走 actions 回调,
- *   不直接依赖 Activity/Intent/Android 框架
- * - 字符串走 [rememberString](key), app 端 getIdentifier 命中 R.string, desktop 返回 key 本身
- * - 图标走 [rememberPainter](key), app 端命中 R.drawable, desktop 未注册返回 Help 占位
- * - 删除确认(批量/单条/全部)用 [AppAlertDialog] 替代 app 端 alert 扩展,
- *   commonMain 无 android.app.AlertDialog 依赖; 确认后回调 actions 执行真正删除
+ * 筛选规则管理页状态。页面复用 [RuleManageScaffold] 与 [SelectActionBar]，
+ * 通过 [SourceFilterRuleUiActions] 处理交互，批量与单条删除使用 [AppAlertDialog] 确认。
  */
 data class SourceFilterRuleUiState(
     val rules: List<SourceFilterRule> = emptyList(),
@@ -73,11 +58,8 @@ data class SourceFilterRuleUiState(
 )
 
 /**
- * 平台行为回调集合。宿主(Activity/Dialog 壳层)实现本接口, 在方法内桥接
- * appDb / ViewModel / showDialogFragment / 文件 launcher / alert 等平台依赖。
- *
- * 删除类回调([onDeleteSelection]/[onDeleteRule]/[onDeleteAll]) 在 shared 层
- * 确认对话框 OK 后才调用, 宿主实现无需再弹确认框。
+ * 筛选规则管理页交互，由路由桥接状态更新、数据操作与弹窗。
+ * [onDeleteSelection]、[onDeleteRule] 仅在用户确认删除后调用。
  */
 interface SourceFilterRuleUiActions {
     /** 返回上一页 */
@@ -106,9 +88,6 @@ interface SourceFilterRuleUiActions {
 
     /** 单条删除 (确认对话框 OK 后调用) */
     fun onDeleteRule(rule: SourceFilterRule)
-
-    /** 删除全部 (确认对话框 OK 后调用) */
-    fun onDeleteAll()
 
     /** 启用选中项 */
     fun onEnableSelection()
@@ -145,6 +124,9 @@ interface SourceFilterRuleUiActions {
 
     /** 在线导入 */
     fun onImportOnline()
+
+    /** 打开筛选规则帮助 */
+    fun onHelp()
 }
 
 @Composable
@@ -156,17 +138,14 @@ fun SourceFilterRuleScreen(
     val selected = state.selected
     val listState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
-    // 批量删除/单条删除/删除全部三个确认对话框的显示状态由本 Composable 持有,
-    // 替代 app 端 alert 扩展 (commonMain 无 AlertDialog 依赖)
+    // 批量删除与单条删除的确认状态由本页面持有
     var showDeleteSelectionConfirm by remember { mutableStateOf(false) }
-    var showDeleteAllConfirm by remember { mutableStateOf(false) }
     val pendingDeleteRule = remember { mutableStateOf<SourceFilterRule?>(null) }
 
     RuleManageScaffold(
         items = rules,
         itemKey = { it.id },
         onMove = { from, to -> actions.onMoveItem(from, to) },
-        emptyText = stringResource(Res.string.source_filter_rule_empty),
         listState = listState,
         titleBar = {
             AppTitleBar(
@@ -179,12 +158,7 @@ fun SourceFilterRuleScreen(
                         hint = stringResource(Res.string.search),
                     )
                 },
-                actions = {
-                    SourceFilterRuleActions(
-                        actions = actions,
-                        onRequestDeleteAll = { showDeleteAllConfirm = true },
-                    )
-                },
+                actions = { SourceFilterRuleActions(actions) },
             )
         },
         listModifier = Modifier.dragSelectable(
@@ -251,18 +225,6 @@ fun SourceFilterRuleScreen(
             cancelButton = AlertButton(stringResource(Res.string.cancel)) {},
         )
     }
-    // 删除全部确认
-    if (showDeleteAllConfirm) {
-        AppAlertDialog(
-            onDismissRequest = { showDeleteAllConfirm = false },
-            title = stringResource(Res.string.delete_all),
-            message = stringResource(Res.string.source_filter_rule_delete_all_confirm),
-            okButton = AlertButton(stringResource(Res.string.ok)) {
-                actions.onDeleteAll()
-            },
-            cancelButton = AlertButton(stringResource(Res.string.cancel)) {},
-        )
-    }
     // 单条删除确认
     pendingDeleteRule.value?.let { rule ->
         AppAlertDialog(
@@ -277,19 +239,9 @@ fun SourceFilterRuleScreen(
     }
 }
 
-/**
- * 顶部右侧操作区: 新增按钮 + 溢出菜单 (本地导入/在线导入/删除全部)。
- *
- * 注: 新增用 ic_add 图标, app 端 getIdentifier 命中 R.drawable.ic_add;
- * desktop jvmMain 未注册该 key 会 fallback 到 Help 占位图标。
- *
- * @param onRequestDeleteAll 点击"删除全部"时触发, 由外层切换确认对话框显示状态
- */
+/** 顶部右侧操作区: 新增按钮 + 溢出菜单 (本地导入/在线导入/帮助)。 */
 @Composable
-private fun SourceFilterRuleActions(
-    actions: SourceFilterRuleUiActions,
-    onRequestDeleteAll: () -> Unit,
-) {
+private fun SourceFilterRuleActions(actions: SourceFilterRuleUiActions) {
     val colors = AppTheme.colors
     IconButton(onClick = { actions.onAddRule() }) {
         Icon(
@@ -313,9 +265,9 @@ private fun SourceFilterRuleActions(
         }
         DropdownMenuItem(onClick = {
             dismiss()
-            onRequestDeleteAll()
+            actions.onHelp()
         }) {
-            Text(stringResource(Res.string.delete_all), color = colors.primaryText)
+            Text(stringResource(Res.string.help), color = colors.primaryText)
         }
     }
 }

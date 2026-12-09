@@ -117,10 +117,6 @@ class SourceFilterRuleScreenModel : ScreenModel {
                 mutate { appDb.sourceFilterRuleDao.delete(event.rule) }
             }
 
-            SourceFilterRuleUiEvent.DeleteAll -> {
-                mutate { appDb.sourceFilterRuleDao.deleteAll() }
-            }
-
             SourceFilterRuleUiEvent.EnableSelection -> {
                 val selection = selection()
                 mutate {
@@ -212,7 +208,6 @@ sealed interface SourceFilterRuleUiEvent {
     object PersistOrder : SourceFilterRuleUiEvent
     object DeleteSelection : SourceFilterRuleUiEvent
     data class DeleteRule(val rule: SourceFilterRule) : SourceFilterRuleUiEvent
-    object DeleteAll : SourceFilterRuleUiEvent
     object EnableSelection : SourceFilterRuleUiEvent
     object DisableSelection : SourceFilterRuleUiEvent
     object TopSelect : SourceFilterRuleUiEvent

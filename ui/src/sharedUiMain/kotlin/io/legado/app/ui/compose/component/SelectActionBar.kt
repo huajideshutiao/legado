@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
@@ -19,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import io.legado.app.ui.compose.platform.LocalThemeStoreProvider
 import io.legado.app.ui.compose.platform.rememberString
@@ -72,10 +74,14 @@ fun SelectActionBar(
     ) {
         val tpl = if (isSelectAll) "select_cancel_count" else "select_all_count"
         Row(
-            Modifier.weight(1f),
+            Modifier.weight(1f).toggleable(
+                value = isSelectAll,
+                role = Role.Checkbox,
+                onValueChange = onSelectAll,
+            ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AppCheckbox(checked = isSelectAll, onCheckedChange = { onSelectAll(it) })
+            AppCheckbox(checked = isSelectAll, onCheckedChange = null, modifier = Modifier.size(48.dp))
             Text(
                 text = rememberString(tpl, selectCount, allCount),
                 color = colors.primaryText,

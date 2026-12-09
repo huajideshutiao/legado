@@ -79,10 +79,6 @@ fun SourceFilterRuleRoute(
                 screenModel.dispatch(SourceFilterRuleUiEvent.DeleteRule(rule))
             }
 
-            override fun onDeleteAll() {
-                screenModel.dispatch(SourceFilterRuleUiEvent.DeleteAll)
-            }
-
             override fun onEnableSelection() {
                 screenModel.dispatch(SourceFilterRuleUiEvent.EnableSelection)
             }
@@ -144,6 +140,10 @@ fun SourceFilterRuleRoute(
             // (对照 app 端 showImportDialog())
             override fun onImportOnline() {
                 navigator.showOverlay(AppOverlay.Dialog(key = "sourceFilterRuleImportOnline"))
+            }
+
+            override fun onHelp() {
+                navigator.showOverlay(AppOverlay.Dialog(key = "help", payload = "sourceFilterRuleHelp"))
             }
         }
     }

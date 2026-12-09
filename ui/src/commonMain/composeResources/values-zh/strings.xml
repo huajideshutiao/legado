@@ -1400,8 +1400,6 @@ Windows: winget install shinchiro.mpv 或 scoop install mpv,
     <string name="share_layout">共用布局</string>
     <string name="share_selected_source">分享选中源</string>
     <string name="source_edit_max_line_summary">%s,设置行数小于屏幕可显示的最大行数可以更方便的滑动到其他的字段进行编辑</string>
-    <string name="source_filter_rule_delete_all_confirm">删除全部筛选规则？</string>
-    <string name="source_filter_rule_empty">还没有筛选规则，点右上角 + 添加</string>
     <string name="style_name">样式名称：</string>
     <string name="sure_clear_search_history">是否确认清除所有搜索历史记录</string>
     <string name="system_tts">系统 TTS</string>

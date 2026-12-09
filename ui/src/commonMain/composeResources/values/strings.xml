@@ -1333,8 +1333,6 @@
     <string name="share_layout">Shared layout</string>
     <string name="share_selected_source">Share selected sources</string>
     <string name="source_edit_max_line_summary">%s,Setting the number of rows less than the maximum number of rows that can be displayed on the screen makes it easier to slide to other fields for editing.</string>
-    <string name="source_filter_rule_delete_all_confirm">Delete all filter rules?</string>
-    <string name="source_filter_rule_empty">No rules. Tap + to add.</string>
     <string name="style_name">Style name:</string>
     <string name="sure_clear_search_history">Are you sure to clear all search history</string>
     <string name="system_tts">System tts</string>
