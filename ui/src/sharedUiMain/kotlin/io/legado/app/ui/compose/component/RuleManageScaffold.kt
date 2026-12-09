@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -20,6 +21,10 @@ import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.empty
+import legado.ui.generated.resources.help
+import legado.ui.generated.resources.import_default_rule
+import legado.ui.generated.resources.import_local
+import legado.ui.generated.resources.import_on_line
 import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.ReorderableCollectionItemScope
 import sh.calvin.reorderable.ReorderableItem
@@ -175,5 +180,43 @@ fun <T> RuleManageScaffold(
             }
         }
         actionBar()
+    }
+}
+
+/** 规则管理的导入与帮助菜单项；提供 [onImportDefault] 时在网络导入与帮助之间显示默认规则入口。 */
+@Composable
+internal fun RuleImportMenuItems(
+    dismiss: () -> Unit,
+    onImportLocal: () -> Unit,
+    onImportOnline: () -> Unit,
+    onHelp: () -> Unit,
+    onImportDefault: (() -> Unit)? = null,
+) {
+    val colors = AppTheme.colors
+    DropdownMenuItem(onClick = {
+        dismiss()
+        onImportLocal()
+    }) {
+        Text(stringResource(Res.string.import_local), color = colors.primaryText)
+    }
+    DropdownMenuItem(onClick = {
+        dismiss()
+        onImportOnline()
+    }) {
+        Text(stringResource(Res.string.import_on_line), color = colors.primaryText)
+    }
+    if (onImportDefault != null) {
+        DropdownMenuItem(onClick = {
+            dismiss()
+            onImportDefault()
+        }) {
+            Text(stringResource(Res.string.import_default_rule), color = colors.primaryText)
+        }
+    }
+    DropdownMenuItem(onClick = {
+        dismiss()
+        onHelp()
+    }) {
+        Text(stringResource(Res.string.help), color = colors.primaryText)
     }
 }

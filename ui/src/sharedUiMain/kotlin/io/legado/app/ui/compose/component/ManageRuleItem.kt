@@ -37,13 +37,13 @@ import sh.calvin.reorderable.ReorderableCollectionItemScope
 /**
  * 规则管理列表条目: 勾选框 + 名称 + 启用开关 + 编辑 + 更多菜单。
  *
- * 对照原版 `item_manage_rule.xml`: txt 目录规则、字典规则、替换规则、
- * 书源过滤规则共用同一布局, 内边距水平 [DesignTokens.spacingXs]、
- * 垂直 [DesignTokens.spacingXs]。
+ * TXT 目录规则、字典规则、替换规则、书源过滤规则共用同一布局。
+ * 名称与补充文案上下排列、起始位置对齐, 控件相对文字列垂直居中。
+ * 内边距水平与垂直均为 [DesignTokens.spacingXs]。
  *
  * @param menuItems 更多菜单项 (文案 + 动作), 由调用方按各自可执行的操作集合提供;
  *   点击任一项后菜单自动收起
- * @param extraText 名称下方的补充文案 (目录规则的示例正则), 为空时不占行
+ * @param extraText 名称下方的补充文案 (目录规则的示例文字), 为空时不占行
  */
 @Composable
 fun ReorderableCollectionItemScope.ManageRuleItem(
@@ -60,66 +60,60 @@ fun ReorderableCollectionItemScope.ManageRuleItem(
 ) {
     val colors = AppTheme.colors
     var showMenu by remember { mutableStateOf(false) }
-    Column(
+    Row(
         modifier
             .fillMaxWidth()
             .longPressDraggableHandle(onDragStopped = onDragStopped)
-            .padding(horizontal = DesignTokens.spacingXs, vertical = DesignTokens.spacingXs),
+            .padding(horizontal = DesignTokens.spacingXs, vertical = DesignTokens.spacingXs)
+            .clickable { onToggleSelect(!checked) },
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 按压整行触发切换选中, 子按钮 (Switch/Edit/More) 自身消费点击不冒泡
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable { onToggleSelect(!checked) },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AppCheckbox(checked = checked, onCheckedChange = onToggleSelect)
+        AppCheckbox(checked = checked, onCheckedChange = onToggleSelect)
+        Column(Modifier.weight(1f)) {
             Text(
                 text = name,
                 color = colors.primaryText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
             )
-            AppSwitch(checked = enabled, onCheckedChange = onToggleEnabled)
-            Spacer(Modifier.width(DesignTokens.spacingDefault))
-            IconButton(onClick = onEdit) {
-                Icon(
-                    painter = painterResource(Res.drawable.ic_edit),
-                    contentDescription = stringResource(Res.string.edit),
-                    tint = colors.primaryText,
+            if (!extraText.isNullOrEmpty()) {
+                Text(
+                    text = extraText,
+                    color = colors.secondaryText,
+                    fontSize = 12.sp,
                 )
             }
-            Box {
-                IconButton(onClick = { showMenu = true }) {
-                    Icon(
-                        painter = painterResource(Res.drawable.ic_more_vert),
-                        contentDescription = stringResource(Res.string.more_menu),
-                        tint = colors.primaryText,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-                AppDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                    menuItems.forEach { (label, action) ->
-                        DropdownMenuItem(
-                            onClick = {
-                                showMenu = false
-                                action()
-                            },
-                        ) {
-                            Text(label, color = colors.primaryText)
-                        }
+        }
+        AppSwitch(checked = enabled, onCheckedChange = onToggleEnabled)
+        Spacer(Modifier.width(DesignTokens.spacingDefault))
+        IconButton(onClick = onEdit) {
+            Icon(
+                painter = painterResource(Res.drawable.ic_edit),
+                contentDescription = stringResource(Res.string.edit),
+                tint = colors.primaryText,
+            )
+        }
+        Box {
+            IconButton(onClick = { showMenu = true }) {
+                Icon(
+                    painter = painterResource(Res.drawable.ic_more_vert),
+                    contentDescription = stringResource(Res.string.more_menu),
+                    tint = colors.primaryText,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            AppDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                menuItems.forEach { (label, action) ->
+                    DropdownMenuItem(
+                        onClick = {
+                            showMenu = false
+                            action()
+                        },
+                    ) {
+                        Text(label, color = colors.primaryText)
                     }
                 }
             }
-        }
-        if (!extraText.isNullOrEmpty()) {
-            Text(
-                text = extraText,
-                color = colors.secondaryText,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(start = DesignTokens.spacingDefault),
-            )
         }
     }
 }

@@ -24,6 +24,7 @@ import io.legado.app.ui.compose.component.AppSearchField
 import io.legado.app.ui.compose.component.AppTitleBar
 import io.legado.app.ui.compose.component.ManageRuleItem
 import io.legado.app.ui.compose.component.OverflowMenu
+import io.legado.app.ui.compose.component.RuleImportMenuItems
 import io.legado.app.ui.compose.component.RuleManageScaffold
 import io.legado.app.ui.compose.component.SelectAction
 import io.legado.app.ui.compose.component.SelectActionBar
@@ -38,10 +39,7 @@ import legado.ui.generated.resources.draw
 import legado.ui.generated.resources.enable_selection
 import legado.ui.generated.resources.export_selection
 import legado.ui.generated.resources.group_manage
-import legado.ui.generated.resources.help
 import legado.ui.generated.resources.ic_groups
-import legado.ui.generated.resources.import_local
-import legado.ui.generated.resources.import_on_line
 import legado.ui.generated.resources.menu_action_group
 import legado.ui.generated.resources.no_group
 import legado.ui.generated.resources.ok
@@ -265,30 +263,12 @@ private fun ReplaceRuleActions(
         ) {
             Text(stringResource(Res.string.add_replace_rule), color = colors.primaryText)
         }
-        DropdownMenuItem(
-            onClick = {
-                dismiss()
-                onImportLocal()
-            },
-        ) {
-            Text(stringResource(Res.string.import_local), color = colors.primaryText)
-        }
-        DropdownMenuItem(
-            onClick = {
-                dismiss()
-                onImportOnline()
-            },
-        ) {
-            Text(stringResource(Res.string.import_on_line), color = colors.primaryText)
-        }
-        DropdownMenuItem(
-            onClick = {
-                dismiss()
-                onHelp()
-            },
-        ) {
-            Text(stringResource(Res.string.help), color = colors.primaryText)
-        }
+        RuleImportMenuItems(
+            dismiss = dismiss,
+            onImportLocal = onImportLocal,
+            onImportOnline = onImportOnline,
+            onHelp = onHelp,
+        )
     }
 }
 

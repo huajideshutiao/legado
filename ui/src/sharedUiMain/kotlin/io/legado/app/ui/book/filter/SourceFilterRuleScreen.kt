@@ -1,10 +1,8 @@
 package io.legado.app.ui.book.filter
 
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
-import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,6 +17,7 @@ import io.legado.app.ui.compose.component.AppSearchField
 import io.legado.app.ui.compose.component.AppTitleBar
 import io.legado.app.ui.compose.component.ManageRuleItem
 import io.legado.app.ui.compose.component.OverflowMenu
+import io.legado.app.ui.compose.component.RuleImportMenuItems
 import io.legado.app.ui.compose.component.RuleManageScaffold
 import io.legado.app.ui.compose.component.SelectAction
 import io.legado.app.ui.compose.component.SelectActionBar
@@ -32,10 +31,7 @@ import legado.ui.generated.resources.disable_selection
 import legado.ui.generated.resources.draw
 import legado.ui.generated.resources.enable_selection
 import legado.ui.generated.resources.export_selection
-import legado.ui.generated.resources.help
 import legado.ui.generated.resources.ic_add
-import legado.ui.generated.resources.import_local
-import legado.ui.generated.resources.import_on_line
 import legado.ui.generated.resources.ok
 import legado.ui.generated.resources.search
 import legado.ui.generated.resources.selection_to_bottom
@@ -251,24 +247,12 @@ private fun SourceFilterRuleActions(actions: SourceFilterRuleUiActions) {
         )
     }
     OverflowMenu { dismiss ->
-        DropdownMenuItem(onClick = {
-            dismiss()
-            actions.onImportLocal()
-        }) {
-            Text(stringResource(Res.string.import_local), color = colors.primaryText)
-        }
-        DropdownMenuItem(onClick = {
-            dismiss()
-            actions.onImportOnline()
-        }) {
-            Text(stringResource(Res.string.import_on_line), color = colors.primaryText)
-        }
-        DropdownMenuItem(onClick = {
-            dismiss()
-            actions.onHelp()
-        }) {
-            Text(stringResource(Res.string.help), color = colors.primaryText)
-        }
+        RuleImportMenuItems(
+            dismiss = dismiss,
+            onImportLocal = actions::onImportLocal,
+            onImportOnline = actions::onImportOnline,
+            onHelp = actions::onHelp,
+        )
     }
 }
 
