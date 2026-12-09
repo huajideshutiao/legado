@@ -4,10 +4,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -18,7 +16,7 @@ import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
  * 胶囊 chip 行 (标题 chip + 选项 chip 横排, 超宽横向滚动, 鼠标滚轮转横向)。
  *
  * 收拢各屏同款 UI (搜索选项/发现参数/漫画搜索筛选/插件语言筛选): 行边距
- * spacingDefault/spacingXs, chip 间距 spacingXs ([AppFilletTextButton] 自带 spacingXs inset),
+ * spacingDefault/spacingXs, chip 间距由 [AppFilletTextButton] 自带的 spacingXs inset 构成,
  * 选中态 alpha 0.8(标题)/1.0(选中)/0.5(未选中) — 对齐原版 setUpExploreOptions 语义。
  * chip 一律用 [AppChipRowTitle]/[AppChipRowOption], 不直接排 [AppFilletTextButton]。
  *
@@ -65,7 +63,7 @@ fun AppChipRowTitle(
 }
 
 /**
- * chip 行选项 chip: 自带前置 spacingXs 间距; 选中全亮、未选中半透明
+ * chip 行选项 chip: 与前一 chip 的可见间距由两侧的 spacingXs inset 构成; 选中全亮、未选中半透明
  * (alpha 作用于整颗 chip 含背景, 对齐原版 setUpExploreOptions 语义)。
  *
  * [onClick] 为空时是纯展示 chip (多选行的已选标签: 点按冒泡到整行, 由整行打开选择弹窗);
@@ -79,7 +77,6 @@ fun AppChipRowOption(
     onLongClick: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
-    Spacer(Modifier.width(DesignTokens.spacingXs))
     AppFilletTextButton(
         text = text,
         modifier = modifier,
