@@ -17,16 +17,13 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.content.res.ColorStateList
 import android.content.res.Configuration
-import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
 import androidx.annotation.ColorRes
-import androidx.annotation.DrawableRes
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.edit
@@ -140,24 +137,11 @@ fun Context.getPrefString(key: String, defValue: String? = null) =
 fun Context.putPrefString(key: String, value: String?) =
     defaultSharedPreferences.edit { putString(key, value) }
 
-fun Context.getPrefStringSet(
-    key: String,
-    defValue: MutableSet<String>? = null,
-): MutableSet<String>? = defaultSharedPreferences.getStringSet(key, defValue)
-
-fun Context.putPrefStringSet(key: String, value: MutableSet<String>) =
-    defaultSharedPreferences.edit { putStringSet(key, value) }
-
 fun Context.removePref(key: String) =
     defaultSharedPreferences.edit { remove(key) }
 
 
 fun Context.getCompatColor(@ColorRes id: Int): Int = ContextCompat.getColor(this, id)
-
-fun Context.getCompatDrawable(@DrawableRes id: Int): Drawable? = ContextCompat.getDrawable(this, id)
-
-fun Context.getCompatColorStateList(@ColorRes id: Int): ColorStateList? =
-    ContextCompat.getColorStateList(this, id)
 
 fun Context.checkSelfUriPermission(uri: Uri, modeFlags: Int): Int =
     checkUriPermission(uri, Process.myPid(), Process.myUid(), modeFlags)
