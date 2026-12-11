@@ -12,8 +12,7 @@ import okhttp3.OkHttpClient
  *   [DesktopCloudflareInterceptor] (书源栈 CF 挑战, 引擎已注册时), 其余逻辑与 Android 端
  *   共用同一份 client 组装 (DRY); [getProxyClient] 代理链未挂挑战拦截。
  * - 桌面端不注册 [io.legado.app.help.http.CronetProviders] 实现, shared createOkHttpClient
- *   内 `CronetProviders.get()` 返回 null, 自动跳过 Cronet eventListener/loader/interceptor
- *   (与原桌面裁剪版行为一致)。
+ *   内 `CronetProviders.get()` 返回 null, 自动跳过 Cronet eventListener/interceptor。
  * - UA: shared HttpHelper 内 `UserAgentProviders.get()` 由桌面
  *   `registerDesktopSourceProviders` 注册 (PreferKey.userAgent 空 → AppConst.DEFAULT_USER_AGENT)。
  * - ProgressResponseBody 包装: 桌面端 MangaReaderPlatform.Image 已注册

@@ -3,6 +3,7 @@ package io.legado.app.lib.cronet
 import android.annotation.SuppressLint
 import android.os.Build
 import androidx.annotation.Keep
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.http.CookieJarBridgeHolder
 import io.legado.app.help.http.cookieJarHeader
 import io.legado.app.lib.webdav.WebDavRequestTag
@@ -21,6 +22,11 @@ class CronetInterceptor(private val cookieJar: CookieJar) : Interceptor {
 
     @Throws(IOException::class)
     override fun intercept(chain: Interceptor.Chain): Response {
+        // 开关按请求读取: 代理缓存/扩展栈/WebDAV 等派生客户端复用同一实例,
+        // 开关变化无需重建客户端即可跟随
+        if (!AppConfig.isCronet) {
+            return chain.proceed(chain.request())
+        }
         if (chain.call().isCanceled()) {
             throw IOException("Canceled")
         }

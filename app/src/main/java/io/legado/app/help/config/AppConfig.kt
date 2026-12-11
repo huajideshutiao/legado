@@ -48,12 +48,11 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         when (key) {
             PreferKey.cronet -> if (isCronet) {
                 io.legado.app.help.http.Cronet.preDownload { success ->
-                    if (success) {
-                        io.legado.app.help.http.recreateOkHttpClient()
-                        App.instance.toastOnUi(androidAppString("cronet_enabled"))
-                    } else {
-                        App.instance.toastOnUi(androidAppString("cronet_download_failed"))
-                    }
+                    App.instance.toastOnUi(
+                        androidAppString(
+                            if (success) "cronet_enabled" else "cronet_download_failed"
+                        )
+                    )
                 }
             }
         }

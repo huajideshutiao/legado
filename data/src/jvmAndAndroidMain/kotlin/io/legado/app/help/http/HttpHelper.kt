@@ -52,10 +52,6 @@ private var _okHttpClient: OkHttpClient? = null
 val okHttpClient: OkHttpClient
     get() = _okHttpClient ?: createOkHttpClient().also { _okHttpClient = it }
 
-fun recreateOkHttpClient(): OkHttpClient {
-    return createOkHttpClient().also { _okHttpClient = it }
-}
-
 private fun createOkHttpClient(): OkHttpClient {
     val specs = arrayListOf(
         ConnectionSpec.MODERN_TLS,
@@ -114,16 +110,11 @@ private fun createOkHttpClient(): OkHttpClient {
             progressResponse
         }
     // Cronet 走 CronetProviders 注入; app 端注册实现转发到 Cronet object,
-    // 桌面端不注册 (跳过 eventListener/loader/interceptor, 与裁剪版一致)。
+    // 桌面端不注册 (跳过 eventListener/interceptor, 与裁剪版一致)。
+    // 开关与引擎可用性由拦截器入口按请求判定, 此处只按平台是否注册实现挂载。
     val cronet = CronetProviders.get()
     cronet?.eventListener?.let { builder.eventListener(it) }
-    if (cronet?.enabled == true) {
-        if (cronet.installLoader()) {
-            cronet.interceptor?.let {
-                builder.addInterceptor(it)
-            }
-        }
-    }
+    cronet?.interceptor?.let { builder.addInterceptor(it) }
     builder.addInterceptor(DecompressInterceptor)
     return builder.build().apply {
         val okHttpName =

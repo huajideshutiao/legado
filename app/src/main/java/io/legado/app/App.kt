@@ -225,9 +225,9 @@ class App : Application() {
         // 注册 AppUpdateEnvironment (平台/版本号/渠道/ABI), 供 shared AppUpdateManager 检查更新;
         // 关于页入口以 AppUpdateManager.isAvailable() 为 gate, 不注册就不显示"检查更新"
         registerAndroidAppUpdate()
-        // 注册 CronetProvider (桥接 app 端 Cronet object 与 AppConfig.isCronet);
+        // 注册 CronetProvider (桥接 app 端 Cronet object; 开关由拦截器入口按请求读取);
         // 须在 registerAndroidWebBookProviders 之前 (OkHttpClientProviders 注册后,
-        // shared okHttpClient 首次 lazy 初始化会读 CronetProviders.get())
+        // shared okHttpClient 首次创建会读 CronetProviders.get())
         registerAndroidCronetProvider()
         // 注册 CookieStoreProvider, 让 shared 端业务层能跨平台调用 app 端 CookieStore/CookieManager;
         // 须同步注册 (放后台协程会被同批并行块中的网络请求抢先消费,
