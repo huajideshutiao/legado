@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -468,47 +469,17 @@ private fun CompatPackSection(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(pack.module.title, fontSize = 14.sp, color = colors.primaryText)
-                        when {
-                            pack.downloading -> Text(
-                                downloadingText,
-                                fontSize = 12.sp,
-                                color = colors.secondaryText,
-                            )
-                            pack.installed -> Text(
-                                installedText,
-                                fontSize = 12.sp,
-                                color = colors.secondaryText,
-                            )
-                        }
-                        if (pack.downloading) {
-                            Text(
-                                stringResource(
-                                    Res.string.compat_pack_download_progress,
-                                    pack.downloaded,
-                                    pack.total,
-                                ),
-                                fontSize = 12.sp,
-                                color = colors.secondaryText,
-                            )
-                        }
-                        if (pack.restartRequired) {
-                            Text(
-                                restartRequiredText,
-                                fontSize = 12.sp,
-                                color = colors.secondaryText,
-                            )
-                        }
-                        errorText?.let {
-                            Text(it, fontSize = 12.sp, color = ErrorColor)
-                        }
-                    }
+                    Text(
+                        text = pack.module.title,
+                        color = colors.primaryText,
+                        modifier = Modifier.weight(1f),
+                    )
                     TextButton(
                         enabled = canInstall(pack.module),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         onClick = {
                             if (canInstall(pack.module)) onInstall(pack.module)
                         },
@@ -519,30 +490,54 @@ private fun CompatPackSection(
                                 errorText != null -> retryText
                                 else -> installText
                             },
-                            fontSize = 12.sp,
                         )
                     }
                     if (pack.installed) {
                         TextButton(
                             enabled = canRemove(pack.module),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             onClick = {
                                 if (canRemove(pack.module)) pendingRemoval = pack.module
                             },
                         ) {
-                            Text(uninstallText, fontSize = 12.sp, color = ErrorColor)
+                            Text(uninstallText, color = ErrorColor)
                         }
                     }
+                }
+                val status = when {
+                    pack.downloading -> downloadingText
+                    pack.installed -> installedText
+                    else -> null
+                }
+                if (status != null) {
+                    Text(status, color = colors.secondaryText)
+                }
+                if (pack.downloading) {
+                    Text(
+                        stringResource(
+                            Res.string.compat_pack_download_progress,
+                            pack.downloaded,
+                            pack.total,
+                        ),
+                        color = colors.secondaryText,
+                    )
+                }
+                if (pack.restartRequired) {
+                    Text(restartRequiredText, color = colors.secondaryText)
+                }
+                errorText?.let {
+                    Text(it, color = ErrorColor)
                 }
                 if (pack.downloading) {
                     if (pack.total > 0L) {
                         LinearProgressIndicator(
                             progress = (pack.downloaded.toFloat() / pack.total.toFloat())
                                 .coerceIn(0f, 1f),
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
                         )
                     } else {
                         LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
                         )
                     }
                 }
