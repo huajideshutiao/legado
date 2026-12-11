@@ -5,8 +5,6 @@
     <color name="primaryDark">@color/arco_primary_active</color>
     <color name="accent">@color/arco_primary</color>
 
-    <color name="background">@color/md_grey_900</color>
-
     <color name="menu_color_default">#b7b7b7</color>
 
     <!--statusBarBackground-->
@@ -17,7 +15,6 @@
     <!-- 填充色 dark fill-1/2/3（同 light，全部去掉冷偏用纯灰） -->
     <color name="arco_fill_1">#FF171717</color>
     <color name="arco_fill_2">#FF232323</color>
-    <color name="arco_fill_3">#FF2A2A2A</color>
     <!-- 边框 dark -->
     <!-- 卡片背景 dark -->
     <!-- ThemeConfig 默认色引用（dark 覆盖 light 同名，由系统 nightMode 自动选择） -->

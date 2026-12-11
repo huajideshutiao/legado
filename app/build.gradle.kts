@@ -214,9 +214,6 @@ android {
             "AndroidGradlePluginVersion",
             // media3/appcompat 私有资源: 依赖版本固定, 资源稳定存在, 保留引用
             "PrivateResource",
-            // 代码库只用 md2 (androidx.compose.material) 组件; material3 仅经 ui-tooling
-            // 传递依赖进入 classpath, 源码无任何 material3 使用, 属误报
-            "UsingMaterialAndMaterial3Libraries",
         )
     }
 }
@@ -335,7 +332,7 @@ dependencies {
     // TVBox spider jar 的壳面 (com.github.catvod.utils.Json / bean.Header 及 jar 自带 Gson 调用)
     implementation(libs.gson)
     // jar 级 Init 后台任务 (配置中心二维码) 引用 zxing, FongMi 宿主同样内置
-    implementation("com.google.zxing:core:3.5.3")
+    implementation(libs.zxing.core)
     implementation(libs.okio)
     implementation(libs.play.services.cronet)
     implementation(libs.cronet.api)
