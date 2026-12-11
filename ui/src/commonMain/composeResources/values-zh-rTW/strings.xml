@@ -564,6 +564,8 @@
     <string name="read_aloud_by_page_summary">及時翻頁，翻頁時會停頓一下</string>
     <string name="need_login">需登入</string>
     <string name="pref_cronet_summary">使用Cronet網路元件</string>
+    <string name="auto_pip_title">自動子母畫面</string>
+    <string name="auto_pip_summary">影片播放時返回主畫面，自動進入子母畫面</string>
     <string name="upload_url">上傳URL</string>
     <string name="download_url_rule">下載 URL 規則 (downloadUrls)</string>
     <string name="sort_by_respondTime">反應時間排序</string>

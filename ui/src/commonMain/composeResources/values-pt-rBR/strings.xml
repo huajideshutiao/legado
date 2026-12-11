@@ -544,6 +544,8 @@
     <string name="background_image_blurring">Desfocagem da imagem de fundo</string>
     <string name="need_login">Login necessário</string>
     <string name="pref_cronet_summary">Usando componentes de rede Cronet</string>
+    <string name="auto_pip_title">PiP automático</string>
+    <string name="auto_pip_summary">Volte à tela inicial durante a reprodução para entrar automaticamente no PiP</string>
     <string name="upload_url">创建分享链接</string>
     <string name="download_url_rule">downloadUrlRule(downloadUrls)</string>
     <string name="sort_by_respondTime">Classificar por tempo de resposta</string>

@@ -21,6 +21,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     // 缓存字段：热路径读取，监听器中重载
     var isCronet by cachedBoolPref(PreferKey.cronet)
+    var autoPip by cachedBoolPref(PreferKey.autoPip, false)
     var userAgent by cachedPref(
         PreferKey.userAgent,
         { getPrefUserAgent() },

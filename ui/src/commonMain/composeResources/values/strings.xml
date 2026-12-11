@@ -370,6 +370,8 @@
     <string name="update_to_variant_title">Update channel</string>
     <string name="update_to_variant_summary">Look for official or beta releases when checking updates</string>
     <string name="pref_cronet_summary">use Cronet access network</string>
+    <string name="auto_pip_title">Auto PiP</string>
+    <string name="auto_pip_summary">When a video is playing, return to the Home screen to automatically enter PiP</string>
     <string name="server_config">Server Configuration</string>
     <string name="create">Create</string>
     <string name="text_default">Default</string>

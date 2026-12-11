@@ -549,6 +549,9 @@ interface PlatformCapabilities {
      */
     val cronetSupported: Boolean get() = false
 
+    /** 是否支持系统主屏手势自动进入视频 PiP (Android 12+ 且设备支持 PiP)。 */
+    val autoPipSupported: Boolean get() = false
+
     /**
      * 是否能切应用内语言 (其他设置里的"语言"条目 gate)。
      *

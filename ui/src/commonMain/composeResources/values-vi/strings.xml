@@ -550,6 +550,8 @@
     <string name="read_aloud_by_page_summary">Lật trang kịp thời, có tạm dừng khi lật trang</string>
     <string name="need_login">cần đăng nhập</string>
     <string name="pref_cronet_summary">Sử dụng thành phần mạng Cronet</string>
+    <string name="auto_pip_title">PiP tự động</string>
+    <string name="auto_pip_summary">Quay về màn hình chính khi video đang phát để tự động vào PiP</string>
     <string name="upload_url">tải lên url</string>
     <string name="download_url_rule">Quy tắc URL tải xuống(downloadUrls)</string>
     <string name="respondTime">Thời gian phản hồi: %1$d ms</string>

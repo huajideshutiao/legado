@@ -1423,6 +1423,11 @@ class AndroidPlatformCapabilities(
     // Cronet: App.onCreate registerAndroidCronetProvider 注册了 CronetProvider
     override val cronetSupported: Boolean get() = true
 
+    // 自动 PiP: 系统手势自动进入仅 Android 12+ 可用,且设备必须声明 PiP 功能
+    override val autoPipSupported: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            App.instance.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
     // 预测式返回: 系统自 API 34 起给跟手进度, 页面级返回回调在开关打开时让位给根层接管
     override val predictiveBackSupported: Boolean get() = true
 

@@ -12,6 +12,8 @@ import legado.ui.generated.resources.add_to_text_context_menu_s
 import legado.ui.generated.resources.add_to_text_context_menu_t
 import legado.ui.generated.resources.audio_play_wake_lock
 import legado.ui.generated.resources.auto_check_update
+import legado.ui.generated.resources.auto_pip_summary
+import legado.ui.generated.resources.auto_pip_title
 import legado.ui.generated.resources.book_info_delete_alert_summary
 import legado.ui.generated.resources.book_info_delete_alert_title
 import legado.ui.generated.resources.book_tree_uri_t
@@ -101,6 +103,8 @@ fun OtherConfigScreen(
     showWakeLock: Boolean = false,
     /** Cronet 开关是否显示 (仅 Android 注册了 CronetProvider) */
     showCronet: Boolean = false,
+    /** 自动视频 PiP 开关是否显示 (Android 12+ 且设备支持 PiP) */
+    showAutoPip: Boolean = false,
     /** 预测式返回开关是否显示 (仅 Android 接了跟手通道) */
     showPredictiveBack: Boolean = false,
     /** 语言条目是否显示 (Android/desktop 能切, iOS/鸿蒙未接入) */
@@ -149,6 +153,8 @@ fun OtherConfigScreen(
     val titleUploadRule = stringResource(Res.string.direct_link_upload_rule)
     val summaryUploadRule = stringResource(Res.string.direct_link_upload_rule_summary)
     val summaryCronet = stringResource(Res.string.pref_cronet_summary)
+    val titleAutoPip = stringResource(Res.string.auto_pip_title)
+    val summaryAutoPip = stringResource(Res.string.auto_pip_summary)
     val titlePreDownload = stringResource(Res.string.pre_download)
     val titleReplaceEnable = stringResource(Res.string.replace_enable_default_t)
     val summaryReplaceEnable = stringResource(Res.string.replace_enable_default_s)
@@ -306,6 +312,14 @@ fun OtherConfigScreen(
                     prefKey = PreferKey.ignoreAudioFocus,
                     title = titleIgnoreAudioFocus,
                     summary = summaryIgnoreAudioFocus,
+                    defaultValue = false,
+                )
+            }
+            if (showAutoPip) {
+                switchPreference(
+                    prefKey = PreferKey.autoPip,
+                    title = titleAutoPip,
+                    summary = summaryAutoPip,
                     defaultValue = false,
                 )
             }

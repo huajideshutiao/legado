@@ -370,6 +370,8 @@
     <string name="update_to_variant_title">更新渠道</string>
     <string name="update_to_variant_summary">检查更新时查找正式发布还是测试发布</string>
     <string name="pref_cronet_summary">使用 Cronet 网络组件</string>
+    <string name="auto_pip_title">自动画中画</string>
+    <string name="auto_pip_summary">视频播放时返回主屏幕，自动进入画中画</string>
     <string name="server_config">服务器配置</string>
     <string name="create">新建</string>
     <string name="text_default">默认</string>

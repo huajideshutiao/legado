@@ -546,6 +546,8 @@
     <string name="background_image_blurring">Background image blurring</string>
     <string name="need_login">需登录</string>
     <string name="pref_cronet_summary">使用Cronet网络组件</string>
+    <string name="auto_pip_title">PiP automático</string>
+    <string name="auto_pip_summary">Vuelve a la pantalla de inicio mientras se reproduce un video para entrar automáticamente en PiP</string>
     <string name="upload_url">创建分享链接</string>
     <string name="download_url_rule">downloadUrlRule(downloadUrls)</string>
     <string name="sort_by_respondTime">Ordenar por tiempo de respuesta</string>

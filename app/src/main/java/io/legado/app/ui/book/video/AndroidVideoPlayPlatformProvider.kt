@@ -7,6 +7,7 @@ import android.app.RemoteAction
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Rect
@@ -15,6 +16,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.util.Rational
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.TextureView
 import androidx.annotation.DrawableRes
@@ -58,6 +60,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import io.legado.app.R
 import io.legado.app.constant.AppLog
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.exoplayer.ExoPlayerHelper
 import io.legado.app.help.toast.Toasters
 import io.legado.app.model.analyzeRule.AnalyzeUrlCore
@@ -87,7 +90,10 @@ class AndroidVideoPlayPlatformProvider(
          * 系统资源按名取不到时按 `PictureInPictureParams.Builder.setAspectRatio` KDoc 写明的
          * 公开契约 2.39:1 ~ 1:2.39 收敛。
          */
-        private val pipAspectRatioBounds: Pair<Float, Float> by lazy {
+        private val pipAspectRatioBounds: Pair<Float, Float> by lazy(::readPipAspectRatioBounds)
+
+        @SuppressLint("DiscouragedApi")
+        private fun readPipAspectRatioBounds(): Pair<Float, Float> {
             val res = Resources.getSystem()
             val minId = res.getIdentifier(
                 "config_pictureInPictureMinAspectRatio", "dimen", "android"
@@ -95,11 +101,22 @@ class AndroidVideoPlayPlatformProvider(
             val maxId = res.getIdentifier(
                 "config_pictureInPictureMaxAspectRatio", "dimen", "android"
             )
-            if (minId != 0 && maxId != 0) {
-                res.getFloat(minId) to res.getFloat(maxId)
+            return if (minId != 0 && maxId != 0) {
+                readFloatResource(res, minId) to readFloatResource(res, maxId)
             } else {
                 0.41841004184f to 2.39f
             }
+        }
+
+        private fun readFloatResource(resources: Resources, id: Int): Float {
+            val value = TypedValue()
+            resources.getValue(id, value, true)
+            if (value.type != TypedValue.TYPE_FLOAT) {
+                throw Resources.NotFoundException(
+                    "Resource ID #0x${Integer.toHexString(id)} type #0x${Integer.toHexString(value.type)} is not valid"
+                )
+            }
+            return value.getFloat()
         }
 
         /** 小窗内遥控 RemoteAction (上一章/播放暂停/下一章) → 广播 → [MainActivity.pipControlReceiver] 的协议常量 */
@@ -132,19 +149,41 @@ class AndroidVideoPlayPlatformProvider(
      *  登记跟随页面可见期 ([onControllerVisible]/[onControllerInvisible]), 释放时兼底注销。 */
     private var activeController: AndroidVideoPlayerController? = null
 
+    private val autoPipSupported: Boolean by lazy {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+
     /** 栈顶视频控制目标，与 Activity 的小窗状态及前后台暂停目标独立。 */
     private var pipController: AndroidVideoPlayerController? = null
 
     override fun onControllerVisible(controller: VideoPlayerController?) {
-        if (controller is AndroidVideoPlayerController) activeController = controller
+        if (controller is AndroidVideoPlayerController) {
+            activeController = controller
+            refreshPipParams(controller)
+        }
     }
 
     override fun onControllerInvisible(controller: VideoPlayerController?) {
-        if (activeController === controller) activeController = null
+        if (activeController === controller) {
+            val inactiveController = activeController ?: return
+            activeController = null
+            // 应用内切页时撤销自动进入资格; Activity 正在离开时保留已提交给系统的参数,
+            // 让 Android 12+ 手势转场完成后再由 PiP 模式回调刷新。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !isInPip && autoPipSupported && lastAutoEnterEnabled &&
+                activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            ) {
+                activity.setPictureInPictureParams(
+                    buildPipParams(inactiveController, autoEnterEnabled = false)
+                )
+                lastAutoEnterEnabled = false
+            }
+        }
     }
 
     private fun onControllerReleased(controller: AndroidVideoPlayerController) {
-        if (activeController === controller) activeController = null
+        if (activeController === controller) onControllerInvisible(controller)
         if (pipController === controller) pipController = null
     }
 
@@ -154,8 +193,13 @@ class AndroidVideoPlayPlatformProvider(
     /** [MainActivity.onPictureInPictureModeChanged] 转发入口, 同时是进入请求的结果送达点。 */
     internal fun onPipModeChanged(isInPip: Boolean) {
         this.isInPip = isInPip
-        // 小窗退出即解绑: PiP 可控视频只按实际请求方账目存活到窗口退出
-        if (!isInPip) pipController = null
+        if (isInPip) {
+            if (pipController == null) pipController = activeController
+        } else {
+            // 小窗退出即解绑: PiP 可控视频只按实际请求方账目存活到窗口退出
+            pipController = null
+        }
+        (if (isInPip) pipController else activeController)?.let(::refreshPipParams)
         val settled = pipRequestSettled ?: return
         pipRequestSettled = null
         settled()
@@ -221,20 +265,24 @@ class AndroidVideoPlayPlatformProvider(
         return accepted
     }
 
-    /** 播放态/视频比例变化时刷新小窗参数 (RemoteAction 图标随播放态切换); 非小窗态或非画中画可控视频是 no-op。 */
+    /** 播放态/视频比例变化时刷新小窗参数; 非小窗态仅为当前页的自动 PiP 准备参数。 */
     internal fun refreshPipParams(controller: AndroidVideoPlayerController) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isInPip) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val isPipController = isInPip && controller === pipController
+        val shouldPrepareAutoPip = autoPipSupported && controller === activeController &&
+            (AppConfig.autoPip || lastAutoEnterEnabled)
+        if (!isPipController && !shouldPrepareAutoPip) return
         // 实际当前视频归属校验在去重缓存之前: 隐藏页回调不得覆盖当前小窗参数
-        if (controller !== pipController) return
+        if (isInPip && !isPipController) return
         val view = controller.playerView
         val playing = controller.playback.value.isPlaying
         val size = controller.videoSize
+        val autoEnterEnabled = shouldAutoEnterPip(controller)
         // 去重: publishPlayback 在 seek/缓冲等高频路径也会调, 同参重复 set 系统参数纯浪费 IPC;
-        // 去重身份含 controller 与 view —— 换页或同控制器重挂新 view 后即使播放态/尺寸/标题相同,
-        // 也必须重设真实源矩形
+        // 去重身份含 controller、view 与 auto-enter 态 —— 切页、重挂视图或播放/偏好变化都刷新
         if (controller === lastPipController && view === lastPipView &&
-            playing == lastPipPlaying && size.width == lastPipWidth && size.height == lastPipHeight
-            && controller.pipTitle == lastPipTitle
+            playing == lastPipPlaying && size.width == lastPipWidth && size.height == lastPipHeight &&
+            controller.pipTitle == lastPipTitle && autoEnterEnabled == lastAutoEnterEnabled
         ) return
         lastPipController = controller
         lastPipView = view
@@ -242,7 +290,8 @@ class AndroidVideoPlayPlatformProvider(
         lastPipWidth = size.width
         lastPipHeight = size.height
         lastPipTitle = controller.pipTitle
-        activity.setPictureInPictureParams(buildPipParams(controller))
+        activity.setPictureInPictureParams(buildPipParams(controller, autoEnterEnabled))
+        lastAutoEnterEnabled = autoEnterEnabled
     }
 
     private var lastPipController: AndroidVideoPlayerController? = null
@@ -251,6 +300,7 @@ class AndroidVideoPlayPlatformProvider(
     private var lastPipWidth = 0
     private var lastPipHeight = 0
     private var lastPipTitle: String? = null
+    private var lastAutoEnterEnabled = false
 
     /** 小窗 RemoteAction 命令 ([MainActivity.pipControlReceiver] 转发); 命令定位到画中画可控视频。 */
     internal fun onPipControl(controlType: Int) {
@@ -270,12 +320,18 @@ class AndroidVideoPlayPlatformProvider(
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
-    private fun buildPipParams(controller: AndroidVideoPlayerController?): PictureInPictureParams {
+    private fun buildPipParams(
+        controller: AndroidVideoPlayerController?,
+        autoEnterEnabled: Boolean = shouldAutoEnterPip(controller),
+    ): PictureInPictureParams {
         val playing = controller?.playback?.value?.isPlaying == true
         return PictureInPictureParams.Builder()
             .setAspectRatio(pipAspectRatio(controller))
             .setActions(buildRemoteActions(playing))
             .apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && autoPipSupported) {
+                    setAutoEnterEnabled(autoEnterEnabled)
+                }
                 // 源矩形 = 视频区在窗口中的实际位置与尺寸: 官方指南明确设置它才能让进入画中画
                 // 的转场按这块区域无缝缩放, Android 12+ 对退出画中画同样生效 —— 不设就只能按
                 // 整窗插值, 小窗展开回页时画面跳变
@@ -290,17 +346,24 @@ class AndroidVideoPlayPlatformProvider(
             .build()
     }
 
-    /**
-     * 视图重排后把最新参数 (含可见区域) 同步给系统; 非小窗态是 no-op。
-     * 仅画中画可控视频所属视图的重排才刷新。
-     */
     @RequiresApi(Build.VERSION_CODES.O)
     private fun refreshPipSourceRect(view: PlayerView) {
         val controller = pipController ?: return
         if (controller.playerView !== view) return
+        val shouldPrepareAutoPip = autoPipSupported && controller === activeController &&
+            (AppConfig.autoPip || lastAutoEnterEnabled)
+        if (!isInPip && !shouldPrepareAutoPip) return
         if (pipSourceRect(view) == null) return
-        activity.setPictureInPictureParams(buildPipParams(controller))
+        val autoEnterEnabled = shouldAutoEnterPip(controller)
+        activity.setPictureInPictureParams(buildPipParams(controller, autoEnterEnabled))
+        lastAutoEnterEnabled = autoEnterEnabled
     }
+
+    private fun shouldAutoEnterPip(controller: AndroidVideoPlayerController?): Boolean =
+        autoPipSupported && !isInPip && AppConfig.autoPip &&
+            controller != null && controller === activeController &&
+            controller.playback.value.isPlaying &&
+            controller.playerView?.let { it.width > 0 && it.height > 0 } == true
 
     /** 视频区的窗口坐标矩形; 视图未布局或未在组合时为 null (不设源矩形)。 */
     @RequiresApi(Build.VERSION_CODES.O)
@@ -367,6 +430,7 @@ class AndroidVideoPlayPlatformProvider(
 
     // media3 UnstableApi: PlayerView 控制接口 (setShowBuffering/resizeMode 等)。
     @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
+    @SuppressLint("InflateParams")
     @Composable
     override fun RenderSurface(
         controller: VideoPlayerController,
@@ -404,6 +468,7 @@ class AndroidVideoPlayPlatformProvider(
         val videoAspectRatioState = screenModel.videoAspectRatio.collectAsState()
         AndroidView(
             factory = { context ->
+                // AndroidView owns the parent and does not expose it to this factory.
                 val view = LayoutInflater.from(context)
                     .inflate(R.layout.view_video_player, null, false) as PlayerView
                 view.apply {
