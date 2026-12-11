@@ -28,6 +28,7 @@ internal class Request : OnRequestPermissionsResultCallback {
     private var deniedCallback: OnPermissionsDeniedCallback? = null
     private var errorCallback: OnErrorCallback? = null
     private var rationale: CharSequence? = null
+    private var requestOnce = false
 
     /** 本次请求是否已终结: 成功/拒绝/错误/取消只交付一次。 */
     private val finished = AtomicBoolean(false)
@@ -52,6 +53,9 @@ internal class Request : OnRequestPermissionsResultCallback {
             return getDeniedPermissions(this.permissions.toTypedArray())
         }
 
+    private fun requestOnceKey(): String? =
+        if (requestOnce) permissions.distinct().sorted().joinToString("\n") else null
+
     fun addPermissions(vararg permissions: String) {
         this.permissions.addAll(listOf(*permissions))
     }
@@ -74,6 +78,10 @@ internal class Request : OnRequestPermissionsResultCallback {
 
     fun setRationale(rationale: CharSequence) {
         this.rationale = rationale
+    }
+
+    fun setRequestOnce() {
+        requestOnce = true
     }
 
     /**
@@ -102,6 +110,19 @@ internal class Request : OnRequestPermissionsResultCallback {
         if (rationale == null) {
             onPermissionsDenied(deniedPermissions)
             return true
+        }
+        val requestOnceKey = requestOnceKey()
+        if (requestOnceKey != null) {
+            val alreadyRequested = try {
+                PermissionRequestOnceStore.hasRequested(requestOnceKey)
+            } catch (e: Exception) {
+                onError(e)
+                return true
+            }
+            if (alreadyRequested) {
+                onPermissionsDenied(deniedPermissions)
+                return true
+            }
         }
         try {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
@@ -284,6 +305,10 @@ internal class Request : OnRequestPermissionsResultCallback {
             putExtra(PermissionActivity.KEY_INPUT_REQUEST_ID, id)
             putExtra(PermissionActivity.KEY_INPUT_PERMISSIONS, deniedPermissions)
         }
+    }
+
+    override fun onRequestPermissionShown() {
+        requestOnceKey()?.let(PermissionRequestOnceStore::markRequested)
     }
 
     override fun onRequestPermissionsResult(

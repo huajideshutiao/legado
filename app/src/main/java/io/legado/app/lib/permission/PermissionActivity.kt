@@ -236,6 +236,13 @@ class PermissionActivity : AppCompatActivity() {
                 finish()
             }
         }
+        try {
+            resultCallback()?.onRequestPermissionShown()
+        } catch (e: Exception) {
+            rationaleDialog?.dismiss()
+            resultCallback()?.onError(e)
+            finish()
+        }
     }
 
     companion object {

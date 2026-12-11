@@ -1408,6 +1408,7 @@ class AndroidPlatformCapabilities(
         val compat = PermissionsCompat.Builder()
             .addPermissions(Permissions.SYSTEM_ALERT_WINDOW)
             .rationale(androidAppString("audio_lyric_overlay_permission_rationale"))
+            .requestOnce()
             .onGranted { onResult(true) }
             .onDenied { onResult(false) }
             .onError { onResult(false) }

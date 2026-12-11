@@ -91,6 +91,7 @@ abstract class BaseService : LifecycleService() {
         PermissionsCompat.Builder()
             .addPermissions(Permissions.POST_NOTIFICATIONS)
             .rationale(androidAppString("notification_permission_rationale"))
+            .requestOnce()
             .onGranted {
                 if (lifecycleScope.isActive) {
                     startForegroundNotification()
@@ -101,6 +102,7 @@ abstract class BaseService : LifecycleService() {
             PermissionsCompat.Builder()
                 .addPermissions(Permissions.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
                 .rationale(androidAppString("ignore_battery_permission_rationale"))
+                .requestOnce()
                 .request()
         }
     }

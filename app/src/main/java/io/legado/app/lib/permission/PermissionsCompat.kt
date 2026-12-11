@@ -60,6 +60,12 @@ class PermissionsCompat private constructor() {
             return this
         }
 
+        /** 拒绝、取消或返回未授权后，不再为此权限集合启动授权界面。 */
+        fun requestOnce(): Builder {
+            request.setRequestOnce()
+            return this
+        }
+
         fun build(): PermissionsCompat {
             val compat = PermissionsCompat()
             compat.request = request
