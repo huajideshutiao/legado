@@ -1,5 +1,6 @@
 package io.legado.app.ui.compose.platform
 
+import android.annotation.SuppressLint
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,6 +40,8 @@ actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
  *
  * 开关关闭时同样不注册 (与 [PlatformBackHandler] 的让位规则配套): 页面级回调照旧接管, 行为不变。
  */
+// 进度流由根层 driveInteractiveBack/consumeInteractiveBackWithoutPreview 同步收集；该检查无法跟踪委托调用。
+@SuppressLint("NoCollectCallFound")
 @Composable
 actual fun PlatformPredictiveBackHandler(
     enabled: Boolean,

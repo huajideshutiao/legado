@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.annotation.ColorInt
 import androidx.annotation.MainThread
+import androidx.annotation.RequiresApi
 import com.google.material.colorutilities.hct.Hct
 import com.google.material.colorutilities.dynamiccolor.MaterialDynamicColors
 import com.google.material.colorutilities.scheme.SchemeContent
@@ -246,5 +247,6 @@ object MonetColorExtract {
 }
 
 /** android.graphics.Color 实例 → ARGB Int (core-ktx 无该扩展)。 */
+@RequiresApi(Build.VERSION_CODES.O)
 private fun android.graphics.Color.toArgbInt(): Int =
     android.graphics.Color.argb(alpha(), red(), green(), blue())

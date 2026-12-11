@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package io.legado.app.help.tvbox
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Application
 import android.os.Looper
@@ -43,6 +44,7 @@ import java.util.function.Function
  * FongMi/TV cdc311120b03c310f8b475ae89108b6e178a052d 的 PyLoader/NodeRuntime Android 接线，GPL-3.0。
  * 可选 APK 只拥有具体实现；Spider、Net 和 runtime 接口由宿主定义。
  */
+@SuppressLint("StaticFieldLeak")
 object AndroidTvBoxRuntime {
     private const val OK = "{\"success\":true,\"code\":0}"
     private const val FAILED = "{\"success\":false,\"code\":-1}"
@@ -54,6 +56,7 @@ object AndroidTvBoxRuntime {
     )
     private val spiderLock = Any()
     private val spiders = HashMap<String, CachedSpider>()
+    // Runtime 生命周期内持有的始终是 applicationContext。
     @Volatile private var context: Context? = null
     @Volatile private var pythonRuntime: PythonRuntime? = null
     @Volatile private var nodeRuntime: NodeRuntimeApi? = null

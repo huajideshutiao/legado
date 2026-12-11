@@ -3,9 +3,11 @@ package io.legado.app.help.tts
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -35,6 +37,7 @@ import kotlinx.coroutines.withContext
  * ExoPlayer 只能主线程操作: 试听入口 (UI 菜单) 与回调 (ExoPlayer 主线程) 均在主线程,
  * 仍统一经 [onMain] 派发兜底。
  */
+@OptIn(UnstableApi::class)
 class AndroidHttpTtsPlayer : HttpTtsPlayer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

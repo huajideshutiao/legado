@@ -23,6 +23,10 @@
     -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android 11+ package visibility is required to discover extensions by manifest feature. -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
@@ -281,7 +285,7 @@
                  MIME 按有/无分轨匹配: 带类型的 intent 只命中带 MIME 的 filter (发送方自填
                  */* 命中任意带 MIME 的过滤器), 无类型 intent 只命中不带 MIME 的 filter ——
                  1)/2) 管带类型的, 3) 管无类型的。
-                 1) content/file + video/* 与 HLS 三拼写、text/vnd.DMClientTS 两种大小写 ——
+                 1) content/file + video/* 与 HLS 三拼写、text/vnd.dmclientts MIME ——
                     文件管理器给本地视频 (末段常是数字 id, 只能靠 MIME; 未声明 authority 的
                     filter 不评估 path, 无文件名 content URI 也命中);
                  2) http(s) + 同一组 MIME —— 投递方声明是视频/播放清单的直链;
@@ -302,7 +306,6 @@
                 <data android:mimeType="application/vnd.apple.mpegurl" />
                 <data android:mimeType="application/x-mpegurl" />
                 <data android:mimeType="audio/x-mpegurl" />
-                <data android:mimeType="text/vnd.DMClientTS" />
                 <data android:mimeType="text/vnd.dmclientts" />
             </intent-filter>
             <intent-filter>
@@ -317,7 +320,6 @@
                 <data android:mimeType="application/vnd.apple.mpegurl" />
                 <data android:mimeType="application/x-mpegurl" />
                 <data android:mimeType="audio/x-mpegurl" />
-                <data android:mimeType="text/vnd.DMClientTS" />
                 <data android:mimeType="text/vnd.dmclientts" />
             </intent-filter>
             <intent-filter>
@@ -461,7 +463,6 @@
                 <data android:mimeType="application/vnd.apple.mpegurl" />
                 <data android:mimeType="application/x-mpegurl" />
                 <data android:mimeType="audio/x-mpegurl" />
-                <data android:mimeType="text/vnd.DMClientTS" />
                 <data android:mimeType="text/vnd.dmclientts" />
                 <data android:mimeType="application/epub+zip" />
                 <data android:mimeType="application/pdf" />

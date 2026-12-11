@@ -41,6 +41,8 @@ class MediaNotificationHost(
         job = async {
             try {
                 NotificationManagerCompat.from(context).notify(notificationId, build().build())
+            } catch (e: SecurityException) {
+                errorLog(e.localizedMessage.orEmpty(), e)
             } catch (e: Exception) {
                 errorLog(e.localizedMessage.orEmpty(), e)
             }

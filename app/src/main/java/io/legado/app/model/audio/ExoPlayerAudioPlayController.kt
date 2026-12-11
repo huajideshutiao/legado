@@ -1,9 +1,11 @@
 package io.legado.app.model.audio
 
+import androidx.annotation.OptIn
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.common.util.UnstableApi
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
@@ -27,6 +29,7 @@ import kotlin.coroutines.CoroutineContext
  *
  * @param exoPlayer 被包装的 ExoPlayer 实例 (Service 持有, setMediaItem 仍由 Service 直接调)
  */
+@OptIn(UnstableApi::class)
 class ExoPlayerAudioPlayController(
     private val exoPlayer: ExoPlayer
 ) : AudioPlayController, AnalyticsListener {
