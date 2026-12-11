@@ -43,8 +43,6 @@ class CronetInterceptor(private val cookieJar: CookieJar) : Interceptor {
         val cronetException: Exception
         try {
             val builder: Request.Builder = original.newBuilder()
-            //移除Keep-Alive,手动设置会导致400 BadRequest
-            builder.removeHeader("Keep-Alive")
             builder.removeHeader("Accept-Encoding")
 
             // https://github.com/gedoor/legado/issues/5025#issuecomment-2851156500

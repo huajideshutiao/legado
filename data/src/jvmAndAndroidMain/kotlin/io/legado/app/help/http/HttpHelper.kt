@@ -78,9 +78,6 @@ private fun createOkHttpClient(): OkHttpClient {
             } else if (request.header(AppConst.UA_NAME) == "null") {
                 builder.removeHeader(AppConst.UA_NAME)
             }
-            builder.addHeader("Keep-Alive", "300")
-            builder.addHeader("Connection", "Keep-Alive")
-            builder.addHeader("Cache-Control", "no-cache")
 
             val enableCookieJar = request.header(cookieJarHeader) != null
             // CookieManager 走 CookieJarBridgeHolder 注入; app 端在 App.onCreate 注册,

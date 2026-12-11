@@ -85,7 +85,7 @@ import okio.use
  * - 超时: 默认 connect/read/call 均 15s, 规则显式值优先; Darwin 不支持独立连接超时, 由
  *   call timeout 总超时兜底 (Ktor 官方 HttpTimeout 引擎限制表)
  * - 拦截器: [KmpRequest.prepareForSend] 请求发出前等价执行 Android app 拦截器逻辑
- *   (UA 注入 / Keep-Alive / Cache-Control / Accept-Encoding / CookieJar 标记移除 + CookieJarBridge);
+ *   (UA 注入 / Accept-Encoding / CookieJar 标记移除 + CookieJarBridge);
  *   发送失败重试一次 (对齐 retryOnConnectionFailure, 超时/取消不重试); TLS 用系统信任库
  * - 代理: http/https 经引擎配置 (iOS 纯 URL + Proxy-Authorization 请求头; 鸿蒙 CURLOPT_PROXY,
  *   账号密码随 proxy URL userinfo, CA 目录用鸿蒙官方路径, 见 leaf)
@@ -776,8 +776,8 @@ internal class NativeKmpCall(
      * 实际执行 Ktor 请求 (suspend): 应用层拦截器等价逻辑 + Ktor 请求 + 失败重试。
      *
      * 流程 (对照 Android HttpHelper.createOkHttpClient 的 app 拦截器):
-     * 1. [KmpRequest.prepareForSend]: UA 注入 / Keep-Alive / Connection / Cache-Control /
-     *    Accept-Encoding / "CookieJar" 标记头移除 + CookieJarBridge.loadRequest 注入 Cookie 头;
+     * 1. [KmpRequest.prepareForSend]: UA 注入 / Accept-Encoding /
+     *    "CookieJar" 标记头移除 + CookieJarBridge.loadRequest 注入 Cookie 头;
      * 2. 代理认证头 Proxy-Authorization (仅代理客户端配置账号密码时);
      * 3. 单请求 timeout 用本 call 唯一窗口的剩余时间 (不重新计时, 不新建 client);
      * 4. 发送失败重试一次 (对齐 OkHttp retryOnConnectionFailure=true; 超时/取消不重试);
@@ -1132,7 +1132,6 @@ private fun KmpRequest.toKtorHttpRequestBuilder(): HttpRequestBuilder {
 /**
  * 应用层拦截器等价逻辑 (对照 Android HttpHelper.createOkHttpClient 的 app 拦截器):
  * - UA 注入: 无 UA 头时填 UserAgentProviders.get(); UA 值为 "null" 时移除 (Android 同款);
- * - Keep-Alive / Connection / Cache-Control 固定头 (Android 拦截器逐请求添加);
  * - Accept-Encoding: 无显式 Accept-Encoding 且无 Range 时加 "gzip, deflate"
  *   (对齐 Android DecompressInterceptor 的 transparentDecompress 条件; 响应侧 [decompressResponseBody] 解压);
  * - "CookieJar" 标记头移除 (Android 拦截器在启用 cookieJar 时移除, 标记绝不上行给服务器);
@@ -1146,9 +1145,6 @@ private fun KmpRequest.prepareForSend(): KmpRequest {
     } else if (ua == "null") {
         builder.removeHeader(AppConst.UA_NAME)
     }
-    builder.addHeader("Keep-Alive", "300")
-    builder.addHeader("Connection", "Keep-Alive")
-    builder.addHeader("Cache-Control", "no-cache")
     if (header("Accept-Encoding") == null && header("Range") == null) {
         builder.addHeader("Accept-Encoding", "gzip, deflate")
     }
