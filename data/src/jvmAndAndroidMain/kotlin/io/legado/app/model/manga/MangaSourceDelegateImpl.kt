@@ -155,7 +155,10 @@ object MangaSourceDelegateImpl : PluginSourceDelegate {
         bookChapter: BookChapter,
     ): String {
         val source = resolveSource(bookSource)
-        val sChapter = SChapter.create().apply { url = bookChapter.url }
+        val sChapter = SChapter.create().apply {
+            url = bookChapter.url
+            name = bookChapter.title
+        }
         val pages = source.getPageList(sChapter)
         val content = with(MangaSourceMapper) {
             pages.toImgContent(sourceId = source.id) { page ->
