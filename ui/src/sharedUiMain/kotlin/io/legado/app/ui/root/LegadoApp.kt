@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
+import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.coroutine.IoDispatcher
@@ -1187,19 +1188,23 @@ private fun PhotoOverlayDialogContent(overlay: AppOverlay.Dialog, navigator: App
             )
         }
     }
-    val readBook = ActiveReadBookRegistry.current
+    val readBook by ActiveReadBookRegistry.currentFlow.collectAsState()
+    val currentBook by readBook?.book?.collectAsState()
+        ?: remember(readBook) { mutableStateOf(readBook?.bookValue) }
+    val chapterList by readBook?.chapterList?.collectAsState()
+        ?: remember(readBook) { mutableStateOf<List<BookChapter>>(emptyList()) }
     // 带书源身份时 book 实体不随 payload 传递：若当前阅读书与 sourceOrigin 同源，复用其
     // 实体（章节磁盘缓存 BookImageStorage 优先链路需要 book 定位缓存目录；不同源/无阅读书
     // 时传 null——列表封面链路 Coil fetcher 亦只传 origin 无 book，缓存查不到自然回退网络）
     val book = overlay.sourceOrigin?.let { origin ->
-        readBook?.book?.value?.takeIf { it.origin == origin }
-    } ?: readBook?.book?.value
+        currentBook?.takeIf { it.origin == origin }
+    } ?: currentBook
     // 章节缓存优先链路需要 BookChapter 标识（网络书已读过的图按 book+url 落盘,
     // chapter 参与 BookImageStorage 接口签名）：调用方显式传章节索引时从当前阅读目录取章;
     // 未知（-1，旧 payload/非阅读页调用）回退当前阅读章索引
-    val chapter = readBook?.chapterList?.value?.getOrNull(
-        if (chapterIndex >= 0) chapterIndex else readBook.durChapterIndexValue
-    )
+    val chapter = readBook?.let {
+        chapterList.getOrNull(if (chapterIndex >= 0) chapterIndex else it.durChapterIndexValue)
+    }
     val bookSource = (sourceState as? PhotoSourceState.Resolved)?.source
     // 书源查询中/就绪共用同一个对话框实例: 占位与图片内容在 Dialog 内部切换, 不重建
     // 窗口 (AppDialog 进入动画只播一次, 修复查询完成后对话框二次闪烁)
