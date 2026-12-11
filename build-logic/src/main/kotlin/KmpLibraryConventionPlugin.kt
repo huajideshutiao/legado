@@ -1,5 +1,6 @@
 package io.legado.buildlogic
 
+import com.android.build.api.dsl.Lint
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.kotlin.dsl.configure
@@ -9,6 +10,14 @@ class KmpLibraryConventionPlugin : Plugin<Project> {
     override fun apply(target: Project) = with(target) {
         pluginManager.apply("org.jetbrains.kotlin.multiplatform")
         pluginManager.apply("com.android.kotlin.multiplatform.library")
+        pluginManager.apply("com.android.lint")
+
+        extensions.configure<Lint> {
+            ignoreTestSources = true
+        }
+        tasks.configureEach {
+            if (name.startsWith("lint") && name.contains("Jvm")) enabled = false
+        }
 
         // target 由各模块自行声明 (避免与 androidLibrary 的 compileSdk/minSdk 重复配置),
         // 这里只统一 JVM 基线与编译器开关。
