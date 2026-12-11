@@ -1,0 +1,233 @@
+name: Optional compatibility packs
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: '发布到独立 compat-pack 预发布（不更改 Latest）'
+        type: boolean
+        default: false
+      version_code:
+        description: 'Android 兼容包正整数版本号'
+        type: string
+        required: true
+      version_name:
+        description: 'Android 兼容包版本名称'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compat-pack
+  cancel-in-progress: false
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: windows-x64
+            runner: windows-2025
+          - target: windows-arm64
+            runner: windows-11-arm
+          - target: macos-x64
+            runner: macos-15-intel
+          - target: macos-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v6
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.13'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Native toolchain prerequisites
+        run: |
+          cmake --version
+          ninja --version
+      - name: Pinned LLVM-MinGW (Windows targets)
+        if: runner.os == 'Windows'
+        env:
+          TOOLCHAIN_URL: https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-x86_64.zip
+          TOOLCHAIN_SHA256: 89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158
+        run: |
+          python - <<'PY'
+          import hashlib, os, pathlib, urllib.request, zipfile
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          archive = root / 'llvm-mingw.zip'
+          urllib.request.urlretrieve(os.environ['TOOLCHAIN_URL'], archive)
+          if hashlib.sha256(archive.read_bytes()).hexdigest() != os.environ['TOOLCHAIN_SHA256']:
+              raise SystemExit('LLVM-MinGW SHA-256 mismatch')
+          with zipfile.ZipFile(archive) as source:
+              source.extractall(root / 'llvm-mingw')
+          toolchain = root / 'llvm-mingw' / 'llvm-mingw-20261202-ucrt-x86_64'
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+              output.write('LLVM_MINGW=' + str(toolchain) + '\n')
+          PY
+      - name: Package original QuickJS
+        env:
+          QUICKJS_TARGET: ${{ matrix.target }}
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            ./gradlew -p compat/quickjs :jvm:packageJvmQuickJs \
+              -PquickjsTarget="$QUICKJS_TARGET" \
+              -PquickjsToolchainFile="$GITHUB_WORKSPACE/compat/quickjs/toolchains/llvm-mingw.cmake"
+          else
+            ./gradlew -p compat/quickjs :jvm:packageJvmQuickJs -PquickjsTarget="$QUICKJS_TARGET"
+          fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: compat-${{ matrix.target }}
+          path: compat-pack/*.zip
+          if-no-files-found: error
+
+  desktop-bridges:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Build desktop Node bridge JAR
+        run: ./gradlew :compat:desktop-node:jar --console=plain
+      - name: Package desktop Python and Node bridges
+        run: python compat/desktop/package.py
+      - uses: actions/upload-artifact@v6
+        with:
+          name: compat-desktop-bridges
+          path: compat-pack/*.zip
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: FongMi/TV
+          ref: cdc311120b03c310f8b475ae89108b6e178a052d
+          path: compat-upstream
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Android and Python packaging prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf
+          sdkmanager 'platforms;android-37' 'build-tools;37.0.0' 'platforms;android-36' 'ndk;28.1.13356709' 'cmake;3.22.1'
+      - name: Prepare private APK signing configuration
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEY_STORE }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+        run: |
+          python - <<'PY'
+          import base64, os, pathlib
+          for key in ('KEYSTORE_BASE64', 'KEY_ALIAS', 'KEY_PASSWORD', 'STORE_PASSWORD'):
+              if not os.environ.get(key):
+                  raise SystemExit('Missing compatibility APK signing secret: ' + key)
+          path = pathlib.Path(os.environ['RUNNER_TEMP']) / 'compat.jks'
+          path.write_bytes(base64.b64decode(os.environ['KEYSTORE_BASE64'], validate=True))
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+              output.write('COMPAT_ANDROID_KEYSTORE=' + str(path) + '\n')
+              output.write('COMPAT_ANDROID_KEY_ALIAS=' + os.environ['KEY_ALIAS'] + '\n')
+              output.write('COMPAT_ANDROID_KEY_PASSWORD=' + os.environ['KEY_PASSWORD'] + '\n')
+              output.write('COMPAT_ANDROID_STORE_PASSWORD=' + os.environ['STORE_PASSWORD'] + '\n')
+          PY
+      - name: Package Android QuickJS ARM32 and ARM64
+        run: |
+          ./gradlew -p compat/quickjs :android:packageAndroidQuickJs
+          for abi in armeabi-v7a arm64-v8a; do
+            apk="compat-pack/compat-quickjs-android-$abi.apk"
+            python compat/android/check_apk.py "$apk" --abi "$abi"
+            "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 4 "$apk"
+          done
+      - name: Package Android Python and Node ARM32 and ARM64
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          python compat/android/build_runtime.py --module python --version-code "$VERSION_CODE" --version-name "$VERSION_NAME"
+          python compat/android/build_runtime.py --module nodejs --version-code "$VERSION_CODE" --version-name "$VERSION_NAME"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: compat-android
+          path: compat-pack/*.apk
+          if-no-files-found: error
+
+  publish:
+    if: inputs.publish
+    needs: [android, desktop, desktop-bridges]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: compat-*
+          path: compat-pack
+          merge-multiple: true
+      - name: Publish only the compatibility prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          modules = ('quickjs', 'python', 'nodejs')
+          targets = ('linux-x64', 'linux-arm64', 'windows-x64', 'windows-arm64', 'macos-x64', 'macos-arm64')
+          expected = {f'compat-{module}-{target}.zip' for module in modules for target in targets}
+          expected |= {f'compat-{module}-android-{abi}.apk' for module in modules for abi in ('arm64-v8a', 'armeabi-v7a')}
+          actual = {path.name for path in Path('compat-pack').iterdir() if path.is_file()}
+          if actual != expected:
+              raise SystemExit(f'Unexpected release assets; missing={expected-actual}, extra={actual-expected}')
+          PY
+          if gh release view compat-pack --json tagName >/dev/null 2>&1; then
+            gh release edit compat-pack --prerelease --latest=false --title 'Optional compatibility packs'
+          else
+            gh release create compat-pack --target "$TARGET_SHA" --prerelease --latest=false \
+              --title 'Optional compatibility packs' \
+              --notes '可选 QuickJS、Python、Node.js 兼容包。安装、更新和卸载需重启应用。桌面包只含桥接资源；使用桌面 Python/Node.js 功能前，需自行准备系统 Python、系统 Node.js 和 Python 依赖。Android Node 18.20.4 已 EOL；仅在需要相关源时自行选择安装。'
+          fi
+          gh release upload compat-pack compat-pack/* --clobber

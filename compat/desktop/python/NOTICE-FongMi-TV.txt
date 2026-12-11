@@ -1,0 +1,12 @@
+FongMi/TV Python runtime sources in this directory are derived from commit
+`cdc311120b03c310f8b475ae89108b6e178a052d` and distributed under GPL-3.0.
+The complete upstream license text is in `LICENSE-FongMi-TV.md`.
+
+Copied and adapted paths:
+- `runtime/loader.py`
+- `runtime/net.py`
+- `runtime/dialog.py`
+- `app.py`
+- `base/spider.py`
+
+`bridge/entry.py` and desktop-specific Py4J integration are project additions.

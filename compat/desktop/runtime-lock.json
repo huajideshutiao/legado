@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "pythonBridge": {
+    "sourceDirectory": "compat/desktop/python",
+    "archiveDirectory": "python/bridge"
+  },
+  "nodeBridge": {
+    "javaSourcePath": "compat/desktop/node/build/libs/node-runtime.jar",
+    "javaArchivePath": "java/node-runtime.jar",
+    "bootstrapSourcePath": "compat/desktop/node/bootstrap.js",
+    "bootstrapArchivePath": "node/bridge/bootstrap.js"
+  },
+  "pythonPackages": {
+    "requirementsSource": "https://github.com/FongMi/TV/blob/791ecefcb56ae11340c07aa6d46c3d622c6be3f6/chaquo/runtime/requirements.txt",
+    "versions": {
+      "beautifulsoup4": "4.15.0",
+      "cachetools": "7.2.1",
+      "certifi": "2026.10.23",
+      "cffi": "2.0.0",
+      "charset-normalizer": "3.5.2",
+      "cryptography": "51.0.1",
+      "cssselect": "1.5.0",
+      "idna": "3.20",
+      "lxml": "6.2.1",
+      "numpy": "2.5.5",
+      "platformdirs": "4.4.0",
+      "py4j": "0.10.9.9",
+      "pycparser": "3.11",
+      "pycryptodome": "3.24.1",
+      "pyquery": "2.1.0",
+      "pywasm": "1.0.8",
+      "requests": "2.34.2",
+      "soupsieve": "2.10",
+      "tomli": "2.5.0",
+      "typing_extensions": "4.16.0",
+      "ujson": "5.11.0",
+      "urllib3": "2.8.0",
+      "yapf": "0.43.0"
+    }
+  },
+  "py4j": {
+    "wheelFilename": "py4j-0.10.9.9-py2.py3-none-any.whl",
+    "url": "https://files.pythonhosted.org/packages/bd/db/ea0203e495be491c85af87b66e37acfd3bf756fd985f87e46fc5e3bf022c/py4j-0.10.9.9-py2.py3-none-any.whl",
+    "sha256": "c7c26e4158defb37b0bb124933163641a2ff6e3a3913f7811b0ddbe07ed61533",
+    "wheelJarPath": "py4j-0.10.9.9.data/data/share/py4j/py4j0.10.9.9.jar",
+    "wheelLicensePath": "py4j-0.10.9.9.dist-info/LICENSE.txt",
+    "archiveJarPath": "java/py4j.jar",
+    "archiveLicensePath": "licenses/py4j/LICENSE.txt"
+  },
+  "archive": {
+    "pythonFileName": "compat-python-{os}-{arch}.zip",
+    "nodeFileName": "compat-nodejs-{os}-{arch}.zip",
+    "outputDirectory": "compat-pack",
+    "requirementsFileName": "requirements.txt",
+    "provenanceFileName": "SOURCES.txt"
+  }
+}
