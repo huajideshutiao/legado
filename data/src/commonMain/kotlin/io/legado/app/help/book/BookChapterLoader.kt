@@ -282,9 +282,14 @@ object BookChapterLoader {
                             }
                             val candidate = book.copy()
                             // 先读活动 URL/位置, 再在 candidate 上合并 DB 最新进度;
-                            // 共享 book 直到提交前都不改进度。
+                            // 新章计数以事务内最新目录总数为基准; 未增长时保留数据库计数。
                             val active = activeProgress?.invoke()
-                            latest?.let { candidate.copyProgressFrom(it) }
+                            latest?.let {
+                                candidate.copyProgressFrom(it)
+                                if (!book.isLocal && list.size > it.totalChapterNum) {
+                                    candidate.lastCheckCount = list.size - it.totalChapterNum
+                                }
+                            }
                             val currentDbChapter = appDb.bookChapterDao
                                 .getChapter(oldBook.bookUrl, candidate.durChapterIndex)
                             val progressChanged = ChapterTocSync.applyTocProgress(

@@ -11,6 +11,7 @@ import io.legado.app.help.book.TocActiveProgress
 import io.legado.app.help.book.copyProgressFrom
 import io.legado.app.help.book.copyTocProgressFrom
 import io.legado.app.help.book.sameCommitState
+import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.model.webBook.WebBook
@@ -183,9 +184,14 @@ class ChapterTocUpdater(
                                 val planBook = latest ?: oldBook
                                 val candidate = book.copy()
                                 // 先读活动 URL/位置, 再在 candidate 上合并 DB 最新进度;
-                                // 共享 book 直到提交前都不改进度。
+                                // 新章计数以事务内最新目录总数为基准; 未增长时保留数据库计数。
                                 val active = activeProgress?.invoke()
-                                latest?.let { candidate.copyProgressFrom(it) }
+                                latest?.let {
+                                    candidate.copyProgressFrom(it)
+                                    if (!book.isLocal && chapters.size > it.totalChapterNum) {
+                                        candidate.lastCheckCount = chapters.size - it.totalChapterNum
+                                    }
+                                }
                                 val currentDbChapter = appDb.bookChapterDao
                                     .getChapter(oldBook.bookUrl, candidate.durChapterIndex)
                                 val progressChanged = ChapterTocSync.applyTocProgress(
