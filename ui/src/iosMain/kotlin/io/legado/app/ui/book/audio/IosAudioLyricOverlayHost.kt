@@ -395,7 +395,7 @@ internal class LyricPipOverlayView : UIView {
         val measured = label.sizeThatFits(
             CGSizeMake(width, 1_000_000.0)
         ).useContents { height }
-        return measured.coerceAtLeast(label.font?.lineHeight ?: 0.0)
+        return measured.coerceAtLeast(label.font.lineHeight)
     }
 
     private fun argbToColor(argb: Int): UIColor {

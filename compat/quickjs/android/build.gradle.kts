@@ -45,10 +45,13 @@ android {
 
     sourceSets {
         getByName("main") {
-            java.srcDir(rootProject.file("src/main/java"))
-            java.srcDir(rootProject.layout.buildDirectory.dir("upstream/quickjs/common/java"))
-            java.srcDir(rootProject.layout.buildDirectory.dir("upstream/quickjs/android/src/main/java"))
-            assets.srcDir(rootProject.layout.buildDirectory.dir("upstream/licenses"))
+            java.directories += rootProject.file("src/main/java").absolutePath
+            java.directories += rootProject.layout.buildDirectory.dir("upstream/quickjs/common/java")
+                .get().asFile.absolutePath
+            java.directories += rootProject.layout.buildDirectory.dir("upstream/quickjs/android/src/main/java")
+                .get().asFile.absolutePath
+            assets.directories += rootProject.layout.buildDirectory.dir("upstream/licenses")
+                .get().asFile.absolutePath
             manifest.srcFile("src/main/AndroidManifest.xml")
         }
     }
@@ -113,7 +116,7 @@ androidComponents {
                         "armeabi-v7a" -> "compat-quickjs-android-armeabi-v7a.apk"
                         else -> error("Unexpected Android QuickJS ABI output: $abi")
                     }
-                    java.io.File(artifact.outputFile).copyTo(packDirectory.resolve(outputName), overwrite = true)
+                    artifact.path.toFile().copyTo(packDirectory.resolve(outputName), overwrite = true)
                     outputNames += outputName
                 }
                 check(outputNames == setOf(
