@@ -125,8 +125,8 @@ object AppPattern {
             ".*\\.(${audioFileTypes.joinToString("|") { it.first }})$",
             RegexOption.IGNORE_CASE,
         )
-    /** 压缩文件支持类型 (tgz 是 tar.gz 的短后缀; [archiveFileRegex] 由它派生)。 */
-    val archiveFileExtensions = listOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "lzma")
+    /** ZIP 压缩文件扩展名 ([archiveFileRegex] 由它派生)。 */
+    val archiveFileExtensions = listOf("zip")
 
     /** 压缩包正则 (由 [archiveFileExtensions] 派生)。 */
     val archiveFileRegex = Regex(

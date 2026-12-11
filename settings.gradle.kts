@@ -27,6 +27,10 @@ dependencyResolutionManagement {
                 includeGroup("com.fleeksoft.io")
             }
         }
+        exclusiveContent {
+            forRepository { maven("https://repo.clojars.org") }
+            filter { includeModule("org.replikativ", "zstd-java") }
+        }
         maven { url = uri("https://jitpack.io") }
         google()
         mavenCentral()
@@ -70,6 +74,7 @@ include(":modules:quickjs")
 include(":modules:quickjs-test")
 include(":modules:quickjs-android-native")
 include(":modules:quickjs-processor")
+include(":modules:zstd-java")
 // 内嵌第三方库 (vendored) 的独立承载模块, 不混进本项目源码树
 include(":modules:rjpath")
 include(":modules:treeview")

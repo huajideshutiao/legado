@@ -1,7 +1,6 @@
 package io.legado.desktop.help.book
 
 import io.legado.app.constant.AppLog
-import io.legado.app.constant.AppPattern
 import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.REMOTE_ARCHIVE_META_VARIABLE
@@ -20,7 +19,6 @@ import io.legado.app.model.fileBook.ZipFileWrapperFactory
  * 分派对齐 app 端 `ZipFileWrappers.create`:
  * - `webdav::` / `http(s)://` → [RemoteZipWrapper] (WebDAV 范围读取, 不全量下载)
  * - 本地 .cbz / .zip → [LocalZipWrapper]
- * - 其他本地压缩包 (rar/7z/cbr) → [DesktopLocalArchiveWrapper] (复用 [DesktopArchiveCodec])
  *
  * # bookUrl 解析
  * 本地路径经 [LocalBookLocators.get().getReadableFileRef] 解析: 先按 bookUrl 取路径,
@@ -43,9 +41,6 @@ object DesktopZipFileWrapperFactory : ZipFileWrapperFactory {
             when {
                 lowerPath.endsWith(".cbz") || lowerPath.endsWith(".zip") ->
                     ZipFileWrapperFactory.CreateResult(LocalZipWrapper(java.io.File(path)))
-
-                AppPattern.archiveFileRegex.matches(path) ->
-                    ZipFileWrapperFactory.CreateResult(DesktopLocalArchiveWrapper(java.io.File(path)))
 
                 else -> null
             }

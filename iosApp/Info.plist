@@ -278,8 +278,6 @@
             <key>CFBundleTypeExtensions</key>
             <array>
                 <string>zip</string>
-                <string>rar</string>
-                <string>7z</string>
             </array>
         </dict>
     </array>

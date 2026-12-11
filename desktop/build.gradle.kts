@@ -262,12 +262,6 @@ dependencies {
     implementation(libs.pdfbox)
     // 媒体书封面: 读音频文件内嵌封面 (LGPL, 无传递依赖)
     implementation(libs.jaudiotagger)
-    // 压缩包: 7z/tar/gz/bz2/xz (xz 库是 7z LZMA2 默认压缩方法的必需依赖, 非只为 .xz)
-    implementation(libs.commons.compress)
-    implementation(libs.xz)
-    // rar4/rar5 (junrar 8.x 已支持 RAR5); slf4j-nop 消 junrar 传递依赖的无绑定警告
-    implementation(libs.junrar)
-    implementation(libs.slf4j.nop)
     // 内嵌浏览器引擎全部直调系统引擎 (Windows WebView2 / Linux webkit2gtk / macOS WKWebView),
     // 零随包 native。历史上 JavaFX WebView (OpenJFX 21 内嵌 2018 年 WebKit 606.1) 曾作为
     // 跨平台兜底, 因内核过老 (ES2017+ 缺失/无资源拦截/cookie 反射 hack) 达不到书源网页需求,

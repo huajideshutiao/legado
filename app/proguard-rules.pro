@@ -196,10 +196,10 @@
 # okhttp3 子包: 上方只有单星 okhttp3.*, 不含 okhttp3.internal 等子包;
 # 覆盖 okhttp3.zstd.Zstd / okhttp3.brotli.Brotli(BrotliInterceptor) (官方 okhttp-zstd/okhttp-brotli 工件)
 -keep,allowoptimization class okhttp3.** { public protected *; }
-# com.squareup.zstd (zstd-kmp/zstd-kmp-okio): 扩展 dex 直调 OkioZstd.zstdCompress/zstdDecompress,
-# 宿主源码零直调, 不 keep 即被 R8 整包裁光 (debug 崩溃 NoClassDefFoundError 的 release 镜像);
-# 规则面与 Mihon 官方 proguard-rules.pro 扩展依赖保留段逐字同构
--keep,allowoptimization class com.squareup.zstd.** { public protected *; }
+# 扩展按固定类名调用纯 Java zstd 的 Okio 桥。
+-keep,allowoptimization class com.squareup.zstd.okio.OkioZstd { public *; }
+# ZIP 的 zstd 解码通过工厂注入；Commons 的可选 JNI 后端不随包分发。
+-dontwarn com.github.luben.zstd.**
 
 ############################
 # @file:JvmName 合成类跨模块引用加固（顶级 Kotlin 函数宿主类）

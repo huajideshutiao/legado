@@ -54,7 +54,6 @@ stately-ohos = "2.1.0-0.4.0"
 coroutines = "1.11.0"
 kotlinxSerializationJson = "1.11.0"
 atomicfu = "0.33.0"
-slf4jNop = "2.0.18"
 
 # ===== AndroidX / Google 官方库 =====
 core = "1.18.0"
@@ -69,7 +68,6 @@ documentfile = "1.1.0"
 sqlite = "2.7.0"
 room = "3.0.1"
 collection = "1.6.0"
-libarchive = "1.1.6"
 playServicesCronet = "18.1.1"
 # Android Baseline Profile: 生成器 (benchmark 1.5.0) 与运行时安装器 (profileinstaller);
 # profileinstaller 无 1.5.0, 最新即 1.4.1, 钉最新
@@ -103,7 +101,8 @@ androidsvg = "1.4"
 
 # ===== 压缩 / 文档格式 =====
 commonsCompress = "1.28.0"
-junrar = "8.1.0"
+zstdJava = "0.1.16"
+desugar = "2.1.5"
 xz = "1.12"
 pdfbox = "3.0.8"
 jaudiotagger = "3.0.1"
@@ -194,7 +193,6 @@ kotlinx-serialization-protobuf = { module = "org.jetbrains.kotlinx:kotlinx-seria
 jetbrains-kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test" }
 runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "cmp" }
 runtime-jvm = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "composeMultiplatform-jvm" }
-slf4j-nop = { module = "org.slf4j:slf4j-nop", version.ref = "slf4jNop" }
 
 # ===== AndroidX / Google 官方库 =====
 core-ktx = { module = "androidx.core:core-ktx", version.ref = "core" }
@@ -219,7 +217,6 @@ room-runtime = { module = "androidx.room3:room3-runtime", version.ref = "room" }
 room-compiler = { module = "androidx.room3:room3-compiler", version.ref = "room" }
 room-testing = { module = "androidx.room3:room3-testing", version.ref = "room" }
 androidx-collection = { module = "androidx.collection:collection", version.ref = "collection" }
-libarchive = { module = "me.zhanghai.android.libarchive:library", version.ref = "libarchive" }
 androidx-profileinstaller = { module = "androidx.profileinstaller:profileinstaller", version.ref = "profileinstaller" }
 androidx-benchmark-macro = { module = "androidx.benchmark:benchmark-macro-junit4", version.ref = "macrobenchmark" }
 androidx-espresso-core = { module = "androidx.test.espresso:espresso-core", version.ref = "espresso" }
@@ -229,10 +226,9 @@ androidx-uiautomator = { module = "androidx.test.uiautomator:uiautomator", versi
 
 # ===== 网络栈 =====
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
-# 漫画扩展按 compileOnly 引用 okhttp3.zstd.Zstd / okhttp3.brotli.Brotli(BrotliInterceptor)与
-# com.squareup.zstd.okio.OkioZstd, 运行时委派宿主; okhttp-zstd 传递 zstd-kmp-okio(0.4.0,
-# Android 变体为 AAR 含全 ABI libzstd-kmp.so, JVM 变体 jar 含 /jni/ 全平台 native),
-# okhttp-brotli 传递 org.brotli:dec(0.1.2, 纯类 jar)
+# 扩展使用 okhttp3.zstd.Zstd 与 com.squareup.zstd.okio.OkioZstd；zstd 后端由
+# :modules:zstd-java 提供，排除 okhttp-zstd 的 com.squareup.zstd 传递依赖。
+# okhttp-brotli 使用纯 Java org.brotli:dec。
 okhttp-zstd = { module = "com.squareup.okhttp3:okhttp-zstd", version.ref = "okhttp" }
 okhttp-brotli = { module = "com.squareup.okhttp3:okhttp-brotli", version.ref = "okhttp" }
 gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
@@ -265,7 +261,8 @@ androidsvg = { module = "com.caverock:androidsvg-aar", version.ref = "androidsvg
 
 # ===== 压缩 / 文档格式 =====
 commons-compress = { module = "org.apache.commons:commons-compress", version.ref = "commonsCompress" }
-junrar = { module = "com.github.junrar:junrar", version.ref = "junrar" }
+zstd-java = { module = "org.replikativ:zstd-java", version.ref = "zstdJava" }
+desugar-jdk = { module = "com.android.tools:desugar_jdk_libs_nio", version.ref = "desugar" }
 ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "cmp" }
 xz = { module = "org.tukaani:xz", version.ref = "xz" }
 pdfbox = { module = "org.apache.pdfbox:pdfbox", version.ref = "pdfbox" }

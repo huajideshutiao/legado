@@ -13,7 +13,7 @@ import io.legado.app.utils.InputStream
  * - `java.util.Enumeration<out ZipEntry>` → `List<ZipEntry>` (调用方本就 asSequence/toList)
  *
  * 实现由各端注册的 [ZipFileWrapperFactory] 创建:
- * - Android: ContentZipWrapper (content:// PFD) / LocalZipWrapper (file 路径) / LocalArchiveWrapper (libarchive)
+ * - Android: ContentZipWrapper (content:// PFD) / LocalZipWrapper (file 路径)
  * - 桌面: DesktopZipFileWrapperFactory (LocalZipWrapper / RemoteZipWrapper)
  * - iOS / 鸿蒙: NativeZipFileWrapperFactory (RemoteZipCore 解析本地 cbz)
  */
@@ -29,8 +29,7 @@ interface ZipFileWrapper {
      * 条目的展示/保存名 (按包内代码页解码后的完整条目名)。
      *
      * 条目身份始终是 [ZipEntry.name] (原始名字字节的无损映射): 定位/读取一律用它,
-     * 本方法的结果只用于展示与落盘、查库。默认 null = 本端容器库返回的名字已是平台解码结果
-     * (Android libarchive / 桌面各格式库), 调用方回退到 [ZipEntry.name]。
+     * 本方法的结果只用于展示与落盘、查库。默认 null 时调用方使用 [ZipEntry.name]。
      */
     fun displayName(entry: ZipEntry): String? = null
 

@@ -6,8 +6,7 @@ import io.legado.app.data.entities.Book
  * [ZipFileWrapper] 工厂跨平台接口 (commonMain 下沉版)。
  *
  * 替代 app 端 `ZipFileWrappers.create(book)`, 解耦 [CbzFile] 对 app 端
- * `BookHelp.getBookPFD` / `AppWebDav` / `WebDav` / `ContentZipWrapper` /
- * `LocalArchiveWrapper` 等重 Android 依赖的直接引用。
+ * `BookHelp.getBookPFD` / `AppWebDav` / `WebDav` / `ContentZipWrapper` 等 Android 依赖的直接引用。
  *
  * # 实现注册
  * - **Android (app)**: 在 `App.onCreate` 经 [ZipFileWrapperFactoryProviders.register] 注入的是
@@ -43,7 +42,6 @@ interface ZipFileWrapperFactory {
      * 内部按 book.bookUrl 分发:
      * - WebDAV / HTTP: [RemoteZipWrapper] (远程范围读取)
      * - 本地 .cbz / .zip: [LocalZipWrapper] / NativeZipFileWrapper
-     * - 其他本地压缩包: LocalArchiveWrapper (app 端专属, 其他端无)
      *
      * @return 创建成功返回 [CreateResult]; 失败 (文件不存在/格式不支持) 返回 null
      */

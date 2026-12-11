@@ -117,7 +117,6 @@ import io.legado.desktop.help.DesktopCrashHandler
 import io.legado.desktop.help.DesktopKeepAwake
 import io.legado.desktop.help.DesktopUrlProtocol
 import io.legado.desktop.help.SingleInstanceGuard
-import io.legado.desktop.help.archive.DesktopArchiveCodec
 import io.legado.desktop.help.book.DesktopBitmapProvider
 import io.legado.desktop.help.http.DesktopWebViewChallengeEngine
 import io.legado.desktop.help.http.registerDesktopBackstageWebView
@@ -1137,10 +1136,9 @@ internal suspend fun registerDesktopSecondaryProviders(openUrlProvider: OpenUrlP
         registerDesktopBackstageWebView()
         // 原 5. CbzFile 位图 provider (skia; ZipFileWrapperFactory 已在核心子集注册)
         BitmapProviders.register(DesktopBitmapProvider)
-        // 原 6. EpubFile 相关 (压缩/PDF 渲染后端注入: DesktopArchiveCodec + DesktopPdfRenderPort 均留 :desktop,
-        //    PDF 编排骨架走共享 PdfFileShared)
+        // EPUB/ZIP 使用共享读取实现，PDF 渲染后端由桌面端注入。
         PdfRenderProviders.register(DesktopPdfRenderPort)
-        registerDesktopFileBookAccessor(DesktopArchiveCodec, PdfFileShared)
+        registerDesktopFileBookAccessor(PdfFileShared)
         // 原 11. Web 服务封面/插图 provider (字节流实现见 DesktopImageControllerProvider);
         //    未注册时 BookController.getCover/getImg 抛 IllegalStateException
         ImageControllerProviders.register(DesktopImageControllerProvider())
@@ -1156,7 +1154,7 @@ internal suspend fun registerDesktopSecondaryProviders(openUrlProvider: OpenUrlP
         // 原 13a. 系统媒体控制 (SMTC 卡片写入端 + 朗读宿主, 判定见 shared SystemMediaControl)
         registerDesktopSystemMediaControl()
         // 注: TTS 引擎 + HttpTTS 播放器工厂已提前到阶段1同步注册 (无依赖, 消除开窗即朗读的竞态)
-        // 压缩文件解压 provider (原 10b 后半, DesktopArchiveCodec 依赖 junrar/commons-compress)
+        // ZIP 解压 provider
         registerDesktopArchiveProvider()
         // 系统 TTS 引擎后台预热 (推迟至阶段3窗口显示后, 避免首屏前唤醒 COM/子进程)
         (TtsEngineProvider.get() as? DesktopSystemTtsEngine)?.warmUpAsync()

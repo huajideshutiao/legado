@@ -181,6 +181,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
+        isCoreLibraryDesugaringEnabled = true
     }
 
     packaging {
@@ -273,6 +274,7 @@ androidComponents {
 }
 
 dependencies {
+    coreLibraryDesugaring(libs.desugar.jdk)
     testImplementation(libs.junit)
     // JVM 单测解析 TvBox json/聚合返回体需要真实 org.json (android.jar 的 org.json 在单测里是 stub)
     testImplementation(libs.json)
@@ -344,7 +346,6 @@ dependencies {
     implementation(libs.coil3.network.okhttp)
 
     implementation(libs.androidsvg)
-    implementation(libs.libarchive)
 
     implementation(libs.hutool.crypto)
 }

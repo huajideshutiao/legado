@@ -73,8 +73,8 @@ class JsApiProcessor(
         val NATIVE_EXCLUDED_METHODS: Set<String> = """
             ajax,ajaxAll,base64Decode,base64DecodeToByteArray,base64Encode,bytesToStr,cacheFile,
             connect,createAsymmetricCrypto,createSign,createSymmetricCrypto,decompressString,digestBase64Str,digestHex,
-            downloadFile,encodeURI,equals,evalJS,get,get7zStringContent,getCookie,getHeaderMap,
-            getRarStringContent,getSource,getString,getStringList,getZipStringContent,hashCode,head,
+            downloadFile,encodeURI,equals,evalJS,get,getCookie,getHeaderMap,
+            getSource,getString,getStringList,getZipStringContent,hashCode,head,
             HMacBase64,HMacHex,log,loginUi,logType,md5Encode,md5Encode16,openUrl,openVideoPlayer,post,put,
             queryBase64TTF,queryTTF,readTxtFile,replaceFont,
             startBrowser,startBrowserAwait,strToBytes,toURL,toString,webView,webViewGetOverrideUrl,

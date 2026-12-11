@@ -410,8 +410,7 @@ object DesktopCore {
             // 5. CbzFile 相关: ZipFileWrapperFactory (纯 zip, 无重依赖) 在此注册;
             //    BitmapProviders (skia 漫画位图) UI 绑定, 同上由 :desktop 注册
             ZipFileWrapperFactoryProviders.register(DesktopZipFileWrapperFactory)
-            // 6. EpubFile 相关 (DesktopFileBookAccessor 依赖 junrar/commons-compress/pdfbox) —
-            //    UI 绑定, 同上由 :desktop 注册
+            // 6. EPUB 本地书访问器及 PDF 渲染后端由 :desktop 注册。
             // 7. SourceHelp (独立, 供 shared SourceHelp.saveSource/deleteBookSource 调用)
             SourceHelpAccessors.register(DesktopSourceHelpAccessor())
             // 8. 服务启动器 (依赖 AppDbProviders + BookHelpProviders + BookStorageProviders, 已同步注册)
@@ -424,7 +423,7 @@ object DesktopCore {
             registerDesktopSourceProviders()
             // 10b. 正则替换错误处理 provider (供 shared JvmRegexReplacer / JsExtensionsCommon 调用,
             //      必须在 WebBook 编排层 + JS 引擎首次 eval 之前注册);
-            //      压缩文件解压 provider (DesktopArchiveProvider → junrar/commons-compress) 留 :desktop
+            //      ZIP 解压 provider 由 :desktop 注册。
             registerDesktopRegexErrorHandler()
             // 11. WebBook 编排层 (依赖 AppDbProviders.replaceRuleDao 已就绪);
             //     Web 服务封面/插图 provider (DesktopImageControllerProvider)

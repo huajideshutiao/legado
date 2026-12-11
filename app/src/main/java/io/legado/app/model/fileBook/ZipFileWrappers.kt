@@ -67,8 +67,7 @@ object ZipFileWrappers {
                     CreateResult(LocalZipWrapper(File(uri.path!!)))
                 }
             } else {
-                val pfd = BookHelp.getBookPFD(book)
-                CreateResult(LocalArchiveWrapper(pfd!!), pfd)
+                null
             }
         }.onFailure { AppLog.put("读取Cbz文件失败\n${it.localizedMessage}", it) }.getOrNull()
     }

@@ -6,6 +6,7 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.Book
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.archive.ZipArchiveCodec
 import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.help.book.addType
@@ -58,18 +59,6 @@ import java.util.Locale
 import org.jaudiotagger.audio.AudioFileIO
 
 /**
- * 压缩包解压能力三件套 (校验格式/解压/列条目)。
- *
- * :desktop 以 DesktopArchiveCodec (commons-compress + junrar) 实现; 未注入时,
- * 相关操作显式报错 —— 保证 txt/epub/cbz 基础导入链路不背重依赖。
- */
-interface DesktopArchiveSupport {
-    fun checkArchive(name: String)
-    fun unArchive(archiveFile: File, destDir: File, filter: ((String) -> Boolean)?): List<File>
-    fun getFilesName(archiveFile: File, filter: ((String) -> Boolean)?): List<String>
-}
-
-/**
  * 桌面端 [FileBookAccessor] 最小化实现。
  *
  * # 背景
@@ -79,9 +68,7 @@ interface DesktopArchiveSupport {
  * 需注册本最小化实现。
  *
  * # 与 app 端行为差异
- * - 压缩包: 无 native libarchive, 走 [DesktopArchiveSupport] 注入实现 (:desktop 为
- *   DesktopArchiveCodec, commons-compress + junrar); 7z 的 BCJ2 编码不支持
- *   (commons-compress 限制), 其余格式对齐。未注入 DesktopArchiveSupport → 压缩包导入/解压显式报错
+ * - ZIP 导入、解压和列举使用共享 [ZipArchiveCodec]。
  * - PDF: 注入 [BaseFileBook] 处理器 (:desktop 传共享 PdfFileShared 骨架, 渲染后端
  *   DesktopPdfRenderPort 经 PdfRenderProviders 注册) 替代。未注入 pdfHandler → PDF 书读取显式报错
  * - 文件保存: 落用户在"书籍保存位置"选定的目录 (与 Android 端 `defaultBookTreeUri` 同语义;
@@ -91,8 +78,6 @@ interface DesktopArchiveSupport {
  * 模式参考 [io.legado.desktop.help.book.DesktopBookHelpAccessor]。
  */
 class DesktopFileBookAccessor(
-    /** 压缩包解压能力; null = 不支持 (未注入, commons-compress/junrar 重依赖留 :desktop) */
-    private val archiveSupport: DesktopArchiveSupport? = null,
     /** PDF 书处理器 ([BaseFileBook], :desktop 传共享 PdfFileShared); null = 不支持 */
     private val pdfHandler: BaseFileBook? = null,
 ) : FileBookAccessor {
@@ -256,8 +241,7 @@ class DesktopFileBookAccessor(
             archiveTempFolderName + "/req-" + java.util.UUID.randomUUID(),
         )
         try {
-        // 对齐 app 端 ArchiveUtils.deCompress: 按 filter 过滤条目, 解到目标目录, 返回文件列表
-        val files = deCompress(archiveFile, workDir, filter)
+        val files = ZipArchiveCodec.unArchive(archiveFile, workDir, filter)
         if (files.isEmpty()) {
             throw NoStackTraceException(appString(AppStringKey.unsupport_archivefile_entry))
         }
@@ -284,29 +268,10 @@ class DesktopFileBookAccessor(
     }
 
     /**
-     * 解压到每请求独占目录并返回解出的文件。
-     *
-     * 对齐 app 端 `ArchiveUtils.deCompress` + `LibArchiveUtils.unArchive` 语义
-     * (md5(uri) 命名工作目录 / 路径穿越校验 / filter 过滤条目), 底层换
-     * [DesktopArchiveCodec] (commons-compress + junrar) 替代 native libarchive。
-     */
-    private fun deCompress(
-        archiveFile: File,
-        destDir: File,
-        filter: ((String) -> Boolean)?
-    ): List<File> {
-        val codec = archiveSupport
-            ?: throw UnsupportedOperationException("压缩包解压需注入 archiveSupport (commons-compress/junrar 留 :desktop), 未注入即不支持")
-        codec.checkArchive(archiveFile.name)
-        destDir.mkdirs()
-        return codec.unArchive(archiveFile, destDir, filter)
-    }
-
-    /**
      * 导入本地文件 (原 `FileBook.importLocalFile(FileDoc)`)。
      *
      * 判型 / 构造 Book / 落库在 [FileBookLocalImportShared] (四端唯一一份), 此处只取平台文件信息。
-     * 压缩包判据仍用本端解包能力 ([getArchiveFilesName], 解包器未注入时由其报错)。
+     * ZIP 内书籍判定复用 [getArchiveFilesName]。
      */
     override fun importLocalFile(uriStr: String): Book = importLocalFile(uriStr, null)
 
@@ -329,19 +294,11 @@ class DesktopFileBookAccessor(
         )
     }
 
-    /**
-     * 遍历压缩包获取条目名 (读取失败返回空列表)。
-     *
-     * 注: app 端 `LibArchiveUtils.getFilesName` 在 filter 为 null 时恒返回空列表
-     * (`filter != null && filter(name)`), 桌面端保持"无 filter 即全量"的既有行为,
-     * 否则 [importLocalFile] 的压缩包内选书会失效。
-     */
+    /** 列出全部非目录条目供导入选书；后缀不支持抛异常，读取失败返回空列表。 */
     private fun getArchiveFilesName(archiveFile: File): List<String> {
-        val codec = archiveSupport
-            ?: throw UnsupportedOperationException("压缩包解压需注入 archiveSupport (commons-compress/junrar 留 :desktop), 未注入即不支持")
-        codec.checkArchive(archiveFile.name)
+        ZipArchiveCodec.checkArchive(archiveFile.name)
         return runCatching {
-            codec.getFilesName(archiveFile, null)
+            ZipArchiveCodec.getFilesName(archiveFile)
         }.getOrElse { emptyList() }
     }
 
@@ -512,13 +469,10 @@ fun resolveLocalBookFile(bookUrl: String): File = desktopResolveStoredRef(bookUr
  * 桌面端启动早期注册 [FileBookProviders]。
  *
  * 调用时机: 桌面端 `main()` 中 (GUI 与命令行模式共用), 在任何 EpubFile / FileBook 调用之前。
- * 压缩/PDF 能力由调用方注入 (:desktop 传全量, 传 null 表示该能力不可用)。
+ * PDF 能力由调用方注入，传 null 表示该能力不可用。
  *
  * 模式参考 [io.legado.desktop.help.book.DesktopBookHelpAccessor] 的注册方式。
  */
-fun registerDesktopFileBookAccessor(
-    archiveSupport: DesktopArchiveSupport?,
-    pdfHandler: BaseFileBook?,
-) {
-    FileBookProviders.register(DesktopFileBookAccessor(archiveSupport, pdfHandler))
+fun registerDesktopFileBookAccessor(pdfHandler: BaseFileBook?) {
+    FileBookProviders.register(DesktopFileBookAccessor(pdfHandler))
 }

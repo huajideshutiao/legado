@@ -1,6 +1,7 @@
 package io.legado.app.help
 
 import io.legado.app.data.entities.BaseSource
+import io.legado.app.help.archive.ArchiveExtraction
 import io.legado.app.help.archive.ArchiveProvider
 import io.legado.app.help.archive.ArchiveProviders
 import org.junit.Assert.assertArrayEquals
@@ -17,9 +18,8 @@ import java.util.zip.ZipOutputStream
  * getZipByteArrayContent 取件回归：hex 输入必须原样解码成整包字节交给 [ArchiveProvider]，
  * 且每个条目都能按名取到（旧实现每轮双进 entry，偶数位条目被跳过）。
  *
- * 遍历本体已下沉 [ArchiveProviders]（Android 走 libarchive native，纯 JVM 跑不动），
- * 故这里注册一条 JDK ZipInputStream 实现顶上：断言钉住的是 JsExtensions 侧的
- * hex 解码 + 委托契约，以及“按名取件不丢条目”这条语义。
+ * 注册 JDK ZipInputStream provider，验证 JsExtensions 的 hex 解码与委托契约，
+ * 以及按名读取各条目的语义。
  */
 class GetZipByteArrayContentTest {
 
@@ -29,9 +29,10 @@ class GetZipByteArrayContentTest {
     private val jvmZipProvider = object : ArchiveProvider {
         override val tempFolderName: String = "ArchiveTemp"
 
-        override fun deCompress(archivePath: String): List<String> = emptyList()
+        override fun deCompress(archivePath: String): ArchiveExtraction =
+            ArchiveExtraction("", emptyList())
 
-        // filter 为 null 恒返回空列表 (与 app 端 LibArchiveUtils.getFilesName 同语义)
+        // filter 为 null 恒返回空列表。
         override fun getFilesName(
             archivePath: String,
             filter: ((String) -> Boolean)?,

@@ -152,11 +152,8 @@
 # 覆盖 okhttp3.zstd.Zstd / okhttp3.brotli.Brotli(BrotliInterceptor) (官方 okhttp-zstd/okhttp-brotli
 # 工件): 扩展 dex 按名引用, 宿主源码零直调, 不 keep 即被整包裁光; 与 app 端规则同构
 -keep,allowoptimization class okhttp3.** { public protected *; }
-# com.squareup.zstd (zstd-kmp/zstd-kmp-okio): 扩展 dex 直调 OkioZstd.zstdCompress/zstdDecompress,
-# 规则面与 Mihon 官方 proguard-rules.pro 扩展依赖保留段逐字同构;
-# JniZstdKt/JniZstdCompressor/JniZstdDecompressor 的 private native 方法经上方
-# -keepclasseswithmembers native 规则保留, 资源 /jni/<arch>/ 原样复制 (ProGuard 不改资源)
--keep,allowoptimization class com.squareup.zstd.** { public protected *; }
+# 扩展按固定类名调用纯 Java zstd 的 Okio 桥。
+-keep,allowoptimization class com.squareup.zstd.okio.OkioZstd { public *; }
 
 ############################
 # Jsoup (书源 JS 解析 HTML, 反射调用)
@@ -183,9 +180,6 @@
 ############################
 # mediamp-mpv 播放器引擎 (ServiceLoader 发现)
 -keep class org.openani.mediamp.** { *; }
-# slf4j-nop 的 NOPServiceProvider 经 ServiceLoader (META-INF/services) 按名实例化,
-# 不 keep 会被删 → 启动期 SLF4J 警告 (功能仍回退 NOP, 但消除噪音)
--keep class org.slf4j.nop.** { *; }
 
 ############################
 # 静默无关警告
@@ -201,11 +195,9 @@
 -dontwarn org.objectweb.asm.**
 # 测试库 truth 透传到运行时类路径 (引用 asm; 依赖清理另议)
 -dontwarn com.google.common.truth.**
-# commons-compress 可选压缩 codec
--dontwarn org.brotli.**
+# Commons 的可选 JNI 后端；ZIP 的 zstd 解码通过工厂注入。
 -dontwarn com.github.luben.zstd.**
-# commons-compress 的 pack200 模块: 基于旧版 asm 编译, 字段解析必然告警;
-# 应用不使用 Pack200 (只走 7z/tar/gz/bz2/xz), 该类会被 shrink 掉, 告警纯属噪音
+# ZIP 不使用 Commons Pack200 模块。
 -dontwarn org.apache.commons.compress.harmony.pack200.**
 # commons-logging 与 log4j2 适配的方法签名差异 (仅日志兜底路径)
 -dontwarn org.apache.commons.logging.**

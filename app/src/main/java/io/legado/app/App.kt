@@ -243,8 +243,7 @@ class App : Application() {
         // 依赖 OkHttpClientProviders (上一步 registerAndroidWebBookProviders 已注册),
         // ImageLoader 内部 lazy 构建故注册本身不触发网络栈初始化
         registerAndroidBookImageLoader(instance)
-        // JsExtensions 压缩方法 (getZip/Rar/7zByteArrayContent 等) 走 ArchiveProviders,
-        // app 端委托 ArchiveUtils/LibArchiveUtils (libarchive 全格式)
+        // 脚本 ZIP 方法使用共享 ZIP provider。
         ArchiveProviders.register(AndroidArchiveProvider)
         // Coil3 批 2: 设置 SingletonImageLoader.Factory, 让 app 端 AsyncImage / imageView.load 默认走
         // fetcher 层注册防盗链 header 注入 + 共享 OkHttpClient 的 ImageLoader;

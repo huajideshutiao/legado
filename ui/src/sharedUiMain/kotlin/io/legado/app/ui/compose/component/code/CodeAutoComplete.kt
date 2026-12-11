@@ -68,17 +68,11 @@ internal val CodeCompletions: Map<String, List<String>?> = mapOf(
         "getTxtInFolder()",
         "importScript()",
         "downloadFile()",
-        // Archive
+        // ZIP
         "unzipFile()",
-        "unrarFile()",
-        "un7zFile()",
         "unArchiveFile()",
         "getZipByteArrayContent()",
         "getZipStringContent()",
-        "getRarByteArrayContent()",
-        "getRarStringContent()",
-        "get7zByteArrayContent()",
-        "get7zStringContent()",
         // 内存单段解压 (gzip/zlib/裸 deflate)
         "decompressBytes()",
         "decompressString()",

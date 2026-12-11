@@ -913,7 +913,7 @@ interface JsExtensionsCommon {
         return key?.let { provider.getKey(tag, it) } ?: provider.getCookie(tag)
     }
 
-    //****************** P1 压缩文件读取 (走 ArchiveProviders, 跨端) ******************//
+    //****************** ZIP 文件读取 ******************//
 
     /**
      * 获取网络zip文件里面的数据
@@ -933,71 +933,12 @@ interface JsExtensionsCommon {
     }
 
     /**
-     * 获取网络Rar文件里面的数据
-     * @param url Rar文件的链接或十六进制字符串
-     * @param path 所需获取文件在Rar内的路径
-     * @return Rar指定文件的数据
-     */
-    fun getRarStringContent(url: String, path: String): String {
-        val byteArray = getRarByteArrayContent(url, path) ?: return ""
-        val charsetName = EncodingDetect.getEncode(byteArray)
-        return JsExtensionsPlatform.bytesToStr(byteArray, charsetName)
-    }
-
-    fun getRarStringContent(url: String, path: String, charsetName: String): String {
-        val byteArray = getRarByteArrayContent(url, path) ?: return ""
-        return JsExtensionsPlatform.bytesToStr(byteArray, charsetName)
-    }
-
-    /**
-     * 获取网络7zip文件里面的数据
-     * @param url 7zip文件的链接或十六进制字符串
-     * @param path 所需获取文件在7zip内的路径
-     * @return 7zip指定文件的数据
-     */
-    fun get7zStringContent(url: String, path: String): String {
-        val byteArray = get7zByteArrayContent(url, path) ?: return ""
-        val charsetName = EncodingDetect.getEncode(byteArray)
-        return JsExtensionsPlatform.bytesToStr(byteArray, charsetName)
-    }
-
-    fun get7zStringContent(url: String, path: String, charsetName: String): String {
-        val byteArray = get7zByteArrayContent(url, path) ?: return ""
-        return JsExtensionsPlatform.bytesToStr(byteArray, charsetName)
-    }
-
-    /**
-     * 获取网络zip文件里面的数据 (统一走 ArchiveProviders, zip 不特殊化)
-     * @param url zip文件的链接或十六进制字符串
-     * @param path 所需获取文件在zip内的路径
-     * @return zip指定文件的数据
-     *
-     * 与原 app 端差异 (2026-08-06 对照确认): 原版用 ZipInputStream 逐条目线性扫描且
-     * while 条件与循环尾双重推进 nextEntry, 奇数位条目永远匹配不到 (原版 bug);
-     * 本实现经 [ArchiveProviders] 走索引解析 (RemoteZipCore ensureMeta 精确匹配),
-     * 为修复版, 保持现状。
+     * 获取网络 ZIP 文件里面的数据。
+     * @param url ZIP 文件的链接或十六进制字符串
+     * @param path 所需获取文件在 ZIP 内的路径
+     * @return ZIP 指定文件的数据
      */
     fun getZipByteArrayContent(url: String, path: String): ByteArray? {
-        return ArchiveProviders.get().getByteArrayContent(resolveBytes(url), path)
-    }
-
-    /**
-     * 获取网络Rar文件里面的数据
-     * @param url Rar文件的链接或十六进制字符串
-     * @param path 所需获取文件在Rar内的路径
-     * @return Rar指定文件的数据
-     */
-    fun getRarByteArrayContent(url: String, path: String): ByteArray? {
-        return ArchiveProviders.get().getByteArrayContent(resolveBytes(url), path)
-    }
-
-    /**
-     * 获取网络7zip文件里面的数据
-     * @param url 7zip文件的链接或十六进制字符串
-     * @param path 所需获取文件在7zip内的路径
-     * @return 7zip指定文件的数据
-     */
-    fun get7zByteArrayContent(url: String, path: String): ByteArray? {
         return ArchiveProviders.get().getByteArrayContent(resolveBytes(url), path)
     }
 
@@ -1177,36 +1118,16 @@ interface JsExtensionsCommon {
     }
 
     /**
-     * js实现7Zip压缩文件解压
-     * @param zipPath 相对路径
-     * @return 相对路径
-     */
-    fun un7zFile(zipPath: String): String {
-        return unArchiveFile(zipPath)
-    }
-
-    /**
-     * js实现Rar压缩文件解压
-     * @param zipPath 相对路径
-     * @return 相对路径
-     */
-    fun unrarFile(zipPath: String): String {
-        return unArchiveFile(zipPath)
-    }
-
-    /**
-     * js实现压缩文件解压 (走 ArchiveProviders, 跨端)
-     * @param zipPath 相对路径
-     * @return 解压临时目录相对路径
+     * 解压 ZIP 文件。
+     * @param zipPath 缓存中的 ZIP 相对路径
+     * @return 解压目录相对于缓存根的路径
      */
     fun unArchiveFile(zipPath: String): String {
         if (zipPath.isEmpty()) return ""
         val absPath = FileUtilsCommon.resolveCachePath(zipPath)
-        val archiveProvider = ArchiveProviders.get()
-        archiveProvider.deCompress(absPath)
-        // basename 提取: 兼容 '/' 与 '\' 分隔符, 与原 File.name 行为一致
-        val name = absPath.substringAfterLast('/').substringAfterLast('\\')
-        return FileUtilsCommon.getPath(archiveProvider.tempFolderName, MD5Utils.md5Encode16(name))
+        val directory = ArchiveProviders.get().deCompress(absPath).directory.replace('\\', '/')
+        val cachePath = FileUtilsCommon.getCachePath().replace('\\', '/').trimEnd('/')
+        return directory.removePrefix("$cachePath/")
     }
 
     /**

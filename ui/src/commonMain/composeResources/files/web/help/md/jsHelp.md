@@ -261,18 +261,12 @@ eval(String(java.cacheFile(url)))
 使缓存失效
 cache.delete(java.md5Encode16(url))
 ```
-* 获取网络压缩文件里面指定路径的数据 *可替换Zip Rar 7Z
+* 获取网络 ZIP 文件里面指定路径的数据
 ```js
 java.getZipStringContent(url: String, path: String): String
 java.getZipStringContent(url: String, path: String, charsetName: String): String
-java.getRarStringContent(url: String, path: String): String
-java.getRarStringContent(url: String, path: String, charsetName: String): String
-java.get7zStringContent(url: String, path: String): String
-java.get7zStringContent(url: String, path: String, charsetName: String): String
 
 java.getZipByteArrayContent(url: String, path: String): ByteArray?
-java.getRarByteArrayContent(url: String, path: String): ByteArray?
-java.get7zByteArrayContent(url: String, path: String): ByteArray?
 ```
 * 解压内存中的一段压缩数据(不是压缩包；接口响应体、字段值这类单段压缩数据用它)
 > data支持: 网络链接 / 十六进制字符串 / 字节数组；format支持: `gzip` / `zlib` / `deflate`(裸流，无zlib头) / `auto`(按魔数判断)
@@ -348,11 +342,9 @@ java.htmlFormat(str: String): String
 downloadFile(url: String): String
 //已过时: 把16进制字符串写成文件(url用于判断文件类型), 返回相对路径
 downloadFile(content: String, url: String): String
-//文件解压,zipPath为压缩文件路径，返回解压路径
+//解压 ZIP 文件，zipPath 为缓存中的相对路径，返回实际解压目录相对于缓存根的路径
 unArchiveFile(zipPath: String): String
 unzipFile(zipPath: String): String
-unrarFile(zipPath: String): String
-un7zFile(zipPath: String): String
 //文件夹内所有文件读取(读取后删除文件夹)
 getTxtInFolder(unzipPath: String): String
 //获取缓存文件绝对路径

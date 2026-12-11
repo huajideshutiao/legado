@@ -130,12 +130,9 @@
                 <data android:scheme="yuedu" />
             </intent-filter>
             <!-- 导入面 MIME 声明, 与消费侧文件名/内容识别对齐: 书 txt/epub/pdf/cbz + 业务 JSON +
-                 压缩包 zip/rar/7z/tar/gz/tgz/bz2/xz/lzma (libarchive 全格式) + octet-stream 兜底。
-                 拼写各取一手依据: rar = 平台表 application/rar 与 IANA 注册 application/vnd.rar;
-                 cbz = 平台表 application/x-cbz 与 freedesktop 注册 application/vnd.comicbook+zip;
-                 x-zip-compressed/x-rar-compressed/x-gzip = freedesktop 注册 alias;
-                 x-compressed-tar = freedesktop 一级类型 (*.tar.gz/*.tgz);
-                 x-bzip2/x-lzma 平台表无条目, 取 freedesktop 拼写。
+                 ZIP 压缩包 + octet-stream。
+                 CBZ 使用 application/x-cbz 与 application/vnd.comicbook+zip;
+                 ZIP 使用 application/zip 与别名 application/x-zip-compressed。
                  不带 path 指令: 未声明 authority 的 filter 不评估 path, 纯按 MIME 匹配,
                  无文件名的 content URI (媒体库数字 id 等) 也命中;
                  音频 (mp3/m4a/aac/flac/wav) 的 MIME 逐条列在 AppPattern.audioMimeTypes 的同组里。 -->
@@ -173,23 +170,12 @@
                 <data android:mimeType="application/vnd.comicbook+zip" />
                 <data android:mimeType="application/zip" />
                 <data android:mimeType="application/x-zip-compressed" />
-                <data android:mimeType="application/rar" />
-                <data android:mimeType="application/vnd.rar" />
-                <data android:mimeType="application/x-rar-compressed" />
-                <data android:mimeType="application/x-7z-compressed" />
-                <data android:mimeType="application/x-tar" />
-                <data android:mimeType="application/x-compressed-tar" />
-                <data android:mimeType="application/gzip" />
-                <data android:mimeType="application/x-gzip" />
-                <data android:mimeType="application/x-bzip2" />
-                <data android:mimeType="application/x-xz" />
-                <data android:mimeType="application/x-lzma" />
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
             <!-- 扩展名路径兜底: 挂 */* MIME, 按有/无 MIME 分轨只命中带类型的 intent; 无类型
                  intent 只命中不带 MIME 的 filter (本声明面内即视频/音频扩展名那两条)。path 匹配要求
                  filter 声明 authority (host="*")。pathPattern 的 .* 惰性停在下个模式字符首次
-                 出现且无回溯, 多点路径 (x.tar.gz、目录带点) 停在先前的点后即失配; pathSuffix
+                 出现且无回溯, 多点路径 (book.part.zip、目录带点) 停在先前的点后即失配; pathSuffix
                  是纯 endsWith, 补齐多点形态 (API 31 起, 更早平台忽略该属性)。大小写按字面
                  逐条枚举, 已列小写/全大写两档; 未枚举组合仅在其经具体 MIME 等其他通道可达时
                  由消费侧识别兜住, 未知 MIME 且未枚举路径不匹配。 -->
@@ -228,38 +214,6 @@
                 <data android:pathPattern=".*\\.ZIP" />
                 <data android:pathSuffix=".zip" />
                 <data android:pathSuffix=".ZIP" />
-                <data android:pathPattern=".*\\.rar" />
-                <data android:pathPattern=".*\\.RAR" />
-                <data android:pathSuffix=".rar" />
-                <data android:pathSuffix=".RAR" />
-                <data android:pathPattern=".*\\.7z" />
-                <data android:pathPattern=".*\\.7Z" />
-                <data android:pathSuffix=".7z" />
-                <data android:pathSuffix=".7Z" />
-                <data android:pathPattern=".*\\.tar" />
-                <data android:pathPattern=".*\\.TAR" />
-                <data android:pathSuffix=".tar" />
-                <data android:pathSuffix=".TAR" />
-                <data android:pathPattern=".*\\.gz" />
-                <data android:pathPattern=".*\\.GZ" />
-                <data android:pathSuffix=".gz" />
-                <data android:pathSuffix=".GZ" />
-                <data android:pathPattern=".*\\.tgz" />
-                <data android:pathPattern=".*\\.TGZ" />
-                <data android:pathSuffix=".tgz" />
-                <data android:pathSuffix=".TGZ" />
-                <data android:pathPattern=".*\\.bz2" />
-                <data android:pathPattern=".*\\.BZ2" />
-                <data android:pathSuffix=".bz2" />
-                <data android:pathSuffix=".BZ2" />
-                <data android:pathPattern=".*\\.xz" />
-                <data android:pathPattern=".*\\.XZ" />
-                <data android:pathSuffix=".xz" />
-                <data android:pathSuffix=".XZ" />
-                <data android:pathPattern=".*\\.lzma" />
-                <data android:pathPattern=".*\\.LZMA" />
-                <data android:pathSuffix=".lzma" />
-                <data android:pathSuffix=".LZMA" />
                 <!-- 音频 (与 AppPattern.audioFileRegex 逐一对应): 有 MIME 的投递也走本 filter 的
                      路径通道 (发送方自填 */* 命中带 MIME 的 filter), 无 MIME 的另有下方专用 filter。 -->
                 <data android:pathPattern=".*\\.mp3" />
@@ -512,17 +466,6 @@
                 <data android:mimeType="application/json" />
                 <data android:mimeType="application/zip" />
                 <data android:mimeType="application/x-zip-compressed" />
-                <data android:mimeType="application/rar" />
-                <data android:mimeType="application/vnd.rar" />
-                <data android:mimeType="application/x-rar-compressed" />
-                <data android:mimeType="application/x-7z-compressed" />
-                <data android:mimeType="application/x-tar" />
-                <data android:mimeType="application/x-compressed-tar" />
-                <data android:mimeType="application/gzip" />
-                <data android:mimeType="application/x-gzip" />
-                <data android:mimeType="application/x-bzip2" />
-                <data android:mimeType="application/x-xz" />
-                <data android:mimeType="application/x-lzma" />
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity-alias>

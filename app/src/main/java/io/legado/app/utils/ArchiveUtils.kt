@@ -1,24 +1,15 @@
 package io.legado.app.utils
 
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import io.legado.app.App
 import io.legado.app.constant.AppPattern.archiveFileRegex
-import io.legado.app.utils.compress.LibArchiveUtils
+import io.legado.app.help.archive.ZipArchiveCodec
 import java.io.File
 
-/**
- * 自动判断压缩文件后缀 然后再调用具体的实现
- *
- * # 下沉说明
- * 保持 app 端不下沉: Android SAF 专属 (Uri/DocumentFile/FileDoc/ParcelFileDescriptor) +
- * 委托 [LibArchiveUtils] (Android native libarchive)。跨平台解压能力已由
- * shared/commonMain 的 [io.legado.app.help.archive.ArchiveProvider] 接口覆盖——Android 端
- * [io.legado.app.help.archive.AndroidArchiveProvider] 在 App.onCreate 经
- * ArchiveProviders.register 注入, 内部即委托本类, 供 JsExtensions 压缩方法跨端调用;
- * 本类同时服务 app 端本地场景 (导入书籍/本地书籍解压/文件关联), 不在接口职责边界内。
- */
+/** Android ZIP 入口，保留 SAF 文件访问及按源 URI 隔离的解压目录。 */
 @Suppress("unused", "MemberVisibilityCanBePrivate")
 object ArchiveUtils {
 
@@ -65,15 +56,22 @@ object ArchiveUtils {
         archiveFileDoc: FileDoc,
         path: String = TEMP_PATH,
         filter: ((String) -> Boolean)? = null
-    ): List<File> {
+    ): List<File> = deCompressWithDirectory(archiveFileDoc, path, filter).second
+
+    internal fun deCompressWithDirectory(
+        archiveFileDoc: FileDoc,
+        path: String = TEMP_PATH,
+        filter: ((String) -> Boolean)? = null
+    ): Pair<File, List<File>> {
         if (archiveFileDoc.isDir) throw IllegalArgumentException("Unexpected Folder input")
         checkArchive(archiveFileDoc.name)
-        val workPathFileDoc = getCacheFolderFileDoc(archiveFileDoc, path)
-        val workPath = workPathFileDoc.toString()
-
-        return archiveFileDoc.openReadPfd().getOrThrow().use {
-            LibArchiveUtils.unArchive(it, File(workPath), filter)
+        val workDir = File(getCacheFolderFileDoc(archiveFileDoc, path).toString())
+        val files = archiveFileDoc.openReadPfd().getOrThrow().use { pfd ->
+            ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                ZipArchiveCodec.unArchive(input.channel, workDir, filter)
+            }
         }
+        return workDir to files
     }
 
     /* 遍历目录获取文件名 */
@@ -87,11 +85,13 @@ object ArchiveUtils {
     ): List<String> {
         checkArchive(fileDoc.name)
 
-        return fileDoc.openReadPfd().getOrThrow().use {
-            try {
-                LibArchiveUtils.getFilesName(it, filter)
-            } catch (e: Exception) {
-                emptyList()
+        return fileDoc.openReadPfd().getOrThrow().use { pfd ->
+            ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                try {
+                    ZipArchiveCodec.getFilesName(input.channel) { filter?.invoke(it) == true }
+                } catch (e: Exception) {
+                    emptyList()
+                }
             }
         }
     }
