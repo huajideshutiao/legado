@@ -64,6 +64,8 @@ media = "1.8.0"
 media3 = "1.10.1"
 webkit = "1.16.0"
 documentfile = "1.1.0"
+# ui-text 以 runtime 作用域传递 emoji2 1.4.0; 词边界修正需编译期引用 EmojiCompat
+emoji2 = "1.4.0"
 
 sqlite = "2.7.0"
 room = "3.0.1"
@@ -212,6 +214,7 @@ androidx-media3-ui = { module = "androidx.media3:media3-ui", version.ref = "medi
 media3-datasource-okhttp = { module = "androidx.media3:media3-datasource-okhttp", version.ref = "media3" }
 androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
 androidx-documentfile = { module = "androidx.documentfile:documentfile", version.ref = "documentfile" }
+androidx-emoji2 = { module = "androidx.emoji2:emoji2", version.ref = "emoji2" }
 androidx-sqlite-bundled = { module = "androidx.sqlite:sqlite-bundled", version.ref = "sqlite" }
 androidx-sqlite-framework = { module = "androidx.sqlite:sqlite-framework", version.ref = "sqlite" }
 room-common = { module = "androidx.room3:room3-common", version.ref = "room" }

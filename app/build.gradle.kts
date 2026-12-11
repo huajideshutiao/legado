@@ -98,8 +98,6 @@ android {
         versionName = version
         minSdk = 24
         targetSdk = 36
-        // 只保留主流密度, 其余密度由 Android 自动缩放; nodpi 覆盖 vector/9-patch 通用资源
-        resourceConfigurations += setOf("xxhdpi", "xhdpi", "nodpi")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         base.archivesName.set("${name}_${version}")
 
@@ -303,6 +301,7 @@ dependencies {
 
     implementation(libs.androidx.webkit)
     implementation(libs.androidx.documentfile)
+    implementation(libs.androidx.emoji2)
 
     implementation(libs.lifecycle.service)
 
