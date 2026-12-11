@@ -60,11 +60,10 @@ expect object JsExtensionsPlatform {
     fun isMainThread(): Boolean
 
     /**
-     * jsoup 层忽略证书校验所需的 SSL 上下文 (JVM 专属类型, 以 Any? 透传)。
+     * jsoup SSLContext 兼容入口 (JVM 专属类型以 Any? 透传)。
      *
-     * - jvmAndAndroid: [io.legado.app.help.http.SSLHelper.unsafeSslContext] (真实 SSLContext, 信任全部证书);
-     * - iOS/鸿蒙: null —— Ktor Darwin / @ohos.net.http 均走系统信任库, 无 unsafe 模式
-     *   (与整个 native HTTP 栈行为一致, 已知平台缺口, 见 NativeHttpProvider 注释)。
+     * Android/JVM 与 iOS/鸿蒙均返回 null，让各自网络栈使用平台默认信任库；
+     * 保留既有方法名以兼容内部调用。
      */
     fun unsafeSslContext(): Any?
 }

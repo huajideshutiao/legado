@@ -13,22 +13,15 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 /**
  * TVBox 壳网络门面: 静态 API 面逐字对齐 FongMi catvod 模块的 net.OkHttp
  * (jar 内常以 OkHttp.string/newCall/client/player/dns 直调; FQCN 与方法签名/返回类型必须一致,
  * 例如 Spider.safeDns() 返回 OkHttp.dns() 的类型是 OkDns 而非 okhttp3.Dns)。
  *
- * 与 FongMi 的差异仅一处且不改变任何签名:
- * FongMi 的 getBuilder() 里建了一个 HttpLoggingInterceptor 局部变量 (唯一用途是紧跟着一行
- * 被注释掉的 addNetworkInterceptor(logging)), 本宿主不引 logging-interceptor 依赖,
- * 故删掉该未使用局部变量 —— 它不参与任何公开 API, 删掉后 client()/player() 行为与 FongMi 一致。
+ * 默认网络请求使用平台证书与主机名校验; Android 另遵守 Network Security Config。
+ * 对外静态 API 与 FongMi catvod 的方法名/签名保持一致。
  */
 object OkHttp {
 
@@ -221,30 +214,10 @@ object OkHttp {
             .readTimeout(TIMEOUT, TimeUnit.MILLISECONDS)
             .writeTimeout(TIMEOUT, TimeUnit.MILLISECONDS)
             .dns(dns())
-            .hostnameVerifier { _, _ -> true }
-            .sslSocketFactory(getSSLContext().socketFactory, trustAllCertificates())
             .followRedirects(false)
         builder.proxyAuthenticator(authenticator())
         builder.proxySelector(selector)
         return builder
-    }
-
-    private fun getSSLContext(): SSLContext = try {
-        SSLContext.getInstance("TLS").apply {
-            init(null, arrayOf<TrustManager>(trustAllCertificates()), SecureRandom())
-        }
-    } catch (e: Throwable) {
-        throw IllegalStateException(e)
-    }
-
-    private fun trustAllCertificates(): X509TrustManager = object : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) {
-        }
-
-        override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) {
-        }
-
-        override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
     }
 
     fun clear() {

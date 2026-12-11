@@ -20,7 +20,7 @@ import kotlinx.atomicfu.locks.synchronized
  * - 拦截器: desktop 挂 OkHttpExceptionInterceptor / 头注入 / DecompressInterceptor; 两端 KmpInterceptor
  *   是编译占位, 异常处理由各自引擎完成, 头注入 / UA / CookieJar 桥接在 KmpRequest.prepareForSend
  *   内等价实现 (与 Android app 拦截器行为对齐);
- * - SSL: desktop 用 SSLHelper.unsafeSSLSocketFactory; 两端走系统信任库, 无 unsafe 模式;
+ * - SSL: JVM/Android 使用平台默认信任库 (Android 额外由 Network Security Config 配置); 两端走系统信任库;
  * - 代理: desktop 解析协议串构造 Proxy; 两端 http/https 经 [buildNativeProxyClient] 各自引擎实现,
  *   socks4/socks5 两端引擎均不支持 (回退主 client 直连, 与 Android 构造 SOCKS 代理的行为差异)。
  *

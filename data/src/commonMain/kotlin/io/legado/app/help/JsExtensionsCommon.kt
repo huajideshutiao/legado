@@ -525,7 +525,7 @@ interface JsExtensionsCommon {
     /**
      * js实现重定向拦截,网络访问get
      *
-     * (sslContext 入参经 [JsExtensionsPlatform.unsafeSslContext] 门面, native 端为 null 不走 unsafe SSL)
+     * (SSL 配置兼容入口返回 null 时,各平台使用默认信任库)
      */
     fun get(urlStr: String, headers: Map<String, String>): Connection.Response {
         val requestHeaders = if (getSource()?.enabledCookieJar == true) {

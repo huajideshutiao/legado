@@ -43,6 +43,8 @@
 -keep,allowoptimization @androidx.annotation.Keep class * { *; }
 # AnalyzeRuleCore 下沉 commonMain 后无法用 androidx @Keep (无 common 变体), 按类名 keep (JS 反射调用其方法)
 -keep,allowoptimization class io.legado.app.model.analyzeRule.AnalyzeRuleCore { *; }
+# 书源可通过 Packages 显式调用 SSLHelper 的 unsafe SSL 接口; 保留类名与属性 getter。
+-keep class io.legado.app.help.http.SSLHelper { *; }
 
 # JS 反射 keep 规则随 :shared 删除已按类归属迁至 core/data/foundation 各自
 # consumer-rules.pro（按类归属拆到 core/data/foundation 三者）；AGP KMP
