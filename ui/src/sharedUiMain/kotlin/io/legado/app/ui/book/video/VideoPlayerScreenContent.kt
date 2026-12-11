@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -914,12 +916,12 @@ private val VideoLockDockOffsetY: Dp =
     -(VideoCenterControlsHeight / 2 + DesignTokens.spacingLg + VideoLockToggleSize / 2)
 
 /**
- * 锁钮停靠位: 横向贴右侧 (边距同控制层的起始边距), 纵向见 [VideoLockDockOffsetY]。
+ * 锁钮停靠位: 横向贴左侧 (边距同控制层的起始边距), 纵向见 [VideoLockDockOffsetY]。
  * 控制层内的解锁钮与锁定态共用同一处, 避免点锁后图标跳位。
  */
 private fun BoxScope.videoLockDock(): Modifier = Modifier
-    .align(Alignment.CenterEnd)
-    .padding(end = DesignTokens.spacingLg)
+    .align(AbsoluteAlignment.CenterLeft)
+    .absolutePadding(left = DesignTokens.spacingLg)
     .offset(y = VideoLockDockOffsetY)
 
 /** 锁定/解锁钮 (原 app/desktop 两份完全相同的 private 实现, 收拢为共享实现)。 */
