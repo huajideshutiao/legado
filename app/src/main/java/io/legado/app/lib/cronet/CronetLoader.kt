@@ -2,8 +2,8 @@ package io.legado.app.lib.cronet
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.pm.ApplicationInfo
 import android.os.Build
+import android.os.Process
 import androidx.annotation.Keep
 import io.legado.app.App
 import io.legado.app.BuildConfig
@@ -42,7 +42,7 @@ object CronetLoader : CronetEngine.Builder.LibraryLoader(), Cronet.LoaderInterfa
     private var cacheInstall = false
 
     init {
-        val cpuAbi = getCpuAbi(App.instance)
+        val cpuAbi = getCpuAbi()
         val dir = App.instance.getDir("cronet", Context.MODE_PRIVATE)
         soFile = File(dir, cpuAbi).apply { mkdirs() }.resolve(soName)
     }
@@ -117,10 +117,10 @@ object CronetLoader : CronetEngine.Builder.LibraryLoader(), Cronet.LoaderInterfa
                             "cronet.aar", fileSize
                         )
                         val entry = remoteZip.entries().asSequence().find {
-                            it.name.startsWith("jni/${getCpuAbi(App.instance)}/libcronet") && it.name.endsWith(
+                            it.name.startsWith("jni/${getCpuAbi()}/libcronet") && it.name.endsWith(
                                 ".so"
                             )
-                        } ?: throw IOException("SO entry not found for ${getCpuAbi(App.instance)}")
+                        } ?: throw IOException("SO entry not found for ${getCpuAbi()}")
 
                         downloadFileTmp.parentFile?.mkdirs()
                         remoteZip.getInputStream(entry).use { input ->
@@ -178,17 +178,14 @@ object CronetLoader : CronetEngine.Builder.LibraryLoader(), Cronet.LoaderInterfa
         }
     }
 
-    @SuppressLint("DiscouragedPrivateApi")
-    private fun getCpuAbi(context: Context): String {
+    private fun getCpuAbi(): String {
         cpuAbi?.let { return it }
-        return try {
-            val appInfo = context.applicationInfo
-            val abiField = ApplicationInfo::class.java.getDeclaredField("primaryCpuAbi")
-            abiField.isAccessible = true
-            (abiField.get(appInfo) as? String) ?: Build.SUPPORTED_ABIS[0]
-        } catch (_: Exception) {
-            Build.SUPPORTED_ABIS[0]
-        }.also { cpuAbi = it }
+        val supportedAbis = if (Process.is64Bit()) {
+            Build.SUPPORTED_64_BIT_ABIS
+        } else {
+            Build.SUPPORTED_32_BIT_ABIS
+        }
+        return supportedAbis.first().also { cpuAbi = it }
     }
 
 }
