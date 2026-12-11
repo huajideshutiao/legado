@@ -99,6 +99,17 @@ import kotlinx.coroutines.withContext
 /** 同书轻量定位请求 (章节序号 + 章内位置, 位置 0 = 本章开头)。 */
 data class ChapterLocate(val chapterIndex: Int, val chapterPos: Int = 0)
 
+/** 一次媒体输入的身份与播放信息；每次发布使用独立实例。 */
+class VideoPlaybackIdentity(
+    val input: AnalyzeUrlCore,
+    val url: String,
+    val headers: Map<String, String>,
+    val key: String,
+    val title: String,
+    val episodeName: String,
+    val mediaToken: Any = Any(),
+)
+
 class VideoPlayViewModelShared(
     private val scope: CoroutineScope,
 ) {
@@ -260,6 +271,26 @@ class VideoPlayViewModelShared(
      * AVPlayer 等) 加载 [AnalyzeUrlCore.url] 并带 [AnalyzeUrlCore.headerMap] 发请求。
      */
     val videoUrl: StateFlow<AnalyzeUrlCore?> = _videoUrl.asStateFlow()
+
+    /** 当前输入对应的冻结播放信息；与输入引用一起核对。 */
+    @Volatile
+    var playbackIdentity: VideoPlaybackIdentity? = null
+        private set
+
+    private fun publishVideoInput(input: AnalyzeUrlCore) {
+        val key = directTarget?.url ?: activeChapterUrl
+        playbackIdentity = key?.let {
+            VideoPlaybackIdentity(
+                input = input,
+                url = input.url,
+                headers = input.headerMap.toMap(),
+                key = it,
+                title = curBook?.name ?: directTarget?.displayTitle.orEmpty(),
+                episodeName = _curChapterTitle.value,
+            )
+        }
+        _videoUrl.value = input
+    }
 
     private val _videoSource = MutableStateFlow<VideoSource?>(null)
     /** 多分辨率源 (null = 单一直链, 不显示分辨率切换钮) */
@@ -462,6 +493,7 @@ class VideoPlayViewModelShared(
         // 退休状态变更与换代在同一 owner 门禁段同一发布点: 旧快照无票, 新快照读不到
         // 旧当前章; provider 的代次绑定判据以本段为唯一内存顺序点
         progressWriteGate.withStateBlocking {
+            playbackIdentity = null
             activeChapterUrl = null
             contentEpoch++
         }
@@ -498,6 +530,7 @@ class VideoPlayViewModelShared(
         _videoSource.value = null
         _resolutions.value = emptyList()
         _currentResolutionIndex.value = 0
+        playbackIdentity = null
         _videoUrl.value = null
         _startPositionMs.value = 0L
         _loadState.value = ChapterLoadState.Loading
@@ -511,21 +544,24 @@ class VideoPlayViewModelShared(
      */
     private fun publishDirect(target: VideoPlayTarget.Direct, epoch: Int) {
         if (!isCurrentContent(epoch)) return
-        directTarget = target
-        _curChapterTitle.value = target.displayTitle
-        // 直投装载恒起播 (与 loadChapter 同一语义)
-        _autoPlay.value = true
-        // 地址已是可直接交给播放器的 URI, 不得再过 AnalyzeUrl 的规则/JS 解析:
-        // 那会把 content:// 地址里的 ',' ':' 等当规则语法切掉。与内存 m3u8 分支同一写法
-        // (先建对象再直填 url + header)。
-        _videoUrl.value = AnalyzeUrlFactories.create("").apply {
-            url = target.url
-            headerMap.putAll(target.headers)
+        progressWriteGate.withLockBlocking {
+            if (!isCurrentContent(epoch)) return@withLockBlocking
+            directTarget = target
+            _curChapterTitle.value = target.displayTitle
+            // 直投装载恒起播 (与 loadChapter 同一语义)
+            _autoPlay.value = true
+            // 地址已是可直接交给播放器的 URI, 不得再过 AnalyzeUrl 的规则/JS 解析:
+            // 那会把 content:// 地址里的 ',' ':' 等当规则语法切掉。与内存 m3u8 分支同一写法
+            // (先建对象再直填 url + header)。
+            publishVideoInput(AnalyzeUrlFactories.create("").apply {
+                url = target.url
+                headerMap.putAll(target.headers)
+            })
+            // 本代媒体输入已发布 (小窗发起/消费的前提之一)
+            mediaInputEpoch = epoch
+            publishedEpoch = epoch
+            _loadState.value = ChapterLoadState.Idle
         }
-        // 本代媒体输入已发布 (小窗发起/消费的前提之一)
-        mediaInputEpoch = epoch
-        publishedEpoch = epoch
-        _loadState.value = ChapterLoadState.Idle
     }
 
     /** 书的装载: 对账 + 目录 + 首章定位 (在内容代次校验后发布)。 */
@@ -643,9 +679,49 @@ class VideoPlayViewModelShared(
 
     /** 直投目标只有标题变化: 只更新显示, 不重装媒体 (地址/请求头/mime 未变)。 */
     fun updateDirectTitleOnly(target: VideoPlayTarget.Direct) {
+        val current = playbackIdentity
+        val input = _videoUrl.value
+        val previousTarget = directTarget
+        val sameMedia = current != null && input != null && input === current.input &&
+            previousTarget != null && current.url == input.url && current.headers == input.headerMap &&
+            current.key == target.url && current.url == target.url &&
+            current.headers == target.headers && previousTarget.url == target.url &&
+            previousTarget.headers == target.headers && previousTarget.mime == target.mime
         directTarget = target
         _curChapterTitle.value = target.displayTitle
+        if (current != null) {
+            playbackIdentity = if (sameMedia) {
+                VideoPlaybackIdentity(
+                    input = current.input,
+                    url = current.url,
+                    headers = current.headers,
+                    key = current.key,
+                    title = target.displayTitle,
+                    episodeName = target.displayTitle,
+                    mediaToken = current.mediaToken,
+                )
+            } else null
+        }
     }
+
+    /** 书名变化只更新播放信息快照，不触发同媒体重装。 */
+    suspend fun updateBookTitleOnly(book: Book, expectedEpoch: Int): Boolean =
+        progressWriteGate.withLock {
+            if (contentEpoch != expectedEpoch || curBook !== book || isDirect) return@withLock false
+            val current = playbackIdentity
+            if (current != null && _videoUrl.value === current.input && current.title != book.name) {
+                playbackIdentity = VideoPlaybackIdentity(
+                    input = current.input,
+                    url = current.url,
+                    headers = current.headers,
+                    key = current.key,
+                    title = book.name,
+                    episodeName = current.episodeName,
+                    mediaToken = current.mediaToken,
+                )
+            }
+            true
+        }
 
     /** 内存目录里的章 (进度快照/书签取章名用)。 */
     fun chapterAt(index: Int): BookChapter? = chapterList?.getOrNull(index)
@@ -703,6 +779,7 @@ class VideoPlayViewModelShared(
                 staleProgressChapterUrl = oldUrl
                 staleProgressLoadJob = loadGuard.currentJob(index)
             }
+            playbackIdentity = null
             activeChapterUrl = null
         },
     )
@@ -904,6 +981,7 @@ class VideoPlayViewModelShared(
         // 清晰度三件套必须一并作废: 留着上一章的档位, 装载期间换档会取消本轮装载并把上一章
         // 的流重新装回播放器; 新章数据到达后由解析结果重新发布
         _loadState.value = ChapterLoadState.Loading
+        playbackIdentity = null
         _videoUrl.value = null
         _videoSource.value = null
         _resolutions.value = emptyList()
@@ -1212,7 +1290,7 @@ class VideoPlayViewModelShared(
                 pendingSeekMs = 0L
                 playingFromCache = true
                 _autoPlay.value = true
-                _videoUrl.value = AnalyzeUrlFactories.create("").apply { url = cachedUri }
+                publishVideoInput(AnalyzeUrlFactories.create("").apply { url = cachedUri })
                 mediaInputEpoch = epoch
                 progressWriteGate.markStateChangedLocked()
             }
@@ -1276,6 +1354,7 @@ class VideoPlayViewModelShared(
                     _loadState.value = ChapterLoadState.Error(parsedError)
                     return@withCurrentJob
                 }
+                val parsedUrl = checkNotNull(parsed.url) { "Successful video parse must provide a URL" }
                 // 旧 Job 的迟到解析不得先写 url/分辨率再被拒; 先按真实章址接纳。
                 if (!acceptPublishedChapterLocked(chapterUrl, currentJob)) return@withCurrentJob
                 // 写序必须先改状态源再发 url: 上一版把 currentResolutionIndex 排在两个 flow
@@ -1288,7 +1367,7 @@ class VideoPlayViewModelShared(
                 pendingSeekMs = 0L
                 playingFromCache = false
                 _autoPlay.value = true
-                _videoUrl.value = parsed.url
+                publishVideoInput(parsedUrl)
                 mediaInputEpoch = epoch
                 progressWriteGate.markStateChangedLocked()
             }
@@ -1311,22 +1390,24 @@ class VideoPlayViewModelShared(
      *   渲染层订阅新 url 时从 [startPositionMs] 取到它就是它。
      */
     fun switchResolution(index: Int, seekPositionMs: Long = 0L) {
-        val source = _videoSource.value ?: return
-        val resolution = source.getResolution(index) ?: return
-        val startMs = cancelInFlightLoad(seekPositionMs)
-        // 手选清晰度即明确不走缓存副本 (缓存件只对应下载时的那一档)
-        playingFromCache = false
-        _currentResolutionIndex.value = index
-        // 同一条流换档: 保持用户当前暂停意图, 不强制起播
-        _autoPlay.value = false
-        _startPositionMs.value = startMs
-        _videoUrl.value = AnalyzeUrlFactories.create(
-            rawUrl = resolution.url,
-            // 本地书无书源 (loadChapter 对 null source 已明确容忍), 此处不得提前 return:
-            // 上一版 `curBookSource ?: return` 使本地多分辨率书点清晰度完全无反应
-            source = curBookSource,
-            headerMapF = resolution.headers.ifEmpty { source.headers },
-        )
+        progressWriteGate.withLockBlocking {
+            val source = _videoSource.value ?: return@withLockBlocking
+            val resolution = source.getResolution(index) ?: return@withLockBlocking
+            val startMs = cancelInFlightLoad(seekPositionMs)
+            // 手选清晰度即明确不走缓存副本 (缓存件只对应下载时的那一档)
+            playingFromCache = false
+            _currentResolutionIndex.value = index
+            // 同一条流换档: 保持用户当前暂停意图, 不强制起播
+            _autoPlay.value = false
+            _startPositionMs.value = startMs
+            publishVideoInput(AnalyzeUrlFactories.create(
+                rawUrl = resolution.url,
+                // 本地书无书源 (loadChapter 对 null source 已明确容忍), 此处不得提前 return:
+                // 上一版 `curBookSource ?: return` 使本地多分辨率书点清晰度完全无反应
+                source = curBookSource,
+                headerMapF = resolution.headers.ifEmpty { source.headers },
+            ))
+        }
     }
 
     /** 下一个可播章节 (跳过卷头: isVolume 是 TVBox 线路分组头, 不可播); 无可播返回 null。 */
@@ -1554,6 +1635,7 @@ class VideoPlayViewModelShared(
         curBook = book
         book.durChapterIndex = chapterIndex
         book.durChapterPos = chapterPos
+        playbackIdentity = null
         activeChapterUrl = null
     }
 

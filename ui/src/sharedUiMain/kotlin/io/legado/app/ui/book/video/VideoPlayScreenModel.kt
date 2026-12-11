@@ -155,6 +155,9 @@ interface VideoPlayerController {
     val positionMs: Long
     val durationMs: Long
 
+    /** 仅对已确认的同一媒体返回位置和时长（毫秒）。 */
+    fun playbackPositionFor(identity: VideoPlaybackIdentity): Pair<Long, Long>? = null
+
     /**
      * 已缓冲到的**绝对**时间点 ms (不是缓冲时长), 供进度条缓冲层绘制。
      *
@@ -1416,6 +1419,7 @@ class VideoPlayScreenModel : ScreenModel {
                 book.name = dbBook.name
                 book.type = dbBook.type
             }
+            if (!shared.updateBookTitleOnly(book, epoch)) return@launch
             _state.update { it.copy(bookName = book.name, inShelf = dbBook != null) }
         }
     }

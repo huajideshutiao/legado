@@ -581,6 +581,12 @@ internal class AndroidVideoPlayerController(
      *  不能拿去重装媒体 —— 见 [playableUrl]。 */
     private var loadedUrl: String? = null
 
+    /** 当前装载绑定的共享输入身份。 */
+    private var loadedPlaybackIdentity: VideoPlaybackIdentity? = null
+
+    /** 最后 READY 确认的 MediaItem。 */
+    private var confirmedItem: MediaItem? = null
+
     /**
      * 本次装载对应的章号; 错误回调用它与当前章号比对, 不一致 = 旧章晚到错误, 直接丢弃
      * (否则会把"刷新"落到刚切到的新章上, 新章白多跑一轮装载)。
@@ -621,6 +627,12 @@ internal class AndroidVideoPlayerController(
     }
 
     private val listener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (player.playbackState == Player.STATE_READY) {
+                confirmedItem = player.currentMediaItem
+            }
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             publishPlayback()
         }
@@ -667,6 +679,7 @@ internal class AndroidVideoPlayerController(
             if (loadedChapterIndex != screenModel.shared.curChapterIndex.value) {
                 return
             }
+            confirmedItem = null
             // 对齐 FongMi ExoPlayerEngine.handleError → retryFormat: jar 代理地址无扩展名,
             // progressive 首装失败后按错误码换 mimeType 重装续播; 同一格式只重一次
             // (原版同错误码会反复 setFormat 成环, 属明显缺陷不复刻, 重试仍败则走下方上报)。
@@ -679,7 +692,8 @@ internal class AndroidVideoPlayerController(
                 // (对照 [updateSource] 的 keepPaused 口径; 出错进 IDLE 也不清意图位)
                 val keepPaused = !player.playWhenReady
                 val retryPositionMs = player.currentPosition.coerceAtLeast(0L)
-                setPlayableMedia(retryUrl, lastHeaders, retryFormat)
+                val retryMediaToken = player.currentMediaItem?.localConfiguration?.tag
+                setPlayableMedia(retryUrl, lastHeaders, retryFormat, retryMediaToken)
                 player.prepare()
                 if (retryPositionMs > 0L) player.seekTo(retryPositionMs)
                 if (!keepPaused) player.play()
@@ -690,6 +704,7 @@ internal class AndroidVideoPlayerController(
             // emit 同 URL) 才能放行重载
             loadedUrl = null
             playableUrl = null
+            loadedPlaybackIdentity = null
             val retried = screenModel.shared.retryOnPlayError(
                 seekPositionMs = player.currentPosition.coerceAtLeast(0L),
             )
@@ -720,6 +735,7 @@ internal class AndroidVideoPlayerController(
         if (!bound) {
             bound = true
             player.addListener(listener)
+            if (player.playbackState == Player.STATE_READY) confirmedItem = player.currentMediaItem
             // 绑定时回放一次初始态 (下沉前原版 setCurrentPlayer 加完监听就直接写了四值,
             // 下沉时只留下了「变化沿」): 监听器只报变更, 转场窗口里播放器若已在播/已 ENDED,
             // 新快照流会停在初值 —— UI 表现为缓冲圈永转 / 丢 ENDED 不自动下一章
@@ -738,6 +754,11 @@ internal class AndroidVideoPlayerController(
         // 同 URL 已在播则跳过: 转场结束 RenderSurface 重新组合后 collect 补发同值,
         // 不重复 setMediaItem (会清播放列表并把位置重置为 0)
         if (analyzeUrl.url == loadedUrl) return
+        val identity = screenModel.shared.playbackIdentity?.takeIf {
+            it.input === analyzeUrl && it.url == analyzeUrl.url && it.headers == analyzeUrl.headerMap
+        }
+        confirmedItem = null
+        loadedPlaybackIdentity = identity
         // 起播语义由共享层随地址声明 ([autoPlay]): 装载新章节恒起播 (对齐原版 refreshPlayer
         // 的 prepare + play, 上一章的暂停不得被新章继承); 手选清晰度保持用户当前暂停意图
         // (对照原版 switchResolution 的 `if (oldPlayer.isPlaying) newPlayer.play()`, 读意图位
@@ -763,6 +784,7 @@ internal class AndroidVideoPlayerController(
                 analyzeUrl.url,
                 analyzeUrl.headerMap,
                 currentResolutionMime() ?: screenModel.shared.directTarget?.mime,
+                identity?.mediaToken,
             )
         } else {
             // 内存 m3u8 清单文本不是可播 URI: 标记为 null, 格式重试不得拿清单文本重建媒体
@@ -795,7 +817,7 @@ internal class AndroidVideoPlayerController(
             player.setMediaSource(
                 HlsMediaSource.Factory(dataSourceFactory).createMediaSource(
                     MediaItem.Builder().setUri(fakeUrl).setMimeType(MimeTypes.APPLICATION_M3U8)
-                        .build()
+                        .setTag(identity?.mediaToken).build()
                 )
             )
         }
@@ -814,8 +836,14 @@ internal class AndroidVideoPlayerController(
      * 不靠 progressive 嗅探失败再重试); 其余外部 content:// 视频走持有句柄的数据源;
      * 再其余走默认路径 (默认媒体源工厂按 MediaItem 的 MIME 与地址形态选源)。
      */
-    private fun setPlayableMedia(url: String, headers: Map<String, String>, mime: String?) {
+    private fun setPlayableMedia(
+        url: String,
+        headers: Map<String, String>,
+        mime: String?,
+        mediaToken: Any?,
+    ) {
         val item = ExoPlayerHelper.createMediaItem(url, headers, mime)
+            .buildUpon().setTag(mediaToken).build()
         if (ExternalVideoHandle.holds(url)) {
             player.setMediaSource(
                 if (item.localConfiguration?.mimeType == MimeTypes.APPLICATION_M3U8) {
@@ -909,6 +937,8 @@ internal class AndroidVideoPlayerController(
      * playback position), 切章后立刻退出会把上一章的位置写成新章进度。
      */
     override fun stop() {
+        confirmedItem = null
+        loadedPlaybackIdentity = null
         loadedUrl = null
         playableUrl = null
         triedFormats.clear()
@@ -933,6 +963,26 @@ internal class AndroidVideoPlayerController(
         stop()
         if (source == null) return
         updateSource(source)
+    }
+
+    override fun playbackPositionFor(identity: VideoPlaybackIdentity): Pair<Long, Long>? {
+        val item = confirmedItem ?: return null
+        val loaded = loadedPlaybackIdentity ?: return null
+        fun sameInput(): Boolean = loadedPlaybackIdentity === loaded &&
+            loaded.mediaToken === identity.mediaToken && loaded.input === identity.input &&
+            loaded.url == identity.url && loaded.headers == identity.headers &&
+            loaded.key == identity.key &&
+            item.localConfiguration?.tag === identity.mediaToken
+        if (!sameInput() || player.currentMediaItem !== item ||
+            player.playbackState == Player.STATE_IDLE || player.playerError != null
+        ) return null
+        val position = player.currentPosition
+        val duration = player.duration
+        if (position < 0L || duration < 0L || confirmedItem !== item || !sameInput() ||
+            player.currentMediaItem !== item || player.playbackState == Player.STATE_IDLE ||
+            player.playerError != null
+        ) return null
+        return position to duration
     }
 
     override val positionMs: Long get() = player.currentPosition.coerceAtLeast(0L)
@@ -970,6 +1020,8 @@ internal class AndroidVideoPlayerController(
     override fun seekBack() = player.seekBack()
     override fun seekForward() = player.seekForward()
     override fun release() {
+        confirmedItem = null
+        loadedPlaybackIdentity = null
         unbind()
         player.release()
         onReleased(this)

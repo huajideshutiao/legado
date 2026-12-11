@@ -17,7 +17,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import io.legado.app.constant.AppLog
+import io.legado.app.model.analyzeRule.AnalyzeUrlCore
 import io.legado.app.ui.book.video.PlaybackSnapshot
+import io.legado.app.ui.book.video.VideoPlaybackIdentity
 import io.legado.app.ui.book.video.VideoGestureController
 import io.legado.app.ui.book.video.VideoPlayPlatformProvider
 import io.legado.app.ui.book.video.VideoPlayScreenModel
@@ -211,6 +213,9 @@ class MediampVideoPlayerController(
     @Volatile
     private var startedUrl: String? = null
 
+    /** 当前装载所提交的媒体对象与输入身份。 */
+    private var playbackBinding: Pair<VideoPlaybackIdentity, UriMediaData>? = null
+
     /**
      * 装载归属代次 (只在主线程读写): 每次装载/停止/重载都 +1, 装载失败处理前比一次。
      *
@@ -279,6 +284,7 @@ class MediampVideoPlayerController(
                     }
 
                     is MediaStatus.Error -> {
+                        playbackBinding = null
                         // 先清守卫: refreshChapter 会重新 emit 同一条 url, 不清的话重试必被吃掉
                         startedUrl = null
                         val retried =
@@ -334,8 +340,19 @@ class MediampVideoPlayerController(
     }
 
     /** 装载并起播 (切章/切分辨率/重试统一入口) */
-    fun startPlayback(url: String, headers: Map<String, String>, startMs: Long) {
+    fun startPlayback(
+        url: String,
+        headers: Map<String, String>,
+        startMs: Long,
+        source: AnalyzeUrlCore,
+    ) {
         if (startedUrl == url) return
+        playbackBinding = null
+        val submittedHeaders = headers.toMap()
+        val identity = screenModel.shared.playbackIdentity?.takeIf {
+            it.input === source && it.url == url && it.headers == submittedHeaders &&
+                source.url == url && source.headerMap == submittedHeaders
+        }
         val hadMedia = startedUrl != null
         // 起播语义由共享层随地址声明 ([VideoPlayViewModelShared.autoPlay]): 装载新章节恒起播
         // (上一章的暂停不得被新章继承); 手选清晰度保持用户当前暂停意图 (对照原版
@@ -346,7 +363,15 @@ class MediampVideoPlayerController(
         val seq = ++mediaSeq
         scope.launch {
             try {
-                player.setMediaData(UriMediaData(url, headers))
+                val data = UriMediaData(url, submittedHeaders)
+                if (seq == mediaSeq) {
+                    playbackBinding = identity?.takeIf {
+                        it.url == url && it.headers == submittedHeaders &&
+                            data.uri == url && data.headers == submittedHeaders &&
+                            source.url == url && source.headerMap == submittedHeaders
+                    }?.let { it to data }
+                }
+                player.setMediaData(data)
                 if (keepPlaying) player.play()
                 if (startMs > 0) player.seekTo(startMs)
             } catch (e: CancellationException) {
@@ -358,6 +383,7 @@ class MediampVideoPlayerController(
                 if (released || seq != mediaSeq) return@launch
                 // 装载抛异常同样要清守卫, 否则该章在页面剩余生命周期内不可重试
                 startedUrl = null
+                playbackBinding = null
                 AppLog.put("mediamp 加载失败: ${e.message}", e)
                 val retried = screenModel.shared.retryOnPlayError(startMs)
                 if (!retried) {
@@ -365,6 +391,26 @@ class MediampVideoPlayerController(
                 }
             }
         }
+    }
+
+    override fun playbackPositionFor(identity: VideoPlaybackIdentity): Pair<Long, Long>? {
+        val binding = playbackBinding ?: return null
+        val status = player.state.value.mediaStatus
+        val submitted = binding.first
+        if (released || submitted.mediaToken !== identity.mediaToken ||
+            submitted.input !== identity.input || submitted.url != identity.url ||
+            submitted.headers != identity.headers || submitted.key != identity.key ||
+            player.mediaData.value !== binding.second ||
+            (status != MediaStatus.Ready && status != MediaStatus.Ended)
+        ) return null
+        val position = player.currentPositionMillis.value
+        val duration = player.mediaProperties.value?.durationMillis ?: return null
+        val currentStatus = player.state.value.mediaStatus
+        if (position < 0L || duration < 0L || released || playbackBinding !== binding ||
+            player.mediaData.value !== binding.second ||
+            (currentStatus != MediaStatus.Ready && currentStatus != MediaStatus.Ended)
+        ) return null
+        return position to duration
     }
 
     override val positionMs: Long get() = player.currentPositionMillis.value
@@ -447,6 +493,7 @@ class MediampVideoPlayerController(
      * 声音会一直播到新章解析完。同时清 [startedUrl], 让同链接重试可用。
      */
     override fun stop() {
+        playbackBinding = null
         startedUrl = null
         if (released) return
         // 停止也是一次媒体命令: 在途装载的失败处理随之作废
@@ -478,6 +525,7 @@ class MediampVideoPlayerController(
         val url = source.url
         val headers = source.headerMap.toMap()
         // 守卫先清 (startPlayback 自会重挂); released 后不得再碰播放器
+        playbackBinding = null
         startedUrl = null
         if (released) return
         // 在途装载的失败处理作废: 否则它会在这次重装后清掉守卫、再触发一轮重试
@@ -485,7 +533,7 @@ class MediampVideoPlayerController(
         scope.launch {
             runCatching { player.stopPlayback() }
                 .onFailure { AppLog.putDebug("mediamp 重载前停止播放失败: ${it.message}") }
-            startPlayback(url, headers, screenModel.shared.startPositionMs.value)
+            startPlayback(url, headers, screenModel.shared.startPositionMs.value, source)
         }
     }
 
@@ -622,6 +670,7 @@ class MediampVideoPlayerController(
         gestureIo.shutdownNow()
         if (released) return
         released = true
+        playbackBinding = null
         startedUrl = null
         closePlayer()
     }
@@ -685,8 +734,9 @@ private fun MediampSurfaceRender(
     modifier: Modifier,
 ) {
     val videoUrl by screenModel.shared.videoUrl.collectAsState()
-    val url = videoUrl?.url
-    val headers = videoUrl?.headerMap ?: emptyMap()
+    val source = videoUrl
+    val url = source?.url
+    val headers = source?.headerMap ?: emptyMap()
 
     // 画面缩放: 手势层只写共享状态。mediamp 把视频帧画进 Compose 场景 (Canvas 绘制 GPU 纹理),
     // 所以图层变换直接生效 —— 实测 mpv 的 video-scale/video-align 在 vo=libmpv 渲染路径下不改变画面
@@ -712,6 +762,7 @@ private fun MediampSurfaceRender(
                 url,
                 headers,
                 screenModel.shared.startPositionMs.value,
+                source,
             )
         } else {
             // 切章/刷新清空了源: 显式停, 否则上一章画面与声音继续播
