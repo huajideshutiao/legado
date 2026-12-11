@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.vectordrawable.graphics.drawable.Animatable2Compat
 import coil3.asDrawable
 import coil3.gif.MovieDrawable
@@ -120,31 +121,35 @@ private class MangaDrawableGifPlayer(
     private var pendingSelfEnds = 0
 
     override fun enterPlayOnce() {
-        when (val d = animatedDrawable()) {
-            is MovieDrawable -> d.setRepeatCount(0)
-            is AnimatedImageDrawable -> d.repeatCount = 0
+        val d = animatedDrawable()
+        when {
+            d is MovieDrawable -> d.setRepeatCount(0)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && d is AnimatedImageDrawable ->
+                d.repeatCount = 0
         }
         ensureEndCallback()
     }
 
     override fun enterLoopForever() {
         val d = animatedDrawable() ?: return
-        when (d) {
-            is MovieDrawable -> d.setRepeatCount(MovieDrawable.REPEAT_INFINITE)
-            is AnimatedImageDrawable -> d.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+        when {
+            d is MovieDrawable -> d.setRepeatCount(MovieDrawable.REPEAT_INFINITE)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && d is AnimatedImageDrawable ->
+                d.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
         }
         // 离开居中页恢复循环时确保在播（原版 disarmGifAutoNext 语义）
         (d as? Animatable)?.takeIf { !it.isRunning }?.start()
     }
 
     override fun restartFromFirstFrame() {
-        when (val d = animatedDrawable()) {
-            is MovieDrawable -> {
+        val d = animatedDrawable()
+        when {
+            d is MovieDrawable -> {
                 if (d.isRunning) d.stop()
                 d.start()
             }
 
-            is AnimatedImageDrawable -> {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && d is AnimatedImageDrawable -> {
                 if (d.isRunning) {
                     pendingSelfEnds++
                     d.stop()
@@ -180,14 +185,14 @@ private class MangaDrawableGifPlayer(
         if (callbackTarget === d) return
         callbackTarget = d
         pendingSelfEnds = 0
-        when (d) {
-            is MovieDrawable ->
+        when {
+            d is MovieDrawable ->
                 d.registerAnimationCallback(object : Animatable2Compat.AnimationCallback() {
                     override fun onAnimationEnd(d: Drawable) =
                         this@MangaDrawableGifPlayer.onAnimationEnd(d)
                 })
 
-            is AnimatedImageDrawable ->
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && d is AnimatedImageDrawable ->
                 d.registerAnimationCallback(object : Animatable2.AnimationCallback() {
                     override fun onAnimationEnd(d: Drawable) =
                         this@MangaDrawableGifPlayer.onAnimationEnd(d)
@@ -238,6 +243,7 @@ fun MangaCoilImage(
         mangaColorFilter(colorFilterConfig, grayEnabled)
     }
     val context = LocalContext.current
+    val resources = LocalResources.current
     val imageLoader = coil3.SingletonImageLoader.get(context)
     val gifSlot = LocalMangaGifSlot.current
     val currentOnProgress by rememberUpdatedState(onProgress)
@@ -264,7 +270,7 @@ fun MangaCoilImage(
             imageLoader.memoryCache
                 ?.get(MemoryCache.Key(pageKey))
                 ?.image
-                ?.asDrawable(context.resources)
+                ?.asDrawable(resources)
         }
     }
     var state by remember(pageKey, retryTick) {
@@ -297,7 +303,7 @@ fun MangaCoilImage(
                 null
             }
             state = (result as? SuccessResult)?.image
-                ?.asDrawable(context.resources)
+                ?.asDrawable(resources)
                 ?.let { MangaCoilState.Success(it) }
                 ?: MangaCoilState.Error
         }

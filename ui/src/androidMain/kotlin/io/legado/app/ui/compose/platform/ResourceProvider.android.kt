@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.colorResource
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
@@ -42,10 +43,11 @@ private fun resolveResourceId(context: android.content.Context, name: String, ty
 @Composable
 actual fun rememberLauncherIconPainters(iconValues: List<String>): List<Painter?> {
     val context = LocalContext.current
+    val resources = LocalResources.current
     return remember(iconValues) {
         iconValues.map { name ->
             @Suppress("DiscouragedApi")
-            val resId = context.resources.getIdentifier(name, "mipmap", context.packageName)
+            val resId = resources.getIdentifier(name, "mipmap", context.packageName)
             if (resId == 0) return@map null
             runCatching {
                 BitmapPainter(ContextCompat.getDrawable(context, resId)!!.toBitmap().asImageBitmap())
