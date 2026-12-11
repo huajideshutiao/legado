@@ -196,8 +196,10 @@
 ############################
 # commons-compress 的 pack200 与 truth 引用可选 asm (桌面端未引入)
 -dontwarn org.objectweb.asm.**
-# 测试库 truth 透传到运行时类路径 (引用 asm; 依赖清理另议)
--dontwarn com.google.common.truth.**
+# guava (jre 变体) 用 VarHandle/MethodHandle 多态签名 (AbstractFutureState、LittleEndianByteArray、
+# ChecksumHashFunction), ProGuard 无法解析这类库类成员 (与下方 jsvg 的 MethodHandle 限制同源;
+# truth 引用 asm 亦含在内)
+-dontwarn com.google.common.**
 # Commons 的可选 JNI 后端；ZIP 的 zstd 解码通过工厂注入。
 -dontwarn com.github.luben.zstd.**
 # ZIP 不使用 Commons Pack200 模块。

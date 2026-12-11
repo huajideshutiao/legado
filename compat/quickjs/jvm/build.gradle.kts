@@ -2,6 +2,7 @@ import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.bundling.Zip
 import org.gradle.api.tasks.Exec
+import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
     `java-library`
@@ -66,6 +67,54 @@ val quickjsToolchainFile = providers.gradleProperty("quickjsToolchainFile")
 val quickjsToolchainFileInput = quickjsToolchainFile.map { rootProject.file(it) }
 val quickjsCmakeGenerator = providers.gradleProperty("quickjsCmakeGenerator").orElse("Ninja")
 
+/** configureJvmNative 的 cmake 参数: 含平台校验, 只在任务真正执行时求值。 */
+fun quickJsCmakeConfigureArgs(): List<String> {
+    val target = quickjsTargetName.get()
+    val (os, arch) = target.split('-')
+    val processor = if (arch == "arm64") "aarch64" else "x86_64"
+    val hostOs = System.getProperty("os.name").lowercase()
+    val toolchain = quickjsToolchainFile.orNull
+    val args = mutableListOf(
+        "-S", nativeCmakeLists.parentFile.absolutePath,
+        "-B", nativeCmakeBuildDirectory.get().absolutePath,
+        "-G", quickjsCmakeGenerator.get(),
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_SYSTEM_PROCESSOR=$processor",
+        "-DCOMPAT_QUICKJS_LIBRARY_OUTPUT_DIR=${nativeOutputDirectory.get().absolutePath}",
+    )
+    when (os) {
+        "windows" -> {
+            require(hostOs.contains("windows")) {
+                "Windows JNI targets must be configured on a Windows host for the matching jni_md.h."
+            }
+            require(!toolchain.isNullOrBlank()) {
+                "Windows targets require -PquickjsToolchainFile=<LLVM-MinGW CMake toolchain file>."
+            }
+            args += listOf("-DCMAKE_SYSTEM_NAME=Windows", "-DCMAKE_TOOLCHAIN_FILE=$toolchain")
+        }
+        "linux" -> {
+            val hostArch = System.getProperty("os.arch").lowercase().let {
+                if (it in setOf("arm64", "aarch64")) "arm64" else if (it in setOf("amd64", "x86_64", "x64")) "x64" else it
+            }
+            args += "-DCMAKE_SYSTEM_NAME=Linux"
+            if (!hostOs.contains("linux") || hostArch != arch) {
+                require(!toolchain.isNullOrBlank()) {
+                    "$target requires -PquickjsToolchainFile=<CMake toolchain file> for cross-compilation."
+                }
+                args += "-DCMAKE_TOOLCHAIN_FILE=$toolchain"
+            }
+        }
+        "macos" -> {
+            require(hostOs.contains("mac")) { "macOS targets must be built on a macOS host with its SDK." }
+            args += listOf(
+                "-DCMAKE_SYSTEM_PROCESSOR=$processor",
+                "-DCMAKE_OSX_ARCHITECTURES=${if (arch == "arm64") "arm64" else "x86_64"}",
+            )
+        }
+    }
+    return args
+}
+
 val configureJvmNative = tasks.register<Exec>("configureJvmNative") {
     group = "compatibility runtime"
     description = "Configure original QuickJS JNI native sources for -PquickjsTarget=<os>-<arch>"
@@ -80,52 +129,12 @@ val configureJvmNative = tasks.register<Exec>("configureJvmNative") {
     inputs.file(timedScriptsNativeSource)
     inputs.dir(upstreamNativeSource)
     outputs.file(nativeCmakeCache)
+    // Exec 的 executable/参数在任务执行前就要有值, 而参数含平台校验并依赖 -PquickjsTarget:
+    // 放进参数提供器后只在真正执行时求值, 不带该属性的构建 (Android 兼容包) 不会配置期失败
+    executable("cmake")
+    argumentProviders.add(CommandLineArgumentProvider { quickJsCmakeConfigureArgs() })
     doFirst {
         environment("JAVA_HOME", javaHome.get())
-        val target = quickjsTargetName.get()
-        val (os, arch) = target.split('-')
-        val processor = if (arch == "arm64") "aarch64" else "x86_64"
-        val hostOs = System.getProperty("os.name").lowercase()
-        val toolchain = quickjsToolchainFile.orNull
-        val cmakeArgs = mutableListOf(
-            "-S", nativeCmakeLists.parentFile.absolutePath,
-            "-B", nativeCmakeBuildDirectory.get().absolutePath,
-            "-G", quickjsCmakeGenerator.get(),
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DCMAKE_SYSTEM_PROCESSOR=$processor",
-            "-DCOMPAT_QUICKJS_LIBRARY_OUTPUT_DIR=${nativeOutputDirectory.get().absolutePath}",
-        )
-        when (os) {
-            "windows" -> {
-                require(hostOs.contains("windows")) {
-                    "Windows JNI targets must be configured on a Windows host for the matching jni_md.h."
-                }
-                require(!toolchain.isNullOrBlank()) {
-                    "Windows targets require -PquickjsToolchainFile=<LLVM-MinGW CMake toolchain file>."
-                }
-                cmakeArgs += listOf("-DCMAKE_SYSTEM_NAME=Windows", "-DCMAKE_TOOLCHAIN_FILE=$toolchain")
-            }
-            "linux" -> {
-                val hostArch = System.getProperty("os.arch").lowercase().let {
-                    if (it in setOf("arm64", "aarch64")) "arm64" else if (it in setOf("amd64", "x86_64", "x64")) "x64" else it
-                }
-                cmakeArgs += "-DCMAKE_SYSTEM_NAME=Linux"
-                if (!hostOs.contains("linux") || hostArch != arch) {
-                    require(!toolchain.isNullOrBlank()) {
-                        "$target requires -PquickjsToolchainFile=<CMake toolchain file> for cross-compilation."
-                    }
-                    cmakeArgs += "-DCMAKE_TOOLCHAIN_FILE=$toolchain"
-                }
-            }
-            "macos" -> {
-                require(hostOs.contains("mac")) { "macOS targets must be built on a macOS host with its SDK." }
-                cmakeArgs += listOf(
-                    "-DCMAKE_SYSTEM_PROCESSOR=$processor",
-                    "-DCMAKE_OSX_ARCHITECTURES=${if (arch == "arm64") "arm64" else "x86_64"}",
-                )
-            }
-        }
-        commandLine(listOf("cmake") + cmakeArgs)
     }
 }
 
@@ -142,15 +151,10 @@ val buildJvmNative = tasks.register<Exec>("buildJvmNative") {
     inputs.file(nativeCmakeCache)
     inputs.dir(upstreamNativeSource)
     outputs.file(nativeLibrary)
-    doFirst {
-        commandLine(
-            "cmake",
-            "--build",
-            nativeCmakeBuildDirectory.get().absolutePath,
-            "--config",
-            "Release",
-        )
-    }
+    executable("cmake")
+    argumentProviders.add(CommandLineArgumentProvider {
+        listOf("--build", nativeCmakeBuildDirectory.get().absolutePath, "--config", "Release")
+    })
 }
 
 val prepareBundleLicense = tasks.register("prepareBundleLicense") {

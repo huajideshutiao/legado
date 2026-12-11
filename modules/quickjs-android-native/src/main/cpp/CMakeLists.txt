@@ -77,6 +77,7 @@ else ()
             -Wno-sign-compare
             -Wno-missing-field-initializers
             -Wno-implicit-fallthrough
+            -Wno-unused-but-set-variable
     )
 endif ()
 
@@ -215,10 +216,11 @@ else ()
         # object", 链接期大量 undefined reference to JS_*), 与 Linux binutils 不同; 关闭 LTO
         set(LEGADO_QUICKJS_LTO_FLAG "")
     else ()
-        # Linux GCC: -flto (binutils 带 lto plugin, ubuntu CI 验证可链接)
-        target_compile_options(quickjs_ng PRIVATE -flto)
-        target_compile_options(legado_quickjs PRIVATE -flto)
-        set(LEGADO_QUICKJS_LTO_FLAG "-flto")
+        # Linux GCC: -flto=auto (binutils 带 lto plugin, ubuntu CI 验证可链接; auto 并行 LTRANS,
+        # 裸 -flto 会触发 lto-wrapper 的 serial compilation 警告)
+        target_compile_options(quickjs_ng PRIVATE -flto=auto)
+        target_compile_options(legado_quickjs PRIVATE -flto=auto)
+        set(LEGADO_QUICKJS_LTO_FLAG "-flto=auto")
     endif ()
 
     if (APPLE)

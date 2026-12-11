@@ -1,4 +1,4 @@
-import java.net.URL
+import java.net.URI
 import java.security.MessageDigest
 import org.gradle.api.file.RelativePath
 import org.gradle.api.tasks.Sync
@@ -36,7 +36,7 @@ tasks.register("downloadPinnedQuickJsSources") {
         destination.parentFile.mkdirs()
         val temporary = destination.resolveSibling("${destination.name}.part")
         temporary.delete()
-        URL(upstreamArchiveUrl).openConnection().apply {
+        URI(upstreamArchiveUrl).toURL().openConnection().apply {
             connectTimeout = 15_000
             readTimeout = 30_000
         }.getInputStream().use { input -> temporary.outputStream().use(input::copyTo) }

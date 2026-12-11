@@ -18,4 +18,9 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "legado-quickjs-compat"
-include(":android", ":jvm")
+// 纯 JVM 目标 (桌面 JNI) 不需要 Android SDK: -PskipAndroid=true 时不注册 :android,
+// 否则配置阶段就会因为找不到 SDK 而失败
+if (providers.gradleProperty("skipAndroid").orNull != "true") {
+    include(":android")
+}
+include(":jvm")

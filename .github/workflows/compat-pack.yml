@@ -87,10 +87,11 @@ jobs:
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then
             ./gradlew -p compat/quickjs :jvm:packageJvmQuickJs \
+              -PskipAndroid=true \
               -PquickjsTarget="$QUICKJS_TARGET" \
               -PquickjsToolchainFile="$GITHUB_WORKSPACE/compat/quickjs/toolchains/llvm-mingw.cmake"
           else
-            ./gradlew -p compat/quickjs :jvm:packageJvmQuickJs -PquickjsTarget="$QUICKJS_TARGET"
+            ./gradlew -p compat/quickjs :jvm:packageJvmQuickJs -PskipAndroid=true -PquickjsTarget="$QUICKJS_TARGET"
           fi
       - uses: actions/upload-artifact@v6
         with:
@@ -152,7 +153,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y patchelf
-          sdkmanager 'platforms;android-37' 'build-tools;37.0.0' 'platforms;android-36' 'ndk;28.1.13356709' 'cmake;3.22.1'
+          # sdkmanager 在 runner 自带的 cmdline-tools 下, 不在默认 PATH
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$SDKMANAGER" 'platforms;android-37' 'build-tools;37.0.0' 'platforms;android-36' 'ndk;28.1.13356709' 'cmake;3.22.1'
       - name: Prepare private APK signing configuration
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEY_STORE }}

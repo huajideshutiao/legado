@@ -110,7 +110,7 @@ private const val MAGIC_FLIP = 7
 private const val MAGIC_SIZE = 8
 
 /** split 结果方法属性 flags: 可写/可配置, 不加 enumerable。 */
-private val IMAGE_METHOD_FLAGS: Int = (JS_PROP_WRITABLE or JS_PROP_CONFIGURABLE).toInt()
+private val IMAGE_METHOD_FLAGS: Int = JS_PROP_WRITABLE or JS_PROP_CONFIGURABLE
 
 /** JS 方法名/arity 与 ImageOps 现有签名一一对应。 */
 private class ImageMethodSpec(val name: String, val length: Int, val magic: Int)

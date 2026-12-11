@@ -1,11 +1,14 @@
 # Run the Windows targets on a Windows runner whose JDK provides include/win32/jni_md.h.
 set(CMAKE_SYSTEM_NAME Windows)
-if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+# 头里的处理器名来自主机环境 (Windows 上是 AMD64/ARM64), 与 CMake 风格名不同, 两者都要认
+string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" COMPAT_MINGW_PROCESSOR)
+if(COMPAT_MINGW_PROCESSOR STREQUAL "aarch64" OR COMPAT_MINGW_PROCESSOR STREQUAL "arm64")
     set(COMPAT_MINGW_TARGET aarch64-w64-mingw32)
-elseif(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+elseif(COMPAT_MINGW_PROCESSOR STREQUAL "x86_64" OR COMPAT_MINGW_PROCESSOR STREQUAL "amd64"
+        OR COMPAT_MINGW_PROCESSOR STREQUAL "x64")
     set(COMPAT_MINGW_TARGET x86_64-w64-mingw32)
 else()
-    message(FATAL_ERROR "QuickJS Windows target must be x86_64 or aarch64")
+    message(FATAL_ERROR "QuickJS Windows target must be x86_64/amd64 or aarch64/arm64, got: ${CMAKE_SYSTEM_PROCESSOR}")
 endif()
 file(TO_CMAKE_PATH "$ENV{LLVM_MINGW}" COMPAT_MINGW_ROOT)
 set(CMAKE_C_COMPILER "${COMPAT_MINGW_ROOT}/bin/${COMPAT_MINGW_TARGET}-clang.exe")

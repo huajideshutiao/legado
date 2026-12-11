@@ -1,6 +1,8 @@
 package android.os
 
 class CancellationSignal {
+    // 等待/唤醒需要 Object 的 wait/notifyAll, Any 没有这两个成员
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     private val lock = java.lang.Object()
     private var canceled = false
     private var cancelInProgress = false
