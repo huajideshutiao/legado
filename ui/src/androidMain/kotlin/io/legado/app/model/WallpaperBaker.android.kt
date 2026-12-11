@@ -11,6 +11,7 @@ import android.view.WindowManager
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.IntRect
+import androidx.core.graphics.scale
 import io.legado.app.help.writeBytesAtomically
 import io.legado.app.model.AndroidRealScreen.register
 import kotlin.concurrent.Volatile
@@ -75,7 +76,7 @@ private fun decodeRegionTo(srcPath: String, crop: IntRect, targetW: Int, targetH
         decoder.recycle()
     } ?: return null
     return if (cropped.width != targetW || cropped.height != targetH) {
-        val scaled = Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+        val scaled = cropped.scale(targetW, targetH, true)
         if (scaled !== cropped) cropped.recycle()
         scaled
     } else {
@@ -222,8 +223,7 @@ internal fun android.graphics.Bitmap.stackBlurBaked(radius: Int): android.graphi
     val shortSide = minOf(width, height)
     val working = if (shortSide > BAKE_MAX_SHORT_SIDE) {
         val scale = BAKE_MAX_SHORT_SIDE.toFloat() / shortSide
-        android.graphics.Bitmap.createScaledBitmap(
-            this,
+        this.scale(
             (width * scale).toInt(),
             (height * scale).toInt(),
             false,

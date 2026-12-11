@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.createBitmap
 import com.caverock.androidsvg.SVG
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
@@ -246,7 +247,7 @@ actual fun decodeSvgFallback(bytes: ByteArray, maxDim: Int): ImageBitmap? = runC
     }
     svg.setDocumentWidth("100%")
     svg.setDocumentHeight("100%")
-    val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val bitmap = createBitmap(w, h, Bitmap.Config.ARGB_8888)
     svg.renderToCanvas(Canvas(bitmap))
     bitmap.asImageBitmap()
 }.getOrNull()

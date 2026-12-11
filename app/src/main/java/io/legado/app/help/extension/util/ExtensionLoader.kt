@@ -11,6 +11,8 @@ import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
+import androidx.core.content.res.ResourcesCompat
+import androidx.core.graphics.createBitmap
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.AnimeSourceFactory
 import eu.kanade.tachiyomi.source.CatalogueSource
@@ -237,7 +239,7 @@ internal object ExtensionLoader {
         val resources = context.packageManager.getResourcesForApplication(appInfo)
         // 位图图标先只看声明尺寸: 超上限直接跳过, 不让系统按声明尺寸解码出巨量位图
         if (declaredIconTooLarge(resources, resId)) return null
-        val drawable = resources.getDrawable(resId, null) ?: return null
+        val drawable = ResourcesCompat.getDrawable(resources, resId, null) ?: return null
         return drawable.toPngBytes()
     }
 
@@ -262,7 +264,7 @@ internal object ExtensionLoader {
         val tooLarge = width > EXTENSION_ICON_MAX_PIXEL_SIZE || height > EXTENSION_ICON_MAX_PIXEL_SIZE
         val targetWidth = if (tooLarge) ICON_FALLBACK_SIZE else width
         val targetHeight = if (tooLarge) ICON_FALLBACK_SIZE else height
-        val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         setBounds(0, 0, targetWidth, targetHeight)
         draw(canvas)

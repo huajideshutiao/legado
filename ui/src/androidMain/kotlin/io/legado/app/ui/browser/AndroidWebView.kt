@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.isEmpty
 import androidx.webkit.ProcessGlobalConfig
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
@@ -180,7 +181,7 @@ fun AndroidWebView(
             factory = { ctx -> FrameLayout(ctx) },
             update = { container ->
                 val web = webViewInstance
-                if (web != null && container.childCount == 0) {
+                if (web != null && container.isEmpty()) {
                     (web.parent as? ViewGroup)?.removeView(web)
                     container.addView(
                         web,
@@ -201,7 +202,7 @@ fun AndroidWebView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx -> FrameLayout(ctx) },
                 update = { container ->
-                    if (container.childCount == 0 || container.getChildAt(0) !== view) {
+                    if (container.isEmpty() || container.getChildAt(0) !== view) {
                         container.removeAllViews()
                         (view.parent as? ViewGroup)?.removeView(view)
                         container.addView(view)

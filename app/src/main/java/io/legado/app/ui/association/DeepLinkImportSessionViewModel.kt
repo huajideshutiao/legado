@@ -2,6 +2,7 @@ package io.legado.app.ui.association
 
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -77,7 +78,7 @@ class DeepLinkImportSessionViewModel : ViewModel(), ImportSessionHolder, ImportU
         private set
 
     /** 工作项版本: 任何增删都自增, 当前 Activity 据此状态判定收壳。 */
-    var workEpoch by mutableStateOf(0)
+    var workEpoch by mutableIntStateOf(0)
         private set
 
     /**

@@ -8,6 +8,7 @@ package androidx.preference
 import android.content.Context
 import android.content.SharedPreferences
 import android.widget.EditText
+import androidx.core.content.edit
 
 /** 值存储后端 (对齐 androidx PreferenceDataStore); 平台层指向扩展自身的 source_$id 偏好。 */
 interface PreferenceDataStore {
@@ -29,19 +30,19 @@ interface PreferenceDataStore {
 class SharedPreferencesDataStore(private val prefs: SharedPreferences) : PreferenceDataStore {
 
     override fun putString(key: String, value: String?) {
-        prefs.edit().putString(key, value).apply()
+        prefs.edit { putString(key, value) }
     }
 
     override fun getString(key: String, defValue: String?): String? = prefs.getString(key, defValue)
 
     override fun putBoolean(key: String, value: Boolean) {
-        prefs.edit().putBoolean(key, value).apply()
+        prefs.edit { putBoolean(key, value) }
     }
 
     override fun getBoolean(key: String, defValue: Boolean): Boolean = prefs.getBoolean(key, defValue)
 
     override fun putStringSet(key: String, value: Set<String>?) {
-        prefs.edit().putStringSet(key, value).apply()
+        prefs.edit { putStringSet(key, value) }
     }
 
     override fun getStringSet(key: String, defValues: Set<String>?): Set<String>? =

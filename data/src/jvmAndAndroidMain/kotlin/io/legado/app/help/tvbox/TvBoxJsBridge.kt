@@ -1,6 +1,7 @@
 package io.legado.app.help.tvbox
 
 import android.util.Base64
+import androidx.core.content.edit
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.randomUUIDString
 import kotlinx.serialization.json.Json
@@ -353,11 +354,11 @@ internal object TvBoxJsLocal {
 
     @Synchronized
     fun set(rule: String, key: String, value: String) {
-        prefs().edit().putString(keyOf(rule, key), value).apply()
+        prefs().edit { putString(keyOf(rule, key), value) }
     }
 
     @Synchronized
     fun delete(rule: String, key: String) {
-        prefs().edit().remove(keyOf(rule, key)).apply()
+        prefs().edit { remove(keyOf(rule, key)) }
     }
 }

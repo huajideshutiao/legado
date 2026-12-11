@@ -1,6 +1,6 @@
 package io.legado.app.model.remote
 
-import android.net.Uri
+import androidx.core.net.toUri
 import io.legado.app.constant.AppLog
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavException
@@ -17,14 +17,14 @@ import kotlinx.coroutines.withContext
  */
 internal actual suspend fun WebDav.uploadLocalBook(bookUrl: String) {
     if (!bookUrl.isContentScheme()) {
-        upload(Uri.parse(bookUrl).path!!)
+        upload(bookUrl.toUri().path!!)
         return
     }
     runCatching {
         withContext(IO) {
             val resolver = sharedAppContext?.contentResolver
                 ?: throw WebDavException("WebDav上传失败\nApplicationContext 未注册")
-            val byteArray = resolver.openInputStream(Uri.parse(bookUrl))
+            val byteArray = resolver.openInputStream(bookUrl.toUri())
                 ?.use { it.readBytes() }
                 ?: throw WebDavException("WebDav上传失败\n未获取到文件")
             upload(byteArray)

@@ -1,6 +1,6 @@
 package io.legado.app.model.fileBook
 
-import android.net.Uri
+import androidx.core.net.toUri
 
 /**
  * Android actual: SAF 的 `content://` 引用原样保留, 其余取 `Uri.path`
@@ -11,6 +11,6 @@ import android.net.Uri
  * :data 的 androidMain 看不到; 这里直接按 scheme 名判断, 语义相同。
  */
 actual fun androidSaveRef(savedRef: String): String {
-    val uri = Uri.parse(savedRef)
+    val uri = savedRef.toUri()
     return if (uri.scheme == "content") uri.toString() else uri.path ?: savedRef
 }

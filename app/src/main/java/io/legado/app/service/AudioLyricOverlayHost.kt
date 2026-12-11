@@ -173,7 +173,7 @@ class AudioLyricOverlayHost(
                 AudioLyricOverlayContent(
                     onClose = { AudioLyricOverlay.setEnabled(false) },
                     onOpenStyle = { startStyleActivity() },
-                    dragModifier = dragModifier(),
+                    dragModifier = Modifier.dragModifier(),
                 )
             }
         }
@@ -237,7 +237,7 @@ class AudioLyricOverlayHost(
         onConfigurationChanged()
     }
 
-    private fun dragModifier(): Modifier = Modifier.pointerInput(Unit) {
+    private fun Modifier.dragModifier(): Modifier = pointerInput(Unit) {
         detectDragGestures(
             onDrag = { change, dragAmount ->
                 change.consume()

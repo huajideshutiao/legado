@@ -74,29 +74,29 @@ class AndroidPreferenceProvider : PreferenceProvider {
         prefs.getFloat(key, default)
 
     override fun putString(key: String, value: String?) {
-        prefs.edit().apply {
+        prefs.edit {
             if (value == null) remove(key) else putString(key, value)
-        }.apply()
+        }
     }
 
     override fun putInt(key: String, value: Int) {
-        prefs.edit().putInt(key, value).apply()
+        prefs.edit { putInt(key, value) }
     }
 
     override fun putBoolean(key: String, value: Boolean) {
-        prefs.edit().putBoolean(key, value).apply()
+        prefs.edit { putBoolean(key, value) }
     }
 
     override fun putLong(key: String, value: Long) {
-        prefs.edit().putLong(key, value).apply()
+        prefs.edit { putLong(key, value) }
     }
 
     override fun putFloat(key: String, value: Float) {
-        prefs.edit().putFloat(key, value).apply()
+        prefs.edit { putFloat(key, value) }
     }
 
     override fun remove(key: String) {
-        prefs.edit().remove(key).apply()
+        prefs.edit { remove(key) }
     }
 
     override fun contains(key: String): Boolean =

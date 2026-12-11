@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import androidx.core.graphics.createBitmap
 import java.io.ByteArrayOutputStream
 
 /**
@@ -37,7 +38,7 @@ internal actual fun bakeDefaultCoverBytes(
  */
 private fun Bitmap.cropTo(width: Int, height: Int, alignY: Float): Bitmap {
     if (this.width == width && this.height == height) return this
-    val result = Bitmap.createBitmap(width, height, config ?: Bitmap.Config.ARGB_8888)
+    val result = createBitmap(width, height, config ?: Bitmap.Config.ARGB_8888)
     val canvas = Canvas(result)
     val scale = maxOf(width.toFloat() / this.width, height.toFloat() / this.height)
     val dx = (width - this.width * scale) / 2f

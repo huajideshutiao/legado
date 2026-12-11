@@ -1,6 +1,6 @@
 package io.legado.app.help.compat
 
-import android.net.Uri
+import androidx.core.net.toUri
 import com.google.gson.JsonObject
 import kotlinx.coroutines.runBlocking
 
@@ -28,7 +28,7 @@ object CatVodPlaybackJson {
     private fun fileName(value: String): String {
         if (value.isEmpty()) return ""
         return try {
-            Uri.parse(value).getLastPathSegment()?.takeIf { it.isNotEmpty() } ?: value
+            value.toUri().getLastPathSegment()?.takeIf { it.isNotEmpty() } ?: value
         } catch (_: Exception) {
             value
         }
