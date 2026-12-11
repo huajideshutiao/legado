@@ -1,3 +1,7 @@
+# CatVod 宿主 API 由动态 Spider/Python/Node 调用, 两端均须保留完整签名。
+-keep class com.github.catvod.** { *; }
+-keep class com.google.gson.** { *; }
+
 # 书源规则实体经 GSON 反射读写（原 app 侧 -keep **.data.entities.** 覆盖, 随迁登记）。
 -keep class io.legado.app.data.entities.** { *; }
 

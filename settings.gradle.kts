@@ -84,6 +84,8 @@ include(":data")
 include(":core")
 include(":ui")
 include(":desktop")
+include(":compat:desktop-node")
+project(":compat:desktop-node").projectDir = file("compat/desktop/node")
 if (enableOhosTarget) {
     include(":modules:ksoup-ohos")
     include(":modules:epub4kmp-ohos")

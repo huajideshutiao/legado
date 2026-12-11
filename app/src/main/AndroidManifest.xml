@@ -66,6 +66,10 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme.Light"
         tools:ignore="AllowBackup,GoogleAppIndexingWarning,UnusedAttribute">
+        <service
+            android:name="com.fongmi.android.tv.api.node.NodeService"
+            android:exported="false"
+            android:process=":node" />
         <!-- 主入口 -->
         <activity
             android:name=".ui.welcome.WelcomeActivity"

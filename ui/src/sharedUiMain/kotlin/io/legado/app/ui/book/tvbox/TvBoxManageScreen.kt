@@ -17,13 +17,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
+import androidx.compose.material.LinearProgressIndicator
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,11 +47,26 @@ import io.legado.app.ui.compose.component.AppTitleBar
 import io.legado.app.ui.compose.component.FastScrollLazyColumn
 import io.legado.app.ui.compose.platform.AppBackHandler
 import io.legado.app.ui.compose.theme.AppTheme
+import io.legado.app.help.compat.CompatModule
+import io.legado.app.help.compat.CompatPackService
+import io.legado.app.help.compat.CompatPackServices
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.add
 import legado.ui.generated.resources.cancel
 import legado.ui.generated.resources.confirm
+import legado.ui.generated.resources.compat_pack_download_progress
+import legado.ui.generated.resources.compat_pack_downloading
+import legado.ui.generated.resources.compat_pack_install
+import legado.ui.generated.resources.compat_pack_installed
+import legado.ui.generated.resources.compat_pack_remove_confirm
+import legado.ui.generated.resources.compat_pack_restart_required
+import legado.ui.generated.resources.compat_pack_section
+import legado.ui.generated.resources.compat_pack_update
+import legado.ui.generated.resources.compat_pack_uninstall
 import legado.ui.generated.resources.delete
+import legado.ui.generated.resources.retry
 import legado.ui.generated.resources.ic_add
 import legado.ui.generated.resources.ic_refresh_black_24dp
 import legado.ui.generated.resources.ic_search
@@ -82,7 +100,7 @@ private val TagColor = Color(0x14607D8B)
 /**
  * 影视源 (TVBox) 管理页 (shared, 已注册 TvBoxService 的端有入口; 未注册端隐藏不会进入)。
  *
- * 自上而下: 使用说明 → 配置来源 (增删/切换/刷新) → Spider jar 下载状态 →
+ * 自上而下: 使用说明 → 配置来源 → 兼容包 → Spider jar 下载状态 →
  * 站点列表 (类型/可搜索/可筛选标记 + 已添加开关; 开关落虚拟书源行的存在与否,
  * 是否参与搜索归书源界面管)。
  */
@@ -126,6 +144,32 @@ fun TvBoxManageScreen(
     var searchMode by rememberSaveable { mutableStateOf(false) }
     var searchText by rememberSaveable { mutableStateOf("") }
     val searchFocus = remember { FocusRequester() }
+    val compatPackService = CompatPackServices.getOrNull()
+    val compatPackScope = rememberCoroutineScope()
+    var activeCompatModules by remember { mutableStateOf<Set<CompatModule>>(emptySet()) }
+    var compatPackOperationErrors by remember {
+        mutableStateOf<Map<CompatModule, String>>(emptyMap())
+    }
+
+    fun runCompatPackAction(module: CompatModule, remove: Boolean) {
+        val service = compatPackService ?: return
+        val item = service.packs.value.firstOrNull { it.module == module } ?: return
+        if (item.downloading || module in activeCompatModules || (remove && !item.installed)) return
+        activeCompatModules = activeCompatModules + module
+        compatPackOperationErrors = compatPackOperationErrors - module
+        compatPackScope.launch {
+            try {
+                if (remove) service.remove(module) else service.install(module)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                compatPackOperationErrors = compatPackOperationErrors +
+                    (module to (error.message ?: error.toString()))
+            } finally {
+                activeCompatModules = activeCompatModules - module
+            }
+        }
+    }
 
     val visibleSites = if (searchText.isBlank()) {
         state.sites
@@ -241,6 +285,17 @@ fun TvBoxManageScreen(
                         removeText = deleteText,
                         onActivate = { onActivateSource(url) },
                         onRemove = { pendingRemoveUrl = url },
+                    )
+                }
+            }
+            if (compatPackService != null) {
+                item(key = "compat_packs") {
+                    CompatPackSection(
+                        service = compatPackService,
+                        activeModules = activeCompatModules,
+                        operationErrors = compatPackOperationErrors,
+                        onInstall = { runCompatPackAction(it, remove = false) },
+                        onRemove = { runCompatPackAction(it, remove = true) },
                     )
                 }
             }
@@ -371,6 +426,152 @@ private fun SourceRow(
         TextButton(onClick = onRemove) {
             Text(removeText, fontSize = 12.sp, color = ErrorColor)
         }
+    }
+}
+
+@Composable
+private fun CompatPackSection(
+    service: CompatPackService,
+    activeModules: Set<CompatModule>,
+    operationErrors: Map<CompatModule, String>,
+    onInstall: (CompatModule) -> Unit,
+    onRemove: (CompatModule) -> Unit,
+) {
+    val colors = AppTheme.colors
+    val packs by service.packs.collectAsState()
+    val sectionTitle = stringResource(Res.string.compat_pack_section)
+    val installText = stringResource(Res.string.compat_pack_install)
+    val updateText = stringResource(Res.string.compat_pack_update)
+    val installedText = stringResource(Res.string.compat_pack_installed)
+    val downloadingText = stringResource(Res.string.compat_pack_downloading)
+    val restartRequiredText = stringResource(Res.string.compat_pack_restart_required)
+    val retryText = stringResource(Res.string.retry)
+    val uninstallText = stringResource(Res.string.compat_pack_uninstall)
+    val confirmText = stringResource(Res.string.confirm)
+    val cancelText = stringResource(Res.string.cancel)
+    var pendingRemoval by remember { mutableStateOf<CompatModule?>(null) }
+
+    fun canInstall(module: CompatModule): Boolean {
+        val current = service.packs.value.firstOrNull { it.module == module }
+        return current != null && !current.downloading && module !in activeModules
+    }
+
+    fun canRemove(module: CompatModule): Boolean {
+        val current = service.packs.value.firstOrNull { it.module == module }
+        return current != null && current.installed && !current.downloading && module !in activeModules
+    }
+
+    Column {
+        SectionHeader(sectionTitle)
+        packs.forEach { pack ->
+            val errorText = pack.error ?: operationErrors[pack.module]
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(pack.module.title, fontSize = 14.sp, color = colors.primaryText)
+                        when {
+                            pack.downloading -> Text(
+                                downloadingText,
+                                fontSize = 12.sp,
+                                color = colors.secondaryText,
+                            )
+                            pack.installed -> Text(
+                                installedText,
+                                fontSize = 12.sp,
+                                color = colors.secondaryText,
+                            )
+                        }
+                        if (pack.downloading) {
+                            Text(
+                                stringResource(
+                                    Res.string.compat_pack_download_progress,
+                                    pack.downloaded,
+                                    pack.total,
+                                ),
+                                fontSize = 12.sp,
+                                color = colors.secondaryText,
+                            )
+                        }
+                        if (pack.restartRequired) {
+                            Text(
+                                restartRequiredText,
+                                fontSize = 12.sp,
+                                color = colors.secondaryText,
+                            )
+                        }
+                        errorText?.let {
+                            Text(it, fontSize = 12.sp, color = ErrorColor)
+                        }
+                    }
+                    TextButton(
+                        enabled = canInstall(pack.module),
+                        onClick = {
+                            if (canInstall(pack.module)) onInstall(pack.module)
+                        },
+                    ) {
+                        Text(
+                            when {
+                                pack.installed -> updateText
+                                errorText != null -> retryText
+                                else -> installText
+                            },
+                            fontSize = 12.sp,
+                        )
+                    }
+                    if (pack.installed) {
+                        TextButton(
+                            enabled = canRemove(pack.module),
+                            onClick = {
+                                if (canRemove(pack.module)) pendingRemoval = pack.module
+                            },
+                        ) {
+                            Text(uninstallText, fontSize = 12.sp, color = ErrorColor)
+                        }
+                    }
+                }
+                if (pack.downloading) {
+                    if (pack.total > 0L) {
+                        LinearProgressIndicator(
+                            progress = (pack.downloaded.toFloat() / pack.total.toFloat())
+                                .coerceIn(0f, 1f),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    pendingRemoval?.let { module ->
+        val canRemoveNow = canRemove(module)
+        AppAlertDialog(
+            onDismissRequest = { pendingRemoval = null },
+            title = module.title,
+            message = stringResource(Res.string.compat_pack_remove_confirm, module.title),
+            okButton = AlertButton(
+                text = uninstallText,
+                enabled = canRemoveNow,
+                dismissOnClick = false,
+                onClick = {
+                    if (canRemove(module)) {
+                        onRemove(module)
+                        pendingRemoval = null
+                    }
+                },
+            ),
+            cancelButton = AlertButton(
+                text = cancelText,
+                onClick = { pendingRemoval = null },
+            ),
+        )
     }
 }
 

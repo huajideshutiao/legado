@@ -979,6 +979,17 @@
     <string name="tvbox_searchable">Buscable</string>
     <string name="tvbox_filterable">Filtrable</string>
     <string name="tvbox_jars">Jars Spider</string>
+    <string name="compat_pack_section">Paquetes de compatibilidad</string>
+    <string name="compat_pack_install">Instalar</string>
+    <string name="compat_pack_update">Actualizar</string>
+    <string name="compat_pack_uninstall">Desinstalar</string>
+    <string name="compat_pack_installed">Instalado</string>
+    <string name="compat_pack_downloading">Descargando…</string>
+    <string name="compat_pack_download_progress">%1$d / %2$d bytes</string>
+    <string name="compat_pack_restart_required">Disponible tras reiniciar</string>
+    <string name="compat_pack_install_request_title">Falta el entorno de ejecución</string>
+    <string name="compat_pack_install_request_message">Se necesita el entorno %1$s y no está instalado. ¿Instalarlo ahora? Reinicia la aplicación para usarlo; la acción actual no se repetirá automáticamente.</string>
+    <string name="compat_pack_remove_confirm">¿Quitar %1$s? Reinicia la aplicación para aplicar el cambio.</string>
     <string name="tvbox_jar_idle">Sin descargar</string>
     <string name="tvbox_jar_loading">Cargando...</string>
     <string name="tvbox_jar_ready">Listo</string>

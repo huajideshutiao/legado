@@ -20,6 +20,7 @@ import io.legado.app.ui.book.tvbox.TvBoxServiceProviders
  * 同样获得 Web 书源取数能力 (命令行模式无管理页 UI, 入口注册无副作用)。
  */
 fun registerDesktopTvBoxProviders() {
+    DesktopTvBoxHostPlatform.initializeHost()
     TvBoxPlatforms.register(DesktopTvBoxHostPlatform)
     TvBoxServiceProviders.register(JvmTvBoxPlatform())
     TvBoxManager.init()

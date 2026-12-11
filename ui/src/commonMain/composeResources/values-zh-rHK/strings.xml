@@ -1103,6 +1103,17 @@
     <string name="tvbox_searchable">可搜尋</string>
     <string name="tvbox_filterable">可篩選</string>
     <string name="tvbox_jars">Spider 腳本包</string>
+    <string name="compat_pack_section">相容套件</string>
+    <string name="compat_pack_install">安裝</string>
+    <string name="compat_pack_update">更新</string>
+    <string name="compat_pack_uninstall">解除安裝</string>
+    <string name="compat_pack_installed">已安裝</string>
+    <string name="compat_pack_downloading">下載中…</string>
+    <string name="compat_pack_download_progress">已下載 %1$d / %2$d 位元組</string>
+    <string name="compat_pack_restart_required">重新啟動後生效</string>
+    <string name="compat_pack_install_request_title">缺少執行環境</string>
+    <string name="compat_pack_install_request_message">尚未安裝 %1$s 執行環境。現在安裝嗎？安裝後需重新啟動應用程式；目前操作不會自動重試。</string>
+    <string name="compat_pack_remove_confirm">確定移除 %1$s？重新啟動應用程式後生效。</string>
     <string name="tvbox_jar_idle">未下載</string>
     <string name="tvbox_jar_loading">下載載入中</string>
     <string name="tvbox_jar_ready">已就緒</string>

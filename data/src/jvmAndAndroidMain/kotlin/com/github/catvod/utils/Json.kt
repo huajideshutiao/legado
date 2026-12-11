@@ -1,13 +1,24 @@
 package com.github.catvod.utils
 
+import com.google.gson.GsonBuilder
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.Strictness
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** TVBox 壳 JSON 工具 (API 面对齐 FongMi catvod 模块, 返回 Gson 类型; 宿主须带 Gson 依赖)。 */
 object Json {
+
+    private val STRICT = GsonBuilder().setStrictness(Strictness.STRICT).create()
+
+    /** 来源：FongMi/TV cdc311120b03c310f8b475ae89108b6e178a052d，GPL-3.0。 */
+    @JvmStatic
+    fun strict(value: String?): JsonElement {
+        require(!value.isNullOrBlank()) { "Value must be JSON" }
+        return STRICT.fromJson(value, JsonElement::class.java)
+    }
 
     @JvmStatic
     fun parse(json: String): JsonElement = JsonParser.parseString(json)

@@ -4,13 +4,18 @@ import android.os.Environment
 import android.os.StatFs
 import android.system.ErrnoException
 import android.system.Os
+import android.system.OsConstants
 import com.github.catvod.Init
+import io.legado.app.utils.FileUtilsBase
+import io.legado.app.utils.atomicWriteTempPath
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.nio.charset.StandardCharsets
 import java.util.ArrayList
 import java.util.Arrays
@@ -22,9 +27,8 @@ import java.util.logging.Logger
  *
  * [local] 的返回值经 canonicalPath 归一 (消除 `..` 段与符号链接), /file 端点据此限定可服务子树。
  *
- * 与 FongMi 的唯一差异: Logger 输出换为 JUL; root()/cache()/files() 依赖的
- * Environment/Init.context() 在桌面端由 :data jvmMain 的 android.* stub 落到 AppFilesDirs
- * (Android 端走真实框架, 行为不变)。
+ * 新增 API 来源：FongMi/TV cdc311120b03c310f8b475ae89108b6e178a052d，GPL-3.0。
+ * 原子写入复用宿主的同目录临时文件与文件替换机制。
  */
 object Path {
 
@@ -157,8 +161,13 @@ object Path {
         ByteArray(0)
     }
 
+    @JvmStatic
     @Throws(IOException::class)
-    private fun readToByte(stream: InputStream): ByteArray {
+    fun readOrThrow(stream: InputStream): String = String(readToByte(stream), StandardCharsets.UTF_8)
+
+    @JvmStatic
+    @Throws(IOException::class)
+    fun readToByte(stream: InputStream): ByteArray {
         stream.use { input ->
             val bos = ByteArrayOutputStream()
             var read: Int
@@ -191,6 +200,54 @@ object Path {
         file
     } catch (e: IOException) {
         file
+    }
+
+    @JvmStatic
+    @Throws(IOException::class)
+    fun writeAtomically(file: File, stream: InputStream) {
+        stream.use { input ->
+            val parent = file.absoluteFile.parentFile
+            if (parent == null || (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory)) {
+                throw IOException("Unable to create $parent")
+            }
+            val temporary = File(atomicWriteTempPath(file.absolutePath))
+            try {
+                FileOutputStream(temporary).use { output ->
+                    val buffer = ByteArray(16384)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Canceled")
+                        output.write(buffer, 0, count)
+                    }
+                    output.flush()
+                    output.fd.sync()
+                }
+                FileUtilsBase.replaceFileAtomically(temporary, file)
+            } finally {
+                temporary.delete()
+            }
+        }
+    }
+
+    @JvmStatic
+    @Throws(IOException::class)
+    fun writeAtomically(file: File, data: ByteArray) = writeAtomically(file, ByteArrayInputStream(data))
+
+    @JvmStatic
+    @Throws(IOException::class)
+    fun deleteIfExists(file: File) {
+        try {
+            Os.remove(file.absolutePath)
+        } catch (error: ErrnoException) {
+            if (error.errno != OsConstants.ENOENT) throw IOException("Unable to delete $file", error)
+        }
+    }
+
+    @JvmStatic
+    @Throws(IOException::class)
+    fun requireSpace(file: File?, bytes: Long) {
+        if (bytes > 0 && available(file) < bytes) throw IOException("Insufficient storage space")
     }
 
     @JvmStatic
@@ -283,12 +340,18 @@ object Path {
         if (parent != null) mkdir(parent)
         if (file.exists()) clear(file)
         if (file.createNewFile()) logger.fine("Create:$file")
-        file.setReadable(true)
-        file.setWritable(true)
-        file.setExecutable(true)
-        Shell.exec("chmod 777 $file")
-        file
+        chmod(file)
     } catch (e: IOException) {
         file
+    }
+
+    @JvmStatic
+    fun chmod(file: File): File {
+        try {
+            Os.chmod(file.absolutePath, 511)
+        } catch (error: ErrnoException) {
+            logger.warning(error.toString())
+        }
+        return file
     }
 }

@@ -1,32 +1,23 @@
 package io.legado.app.help.extension.util
 
-import android.os.Build
-import dalvik.system.DelegateLastClassLoader
+import io.legado.app.help.extension.isSharedExtensionClass
 import dalvik.system.PathClassLoader
 import java.net.URL
 import java.util.Collections
 import java.util.Enumeration
 
 /**
- * 扩展 dex 必须优先于宿主 (child-last / delegate-last): 扩展内置依赖不与宿主混淆。
- * API 27+ 系统自带 DelegateLastClassLoader; 更低版本 (minSdk 24) 用等价回退实现。
+ * 宿主共享 API 固定由父加载器定义；其余扩展私有类按 boot → 扩展 → 宿主顺序解析。
+ * 系统 DelegateLastClassLoader 为 final 且不提供共享身份选择钩子，因此各 Android 版本共用此实现。
  */
 @Suppress("FunctionName")
 fun DelegateLastClassLoaderCompat(
     dexPath: String,
     librarySearchPath: String?,
     parent: ClassLoader,
-): ClassLoader {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-        DelegateLastClassLoader(dexPath, librarySearchPath, parent)
-    } else {
-        DelegateLastPathClassLoader(dexPath, librarySearchPath, parent)
-    }
-}
+): ClassLoader = DelegateLastPathClassLoader(dexPath, librarySearchPath, parent)
 
-/**
- * [DelegateLastClassLoader] 的 API < 27 回退。
- */
+/** 扩展私有类保持 delegate-last。 */
 private class DelegateLastPathClassLoader(
     dexPath: String,
     librarySearchPath: String?,
@@ -35,26 +26,26 @@ private class DelegateLastPathClassLoader(
 
     private val bootClassLoader: ClassLoader? = Any::class.java.classLoader
 
-    override fun loadClass(name: String?, resolve: Boolean): Class<*> {
-        findLoadedClass(name)?.let { return it }
+    override fun loadClass(name: String, resolve: Boolean): Class<*> = synchronized(this) {
+        findLoadedClass(name)?.let { return@synchronized it }
+        if (isSharedExtensionClass(name)) return@synchronized parent.loadClass(name)
 
         if (bootClassLoader != null) {
             try {
-                return bootClassLoader.loadClass(name)
+                return@synchronized bootClassLoader.loadClass(name)
             } catch (_: ClassNotFoundException) {
             }
         }
 
-        val fromSuper = try {
-            return findClass(name)
+        val fromSelf = try {
+            return@synchronized findClass(name)
         } catch (e: ClassNotFoundException) {
             e
         }
-
-        return try {
+        try {
             parent.loadClass(name)
         } catch (_: ClassNotFoundException) {
-            throw fromSuper
+            throw fromSelf
         }
     }
 

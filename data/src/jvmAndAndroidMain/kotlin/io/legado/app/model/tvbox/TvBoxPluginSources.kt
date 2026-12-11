@@ -15,10 +15,8 @@ import kotlinx.serialization.encodeToString
 /**
  * TVBox 站点 → 虚拟 BookSource 行注册表 (与 AnimePluginSources 同构)。
  *
- * 仅 api 为 csp_ 前缀的 JAR Spider、含 .js 的 JS Spider 与 http 开头的苹果 CMS 直连站点落行
- * (bookSourceType=video), 使其进入书源
- * 管理与搜索范围; 取数不走规则解析 (四路守卫经 PluginSourceDelegates 转交
- * TvBoxSourceDelegateImpl), 行内规则字段恒为空。
+ * 仅支持的 JAR、JS、Node、Python、CMS 站点落行, 取数由 PluginSourceDelegates 转交
+ * TvBoxSourceDelegateImpl (取数不走规则解析), 行内规则字段恒为空。
  */
 object TvBoxPluginSources {
 
@@ -54,7 +52,7 @@ object TvBoxPluginSources {
 
     /**
      * 与当前配置同步虚拟行: 站点在配置中 upsert (保留用户 enabled/customOrder),
-     * 已移除/非 csp_ 的行删除。
+     * 已移除/不支持类型的行删除。Python/Node 行在取数时检查兼容包并按需提示。
      *
      * [disabledSiteKeys] 是用户在 TVBox 管理页关闭 (未添加) 的站点 key 集合:
      * 它们不落行, 且其虚拟 URL 不在 upsert 的 `urls` 集合内 → 被 stale 判定删除。
@@ -63,12 +61,15 @@ object TvBoxPluginSources {
      */
     suspend fun sync(config: TvBoxConfig, disabledSiteKeys: Set<String> = emptySet()) =
         withContext(IoDispatcher) {
-            runCatching {
                 val dao = AppDbProviders.get().bookSourceDao
-                val sites = config.sites.filter {
-                    // .py 站点无 python 运行时不可取数, 不落虚拟行 (与 hasVirtualRow/kindOf 口径一致)
-                    !it.isPySpider &&
-                        (it.isJarSpider || it.isCmsApi || it.isJsSpider) && it.key !in disabledSiteKeys
+                val sites = config.sites.filter { site ->
+                    when {
+                        site.isJarSpider -> true
+                        site.isNodeSpider || site.isPySpider -> true
+                        site.isJsSpider -> true
+                        site.isCmsApi -> true
+                        else -> false
+                    } && site.key !in disabledSiteKeys
                 }
                 val urls = sites.mapTo(HashSet()) { TvBoxSourceMapper.siteUrlOf(it.key) }
                 val existing = dao.getByGroup(GROUP_NAME)
@@ -93,9 +94,6 @@ object TvBoxPluginSources {
                     // 分类枚举结果有磁盘缓存: 配置重导入即重置, 下次进发现页重新枚举
                     runCatching { (old ?: fresh).clearExploreKindsCache() }
                 }
-            }.onFailure {
-                AppLog.put("TVBox 虚拟书源同步失败", it)
-            }
         }
 
     /** 清理本组全部虚拟行 (配置清除时使用)。 */

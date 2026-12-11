@@ -184,6 +184,10 @@ dependencies {
     // JVM 的 Dispatchers.Main 由本 artifact 经 ServiceLoader 注册到 EDT, 缺失则 withContext(Main) 抛异常
     implementation(libs.kotlinx.coroutines.swing)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.gson)
+    implementation(libs.json)
+    implementation(libs.nanohttpd.nanohttpd)
+    compileOnly("androidx.annotation:annotation:1.9.1")
     // Compose Multiplatform 桌面端 UI (桌面 swing 集成; shared 已用 compose.material, desktop 不引 md3)
     implementation(compose.desktop.currentOs)
     // Compose Multiplatform 资源运行时: 加载 shared/sharedIconResources/drawable/ 下的共享 vector XML 图标

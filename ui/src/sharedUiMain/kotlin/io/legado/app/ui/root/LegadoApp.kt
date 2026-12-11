@@ -48,6 +48,8 @@ import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.showSourceLogin
 import io.legado.app.help.ui.OpenVideoPlayerProvider
 import io.legado.app.help.ui.OpenVideoPlayerProviders
+import io.legado.app.help.compat.CompatModule
+import io.legado.app.help.compat.CompatPackServices
 import io.legado.app.model.ActiveReadBookRegistry
 import io.legado.app.model.AudioPlayShared
 import io.legado.app.model.CheckSourceShared
@@ -80,6 +82,7 @@ import io.legado.app.ui.bookshelf.LocalBookCoverSlot
 import io.legado.app.ui.bookshelf.toCoverBook
 import io.legado.app.ui.browser.WebViewSheetContent
 import io.legado.app.ui.compose.component.AlertButton
+import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.component.AppBottomSheetDialog
 import io.legado.app.ui.compose.component.AppSelectorDialog
 import io.legado.app.ui.compose.component.AppSheetSurface
@@ -108,12 +111,19 @@ import io.legado.app.ui.widget.dialog.PhotoViewOverlayDialog
 import io.legado.app.ui.widget.dialog.decodePhotoOverlayPayload
 import io.legado.app.ui.widget.dialog.photoOverlayTextColor
 import io.legado.app.ui.widget.keyboard.KeyboardAssistsConfigOverlayContent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.loading
 import legado.ui.generated.resources.check_source_config
+import legado.ui.generated.resources.compat_pack_install_request_message
+import legado.ui.generated.resources.compat_pack_install_request_title
+import legado.ui.generated.resources.compat_pack_restart_required
+import legado.ui.generated.resources.confirm
+import legado.ui.generated.resources.cancel
+import legado.ui.generated.resources.retry
 import legado.ui.generated.resources.search_book_key
 import org.jetbrains.compose.resources.stringResource
 
@@ -676,6 +686,111 @@ fun LegadoApp(
             LaunchRequestBus.requests.collect { request ->
                 handleLaunchRequest(request, navigator, capabilities)
             }
+        }
+        CompatPackRequestHost()
+        CatVodDialogHost()
+    }
+}
+
+@Composable
+private fun CompatPackRequestHost() {
+    val service = CompatPackServices.getOrNull() ?: return
+    val requested by service.requested.collectAsState()
+    val packs by service.packs.collectAsState()
+    val scope = rememberCoroutineScope()
+    var installedModule by remember { mutableStateOf<CompatModule?>(null) }
+    var activeInstall by remember { mutableStateOf<CompatModule?>(null) }
+    var installError by remember { mutableStateOf<Pair<CompatModule, String>?>(null) }
+    val confirmText = stringResource(Res.string.confirm)
+    val cancelText = stringResource(Res.string.cancel)
+    val retryText = stringResource(Res.string.retry)
+
+    fun canStart(module: CompatModule): Boolean =
+        activeInstall != module && packs.firstOrNull { it.module == module }?.downloading != true
+
+    fun canStartNow(module: CompatModule): Boolean =
+        activeInstall != module &&
+            service.packs.value.firstOrNull { it.module == module }?.downloading != true
+
+    fun startInstall(module: CompatModule) {
+        if (!canStartNow(module)) return
+        activeInstall = module
+        installError = null
+        installedModule = null
+        scope.launch {
+            try {
+                service.install(module)
+                val installed = service.packs.value.first { it.module == module }
+                val errorMessage = installed.error
+                if (errorMessage != null) installError = module to errorMessage
+                else if (installed.restartRequired) installedModule = module
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                installError = module to (error.message ?: error.toString())
+            } finally {
+                if (activeInstall == module) activeInstall = null
+            }
+        }
+    }
+
+    if (requested != null) {
+        val module = requested!!
+        val pendingRestart = packs.firstOrNull { it.module == module }
+            ?.let { it.installed && it.restartRequired } == true
+        AppAlertDialog(
+            onDismissRequest = { service.dismissRequest() },
+            title = if (pendingRestart) module.title else stringResource(Res.string.compat_pack_install_request_title),
+            message = if (pendingRestart) {
+                stringResource(Res.string.compat_pack_restart_required)
+            } else {
+                stringResource(
+                    Res.string.compat_pack_install_request_message,
+                    module.title,
+                )
+            },
+            okButton = AlertButton(
+                text = confirmText,
+                enabled = pendingRestart || canStart(module),
+                dismissOnClick = false,
+                onClick = {
+                    if (pendingRestart) {
+                        service.dismissRequest()
+                    } else if (canStartNow(module)) {
+                        service.dismissRequest()
+                        startInstall(module)
+                    }
+                },
+            ),
+            cancelButton = AlertButton(
+                text = cancelText,
+                dismissOnClick = false,
+                onClick = { service.dismissRequest() },
+            ),
+        )
+    } else if (installedModule != null) {
+        AppAlertDialog(
+            onDismissRequest = { installedModule = null },
+            title = installedModule!!.title,
+            message = stringResource(Res.string.compat_pack_restart_required),
+            okButton = AlertButton(text = confirmText) { installedModule = null },
+        )
+    } else {
+        installError?.let { (module, message) ->
+            AppAlertDialog(
+                onDismissRequest = { installError = null },
+                title = module.title,
+                message = message,
+                okButton = AlertButton(
+                    text = retryText,
+                    enabled = canStart(module),
+                    dismissOnClick = false,
+                    onClick = {
+                        if (canStartNow(module)) startInstall(module)
+                    },
+                ),
+                cancelButton = AlertButton(text = cancelText) { installError = null },
+            )
         }
     }
 }

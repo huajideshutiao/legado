@@ -6,7 +6,6 @@ import java.util.logging.Logger
 
 /**
  * TVBox 壳 shell 执行工具: 签名与行为逐字对齐 FongMi catvod 模块的 utils.Shell。
- * 目前唯一调用方是 Path.create(File) 里的 Shell.exec("chmod 777 " + file)。
  * 日志走 JUL (与壳类其余日志通道一致)。
  */
 object Shell {

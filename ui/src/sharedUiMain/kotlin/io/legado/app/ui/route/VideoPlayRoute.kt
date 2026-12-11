@@ -5,6 +5,7 @@ import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -19,6 +20,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalViewConfiguration
+import io.legado.app.help.compat.CatVodPlaybackProviders
+import io.legado.app.help.compat.CatVodPlaybackSnapshot
 import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
 import io.legado.app.help.book.changeSourceTo
@@ -218,10 +221,36 @@ fun VideoPlayRoute(
     // 两种全屏互斥, 同时只可能有一种激活; 非栈顶不拦截 (栈内页面全程留在 Composition)
     val backStack by navigator.backStack.collectAsState()
     val isTopEntry = backStack.lastOrNull()?.id == entry.id
+    val playbackOwner = remember(entry.id) { Any() }
     SideEffect {
         if (navigator.backStack.value.lastOrNull()?.id == entry.id) {
             screenModel.platform?.bindCurrentVideo(screenModel.controller)
         }
+    }
+    DisposableEffect(screenModel, playbackOwner, isTopEntry) {
+        if (isTopEntry) {
+            CatVodPlaybackProviders.register(playbackOwner) {
+                if (navigator.backStack.value.lastOrNull()?.id != entry.id) return@register null
+                val controller = screenModel.controller ?: return@register null
+                if (screenModel.platform?.isPlaceholderController(controller) == true) return@register null
+                val shared = screenModel.shared
+                val identity = shared.playbackIdentity ?: return@register null
+                if (identity.key.isEmpty()) return@register null
+                val (position, duration) = controller.playbackPositionFor(identity) ?: return@register null
+                if (shared.playbackIdentity !== identity || screenModel.controller !== controller ||
+                    navigator.backStack.value.lastOrNull()?.id != entry.id
+                ) return@register null
+                CatVodPlaybackSnapshot(
+                    title = identity.title,
+                    episodeName = identity.episodeName,
+                    url = identity.url,
+                    key = identity.key,
+                    position = position,
+                    duration = duration,
+                )
+            }
+        }
+        onDispose { CatVodPlaybackProviders.unregister(playbackOwner) }
     }
 
     // 自动小窗 (openVideoPlayer isFloat=true): saveable「初始意图已接纳」事实在武装时记一次,

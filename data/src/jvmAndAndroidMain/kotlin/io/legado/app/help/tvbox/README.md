@@ -1,6 +1,6 @@
 # TVBox / FongMi 影视源接入（宿主侧）
 
-壳类面 FQCN 在 `data/src/jvmAndAndroidMain/kotlin/com/github/catvod/`（`Spider` / `OkHttp` / `Proxy` / `Init` / `bean` / `utils`），
+壳类面 FQCN 在 `data/src/jvmAndAndroidMain/{kotlin,java}/com/github/catvod/`（`Spider` / `OkHttp` / `Proxy` / `Init` / `bean` / `utils`），
 便于社区 spider jar 以原 FQCN 直接调宿主。
 
 - 配置/装载/站点面：`data/src/jvmAndAndroidMain/kotlin/io/legado/app/help/tvbox/`
@@ -52,9 +52,9 @@ TVBox 站点的 `playerContent` 可能回的不是视频直链，而是**播放�
   `start`（幂等），clear 时 `stop`；分发语义对齐 FongMi `BaseLoader.proxy`：带 siteKey
   按站点 key 找 Spider 实例，否则交 jar 自带 `com.github.catvod.spider.Proxy.proxy(Map)`
   静态方法（do 值由 jar 自己定义，如 B 站的 "bili"）。
-- Android 与桌面同一链路：桌面端 `DesktopTvBoxHostPlatform` 以 URLClassLoader（父加载器为
-  应用类加载器）直载 jar，壳类由宿主 classpath 提供（parent-first），`Proxy.set` 回填的
-  端口对 jar 侧直接可见。
+- Android 与桌面同一链路：桌面端 `DesktopTvBoxHostPlatform` 以 URLClassLoader 直载 jar，
+  父加载器为 `CompatPacks.extensionClassLoader`；壳类由宿主提供（parent-first），
+  `app.cash.quickjs.*` 由独立可选包提供，`Proxy.set` 回填的端口对 jar 侧直接可见。
 
 不需要的组件（对应能力已改为进程内实现，不经 9978）：
 
@@ -68,18 +68,28 @@ TVBox 站点的 `playerContent` 可能回的不是视频直链，而是**播放�
   spider 自己的私有配置，由它自己决定怎么用；宿主不代跑代理、不解释它。个别站点因此取不到
   数据时，缺口在 spider 侧的外发代理，与 9978 链路无关。
 
-## 未实现：JS / Python spider
+## JS、Python 与 Node.js 运行时
 
-配置里 `type` 字段在生态中只标识数据格式（0=xml CMS、1=json CMS、3=spider），**不决定引擎**；
-引擎按 `api` 形态选：`csp_*`=jar spider、含 `.js`=JS spider、`http`=CMS 直连（FongMi `BaseLoader.getSpider` 同语义）。
+配置里的 `type` 标识协议类别，不单独决定解释器；宿主按 `api` 形态分派 JAR、JS、Python、
+Node 或 CMS。JS spider 使用 `TvBoxJsBridge` / `TvBoxJsSpiderLoader` 与现有 QuickJS-NG。
 
-JS spider 由同包兄弟模块 `TvBoxJsBridge` / `TvBoxJsSpiderLoader` 负责；Python spider 未启：
+Python、Node.js 和原版 `app.cash.quickjs` 从 TVBox 管理页显式安装独立可选包：
 
-- **理由一句话**：JS spider 需要的是 TVBox 那套自己封装的 `js` API 面（`spider.js` 里的大量同步
-  HTTP / 加解密 / DOM 行为），与宿主已有的 quickjs 桥不是同一件事，等于另起一套 API 面；
-  Python 则还需要再加一个解释器运行时，收益远不如直接复用宿主既有能力。
-- **替代路径**：这类站点用 legado 自己的**视频书源 JS 规则**表达即可 —— 同样是 JS，且直接跑在
-  宿主的规则引擎上，不需要移植 TVBox 的 JS API 面，也不用为 Python 另引一套运行时。
+- 资源来自 `huajideshutiao/legado` 的 `compat-pack` 预发布，不随默认宿主打包。
+  安装、更新和卸载均在重启后生效；不自动下载、重启或重试先前操作。
+- Android 使用私有 APK，只提供 `armeabi-v7a` / `arm64-v8a`；Node 服务位于非导出的独立进程，
+  新建或恢复进程时必须与宿主代际一致，待重启状态下会明确拒绝。
+  固定上游的 Android Node 为已停止维护的 18.20.4，桌面 Node 由用户环境提供。
+- Desktop 的可选包只提供协议桥：Node JVM 实现与 bootstrap 位于 Node 包，Py4J Java JAR
+  与 Python bridge 位于 Python 包；两包均不附解释器或第三方 site-packages。
+  应用直接调用 PATH 中的 `node`；Python 在 Windows 调用 `python`，Linux/macOS 调用 `python3`。
+  用户须自行准备解释器及 Python 依赖（见 Python 包的 `requirements.txt`），应用不安装依赖、
+  不创建环境、不寻找候选命令或自动切换解释器。Python 使用 `-I`，不读取 user-site；虚拟环境
+  须由应用继承的 PATH 选中。环境缺失或不兼容时沿启动/导入错误通道失败，不承诺任意版本兼容。
+  Python 桥只提供指定的 CatVod 接口，不模拟任意 Chaquopy `java` 导入。
+- 原版 QuickJS 与现有 QuickJS-NG 的类和本地库相互独立；不承诺两者字节码互通，
+  也不将原版 `app.cash.quickjs` 当作 FongMi `QuickJsRuntime.Session`。
+- Android 原生加密壳的桌面执行、未接入的弹幕或 Web UI 扩展不在支持范围内，调用如实失败。
 
 ## 解析站 type≠0 形态（已实现）
 
@@ -97,6 +107,10 @@ JS spider 由同包兄弟模块 `TvBoxJsBridge` / `TvBoxJsSpiderLoader` 负责�
 
 ## 已知遗留
 
+- 宿主 CatVod API 并非完整 FongMi 环境：部分 `Path` 的 `Uri`/`File` 重载、`Auth.Context`
+  及关联认证重载、`Json.link`、Crypto 的 AES-GCM / `randomUrlSafe` 尚未提供；Spider 部分
+  默认响应与固定上游不同，空串 MD5 行为也有差异。调用这些接口的第三方包仍可能失败。
+- DoH 配置接口尚未接入 DoH 解析器，DNS 查询实际使用系统解析；不承诺完整 DoH 能力。
 - 嗅探依赖系统 WebView 可用性（对齐 `io.legado.app.help.http.WebViewUtil.supportsWebView` 的同类前提）；
   CF 挑战需要人工交互的页面无法静默嗅出，会超时失败。
 - type=2/3 聚合依赖站点 jar 内 `com.github.catvod.parser.*` 解析类：只有 JAR spider 站点且其 jar 携带

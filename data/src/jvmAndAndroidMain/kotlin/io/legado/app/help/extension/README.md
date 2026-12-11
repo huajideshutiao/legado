@@ -11,7 +11,7 @@
 
 - 识别：包 feature `tachiyomi.extension`；元数据 `tachiyomi.extension.class`（分号分隔、`.`开头相对包名）、`.factory`、`.nsfw`、`tachiyomix.name`、`tachiyomix.extensionLib`、`tachiyomix.contentWarning`。
 - lib 版本白名单：漫画 [1.4, 1.6]；Aniyomi 视频 [14, 17]。
-- 类加载：API 27+ `DelegateLastClassLoader`，低版本 child-first 回退；单扩展失败隔离（NotLoaded.Failed）。
+- 类加载：Android 使用自有 child-first `PathClassLoader`；宿主交互类型固定父加载身份，扩展私有实现优先从扩展解析；单扩展失败隔离（NotLoaded.Failed）。
 - 签名：纯 v2/v3 APK Signing Block（无 META-INF jar 签名块），必须走 API 28+ signingInfo 分支，SHA-256 hex。
 
 ## 已知缺口与关键决策
@@ -41,6 +41,6 @@
 
 ## 已知遗留（生态扩展）
 
-- TVBox：Python(type 2) spider 未接；parse=1 网页嗅探已实现（Android WebView，桌面走 DesktopWebViewEngine/DesktopTvBoxSniffer，引擎全不可用时如实报错，直链与 json 解析不受影响）；本地代理 9978 已接（TvBoxLocalProxy，两端同链路，见 help/tvbox/README.md），部分站点 socks5 外发代理宿主不代跑；fastjson 未引入（旧 jar 会 NCDFE，CVE 风险）；旧壳 SpiderReq/SpiderUrl（依赖 rxhttp）；生产入口已接（Android App.onCreate / 桌面 DesktopCore 均注册平台钩子并调 TvBoxManager.init）。
+- TVBox：Python / Node.js spider 和原版 `app.cash.quickjs` 使用独立可选运行时，安装与限制见 `help/tvbox/README.md`；parse=1 网页嗅探已实现（Android WebView，桌面走 DesktopWebViewEngine/DesktopTvBoxSniffer，引擎全不可用时如实报错，直链与 json 解析不受影响）；本地代理 9978 已接（TvBoxLocalProxy，两端同链路，见 help/tvbox/README.md），部分站点 socks5 外发代理宿主不代跑；fastjson 未引入（旧 jar 会 NCDFE，CVE 风险）；旧壳 SpiderReq/SpiderUrl（依赖 rxhttp）；生产入口已接（Android App.onCreate / 桌面 DesktopCore 均注册平台钩子并调 TvBoxManager.init）。
 - Kotatsu parsers（1000+ 源，maven 直依赖即可接入，社区 fork 活跃）：未启动。
 - 真机链路：Comic Fury 全链路在部分网络下 TLS 被中断（环境因素）；iyf 搜索期扩展内 lazy NPE（需对照其源码定位）。

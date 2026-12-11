@@ -41,8 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 而界面层单向依赖数据层。
  *
  * 平台依赖经 provider 注入: 目录走 [AppFilesDirs] (Android=filesDir, 桌面=
- * {dataRoot}/files, tvbox/ 布局两端一致), jar 装载/引导脚本/上下文走
- * [TvBoxPlatforms] (Android=DexClassLoader+assets, 桌面=URLClassLoader+classpath)。
+ * {dataRoot}/files, tvbox/ 布局两端一致), jar 装载/引导脚本/上下文由各平台实现。
  *
  * 配置来源列表 (多路添加/删除/切换) 是 UI 层自持的增面: TvBoxManager 只持久化当前
  * 生效的一份 (filesDir/tvbox/config.json + config_url.txt), 这里另存 sources.json
@@ -116,8 +115,7 @@ class JvmTvBoxPlatform : TvBoxService {
                     "配置地址需为 http(s)/file 链接: $trimmed"
                 }
                 // 虚拟行的落库/回收由 TvBoxManager → TvBoxPluginSources 负责, 这里只拉+切+记来源
-                val config = TvBoxManager.setConfigFromUrl(trimmed)
-                check(config.sites.isNotEmpty()) { "配置未解析出站点: $trimmed" }
+                TvBoxManager.setConfigFromUrl(trimmed)
                 addSource(trimmed)
                 activeSource = trimmed
                 lastError = null
@@ -215,18 +213,19 @@ class JvmTvBoxPlatform : TvBoxService {
     private fun siteOf(siteKey: String): TvBoxSite? =
         TvBoxManager.config?.sites?.firstOrNull { it.key == siteKey && hasVirtualRow(it) }
 
-    /** 与 TvBoxPluginSources.sync 的准入口径一致: JAR/JS/CMS 三种才落虚拟行 (.py 站点排除)。 */
+    /** 仅支持站点可切; Python/Node 即使尚未安装运行时也保留入口并在取数时提示。 */
     private fun hasVirtualRow(site: TvBoxSite): Boolean =
-        !site.isPySpider && (site.isJarSpider || site.isJsSpider || site.isCmsApi)
+        site.isNodeSpider || site.isPySpider || site.isJarSpider || site.isJsSpider || site.isCmsApi
 
     /**
      * 站点形态 (决定 UI 的标记与开关可见性): .py 与 CMS 判定都必须在 HTTP 形态之上 ——
      * 相对 js/py api 解析后是 http URL, 会同时命中 isCmsApi, 但真实形态是 JS/Python Spider。
      */
     private fun kindOf(site: TvBoxSite): TvBoxSiteKind = when {
-        site.isJarSpider -> TvBoxSiteKind.JAR
-        site.isPySpider -> TvBoxSiteKind.OTHER
+        site.isNodeSpider -> TvBoxSiteKind.NODE
+        site.isPySpider -> TvBoxSiteKind.PYTHON
         site.isJsSpider -> TvBoxSiteKind.JS
+        site.isJarSpider -> TvBoxSiteKind.JAR
         site.isCmsApi -> TvBoxSiteKind.CMS
         else -> TvBoxSiteKind.OTHER
     }

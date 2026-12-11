@@ -9,6 +9,7 @@ import android.os.Bundle
 open class Activity : ContextWrapper() {
 
     private var finished: Boolean = false
+    private var destroyed: Boolean = false
 
     protected open fun onCreate(savedInstanceState: Bundle?) {
     }
@@ -26,6 +27,7 @@ open class Activity : ContextWrapper() {
     }
 
     protected open fun onDestroy() {
+        destroyed = true
     }
 
     open fun finish() {
@@ -33,6 +35,8 @@ open class Activity : ContextWrapper() {
     }
 
     open fun isFinishing(): Boolean = finished
+
+    open fun isDestroyed(): Boolean = destroyed
 
     open fun getIntent(): Intent = Intent()
 

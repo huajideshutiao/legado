@@ -68,10 +68,16 @@ enum class TvBoxSiteKind {
     /** api 含 .js: JS Spider 站点 */
     JS,
 
+    /** api 以 node: 开头, 需要可选 Node.js Runtime */
+    NODE,
+
+    /** api 含 .py, 需要可选 Python Runtime */
+    PYTHON,
+
     /** http 开头: 苹果 CMS 直连站 */
     CMS,
 
-    /** 其余 (如 Python 遗留站), 不落虚拟行 */
+    /** 其余无宿主运行时的站点, 不落虚拟行 */
     OTHER,
 }
 

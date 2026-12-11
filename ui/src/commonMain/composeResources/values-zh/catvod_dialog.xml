@@ -1,0 +1,9 @@
+<resources>
+    <string name="dialog_processing">处理中…</string>
+    <string name="dialog_image">图片</string>
+    <string name="dialog_required">必填</string>
+    <string name="dialog_min_length">至少输入 %1$d 个字符</string>
+    <string name="dialog_max_length">最多输入 %1$d 个字符</string>
+    <string name="dialog_min_choices">至少选择 %1$d 项</string>
+    <string name="dialog_max_choices">最多选择 %1$d 项</string>
+</resources>

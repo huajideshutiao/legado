@@ -9,7 +9,8 @@ import org.json.JSONObject
  * {"spider":"<jar url>;md5;<md5>","sites":[{"key","name","type","api","ext","jar",
  *   "searchable","filterable","quickSearch","timeout","header","playUrl",...}]}
  *
- * 站点形态由 api 判定 (不依赖 type): csp_=JAR Spider, 含 .js=JS Spider, http=CMS 直连。
+ * 站点形态由 api 判定 (node:=Node Runtime, .py=Python Runtime, csp_=JAR Spider, 含 .js=JS Spider,
+ * http=CMS 直连)。站点未声明 jar 时回退全局 spider 字段。
  * type 字段在生态里只标识数据格式 (0=xml CMS, 1=json CMS, 3=spider), 与引擎选择无关
  * (FongMi BaseLoader.getSpider 亦只看 api)。站点未声明 jar 时回退全局 spider 字段。
  */
@@ -38,10 +39,12 @@ data class TvBoxSite(
      */
     val isJsSpider: Boolean get() = api.contains(".js")
 
+    /** Node Spider (FongMi BaseLoader.isNode 同语义: api 以 `node:` 开头)。 */
+    val isNodeSpider: Boolean get() = api.startsWith("node:")
+
     /**
-     * Python spider 站点 (FongMi BaseLoader.isPy 同语义: api.contains(".py")),
-     * 判定次序须在 .js/CMS 之前。本项目无 python 运行时, 只做准入排除:
-     * 若放行到 CMS 分支, py 源码文本会被当 JSON 解析而炸出难排查的 JSONException。
+     * Python spider 站点 (FongMi BaseLoader.isPy 同语义: api.contains(".py"));
+     * 必须在 CMS 之前判定, 相对模块 URL 转成 http 后仍走 Python 运行时。
      */
     val isPySpider: Boolean get() = api.contains(".py")
 

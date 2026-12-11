@@ -891,6 +891,17 @@
     <string name="tvbox_searchable">検索可</string>
     <string name="tvbox_filterable">絞り込み可</string>
     <string name="tvbox_jars">Spider ジャー</string>
+    <string name="compat_pack_section">互換パック</string>
+    <string name="compat_pack_install">インストール</string>
+    <string name="compat_pack_update">更新</string>
+    <string name="compat_pack_uninstall">アンインストール</string>
+    <string name="compat_pack_installed">インストール済み</string>
+    <string name="compat_pack_downloading">ダウンロード中…</string>
+    <string name="compat_pack_download_progress">%1$d / %2$d バイト</string>
+    <string name="compat_pack_restart_required">再起動後に有効</string>
+    <string name="compat_pack_install_request_title">実行環境がありません</string>
+    <string name="compat_pack_install_request_message">%1$s 実行環境がインストールされていません。今すぐインストールしますか？利用にはアプリの再起動が必要です。現在の操作は自動的に再試行されません。</string>
+    <string name="compat_pack_remove_confirm">%1$s を削除しますか？変更を適用するにはアプリの再起動が必要です。</string>
     <string name="tvbox_jar_idle">未ダウンロード</string>
     <string name="tvbox_jar_loading">読込中</string>
     <string name="tvbox_jar_ready">利用可</string>

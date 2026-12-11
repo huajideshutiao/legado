@@ -1,5 +1,6 @@
 package io.legado.app
 
+import android.app.ActivityManager
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationChannel
@@ -94,8 +95,11 @@ import io.legado.app.model.script.JsEngines
 import io.legado.app.model.script.registerAndroidJsEngines
 import io.legado.app.model.webBook.registerAndroidBookInfoRefresher
 import io.legado.app.help.tvbox.AndroidTvBoxHostPlatform
+import io.legado.app.help.tvbox.AndroidTvBoxRuntime
 import io.legado.app.help.tvbox.AndroidTvBoxSniffer
 import io.legado.app.help.registerComposeResourceBytesProvider
+import io.legado.app.help.compat.AndroidCompatPackPlatform
+import io.legado.app.help.compat.CompatPacks
 import io.legado.app.help.tvbox.TvBoxPlatforms
 import io.legado.app.help.tvbox.TvBoxSniffPlatforms
 import io.legado.app.model.tvbox.TvBoxManager
@@ -139,6 +143,7 @@ class App : Application() {
     }
 
     private lateinit var oldConfig: Configuration
+    private val nodeProcess by lazy(::isTvBoxNodeProcess)
 
     override fun onCreate() {
         super.onCreate()
@@ -148,6 +153,10 @@ class App : Application() {
         // WebView 内核的 UI 线程初始化改成 ASYNC 分片 (见 configureWebViewStartUpMode)。
         // 必须排在任何 WebView API 之前 (全进程一次生效, 须在任何 WebView 访问前)
         configureWebViewStartUpMode(this)
+        if (nodeProcess) {
+            AndroidTvBoxRuntime.initializeNodeProcess(this)
+            return
+        }
         // Android-KMP library 不生成 BuildConfig，由宿主注入 ApplicationInfo 可调试状态。
         registerAndroidDebugState(this)
         // 注册 shared 模块的 ApplicationContext, 供 commonMain 的 stringRes(resId) 使用
@@ -165,6 +174,7 @@ class App : Application() {
         // content scheme 路径返回 null (PFD 获取失败, EpubFile 记录错误日志)
         registerEpubApplicationContext(this)
         registerAndroidAppFilesDir(instance)
+        CompatPacks.register(AndroidCompatPackPlatform(this))
         // 注册真实屏幕尺寸 context (含状态栏的全屏, 供壁纸/启动图烘焙取全屏比例; 与内容区
         // ScreenInfoProvider 语义不同, 见 AndroidRealScreen 注释)
         registerAndroidRealScreen(instance)
@@ -393,12 +403,25 @@ class App : Application() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun isTvBoxNodeProcess(): Boolean {
+        val processName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Application.getProcessName()
+        } else {
+            (getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).runningAppProcesses
+                ?.firstOrNull { it.pid == android.os.Process.myPid() }
+                ?.processName
+        }
+        return processName == "$packageName:node"
+    }
+
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(AppContextWrapper.wrap(base))
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (nodeProcess) return
         val diff = newConfig.diff(oldConfig)
         if ((diff and ActivityInfo.CONFIG_UI_MODE) != 0) {
             applyDayNight(this)

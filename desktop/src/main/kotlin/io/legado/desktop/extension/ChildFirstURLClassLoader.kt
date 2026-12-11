@@ -3,6 +3,7 @@
 // 扩展引用的宿主兼容层 (eu.kanade.tachiyomi.** / okhttp / injekt / android.* stub) 从 parent 落地。
 package io.legado.desktop.extension
 
+import io.legado.app.help.extension.isSharedExtensionClass
 import java.net.URL
 import java.net.URLClassLoader
 
@@ -11,22 +12,22 @@ class ChildFirstURLClassLoader(
     parent: ClassLoader,
 ) : URLClassLoader(urls, parent) {
 
-    override fun loadClass(name: String, resolve: Boolean): Class<*> {
+    override fun loadClass(name: String, resolve: Boolean): Class<*> = synchronized(getClassLoadingLock(name)) {
         findLoadedClass(name)?.let {
             if (resolve) resolveClass(it)
-            return it
+            return@synchronized it
         }
-
+        if (isSharedExtensionClass(name)) return@synchronized parent.loadClass(name)
         if (!name.startsWithAny(BOOT_PREFIXES)) {
             try {
                 val self = findClass(name)
                 if (resolve) resolveClass(self)
-                return self
+                return@synchronized self
             } catch (_: ClassNotFoundException) {
-                // 扩展 jar 没有该类, 落到 parent (宿主兼容层/依赖)
+                // 扩展私有 jar 没有该类时才委派宿主。
             }
         }
-        return super.loadClass(name, resolve)
+        super.loadClass(name, resolve)
     }
 
     private fun String.startsWithAny(prefixes: List<String>): Boolean = prefixes.any { startsWith(it) }

@@ -49,6 +49,9 @@
 -include ../foundation/consumer-rules.pro
 -include ../modules/quickjs/consumer-rules.pro
 
+# Py4J 按 Python 资源中的 FQCN/方法名绑定这些宿主回调。
+-keep class io.legado.desktop.help.tvbox.Python** { *; }
+
 # AnalyzeRuleCore 下沉 commonMain 后无法用 androidx @Keep (无 common 变体), 按类名 keep (JS 反射调用其方法)
 -keep,allowoptimization class io.legado.app.model.analyzeRule.AnalyzeRuleCore { *; }
 

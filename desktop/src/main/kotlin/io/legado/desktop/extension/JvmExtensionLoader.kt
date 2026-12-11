@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.animesource.AnimeSourceFactory
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
+import io.legado.app.help.compat.CompatPacks
 import io.legado.app.help.extension.ExtensionManifestContract
 import io.legado.app.help.extension.isValidExtensionPackageName
 import io.legado.app.help.extension.safeExtensionFileNameSegment
@@ -167,7 +168,7 @@ object JvmExtensionLoader {
         val classLoader = try {
             ChildFirstURLClassLoader(
                 jarFiles.map { it.toURI().toURL() }.toTypedArray(),
-                JvmExtensionLoader::class.java.classLoader,
+                CompatPacks.extensionClassLoader,
             )
         } catch (e: Exception) {
             return notLoaded(

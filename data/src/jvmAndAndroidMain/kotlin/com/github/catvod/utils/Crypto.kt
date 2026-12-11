@@ -1,5 +1,6 @@
 package com.github.catvod.utils
 
+import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -58,6 +59,11 @@ object Crypto {
     @JvmStatic
     @Throws(IOException::class)
     fun sha256(file: File?): ByteArray = digest(file, newDigest(SHA_256))
+
+    /** 来源：FongMi/TV cdc311120b03c310f8b475ae89108b6e178a052d，GPL-3.0。 */
+    @JvmStatic
+    fun sha256(value: String?): String =
+        if (value == null) "" else toHex(newDigest(SHA_256).digest(value.toByteArray(StandardCharsets.UTF_8)))
 
     @JvmStatic
     fun newDigest(algorithm: String?): MessageDigest = try {
@@ -155,7 +161,7 @@ object Crypto {
         val end = if (publicKey) "-----END PUBLIC KEY-----" else "-----END PRIVATE KEY-----"
         val key = value.replace("\r", "").replace("\n", "").replace(begin, "").replace(end, "")
         val factory = KeyFactory.getInstance("RSA")
-        val bytes = java.util.Base64.getMimeDecoder().decode(key)
+        val bytes = Base64.decode(key, Base64.DEFAULT)
         return if (publicKey) factory.generatePublic(X509EncodedKeySpec(bytes)) else factory.generatePrivate(PKCS8EncodedKeySpec(bytes))
     }
 
@@ -200,13 +206,13 @@ object Crypto {
     /** base64 入参 (URL_SAFE 变体容错: '-'/'_' 归一回标准字母表; 解码宽容空白/缺补位)。 */
     private fun decode(input: String, base64: Boolean): ByteArray =
         if (base64) {
-            java.util.Base64.getMimeDecoder().decode(input.replace('_', '/').replace('-', '+'))
+            Base64.decode(input.replace('_', '/').replace('-', '+'), Base64.DEFAULT)
         } else {
             input.toByteArray(StandardCharsets.UTF_8)
         }
 
     private fun encode(output: ByteArray, base64: Boolean): String =
-        if (base64) java.util.Base64.getEncoder().encodeToString(output) else String(output, StandardCharsets.UTF_8)
+        if (base64) Base64.encodeToString(output, Base64.NO_WRAP) else String(output, StandardCharsets.UTF_8)
 
     private fun toHex(bytes: ByteArray): String {
         val result = CharArray(bytes.size * 2)

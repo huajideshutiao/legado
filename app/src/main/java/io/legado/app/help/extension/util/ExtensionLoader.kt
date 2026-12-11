@@ -17,6 +17,7 @@ import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
 import io.legado.app.constant.AppLog
+import io.legado.app.help.compat.CompatPacks
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.extension.EXTENSION_ICON_MAX_PIXEL_SIZE
 import io.legado.app.help.extension.ExtensionApkInfo
@@ -416,7 +417,7 @@ internal object ExtensionLoader {
         }
 
         val classLoader = try {
-            DelegateLastClassLoaderCompat(appInfo.sourceDir, null, context.classLoader)
+            DelegateLastClassLoaderCompat(appInfo.sourceDir, null, CompatPacks.extensionClassLoader)
         } catch (e: Exception) {
             AppLog.put("扩展类加载器创建失败: $extName ($pkgName)", e)
             return notLoaded(

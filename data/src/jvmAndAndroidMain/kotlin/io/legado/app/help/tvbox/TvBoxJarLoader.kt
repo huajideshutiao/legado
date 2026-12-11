@@ -2,10 +2,13 @@ package io.legado.app.help.tvbox
 
 import com.github.catvod.Init
 import com.github.catvod.crawler.Spider
+import com.github.catvod.net.Net
 import com.github.catvod.net.OkHttp
 import com.github.catvod.utils.Crypto
+import com.github.catvod.utils.Local
 import com.github.catvod.utils.Path
 import io.legado.app.constant.AppLog
+import io.legado.app.help.compat.CatVodRuntimeHosts
 import io.legado.app.utils.FileUtilsBase
 import io.legado.app.utils.atomicWriteTempPath
 import okhttp3.Request
@@ -22,7 +25,7 @@ import java.util.concurrent.ConcurrentHashMap
  *   父加载器为宿主; 桌面=URLClassLoader), jar 内引用的壳类 (com.github.catvod.*)
  *   由宿主 classpath 提供 —— tachiyomi 兼容层同款 compileOnly 面;
  * - 装载后按生态惯例回调 jar 内 com.github.catvod.spider.Init.init(Context) (存在时);
- * - 站点类按 api "csp_Xxx" → "com.github.catvod.spider.Xxx" 实例化, 写 siteKey 后 init(context, ext)。
+ * - 站点类按 api "csp_Xxx" → "com.github.catvod.spider.Xxx" 实例化, 注入 siteKey、net、local 后 init(context, ext)。
  *
  * 全部方法阻塞式 IO, 调用方须在 IoDispatcher 上。
  */
@@ -67,9 +70,18 @@ internal object TvBoxJarLoader {
                     loader.loadClass(name)
                 }
                 val instance = cls.getDeclaredConstructor().newInstance() as Spider
-                instance.siteKey = site.key
-                instance.init(TvBoxPlatforms.get().appContext, site.ext)
-                instance
+                try {
+                    instance.siteKey = site.key
+                    instance.net = Net(CatVodRuntimeHosts.cookies(), site.key)
+                    instance.local = Local(site.key)
+                    instance.init(TvBoxPlatforms.get().appContext, site.ext)
+                    instance
+                } catch (error: Throwable) {
+                    runCatching { releaseSpider(instance) }
+                        .exceptionOrNull()
+                        ?.let { if (it !== error) error.addSuppressed(it) }
+                    throw error
+                }
             } catch (e: LinkageError) {
                 // 缺依赖类/字节码坏/native 链接失败: 收敛成带类名的可读错误 (Error 族裸穿会淹没原因)
                 jarLinkageFailure("TVBox spider 装载失败 (${site.name} / csp_$name)", e)
@@ -119,12 +131,29 @@ internal object TvBoxJarLoader {
 
     /** 销毁全部 Spider 并清缓存 (换配置/退出场景)。 */
     fun clear() {
-        spiders.values.forEach { runCatching { it.destroy() } }
+        spiders.values.forEach { runCatching { releaseSpider(it) } }
         spiders.clear()
         loaders.clear()
         methods.clear()
         recent = null
         locks.clear()
+    }
+
+    private fun releaseSpider(spider: Spider) {
+        var failure: Throwable? = null
+        try {
+            spider.close()
+        } catch (error: Throwable) {
+            failure = error
+        }
+        try {
+            spider.destroy()
+        } catch (error: Throwable) {
+            val primary = failure
+            if (primary == null) failure = error
+            else if (primary !== error) primary.addSuppressed(error)
+        }
+        failure?.let { throw it }
     }
 
     private fun loaderFor(jarSpec: String): ClassLoader {

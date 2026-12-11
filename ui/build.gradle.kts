@@ -64,6 +64,7 @@ fun KotlinDependencyHandler.sharedJvmAndroidDeps() {
     api(project(":modules:quickjs"))
     api(sharedLibs.findLibrary("okhttp").get())
     implementation(sharedLibs.findLibrary("coil3-network-okhttp").get())
+    implementation("com.google.zxing:core:3.5.3")
 }
 
 kotlin {

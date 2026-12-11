@@ -4,6 +4,8 @@ import com.github.catvod.Init
 import com.github.catvod.crawler.Spider
 import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
+import io.legado.app.help.compat.CompatModule
+import io.legado.app.help.compat.CompatPacks
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.deleteOrphanAtomicWriteTempFiles
 import io.legado.app.help.file.AppFilesDirs
@@ -20,8 +22,12 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.atomicWriteTempPath
 import io.legado.app.utils.isAtomicWriteTempName
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -51,6 +57,9 @@ object TvBoxManager {
 
     /** 磁盘配置装载与写入的串行锁: setConfig/clear/setSiteAdded 与启动重载互斥。 */
     private val configLock = Mutex()
+
+    @Volatile
+    private var nodePrepared = false
 
     private val scope = CoroutineScope(SupervisorJob() + IoDispatcher)
 
@@ -104,8 +113,13 @@ object TvBoxManager {
         // 真实端口地址 (com.github.catvod.Proxy.getPort), 顺序颠倒会拿到 -1
         if (!TvBoxLocalProxy.start { proxyDispatch(it) }) return
         val baseUrl = File(dir, "config_url.txt").takeIf { it.isFile }?.readText()?.trim()
-        runCatching { config = TvBoxConfig.parse(file.readText(), baseUrl) }
-            .onFailure { AppLog.put("TVBox 配置重载失败", it) }
+        runCatching {
+            val parsed = TvBoxConfig.parse(file.readText(), baseUrl)
+            AppDbProviders.get().runInTransactionSuspending {
+                TvBoxPluginSources.sync(parsed, disabledSitesCache)
+            }
+            config = parsed
+        }.onFailure { AppLog.put("TVBox 配置重载失败", it) }
     }
 
     /**
@@ -119,26 +133,94 @@ object TvBoxManager {
     /** 设置配置 (json 原文), 持久化并同步虚拟书源行; [baseUrl] 用于相对路径解析。 */
     suspend fun setConfig(json: String, baseUrl: String? = null): TvBoxConfig = withContext(IoDispatcher) {
         configLock.withLock {
-            check(TvBoxLocalProxy.start { proxyDispatch(it) }) {
-                "TVBox 本地代理启动失败, 端口 9978-9998 均不可用, 配置无法导入"
-            }
-            // 解析成功后才落盘: 非法 JSON 覆写磁盘会让下次冷启动整体静默失效
+            startProxy()
             val parsed = TvBoxConfig.parse(json, baseUrl)
-            val dir = tvBoxDir()
-            dir.mkdirs()
-            writeTextAtomically(File(dir, "config.json"), json)
-            writeTextAtomically(File(dir, "config_url.txt"), baseUrl.orEmpty())
-            config = parsed
-            TvBoxPluginSources.sync(parsed, disabledSitesCache)
+            commitConfig(json, parsed)
+            TvBoxPlatforms.get().clearRuntimeSpiders()
+            TvBoxPlatforms.get().clearNodeRuntime()
+            nodePrepared = false
             parsed
         }
     }
 
-    /** 从 URL 拉取配置 (走壳 OkHttp, 信任全部证书, 与 jar 内请求环境一致)。 */
+    private fun startProxy() {
+        check(TvBoxLocalProxy.start { proxyDispatch(it) }) {
+            "TVBox 本地代理启动失败, 端口 9978-9998 均不可用, 配置无法导入"
+        }
+    }
+
+    private suspend fun commitConfig(
+        json: String,
+        parsed: TvBoxConfig,
+        accept: suspend () -> Unit = {},
+    ) {
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            val dir = tvBoxDir().apply { mkdirs() }
+            val jsonFile = File(dir, "config.json")
+            val urlFile = File(dir, "config_url.txt")
+            val oldJson = jsonFile.takeIf { it.isFile }?.readText()
+            val oldUrl = urlFile.takeIf { it.isFile }?.readText()
+            try {
+                AppDbProviders.get().runInTransactionSuspending {
+                    writeTextAtomically(jsonFile, json)
+                    writeTextAtomically(urlFile, parsed.baseUrl)
+                    TvBoxPluginSources.sync(parsed, disabledSitesCache)
+                    accept()
+                }
+                config = parsed
+            } catch (error: Throwable) {
+                for ((file, old) in listOf(jsonFile to oldJson, urlFile to oldUrl)) {
+                    try {
+                        if (old == null) deleteWithLeftovers(file) else writeTextAtomically(file, old)
+                    } catch (restore: Throwable) {
+                        if (restore !== error) error.addSuppressed(restore)
+                    }
+                }
+                throw error
+            }
+        }
+    }
+
+    /** 从 URL 拉取配置；Node bundle 与普通 JSON 导入共用配置串行锁。 */
     suspend fun setConfigFromUrl(url: String): TvBoxConfig = withContext(IoDispatcher) {
+        configLock.withLock { setConfigFromUrlLocked(url) }
+    }
+
+    private suspend fun setConfigFromUrlLocked(url: String): TvBoxConfig {
+        val platform = TvBoxPlatforms.get()
+        if (platform.isNodeConfig(url)) {
+            CompatPacks.require(CompatModule.NODEJS)
+            nodePrepared = false
+            val pending = platform.loadNodeConfig(url)
+            val candidate = try {
+                startProxy()
+                val parsed = TvBoxConfig.parse(pending.json, url)
+                check(parsed.sites.isNotEmpty()) { "Node 配置未解析出站点: $url" }
+                platform.clearRuntimeSpiders()
+                commitConfig(pending.json, parsed) { platform.acceptNodeConfig(pending) }
+                parsed
+            } catch (e: Throwable) {
+                try {
+                    platform.failNodeConfig(pending)
+                } catch (failure: Throwable) {
+                    if (failure !== e) e.addSuppressed(failure)
+                }
+                throw e
+            }
+            nodePrepared = true
+            return candidate
+        }
         val json = com.github.catvod.net.OkHttp.string(url)
         check(json.isNotBlank()) { "TVBox 配置拉取为空: $url" }
-        setConfig(json, url)
+        startProxy()
+        val parsed = TvBoxConfig.parse(json, url)
+        check(parsed.sites.isNotEmpty()) { "TVBox 配置未解析出站点: $url" }
+        platform.clearRuntimeSpiders()
+        nodePrepared = false
+        platform.clearNodeRuntime()
+        commitConfig(json, parsed)
+        return parsed
     }
 
     fun siteOf(siteKey: String): TvBoxSite? = config?.sites?.firstOrNull { it.key == siteKey }
@@ -148,9 +230,10 @@ object TvBoxManager {
     fun proxyDispatch(params: Map<String, String>): Array<Any?>? {
         params["siteKey"]?.let { key ->
             TvBoxJarLoader.spiderBySiteKey(key)?.let { return it.proxy(params) }
+            TvBoxPlatforms.get().runtimeSpiderBySiteKey(key)?.let { return it.proxy(params) }
             val cfg = config ?: return null
             val site = cfg.sites.firstOrNull { it.key == key } ?: return null
-            if (!site.isJsSpider) return null
+            if (site.isNodeSpider || site.isPySpider || !site.isJsSpider) return null
             return jsLoader.getSpider(site, cfg.baseUrl).proxy(params)
         }
         return TvBoxJarLoader.proxyDispatch(params)
@@ -188,6 +271,14 @@ object TvBoxManager {
     /** 解析站点并取 Spider (jar 缺失/站点非 csp_ 时抛出, 委派层收敛为取数错误)。 */
     suspend fun spiderFor(siteKey: String): Pair<TvBoxSite, Spider> = withContext(IoDispatcher) {
         awaitLoaded()
+        configLock.withLock {
+            val current = config ?: error("TVBox 配置未加载")
+            if (siteOf(siteKey)?.isNodeSpider == true && !nodePrepared &&
+                TvBoxPlatforms.get().isNodeConfig(current.baseUrl)
+            ) {
+                setConfigFromUrlLocked(current.baseUrl)
+            }
+        }
         val cfg = config ?: error("TVBox 配置未加载")
         val site = siteOf(siteKey) ?: error("TVBox 站点不存在: $siteKey")
         spiderFor(site, cfg.spider)
@@ -196,15 +287,23 @@ object TvBoxManager {
     /** 指定站点取 Spider (jar 规格由站点声明回退全局 spider; 多配置并存时用此重载)。 */
     suspend fun spiderFor(site: TvBoxSite, globalSpider: String): Pair<TvBoxSite, Spider> =
         withContext(IoDispatcher) {
-            // 判定次序与 FongMi BaseLoader.getSpider 一致: .py → .js → csp_ → null。
-            // JS 必须排在 CMS 之前: api 解析后是绝对 http URL (如 .../cat/js/x.js),
-            // 只看 "http 开头" 会把 JS 站点误判成 CMS 直连站。
-            //
-            // Python Spider: api 指向 .py (FongMi BaseLoader.isPy 同语义), 判定须在 .js/CMS 之前。
-            // 本项目无 python 运行时, 如实报错 —— 决不能落进下方 CMS 分支: py 源码里
-            // "import" 开头的文本会被 CMS 侧当 JSON 解析, 炸出与真实原因无关的 JSONException。
+            // Node、Python 和 JS 的判定必须在 URL 型 CMS 之前：相对 API 转成绝对 HTTP URL 后仍属 runtime。
+            val runtime = TvBoxPlatforms.get()
+            if (site.isNodeSpider) {
+                CompatPacks.require(CompatModule.NODEJS)
+                val spider = runInterruptible(IoDispatcher) {
+                    runtime.newRuntimeSpider(CompatModule.NODEJS, site, config?.baseUrl.orEmpty())
+                }
+                spider.siteKey = site.key
+                return@withContext site to spider
+            }
             if (site.isPySpider) {
-                error("TVBox 站点为 Python spider (.py), 本轮不支持: ${site.name} (${site.api})")
+                CompatPacks.require(CompatModule.PYTHON)
+                val spider = runInterruptible(IoDispatcher) {
+                    runtime.newRuntimeSpider(CompatModule.PYTHON, site, config?.baseUrl.orEmpty())
+                }
+                spider.siteKey = site.key
+                return@withContext site to spider
             }
             // JS Spider: api 指向 .js 模块 (FongMi BaseLoader.isJs 同语义), 无需 jar
             if (site.isJsSpider) {
@@ -231,6 +330,9 @@ object TvBoxManager {
             TvBoxLocalProxy.stop()
             TvBoxJarLoader.clear()
             jsLoader.destroyAll()
+            TvBoxPlatforms.get().clearRuntimeSpiders()
+            TvBoxPlatforms.get().clearNodeRuntime()
+            nodePrepared = false
             config = null
             // 关闭集合与配置同生命周期: 站点 key 只在所属配置里有意义, 换配置后旧 key 会误关
             // 新配置的同名站点, 故随配置一并清 (磁盘 sites.json 同时删)
@@ -238,6 +340,7 @@ object TvBoxManager {
             File(tvBoxDir(), "sites.json").delete()
             // 磁盘配置一并清除: 仅清内存会下次启动 init 重放 (removeSource 等调用方不再需要先 setConfig 兜底)
             deleteWithLeftovers(File(tvBoxDir(), "config.json"))
+            deleteWithLeftovers(File(tvBoxDir(), "config_url.txt"))
         }
     }
 

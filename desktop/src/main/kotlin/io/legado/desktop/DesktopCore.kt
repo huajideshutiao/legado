@@ -12,6 +12,7 @@ import io.legado.app.help.StartupMaintenanceShared
 import io.legado.app.help.book.BookHelpProviders
 import io.legado.app.help.book.BookImageStorageProviders
 import io.legado.app.help.book.BookStorageProviders
+import io.legado.app.help.compat.CompatPacks
 import io.legado.app.help.book.JvmBookImageStorage
 import io.legado.app.help.book.JvmBookStorage
 import io.legado.app.help.book.JvmLocalBookLocator
@@ -65,6 +66,7 @@ import io.legado.desktop.help.book.DesktopBookHelpAccessor
 import io.legado.desktop.help.book.DesktopZipFileWrapperFactory
 import io.legado.desktop.help.book.registerDesktopBookshelfManagePlatform
 import io.legado.desktop.help.changecover.DesktopCoverStorageService
+import io.legado.desktop.help.compat.DesktopCompatPackPlatform
 import io.legado.desktop.help.changesource.registerDesktopChangeBookSourcePlatform
 import io.legado.desktop.help.config.registerDesktopPasswordProvider
 import io.legado.desktop.help.initDesktopDefaultData
@@ -246,6 +248,8 @@ object DesktopCore {
         UpdateBookCallbacks.registerDefault(DesktopUpdateBookCallback)
         // 注册桌面端 AppFilesDir (~/.legado/files), 供 BackupShared/RestoreShared 与配置存储 (filesDir 文件) 共用; 早于配置注册 (首次读配置即解析该目录)
         registerDesktopAppFilesDir()
+        // 可选运行时类加载器供插件扩展先使用; 必须在任何 extension loader 初始化之前注册。
+        CompatPacks.register(DesktopCompatPackPlatform)
         // 备份格式兼容性: 注册桌面端 config provider
         // - PreferenceProvider + AppConfigAccessor
         // - ReadBookConfigProviders + ThemeConfigProviders (备份格式兼容性补齐, 供 BackupShared 用)

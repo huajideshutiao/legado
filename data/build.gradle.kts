@@ -9,6 +9,8 @@ import io.legado.buildlogic.generateCNamesAliases
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.KotlinDependencyHandler
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
+import org.gradle.api.tasks.SourceSetContainer
+import com.android.build.api.variant.KotlinMultiplatformAndroidComponentsExtension
 
 plugins {
     id("legado.kmp.library")
@@ -320,6 +322,8 @@ fun KotlinDependencyHandler.sharedJvmAndroidDeps() {
     implementation(sharedLibs.findLibrary("hutool-crypto").get())
     // TVBox catvod 壳类 (bean/utils) 的 Gson 反序列化; 版本与 app 模块声明一致
     implementation(sharedLibs.findLibrary("gson").get())
+    compileOnly("androidx.annotation:annotation:1.9.1")
+    api(sharedLibs.findLibrary("guava").get())
     api(project(":modules:quickjs"))
     api(sharedLibs.findLibrary("okhttp").get())
     // 扩展按固定类名调用 OkHttp 编码器及 OkioZstd，Java 桥与宿主一同导出。
@@ -351,6 +355,7 @@ kotlin {
         namespace = "io.legado.data"
         compileSdk = 37
         minSdk = 24
+        withJava()
         // 真机测试源集 (androidDeviceTest)。jvmAndAndroidTest 只在 JVM 上跑,
         // 而 libcore 的 java.util.regex.Matcher 与 JDK 语义不同 (reset 里 input.toString()),
         // 依赖平台正则语义的用例必须落到设备上跑。
@@ -591,6 +596,16 @@ kotlin {
         }
     }
 }
+// CatVod Java API 与 Kotlin 壳类共用两个 JVM-family 编译目标。
+extensions.configure<SourceSetContainer> {
+    named("jvmMain") { java.srcDir("src/jvmAndAndroidMain/java") }
+}
+extensions.configure<KotlinMultiplatformAndroidComponentsExtension> {
+    onVariants { variant ->
+        variant.sources.java!!.addStaticSourceDirectory("src/jvmAndAndroidMain/java")
+    }
+}
+
 dependencies {
     add("kspCommonMainMetadata", libs.room.compiler)
     add("kspAndroid", libs.room.compiler)
