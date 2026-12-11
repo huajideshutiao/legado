@@ -43,5 +43,5 @@ private fun encodeOne(value: String, checkEncoded: Boolean, charset: Charset?): 
     when {
         checkEncoded && NetworkUtils.encodedForm(value) -> value
         charset == null -> EncoderUtils.escape(value)
-        else -> java.net.URLEncoder.encode(value, charset)
+        else -> java.net.URLEncoder.encode(value, charset.name())
     }

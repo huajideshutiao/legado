@@ -3,6 +3,7 @@ package io.legado.app.model.fileBook
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
@@ -11,6 +12,7 @@ import android.os.storage.StorageManager
 import android.system.ErrnoException
 import android.system.OsConstants
 import android.util.Log
+import androidx.annotation.RequiresApi
 import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
 import io.legado.app.help.AppWebDavShared
@@ -76,6 +78,9 @@ actual class LocalEpubResource actual constructor(book: Book) {
             val context = epubApplicationContext
                 ?: error("epubApplicationContext not registered for webDav book: ${book.bookUrl}")
             val storageManager = context.getSystemService(StorageManager::class.java)
+            if (Build.VERSION.SDK_INT < 26) {
+                throw IOException("WebDAV EPUB requires Android 8.0 or later")
+            }
             val handlerThread = HandlerThread("WebDavPfd")
             handlerThread.start()
             return storageManager?.openProxyFileDescriptor(
@@ -115,6 +120,7 @@ actual class LocalEpubResource actual constructor(book: Book) {
 /**
  * WebDav 代理文件描述符回调, 按 Range 请求流式读取远程文件 (对齐原 app 端同名类)。
  */
+@RequiresApi(26)
 private class WebDavPfdCallback(
     private val webDav: WebDav,
     private val size: Long,
