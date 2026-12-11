@@ -118,7 +118,6 @@ const onUploadBookFile = async (evt: Event) => {
 
   busy.value = true
   isUploadingBook.value = true
-  const toastId = 'upload-book'
   toast.info(`正在上传并导入《${file.name}》...`)
 
   try {

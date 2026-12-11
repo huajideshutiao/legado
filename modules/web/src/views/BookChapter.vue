@@ -165,6 +165,11 @@ import AudioReader from '@/components/AudioReader.vue'
 import VideoReader from '@/components/VideoReader.vue'
 import ChapterContent from '@/components/ChapterContent.vue'
 import BookCatalogDialog from '@/components/BookCatalogDialog.vue'
+import type { RawSource, Source } from '@/source'
+
+type LegadoWindow = Window & {
+  __LEGADO_SOURCE__?: Partial<Pick<Source, 'bookSourceUrl' | 'bookSourceName' | 'bookSourceGroup'>>
+}
 
 const content = ref()
 const { isLoading, loadingWrapper } = useLoading(content, '正在获取信息')
@@ -191,9 +196,17 @@ const onSelectCatalogChapter = (index: number) => {
 
 const bookType = ref<number>(0)
 const bookSourceType = ref<number | undefined>(undefined)
-const currentBookSource = ref<any>(null)
+const currentBookSource = ref<Source | RawSource | null>(null)
 const hasImageDecode = computed(() => {
-  const decode = currentBookSource.value?.contentRule?.imageDecode
+  const source = currentBookSource.value
+  const contentRule = source && 'contentRule' in source ? source.contentRule : undefined
+  const decode =
+    contentRule !== null &&
+    typeof contentRule === 'object' &&
+    'imageDecode' in contentRule &&
+    typeof contentRule.imageDecode === 'string'
+      ? contentRule.imageDecode
+      : undefined
   return Boolean(decode && typeof decode === 'string' && decode.trim().length > 0)
 })
 
@@ -528,11 +541,6 @@ const toChapterPos = (pos: number) => {
   })
 }
 
-const onComicPageChange = (_cIndex: number, pageIndex: number) => {
-  saveReadingBookProgressToBrowser(chapterIndex.value, pageIndex)
-  saveBookProgressThrottle()
-}
-
 const onAudioProgress = (posSec: number, targetChapterIndex?: number) => {
   if (typeof targetChapterIndex === 'number' && targetChapterIndex !== chapterIndex.value) {
     return
@@ -652,8 +660,9 @@ const currentJsLibElements: HTMLElement[] = []
 const cleanJsLib = () => {
   document.querySelectorAll('[data-legado-jslib]').forEach(el => el.remove())
   currentJsLibElements.length = 0
-  if ((window as any).__LEGADO_SOURCE__) {
-    delete (window as any).__LEGADO_SOURCE__
+  const legadoWindow = window as LegadoWindow
+  if (legadoWindow.__LEGADO_SOURCE__) {
+    delete legadoWindow.__LEGADO_SOURCE__
   }
 }
 
@@ -664,7 +673,7 @@ const loadSourceJsLib = async (originUrl: string) => {
   const currentGen = ++jsLibGeneration
 
   try {
-    let source: any = undefined
+    let source: Source | RawSource | undefined
     try {
       const resp = await API.getSource(originUrl)
       if (resp.data.isSuccess && resp.data.data) {
@@ -677,7 +686,7 @@ const loadSourceJsLib = async (originUrl: string) => {
     if (!source) {
       const allResp = await API.getSources()
       if (allResp.data.isSuccess && Array.isArray(allResp.data.data)) {
-        source = allResp.data.data.find((s: any) => s.bookSourceUrl === originUrl)
+        source = allResp.data.data.find(s => s.bookSourceUrl === originUrl)
       }
     }
 
@@ -691,7 +700,7 @@ const loadSourceJsLib = async (originUrl: string) => {
     const jsLib = source?.jsLib?.trim()
     if (!jsLib) return
 
-    ;(window as any).__LEGADO_SOURCE__ = {
+    ;(window as LegadoWindow).__LEGADO_SOURCE__ = {
       bookSourceUrl: source?.bookSourceUrl,
       bookSourceName: source?.bookSourceName,
       bookSourceGroup: source?.bookSourceGroup,
@@ -867,8 +876,15 @@ const addToBookShelfConfirm = async () => {
         isSeachBook.value = false
         sessionStorage.removeItem('isSeachBook')
         await store.loadBookShelf(undefined, true)
-      } catch (error: any) {
-        toast.error(error?.message || '保存书籍失败，临时记录已保留')
+      } catch (error: unknown) {
+        const message =
+          error !== null &&
+          typeof error === 'object' &&
+          'message' in error &&
+          typeof error.message === 'string'
+            ? error.message
+            : undefined
+        toast.error(message || '保存书籍失败，临时记录已保留')
       }
     } finally {
       isConfirming = false

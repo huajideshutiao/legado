@@ -151,8 +151,16 @@ watch(
     if (!newOrigin || props.hasImageDecode !== undefined) return
     try {
       const res = await API.getSource(newOrigin)
-      const source = res.data.data as any
-      const decode = source?.ruleContent?.imageDecode || source?.contentRule?.imageDecode
+      const source = res.data.data
+      const contentRule = source && 'contentRule' in source ? source.contentRule : undefined
+      const contentRuleImageDecode =
+        contentRule !== null &&
+        typeof contentRule === 'object' &&
+        'imageDecode' in contentRule &&
+        typeof contentRule.imageDecode === 'string'
+          ? contentRule.imageDecode
+          : undefined
+      const decode = source?.ruleContent?.imageDecode || contentRuleImageDecode
       if (res.data.isSuccess && decode?.trim()) {
         localHasImageDecode.value = true
       }
@@ -204,7 +212,6 @@ const setupObserver = () => {
 
 // 初始化图片列表
 const initImages = () => {
-  const width = typeof props.readWidth === 'number' ? props.readWidth : 1080
   const urls = images.value
   const forceProxy = effectiveHasImageDecode.value
 

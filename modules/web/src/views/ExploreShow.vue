@@ -152,10 +152,13 @@ const loadBooks = async (reset = false) => {
       }
       hasMore.value = false
     }
-  } catch (e: any) {
+  } catch (e: unknown) {
     console.error('[ExploreShow] 加载失败:', e)
     if (reset) {
-      errorMsg.value = e?.message || '网络请求失败，请稍后重试'
+      const message = e !== null && (typeof e === 'object' || typeof e === 'function') && 'message' in e
+        ? e.message
+        : undefined
+      errorMsg.value = message ? String(message) : '网络请求失败，请稍后重试'
     }
   } finally {
     isLoading.value = false

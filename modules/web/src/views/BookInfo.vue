@@ -403,9 +403,12 @@ const loadCatalog = async (forceRefresh = false) => {
     } else {
       toast.error(errorMsg || '加载目录失败')
     }
-  } catch (e: any) {
+  } catch (e: unknown) {
     console.error('[BookInfo] 获取目录异常:', e)
-    toast.error(e?.message || '加载目录失败')
+    const message = e !== null && (typeof e === 'object' || typeof e === 'function') && 'message' in e
+      ? e.message
+      : undefined
+    toast.error(message ? String(message) : '加载目录失败')
   } finally {
     loadingCatalog.value = false
   }
@@ -449,9 +452,12 @@ const refreshBookInfo = async () => {
     } else {
       toast.error(errorMsg || '刷新失败')
     }
-  } catch (e: any) {
+  } catch (e: unknown) {
     console.error('[BookInfo] 刷新异常:', e)
-    toast.error(e?.message || '刷新失败')
+    const message = e !== null && (typeof e === 'object' || typeof e === 'function') && 'message' in e
+      ? e.message
+      : undefined
+    toast.error(message ? String(message) : '刷新失败')
   } finally {
     isRefreshing.value = false
   }
@@ -537,7 +543,7 @@ const toggleShelf = async () => {
       toast.success('已放入书架')
       await store.loadBookShelf(store.currentGroupId, true)
     }
-  } catch (e) {
+  } catch {
     toast.error('操作失败')
   } finally {
     isOperatingShelf.value = false

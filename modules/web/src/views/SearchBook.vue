@@ -278,10 +278,9 @@
 <script setup lang="ts">
 import { useBookStore } from '@/store'
 import API from '@api'
-import type { SeachBook, BaseBook, Book } from '@/book'
+import type { SeachBook, Book } from '@/book'
 import type { WebBookSourcePart } from '@api'
 import { isLegadoUrl } from '@/utils/utils'
-import { toast } from '@/utils/toast'
 
 const router = useRouter()
 const route = useRoute()

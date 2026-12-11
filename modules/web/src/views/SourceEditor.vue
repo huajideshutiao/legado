@@ -165,8 +165,11 @@ const copySourceJson = async () => {
       document.body.removeChild(textarea)
     }
     toast.success('已复制书源JSON到剪贴板')
-  } catch (e: any) {
-    toast.error('复制失败: ' + (e?.message || e))
+  } catch (e: unknown) {
+    const message = e !== null && (typeof e === 'object' || typeof e === 'function') && 'message' in e
+      ? e.message
+      : undefined
+    toast.error('复制失败: ' + String(message || e))
   }
 }
 

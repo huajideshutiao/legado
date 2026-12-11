@@ -502,7 +502,7 @@ const onFileSelected = (evt: Event) => {
       const parsed = JSON.parse(reader.result as string)
       fileParsedSources.value = Array.isArray(parsed) ? parsed : [parsed]
       toast.success(`已解析 ${fileParsedSources.value.length} 个书源`)
-    } catch (e) {
+    } catch {
       toast.error('文件格式错误: 不是有效的 JSON')
       fileParsedSources.value = []
     }

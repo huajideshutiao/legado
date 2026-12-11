@@ -309,6 +309,7 @@ const getProxyImageUrl = (
   src: string,
   _width?: number | `${number}`,
 ) => {
+  void _width
   if (legado_http_entry_point && src.startsWith(legado_http_entry_point)) return src
   if (src.startsWith('/image?') || src.startsWith('image?')) {
     return toAbsoluteUrl(src)
@@ -327,6 +328,7 @@ const getProxyImageUrl = (
  * `origin` 为兼容旧调用签名保留；媒体代理已永久关闭。
  */
 export const getMediaStreamUrl = (url: string, _origin?: string): string => {
+  void _origin
   if (!url) return ''
   let clean = url.trim()
   const commaIdx = clean.indexOf(',{')
