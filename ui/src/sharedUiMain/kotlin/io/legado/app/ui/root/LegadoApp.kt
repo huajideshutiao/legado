@@ -460,7 +460,7 @@ fun LegadoApp(
             // 栈内页面保持在同一 Composition 中，返回时直接复用 remember/Effect/协程和节点树。
             // 非顶层页面移出可见区域，出栈后才真正离开 Composition 并释放资源。
             val saveableStateHolder = rememberSaveableStateHolder()
-            var retainedEntryIds by remember { mutableStateOf(entries.mapTo(mutableSetOf()) { it.id }) }
+            var retainedEntryIds by remember { mutableStateOf(entries.mapTo(mutableSetOf()) { it.id }.toSet()) }
             // 动画驱动 + 动画结束后的清理: 出栈页的 ScreenModel/SaveableState 要撑到动画
             // 播完, 提前 retain/removeState 会让返回动画中的页面重建 ViewModel 重载数据
             LaunchedEffect(entries) {
