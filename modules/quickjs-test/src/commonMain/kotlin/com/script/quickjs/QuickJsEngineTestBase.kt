@@ -6,7 +6,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Base64
+import kotlin.io.encoding.Base64
 
 /**
  * QuickJsEngine 核心功能单元测试 (共享基类: 桌面 jvmTest 与 Android androidDeviceTest 两端薄子类继承)。
@@ -396,9 +396,10 @@ abstract class QuickJsEngineTestBase {
 
     // ============ 加解密:AES-ECB-PKCS5Padding ============
 
+    @Suppress("GetInstance")
     @Test
     fun testAesEcbEncryptDecrypt() {
-        // AES/ECB/PKCS5Padding,key=16字节,明文="hello world"
+        // 有意验证旧脚本 AES/ECB 调用的 Java 反射兼容; ECB 不用于应用安全加密。
         val js = """
             var keyBytes = java.lang.String('1234567890123456').getBytes('UTF-8');
             var key = new javax.crypto.spec.SecretKeySpec(keyBytes, 'AES');
@@ -416,7 +417,7 @@ abstract class QuickJsEngineTestBase {
         val cipher = javax.crypto.Cipher.getInstance("AES/ECB/PKCS5Padding")
         val key = javax.crypto.spec.SecretKeySpec("1234567890123456".toByteArray(), "AES")
         cipher.init(javax.crypto.Cipher.DECRYPT_MODE, key)
-        val decrypted = cipher.doFinal(Base64.getDecoder().decode(encryptedB64))
+        val decrypted = cipher.doFinal(Base64.Default.decode(encryptedB64))
         assertEquals("hello world", String(decrypted, Charsets.UTF_8))
     }
 
@@ -443,7 +444,7 @@ abstract class QuickJsEngineTestBase {
         val key = javax.crypto.spec.SecretKeySpec("1234567890123456".toByteArray(), "AES")
         val iv = javax.crypto.spec.IvParameterSpec("abcdef0123456789".toByteArray())
         cipher.init(javax.crypto.Cipher.DECRYPT_MODE, key, iv)
-        val decrypted = cipher.doFinal(Base64.getDecoder().decode(encryptedB64))
+        val decrypted = cipher.doFinal(Base64.Default.decode(encryptedB64))
         assertEquals("hello world", String(decrypted, Charsets.UTF_8))
     }
 

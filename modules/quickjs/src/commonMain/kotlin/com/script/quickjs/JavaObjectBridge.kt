@@ -354,7 +354,7 @@ object JavaObjectBridge {
     private fun createInstance(clazz: Class<*>, args: Array<Any?>): Any? {
         val constructors = clazz.constructors
         // 精确匹配参数个数
-        val candidates = constructors.filter { it.parameterCount == args.size }
+        val candidates = constructors.filter { it.parameterTypes.size == args.size }
         if (candidates.isEmpty()) {
             // 尝试无参构造 (getDeclaredConstructor 含 declared, 但 rhino 只允许 public)
             if (args.isEmpty()) {
