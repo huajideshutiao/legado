@@ -10,18 +10,28 @@ val preparePinnedQuickJsSources = rootProject.tasks.named("preparePinnedQuickJsS
 
 android {
     namespace = "io.legado.compat.quickjs.bundle"
-    compileSdk = 36
+    // 37: 官方绑定 zipline-android/-ndk 1.28.0 的 AAR 元数据要求不低于 37
+    compileSdk = 37
     ndkVersion = "28.1.13356709"
 
     defaultConfig {
         applicationId = "io.legado.compat.quickjs.bundle"
         minSdk = 24
         targetSdk = 35
+
+        // 宿主按 lib/<abi>/libquickjs.so 加载 (AndroidCompatPackPlatform 写死), 由本模块自编;
+        // 与 jvm 腿一致: 目标库名为 quickjs, C++ 运行库静态链入
         externalNativeBuild {
             cmake {
                 arguments += listOf("-DANDROID_STL=c++_static")
-                cppFlags += "-std=c++11"
             }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = rootProject.file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
 
@@ -42,11 +52,8 @@ android {
 
     sourceSets {
         getByName("main") {
+            // 上游 Java 层随其 JNI 层一并不再参与 (包名由本模块的 shim 提供)
             java.directories += rootProject.file("src/main/java").absolutePath
-            java.directories += rootProject.layout.buildDirectory.dir("upstream/quickjs/common/java")
-                .get().asFile.absolutePath
-            java.directories += rootProject.layout.buildDirectory.dir("upstream/quickjs/android/src/main/java")
-                .get().asFile.absolutePath
             assets.directories += rootProject.layout.buildDirectory.dir("upstream/licenses")
                 .get().asFile.absolutePath
             manifest.srcFile("src/main/AndroidManifest.xml")
@@ -61,13 +68,6 @@ android {
             isUniversalApk = false
         }
     }
-
-    externalNativeBuild {
-        cmake {
-            path = file("../src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
 }
 
 dependencies {
@@ -75,6 +75,13 @@ dependencies {
 }
 
 tasks.withType<JavaCompile>().configureEach {
+    dependsOn(preparePinnedQuickJsSources)
+}
+
+// AGP 内置 Kotlin 编译任务是 KotlinCompile, 需单独声明依赖: 它的源集引用了
+// preparePinnedQuickJsSources 的产出, 不声明会被 Gradle 判为隐式依赖
+// (它读到的源码/类路径会在任务执行顺序变化时失真)
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask<*>>().configureEach {
     dependsOn(preparePinnedQuickJsSources)
 }
 

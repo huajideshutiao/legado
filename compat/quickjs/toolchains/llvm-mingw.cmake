@@ -1,15 +1,24 @@
 # Run the Windows targets on a Windows runner whose JDK provides include/win32/jni_md.h.
 set(CMAKE_SYSTEM_NAME Windows)
-# 头里的处理器名来自主机环境 (Windows 上是 AMD64/ARM64), 与 CMake 风格名不同, 两者都要认
-string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" COMPAT_MINGW_PROCESSOR)
-if(COMPAT_MINGW_PROCESSOR STREQUAL "aarch64" OR COMPAT_MINGW_PROCESSOR STREQUAL "arm64")
-    set(COMPAT_MINGW_TARGET aarch64-w64-mingw32)
-elseif(COMPAT_MINGW_PROCESSOR STREQUAL "x86_64" OR COMPAT_MINGW_PROCESSOR STREQUAL "amd64"
-        OR COMPAT_MINGW_PROCESSOR STREQUAL "x64")
-    set(COMPAT_MINGW_TARGET x86_64-w64-mingw32)
-else()
-    message(FATAL_ERROR "QuickJS Windows target must be x86_64/amd64 or aarch64/arm64, got: ${CMAKE_SYSTEM_PROCESSOR}")
+# mingw triple: 优先用构建传入的 -DCOMPAT_MINGW_TARGET; 子工程 (try_compile) 重读本文件时它和
+# CMAKE_SYSTEM_PROCESSOR 都可能为空, 故再回退到宿主处理器名, 三处都要认
+if(NOT COMPAT_MINGW_TARGET)
+    set(COMPAT_MINGW_PROCESSOR "${CMAKE_SYSTEM_PROCESSOR}")
+    if(NOT COMPAT_MINGW_PROCESSOR)
+        set(COMPAT_MINGW_PROCESSOR "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+    endif()
+    string(TOLOWER "${COMPAT_MINGW_PROCESSOR}" COMPAT_MINGW_PROCESSOR)
+    if(COMPAT_MINGW_PROCESSOR STREQUAL "aarch64" OR COMPAT_MINGW_PROCESSOR STREQUAL "arm64")
+        set(COMPAT_MINGW_TARGET aarch64-w64-mingw32)
+    elseif(COMPAT_MINGW_PROCESSOR STREQUAL "x86_64" OR COMPAT_MINGW_PROCESSOR STREQUAL "amd64"
+            OR COMPAT_MINGW_PROCESSOR STREQUAL "x64")
+        set(COMPAT_MINGW_TARGET x86_64-w64-mingw32)
+    else()
+        message(FATAL_ERROR "QuickJS Windows target must be x86_64/amd64 or aarch64/arm64, got: '${COMPAT_MINGW_PROCESSOR}' (pass -DCOMPAT_MINGW_TARGET=<triple>)")
+    endif()
 endif()
+# triple 需在子工程里也能重建: 写回缓存变量, try_compile 重读本文件时可取
+set(COMPAT_MINGW_TARGET "${COMPAT_MINGW_TARGET}" CACHE STRING "LLVM-MinGW target triple" FORCE)
 file(TO_CMAKE_PATH "$ENV{LLVM_MINGW}" COMPAT_MINGW_ROOT)
 set(CMAKE_C_COMPILER "${COMPAT_MINGW_ROOT}/bin/${COMPAT_MINGW_TARGET}-clang.exe")
 set(CMAKE_CXX_COMPILER "${COMPAT_MINGW_ROOT}/bin/${COMPAT_MINGW_TARGET}-clang++.exe")

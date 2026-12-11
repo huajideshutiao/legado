@@ -3,58 +3,89 @@ project(quickjs LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-get_filename_component(COMPAT_QUICKJS_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../build/upstream" ABSOLUTE)
-set(QUICKJS_SOURCE_DIR "${COMPAT_QUICKJS_ROOT}/quickjs/common/native")
-set(QUICKJS_CORE_DIR "${QUICKJS_SOURCE_DIR}/quickjs")
-if (NOT EXISTS "${QUICKJS_CORE_DIR}/quickjs.c")
-    message(FATAL_ERROR "Pinned QuickJS sources are absent. Run :preparePinnedQuickJsSources first.")
+set(COMPAT_QUICKJS_ROOT "${CMAKE_CURRENT_LIST_DIR}")
+
+# 引擎源码: vendored quickjs (来自 cashapp/zipline 1.28.0, 带 Windows 头适配)
+set(QUICKJS_CORE_DIR "${COMPAT_QUICKJS_ROOT}/quickjs")
+file(GLOB QUICKJS_CORE_SOURCES CONFIGURE_DEPENDS "${QUICKJS_CORE_DIR}/*.c")
+
+# 公共补丁: 只取 finalization-registry / global-gc;
+# context-no-eval.c 被有意排除 —— 官方构建用它移除 eval, 而本包必须能执行源码字符串
+set(QUICKJS_COMMON_SOURCES
+    "${COMPAT_QUICKJS_ROOT}/common/finalization-registry.c"
+    "${COMPAT_QUICKJS_ROOT}/common/global-gc.c"
+)
+
+add_library(quickjs SHARED
+    ${QUICKJS_CORE_SOURCES}
+    ${QUICKJS_COMMON_SOURCES}
+    "${COMPAT_QUICKJS_ROOT}/Context.cpp"
+    "${COMPAT_QUICKJS_ROOT}/ExceptionThrowers.cpp"
+    "${COMPAT_QUICKJS_ROOT}/InboundCallChannel.cpp"
+    "${COMPAT_QUICKJS_ROOT}/OutboundCallChannel.cpp"
+    "${COMPAT_QUICKJS_ROOT}/quickjs-jni.cpp"
+)
+
+target_include_directories(quickjs PRIVATE
+    "${COMPAT_QUICKJS_ROOT}"
+    "${QUICKJS_CORE_DIR}"
+)
+
+# JNI 头: Android 由 NDK 提供, 桌面/JVM 用传入的 JDK include 目录。
+# include/share、include/windows 是上游的 Windows 适配补丁 (带 __declspec), 只能给非 Android 用
+if (ANDROID)
+    # NDK 自带 jni.h, 无需额外路径
+else ()
+    if (NOT JDK_INCLUDE_DIR AND DEFINED ENV{JAVA_HOME})
+        set(JDK_INCLUDE_DIR "$ENV{JAVA_HOME}/include")
+    endif ()
+    if (NOT JDK_INCLUDE_DIR)
+        message(FATAL_ERROR "Set -DJDK_INCLUDE_DIR or JAVA_HOME to the JDK include directory")
+    endif ()
+    target_include_directories(quickjs PRIVATE "${JDK_INCLUDE_DIR}")
+    if (WIN32)
+        # 上游 Windows 补丁头: 覆盖 JDK jni.h, 使 binding 能在 MinGW 下编译
+        target_include_directories(quickjs PRIVATE "${COMPAT_QUICKJS_ROOT}/include/share"
+                                                  "${JDK_INCLUDE_DIR}/win32"
+                                                  "${COMPAT_QUICKJS_ROOT}/include/windows")
+    elseif (APPLE)
+        target_include_directories(quickjs PRIVATE "${JDK_INCLUDE_DIR}/darwin"
+                                                  "${COMPAT_QUICKJS_ROOT}/include/unix")
+    else ()
+        target_include_directories(quickjs PRIVATE "${JDK_INCLUDE_DIR}/linux"
+                                                  "${COMPAT_QUICKJS_ROOT}/include/unix")
+    endif ()
 endif ()
 
-file(GLOB QUICKJS_C_SOURCES CONFIGURE_DEPENDS "${QUICKJS_CORE_DIR}/*.c")
-file(GLOB QUICKJS_JNI_SOURCES CONFIGURE_DEPENDS "${QUICKJS_SOURCE_DIR}/*.cpp")
-add_library(quickjs SHARED
-    ${QUICKJS_C_SOURCES}
-    ${QUICKJS_JNI_SOURCES}
-    "${CMAKE_CURRENT_LIST_DIR}/timed_scripts_jni.cpp")
-target_include_directories(quickjs PRIVATE "${QUICKJS_CORE_DIR}" "${QUICKJS_SOURCE_DIR}")
 find_package(Threads REQUIRED)
 target_link_libraries(quickjs PRIVATE Threads::Threads)
 
 if (NOT DEFINED QUICKJS_VERSION)
-    file(READ "${QUICKJS_CORE_DIR}/VERSION" QUICKJS_VERSION)
+    file(READ "${QUICKJS_CORE_DIR}/VERSION.txt" QUICKJS_VERSION)
     string(STRIP "${QUICKJS_VERSION}" QUICKJS_VERSION)
 endif ()
 target_compile_definitions(quickjs PRIVATE CONFIG_VERSION="${QUICKJS_VERSION}")
+
 if (ANDROID)
     target_compile_definitions(quickjs PRIVATE CONFIG_BIGNUM)
-else ()
-    if (NOT DEFINED ENV{JAVA_HOME})
-        message(FATAL_ERROR "Set JAVA_HOME to a JDK before building the JVM native library.")
-    endif ()
-    file(TO_CMAKE_PATH "$ENV{JAVA_HOME}" JAVA_HOME_PATH)
-    target_include_directories(quickjs PRIVATE "${JAVA_HOME_PATH}/include")
-    if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
-        target_include_directories(quickjs PRIVATE "${JAVA_HOME_PATH}/include/win32")
-    elseif (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-        target_include_directories(quickjs PRIVATE "${JAVA_HOME_PATH}/include/darwin")
-    else ()
-        target_include_directories(quickjs PRIVATE "${JAVA_HOME_PATH}/include/linux")
-    endif ()
+    target_link_libraries(quickjs PRIVATE log)
 endif ()
 
-if (WIN32)
+set_target_properties(quickjs PROPERTIES
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden
+    POSITION_INDEPENDENT_CODE ON)
+
+# MinGW 默认产出 liblegado 前缀; 包内统一用 {"quickjs.dll"} 等名字, 与旧的加载路径一致
+if (WIN32 AND NOT ANDROID)
     set_target_properties(quickjs PROPERTIES PREFIX "")
-    if (MINGW)
-        # Keep winpthreads and compiler runtime dependencies inside the single JVM DLL.
-        target_link_options(quickjs PRIVATE -static)
-    endif ()
-elseif (UNIX AND NOT APPLE AND NOT ANDROID)
-    # Keep the C++ runtime inside the single JVM shared library; the OS C runtime stays external.
-    target_link_options(quickjs PRIVATE -static-libstdc++ -static-libgcc)
+    # 静态链接 GCC/C++ 运行库: 否则产物依赖 libstdc++-6/winpthread 等 DLL,
+    # 宿主机器无这些库时 dlopen 直接报「找不到指定的程序」
+    target_link_options(quickjs PRIVATE -static -static-libgcc -static-libstdc++)
 endif ()
 
 if (DEFINED COMPAT_QUICKJS_LIBRARY_OUTPUT_DIR)

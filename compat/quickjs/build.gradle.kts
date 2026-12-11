@@ -65,7 +65,13 @@ val preparePinnedQuickJsSources = tasks.register<Sync>("preparePinnedQuickJsSour
             "*/quickjs/android/src/main/java/app/cash/quickjs/QuickJsNativeLoader.java",
         )
         eachFile {
-            relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray())
+            // VERSION 改名为 VERSION.txt: Windows 大小写不敏感, 它与 C++ 标准头 <version> 同名,
+            // 会把 libc++ 内部的 #include <version> 引到纯文本文件上而编译失败
+            relativePath = if (name == "VERSION") {
+                RelativePath(true, *relativePath.segments.drop(1).dropLast(1).toTypedArray(), "VERSION.txt")
+            } else {
+                RelativePath(true, *relativePath.segments.drop(1).toTypedArray())
+            }
         }
         includeEmptyDirs = false
     }
@@ -92,7 +98,7 @@ val preparePinnedQuickJsSources = tasks.register<Sync>("preparePinnedQuickJsSour
             "quickjs/common/java/app/cash/quickjs/QuickJsException.java",
             "quickjs/common/native/Context.cpp",
             "quickjs/common/native/quickjs/quickjs.c",
-            "quickjs/common/native/quickjs/VERSION",
+            "quickjs/common/native/quickjs/VERSION.txt",
             "quickjs/android/src/main/java/app/cash/quickjs/QuickJsNativeLoader.java",
             "licenses/Apache-2.0.txt",
             "licenses/QuickJS-MIT.txt",

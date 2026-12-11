@@ -2,7 +2,6 @@ import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.bundling.Zip
 import org.gradle.api.tasks.Exec
-import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
     `java-library`
@@ -16,7 +15,6 @@ java {
 sourceSets {
     main {
         java.srcDir(rootProject.file("src/main/java"))
-        java.srcDir(rootProject.layout.buildDirectory.dir("upstream/quickjs/common/java"))
     }
 }
 
@@ -25,26 +23,31 @@ dependencies {
 }
 
 val preparePinnedQuickJsSources = rootProject.tasks.named("preparePinnedQuickJsSources")
-val upstreamNativeSource = rootProject.layout.buildDirectory.dir("upstream/quickjs/common/native")
-val upstreamCommonJava = rootProject.layout.buildDirectory.dir("upstream/quickjs/common/java")
-val nativeLoaderSource = file("src/main/java/app/cash/quickjs/QuickJsNativeLoader.java")
-val nativeCmakeLists = rootProject.file("src/main/cpp/CMakeLists.txt")
-val timedScriptsNativeSource = rootProject.file("src/main/cpp/timed_scripts_jni.cpp")
-val javaHome = providers.environmentVariable("JAVA_HOME")
-    .map { it.takeIf { value -> value.isNotBlank() } ?: System.getProperty("java.home") }
-    .orElse(providers.systemProperty("java.home"))
 tasks.withType<JavaCompile>().configureEach {
+    // 只依赖许可证与上游声明的 staging, 不再编原生代码
     dependsOn(preparePinnedQuickJsSources)
-    inputs.dir(upstreamCommonJava)
-    inputs.file(nativeLoaderSource)
 }
 
 val quickjsTarget = providers.gradleProperty("quickjsTarget").orElse("unset")
-val quickjsTargetName = quickjsTarget.map { target ->
-    val match = Regex("(windows|linux|macos)-(x64|arm64)").matchEntire(target)
-    require(match != null) { "quickjsTarget must be one of windows|linux|macos with x64|arm64, got: $target" }
-    target
+val quickjsTargetName = quickjsTarget.map { it }
+
+val quickjsTargetPattern = Regex("(windows|linux|macos)-(x64|arm64)")
+
+/** 取并校验 -PquickjsTarget: 未指定时说明这次不是打某个目标的包, 由调用方决定是否报错。 */
+fun requireQuickJsTarget(): String {
+    val target = quickjsTargetName.get()
+    require(quickjsTargetPattern.matchEntire(target) != null) {
+        "quickjsTarget must be one of windows|linux|macos with x64|arm64, got: $target"
+    }
+    return target
 }
+
+val quickjsToolchainFile = providers.gradleProperty("quickjsToolchainFile")
+val quickjsToolchainFileInput = quickjsToolchainFile.map { rootProject.file(it) }
+val quickjsCmakeGenerator = providers.gradleProperty("quickjsCmakeGenerator").orElse("Ninja")
+val javaHome = providers.environmentVariable("JAVA_HOME")
+    .map { it.takeIf { value -> value.isNotBlank() } ?: System.getProperty("java.home") }
+    .orElse(providers.systemProperty("java.home"))
 
 fun nativeLibraryName(target: String): String = when {
     target.startsWith("windows-") -> "quickjs.dll"
@@ -58,18 +61,16 @@ val nativeOutputDirectory = quickjsTargetName.map { target ->
 val nativeLibrary = quickjsTargetName.zip(nativeOutputDirectory) { target, directory ->
     directory.resolve(nativeLibraryName(target))
 }
-
 val nativeCmakeBuildDirectory = quickjsTargetName.map { target ->
     layout.buildDirectory.dir("cmake/$target").get().asFile
 }
 val nativeCmakeCache = nativeCmakeBuildDirectory.map { it.resolve("CMakeCache.txt") }
-val quickjsToolchainFile = providers.gradleProperty("quickjsToolchainFile")
-val quickjsToolchainFileInput = quickjsToolchainFile.map { rootProject.file(it) }
-val quickjsCmakeGenerator = providers.gradleProperty("quickjsCmakeGenerator").orElse("Ninja")
+val nativeCmakeLists = rootProject.file("src/main/cpp/CMakeLists.txt")
 
-/** configureJvmNative 的 cmake 参数: 含平台校验, 只在任务真正执行时求值。 */
+/** configureJvmNative 的 cmake 参数；未指定目标时返回空参数（该任务不会执行）。 */
 fun quickJsCmakeConfigureArgs(): List<String> {
     val target = quickjsTargetName.get()
+    if (quickjsTargetPattern.matchEntire(target) == null) return emptyList()
     val (os, arch) = target.split('-')
     val processor = if (arch == "arm64") "aarch64" else "x86_64"
     val hostOs = System.getProperty("os.name").lowercase()
@@ -80,6 +81,7 @@ fun quickJsCmakeConfigureArgs(): List<String> {
         "-G", quickjsCmakeGenerator.get(),
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_SYSTEM_PROCESSOR=$processor",
+        "-DJDK_INCLUDE_DIR=${javaHome.get()}/include",
         "-DCOMPAT_QUICKJS_LIBRARY_OUTPUT_DIR=${nativeOutputDirectory.get().absolutePath}",
     )
     when (os) {
@@ -90,7 +92,12 @@ fun quickJsCmakeConfigureArgs(): List<String> {
             require(!toolchain.isNullOrBlank()) {
                 "Windows targets require -PquickjsToolchainFile=<LLVM-MinGW CMake toolchain file>."
             }
-            args += listOf("-DCMAKE_SYSTEM_NAME=Windows", "-DCMAKE_TOOLCHAIN_FILE=$toolchain")
+            val mingwTarget = if (arch == "arm64") "aarch64-w64-mingw32" else "x86_64-w64-mingw32"
+            args += listOf(
+                "-DCMAKE_SYSTEM_NAME=Windows",
+                "-DCOMPAT_MINGW_TARGET=$mingwTarget",
+                "-DCMAKE_TOOLCHAIN_FILE=$toolchain",
+            )
         }
         "linux" -> {
             val hostArch = System.getProperty("os.arch").lowercase().let {
@@ -117,44 +124,34 @@ fun quickJsCmakeConfigureArgs(): List<String> {
 
 val configureJvmNative = tasks.register<Exec>("configureJvmNative") {
     group = "compatibility runtime"
-    description = "Configure original QuickJS JNI native sources for -PquickjsTarget=<os>-<arch>"
-    dependsOn(preparePinnedQuickJsSources)
+    description = "Configure the compat QuickJS JNI native sources for -PquickjsTarget=<os>-<arch>"
     inputs.property("quickjsTarget", quickjsTargetName)
-    inputs.property("quickjsVersion", "2021-03-27")
     inputs.property("quickjsCmakeGenerator", quickjsCmakeGenerator)
-    inputs.property("javaHome", javaHome)
     inputs.property("quickjsToolchainFile", quickjsToolchainFile.orElse(""))
     inputs.files(quickjsToolchainFileInput)
     inputs.file(nativeCmakeLists)
-    inputs.file(timedScriptsNativeSource)
-    inputs.dir(upstreamNativeSource)
+    inputs.dir(rootProject.file("src/main/cpp"))
     outputs.file(nativeCmakeCache)
-    // Exec 的 executable/参数在任务执行前就要有值, 而参数含平台校验并依赖 -PquickjsTarget:
-    // 放进参数提供器后只在真正执行时求值, 不带该属性的构建 (Android 兼容包) 不会配置期失败
-    executable("cmake")
-    argumentProviders.add(CommandLineArgumentProvider { quickJsCmakeConfigureArgs() })
+    commandLine(listOf("cmake") + quickJsCmakeConfigureArgs())
     doFirst {
+        requireQuickJsTarget()
         environment("JAVA_HOME", javaHome.get())
     }
 }
 
 val buildJvmNative = tasks.register<Exec>("buildJvmNative") {
     group = "compatibility runtime"
-    description = "Compile the configured original QuickJS JNI native library"
+    description = "Compile the compat QuickJS JNI native library"
     dependsOn(configureJvmNative)
-    inputs.property("quickjsTarget", quickjsTargetName)
-    inputs.property("quickjsCmakeGenerator", quickjsCmakeGenerator)
-    inputs.property("quickjsToolchainFile", quickjsToolchainFile.orElse(""))
-    inputs.files(quickjsToolchainFileInput)
-    inputs.file(nativeCmakeLists)
-    inputs.file(timedScriptsNativeSource)
-    inputs.file(nativeCmakeCache)
-    inputs.dir(upstreamNativeSource)
+    inputs.dir(rootProject.file("src/main/cpp"))
     outputs.file(nativeLibrary)
-    executable("cmake")
-    argumentProviders.add(CommandLineArgumentProvider {
-        listOf("--build", nativeCmakeBuildDirectory.get().absolutePath, "--config", "Release")
-    })
+    commandLine(
+        "cmake",
+        "--build",
+        nativeCmakeBuildDirectory.get().absolutePath,
+        "--config",
+        "Release",
+    )
 }
 
 val prepareBundleLicense = tasks.register("prepareBundleLicense") {
@@ -177,6 +174,14 @@ val prepareBundleLicense = tasks.register("prepareBundleLicense") {
                     licenses.resolve("GPL-3.0.txt").readText(),
             )
         }
+    }
+}
+
+tasks.named<Jar>("jar") {
+    // 加载器按 /jni/<arch>/<lib> 从类路径取库, 这里把自编的库一并打进 jar
+    dependsOn(buildJvmNative)
+    from(nativeLibrary) {
+        into("jni/" + if (quickjsTargetName.get().endsWith("-arm64")) "aarch64" else "amd64")
     }
 }
 
