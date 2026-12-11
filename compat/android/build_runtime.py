@@ -289,6 +289,43 @@ def runtime_license_assets(upstream: Path, module: str, python_lock: dict | None
 
 
 @contextlib.contextmanager
+def quickjs_engine_sources(upstream: Path, sources: Path, libraries: Path):
+    for abi in ABI_FLAVORS.values():
+        library = libraries / abi / "libquickjs.so"
+        if not library.is_file():
+            raise RuntimeError(f"QuickJS native library is missing: {library}")
+    if not (sources / "io/legado/compat/quickjs/TimedScripts.java").is_file():
+        raise RuntimeError(f"QuickJS engine sources are missing: {sources}")
+    build_gradle = upstream / "runtime/build.gradle"
+    original = build_gradle.read_bytes()
+    original_mode = build_gradle.stat().st_mode
+
+    def groovy_path(path: Path) -> str:
+        return str(path.resolve()).replace("\\", "/").replace("'", "\\'")
+
+    newline = b"" if original.endswith(b"\n") else b"\n"
+    addition = (
+        "\n// 兼容包注入: Python/Node 包同时携带 js.eval 引擎\n"
+        "android {\n"
+        "    sourceSets {\n"
+        "        main {\n"
+        f"            java.srcDir '{groovy_path(sources)}'\n"
+        f"            jniLibs.srcDir '{groovy_path(libraries)}'\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+        "dependencies { compileOnly 'androidx.annotation:annotation:1.9.1' }\n"
+    ).encode("utf-8")
+    try:
+        build_gradle.write_bytes(original + newline + addition)
+        yield
+    finally:
+        build_gradle.write_bytes(original)
+        if os.name != "nt":
+            build_gradle.chmod(original_mode)
+
+
+@contextlib.contextmanager
 def signing_properties(upstream: Path) -> None:
     keystore_value = os.environ.get("COMPAT_ANDROID_KEYSTORE")
     key_alias = os.environ.get("COMPAT_ANDROID_KEY_ALIAS")
@@ -456,6 +493,9 @@ def verify_runtime_apk(apk_path: Path, module: str, abi: str, version_code: int,
             if digest.hexdigest() != item.get("sha256"):
                 raise RuntimeError(f"Native payload digest differs from runtime.json: {name}")
         all_native = {name for name in apk.namelist() if name.startswith("lib/") and name.endswith(".so")}
+        engine = f"lib/{abi}/libquickjs.so"
+        if engine not in all_native:
+            raise RuntimeError(f"QuickJS engine native library is missing: {apk_path}")
         verify_native_elf_abi(apk, abi)
         for name in all_native:
             if apk.getinfo(name).compress_type != zipfile.ZIP_STORED:
@@ -491,6 +531,10 @@ def main() -> int:
     parser.add_argument("--version-code", type=int, required=True)
     parser.add_argument("--version-name", required=True)
     parser.add_argument("--patchelf", help="patchelf executable required for the Chaquopy Python runtime")
+    parser.add_argument("--quickjs-sources", type=Path, required=True,
+                        help="Java sources directory of the bundled js.eval engine")
+    parser.add_argument("--quickjs-libs", type=Path, required=True,
+                        help="directory holding <abi>/libquickjs.so for the bundled js.eval engine")
     args = parser.parse_args()
 
     upstream = args.upstream.resolve()
@@ -533,17 +577,18 @@ def main() -> int:
     ]
 
     with runtime_license_assets(upstream, args.module, lock):
-        with signing_properties(upstream):
-            with runtime_key_password_source(upstream):
-                with node_client_runtime_revision_source(upstream, args.module):
-                    gradle_command(
-                        upstream,
-                        "runtime",
-                        f"-PtvRuntimeModule={args.module}",
-                        *gradle_options,
-                        "assembleArm32Release",
-                        "assembleArm64Release",
-                    )
+        with quickjs_engine_sources(upstream, args.quickjs_sources, args.quickjs_libs):
+            with signing_properties(upstream):
+                with runtime_key_password_source(upstream):
+                    with node_client_runtime_revision_source(upstream, args.module):
+                        gradle_command(
+                            upstream,
+                            "runtime",
+                            f"-PtvRuntimeModule={args.module}",
+                            *gradle_options,
+                            "assembleArm32Release",
+                            "assembleArm64Release",
+                        )
         for flavor, abi, apk in outputs:
             if not apk.is_file():
                 raise RuntimeError(f"Upstream Gradle task did not produce its ABI APK: {apk}")

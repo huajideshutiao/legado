@@ -53,5 +53,15 @@
     "outputDirectory": "compat-pack",
     "requirementsFileName": "requirements.txt",
     "provenanceFileName": "SOURCES.txt"
+  },
+  "quickjsEngine": {
+    "jarName": "quickjs.jar",
+    "archiveJarPath": "quickjs.jar",
+    "libraryNames": {
+      "windows": "quickjs.dll",
+      "linux": "libquickjs.so",
+      "macos": "libquickjs.dylib"
+    },
+    "archiveLicensePath": "licenses/quickjs/LICENSE.txt"
   }
 }

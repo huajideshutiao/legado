@@ -176,8 +176,28 @@ def write_project_license(repo_root: Path, package_root: Path) -> None:
     shutil.copyfile(license_path, package_root / "LICENSE")
 
 
+def write_quickjs_engine(
+    target: str, lock: dict, quickjs_dir: Path, package_root: Path
+) -> None:
+    engine = lock["quickjsEngine"]
+    os_name = target.rsplit("-", 1)[0]
+    source = quickjs_dir / target
+    jar_source = source / engine["jarName"]
+    library_source = source / engine["libraryNames"][os_name]
+    license_source = source / "LICENSE"
+    for path in (jar_source, library_source, license_source):
+        if not path.is_file():
+            raise PackageError(f"QuickJS engine input is missing: {path}")
+    jar_path = package_root / engine["archiveJarPath"]
+    shutil.copyfile(jar_source, jar_path)
+    shutil.copyfile(library_source, package_root / engine["libraryNames"][os_name])
+    license_path = package_root / engine["archiveLicensePath"]
+    license_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(license_source, license_path)
+
+
 def build_python_package(
-    target: str, lock: dict, work: Path, package_root: Path
+    target: str, lock: dict, work: Path, package_root: Path, quickjs_dir: Path
 ) -> None:
     bridge = lock["pythonBridge"]
     copy_regular_tree(REPO_ROOT / bridge["sourceDirectory"], package_root / bridge["archiveDirectory"])
@@ -191,11 +211,14 @@ def build_python_package(
     shutil.copyfile(work / "py4j-license", license_path)
 
     write_requirements(lock["pythonPackages"], package_root / lock["archive"]["requirementsFileName"])
+    write_quickjs_engine(target, lock, quickjs_dir, package_root)
     write_project_license(REPO_ROOT, package_root)
     write_sources_file(package_root, target, "python", lock)
 
 
-def build_node_package(target: str, lock: dict, package_root: Path) -> None:
+def build_node_package(
+    target: str, lock: dict, work: Path, package_root: Path, quickjs_dir: Path
+) -> None:
     node = lock["nodeBridge"]
     jar_source = REPO_ROOT / node["javaSourcePath"]
     bootstrap_source = REPO_ROOT / node["bootstrapSourcePath"]
@@ -210,6 +233,7 @@ def build_node_package(target: str, lock: dict, package_root: Path) -> None:
     bootstrap_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(bootstrap_source, bootstrap_path)
 
+    write_quickjs_engine(target, lock, quickjs_dir, package_root)
     write_project_license(REPO_ROOT, package_root)
     write_sources_file(package_root, target, "nodejs", lock)
 
@@ -234,6 +258,12 @@ def parse_args(default_output: Path) -> argparse.Namespace:
         default=default_output,
         help="directory for compat-{module}-{os}-{arch}.zip",
     )
+    parser.add_argument(
+        "--quickjs-dir",
+        type=Path,
+        required=True,
+        help="directory holding <target>/ quickjs jar, native library and LICENSE",
+    )
     return parser.parse_args()
 
 
@@ -244,6 +274,9 @@ def main() -> int:
     targets = TARGETS if args.target == "all" else (args.target,)
 
     output_dir = args.output_dir.resolve()
+    quickjs_dir = args.quickjs_dir.resolve()
+    if not quickjs_dir.is_dir():
+        raise PackageError(f"QuickJS engine directory is missing: {quickjs_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
     staged: list[tuple[Path, Path]] = []
 
@@ -262,10 +295,10 @@ def main() -> int:
                 package_root = work / f"{module}-{target}"
                 package_root.mkdir()
                 if module == "python":
-                    build_python_package(target, lock, work, package_root)
+                    build_python_package(target, lock, work, package_root, quickjs_dir)
                     filename = lock["archive"]["pythonFileName"]
                 else:
-                    build_node_package(target, lock, package_root)
+                    build_node_package(target, lock, work, package_root, quickjs_dir)
                     filename = lock["archive"]["nodeFileName"]
                 os_name, arch = target.rsplit("-", 1)
                 package_zip = work / filename.format(os=os_name, arch=arch)

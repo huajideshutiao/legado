@@ -108,11 +108,20 @@ object CompatPacks : CompatPackService {
         platform.newClassLoader(module, archive(module), dir)
     }
 
+    /**
+     * js.eval 引擎随 Python/Node 包分发；两个都装时取枚举中靠前的那一个。
+     */
+    fun engineClassLoader(): ClassLoader {
+        val module = CompatModule.entries.firstOrNull { active.containsKey(it) }
+            ?: error("请安装 Python 或 Node.js 兼容包并重启应用")
+        return classLoader(module)
+    }
+
     /** 仅路由可选包拥有的名字；Source/Spider/模型/网络等宿主类型始终由宿主定义。 */
     val extensionClassLoader: ClassLoader by lazy {
         object : ClassLoader(platform.parentClassLoader) {
             override fun loadClass(name: String, resolve: Boolean): Class<*> =
-                if (name.startsWith("app.cash.quickjs.")) classLoader(CompatModule.QUICKJS).loadClass(name)
+                if (name.startsWith("app.cash.quickjs.")) engineClassLoader().loadClass(name)
                 else super.loadClass(name, resolve)
         }
     }

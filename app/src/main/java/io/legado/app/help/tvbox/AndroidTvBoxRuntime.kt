@@ -95,7 +95,6 @@ object AndroidTvBoxRuntime {
         val spider = when (module) {
             CompatModule.PYTHON -> createPythonSpider(site)
             CompatModule.NODEJS -> initializeSpider(nodeClient().spider(site.api), site)
-            CompatModule.QUICKJS -> throw UnsupportedOperationException("JS Spider 使用宿主 JS 装载器")
         }
         spiders[site.key] = CachedSpider(module, site.api, site.ext, spider)
         spider

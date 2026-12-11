@@ -27,7 +27,6 @@ object DesktopTvBoxHostPlatform : TvBoxPlatform {
         when (module) {
             CompatModule.NODEJS -> DesktopNodeRuntime.newSpider(site)
             CompatModule.PYTHON -> DesktopPythonRuntime.spider(site, baseUrl)
-            CompatModule.QUICKJS -> error("QuickJS evaluates scripts; it does not provide a Spider factory")
         }
 
     override fun runtimeSpiderBySiteKey(siteKey: String): Spider? =

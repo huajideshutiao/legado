@@ -3,9 +3,8 @@ package io.legado.app.help.compat
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.concurrent.Volatile
 
-/** 可选包标识与发布资产名的一部分；不支持的端不注册服务。 */
+/** 可选包标识与发布资产名的一部分；不支持的端不注册服务。QuickJS 引擎随这两个包一起分发。 */
 enum class CompatModule(val id: String, val title: String) {
-    QUICKJS("quickjs", "QuickJS"),
     PYTHON("python", "Python"),
     NODEJS("nodejs", "Node.js"),
 }

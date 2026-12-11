@@ -8,7 +8,6 @@ import java.util.concurrent.atomic.AtomicReference
 object CompatPackScripts {
     @JvmStatic
     fun evaluate(source: String, optionsJson: String): CompletableFuture<String> {
-        CompatPacks.require(CompatModule.QUICKJS)
         val owner = AtomicReference<Thread>()
         val result = object : CompletableFuture<String>() {
             override fun cancel(mayInterruptIfRunning: Boolean): Boolean {
@@ -19,7 +18,7 @@ object CompatPackScripts {
         }
         val thread = Thread({
             try {
-                val type = CompatPacks.classLoader(CompatModule.QUICKJS)
+                val type = CompatPacks.engineClassLoader()
                     .loadClass("io.legado.compat.quickjs.TimedScripts")
                 val value = type.getMethod("evaluate", String::class.java, String::class.java)
                     .invoke(null, source, optionsJson) as String

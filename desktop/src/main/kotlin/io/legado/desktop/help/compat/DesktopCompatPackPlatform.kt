@@ -45,12 +45,11 @@ object DesktopCompatPackPlatform : CompatPackPlatform {
                 }
             }
         }
+        val engineLibrary = File(directory, System.mapLibraryName("quickjs"))
+        val engineJar = File(directory, "quickjs.jar")
+        check(engineLibrary.isFile) { "兼容包缺少运行时: ${engineLibrary.name}" }
+        check(engineJar.isFile) { "兼容包缺少 quickjs.jar" }
         when (module) {
-            CompatModule.QUICKJS -> {
-                val library = File(directory, System.mapLibraryName("quickjs"))
-                check(library.isFile) { "兼容包缺少运行时: ${library.name}" }
-                check(File(directory, "quickjs.jar").isFile) { "兼容包缺少 quickjs.jar" }
-            }
             CompatModule.PYTHON -> {
                 check(File(directory, "java/py4j.jar").isFile) { "兼容包缺少 java/py4j.jar" }
                 check(File(directory, "python/bridge/entry.py").isFile) { "兼容包缺少 python/bridge/entry.py" }
@@ -62,16 +61,17 @@ object DesktopCompatPackPlatform : CompatPackPlatform {
         }
     }
 
+    /** 包内含 js.eval 引擎; Python 自身的类由 py4j 加载器负责, 这里只托管引擎。 */
     override fun newClassLoader(module: CompatModule, archive: File, directory: File): ClassLoader {
-        val jar = when (module) {
-            CompatModule.QUICKJS -> {
-                val library = File(directory, System.mapLibraryName("quickjs")).absolutePath
-                System.setProperty("legado.compat.quickjs.library", library)
-                File(directory, "quickjs.jar")
-            }
-            CompatModule.NODEJS -> File(directory, "java/node-runtime.jar")
-            CompatModule.PYTHON -> error("Python 通过独立 py4j 类加载器运行")
+        System.setProperty(
+            "legado.compat.quickjs.library",
+            File(directory, System.mapLibraryName("quickjs")).absolutePath,
+        )
+        val engine = File(directory, "quickjs.jar")
+        val jars = when (module) {
+            CompatModule.NODEJS -> arrayOf(File(directory, "java/node-runtime.jar"), engine)
+            CompatModule.PYTHON -> arrayOf(engine)
         }
-        return URLClassLoader(arrayOf(jar.toURI().toURL()), parentClassLoader)
+        return URLClassLoader(jars.map { it.toURI().toURL() }.toTypedArray(), parentClassLoader)
     }
 }
