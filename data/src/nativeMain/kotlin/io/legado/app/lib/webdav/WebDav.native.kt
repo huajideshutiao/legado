@@ -173,9 +173,9 @@ actual open class WebDav actual constructor(
     @Throws(WebDavException::class, CancellationException::class)
     actual suspend fun listFiles(): List<WebDavFile> {
         propFindResponse()?.let { body ->
-            val normalizedPath = path.removeSuffix("/")
+            val normalizedPath = httpUrl?.removeSuffix("/")
             return parseBody(body).filter {
-                it.path.removeSuffix("/") != normalizedPath
+                it.httpUrl?.removeSuffix("/") != normalizedPath
             }
         }
         return emptyList()

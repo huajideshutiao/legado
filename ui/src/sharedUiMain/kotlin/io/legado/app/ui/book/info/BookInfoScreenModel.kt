@@ -21,9 +21,9 @@ import io.legado.app.help.book.updateTo
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.toast.Toasters
 import io.legado.app.lib.webdav.ObjectNotFoundException
-import io.legado.app.model.fileBook.BitmapProviders
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.fileBook.FileBookProviders
+import io.legado.app.model.fileBook.FileBookRemoteImportShared
 import io.legado.app.model.fileBook.RemoteDirMetadata
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.root.ImportStageOwner
@@ -33,8 +33,6 @@ import io.legado.app.ui.root.AppRoute
 import io.legado.app.ui.root.screenModelScope
 import io.legado.app.ui.widget.dialog.WaitDialogHandle
 import io.legado.app.utils.ConvertUtils
-import io.legado.app.utils.File
-import io.legado.app.utils.toInputStream
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.incrementAndFetch
@@ -285,46 +283,73 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
      * WebDav 目录书刷新: 从目录原始侧车 (NFO/封面) 读非空字段; 不下载书籍本体,
      * 空字段保留旧值。仅处理远端 WebDav 目录, 本地目录不经过这里。
      */
-    private suspend fun refreshWebDavDirInfo(book: Book) {
+    private suspend fun refreshWebDavDirInfo(book: Book): Boolean {
+        var coverWritten = false
         try {
             val metadata = withContext(IoDispatcher) {
                 RemoteDirMetadata.read(
                     book.bookUrl,
                     firstImageFallback = book.isImage,
-                    parent = currentCoroutineContext()[Job],
                 )
-            } ?: return
-            metadata.name?.takeIf { it.isNotBlank() }?.let { book.name = it }
-            metadata.intro?.takeIf { it.isNotBlank() }?.let { book.intro = it }
-            metadata.kind?.takeIf { it.isNotBlank() }?.let { book.kind = it }
-            var coverChanged = false
-            metadata.coverBytes?.let { bytes ->
+            }
+            if (metadata != null) {
+                metadata.name?.takeIf { it.isNotBlank() }?.let { book.name = it }
+                metadata.intro?.takeIf { it.isNotBlank() }?.let { book.intro = it }
+                metadata.kind?.takeIf { it.isNotBlank() }?.let { book.kind = it }
+                metadata.coverBytes?.let {
+                    coverWritten = FileBookRemoteImportShared.writeMediaDirCoverBytes(book, it)
+                }
                 withContext(IoDispatcher) {
-                    val coverPath = FileBookProviders.get().getCoverPath(book.bookUrl)
-                    val written = runCatching {
-                        BitmapProviders.get().decodeStreamAndCompressToJpeg(
-                            bytes.toInputStream(), File(coverPath), 90,
-                        )
-                    }.onFailure {
-                        AppLog.put("写入目录书封面失败\n${it.message}", it)
-                    }.getOrDefault(false)
-                    if (written) {
-                        book.coverUrl = coverPath
-                        coverChanged = true
+                    if (AppDbProviders.get().bookDao.has(book.bookUrl)) {
+                        AppDbProviders.get().bookDao.update(book)
                     }
                 }
             }
-            withContext(IoDispatcher) {
-                if (AppDbProviders.get().bookDao.has(book.bookUrl)) {
-                    AppDbProviders.get().bookDao.update(book)
-                }
-            }
-            if (coverChanged) dispatch(BookInfoUiEvent.BumpCoverTick)
+            if (coverWritten) dispatch(BookInfoUiEvent.BumpCoverTick)
+            return coverWritten
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             currentCoroutineContext().ensureActive()
             AppLog.put("刷新目录书信息失败\n${e.message}", e)
+            return false
+        }
+    }
+
+    /** 侧车无封面时, 用本次已加载目录的首个媒体章补封面, 不重新列目录。 */
+    private suspend fun upWebDavDirCoverFromToc(
+        book: Book,
+        toc: List<BookChapter>,
+        sideCoverWritten: Boolean,
+    ) {
+        if (sideCoverWritten || !book.isMediaDirBook ||
+            !(book.isType(BookType.video) || book.isType(BookType.audio)) ||
+            !book.bookUrl.startsWith(BookType.webDavTag)
+        ) return
+        val firstRef = toc.firstOrNull { !it.isVolume }?.url ?: return
+        try {
+            withContext(IoDispatcher) {
+                if (!book.customCoverUrl.isNullOrEmpty()) return@withContext
+                val coverPath = FileBookProviders.get().getCoverPath(book.bookUrl)
+                val oldCover = book.coverUrl
+                if (!oldCover.isNullOrEmpty() && oldCover != coverPath) return@withContext
+                val hadCache =
+                    oldCover == coverPath && FileBookRemoteImportShared.mediaCoverCacheExists(book)
+                if (hadCache) return@withContext
+                if (!FileBookRemoteImportShared.upMediaDirCover(book, firstRef)) return@withContext
+                val cacheCreated = !hadCache && FileBookRemoteImportShared.mediaCoverCacheExists(book)
+                if (AppDbProviders.get().bookDao.has(book.bookUrl)) {
+                    AppDbProviders.get().bookDao.update(book)
+                }
+                if (oldCover != book.coverUrl || cacheCreated) {
+                    dispatch(BookInfoUiEvent.BumpCoverTick)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            currentCoroutineContext().ensureActive()
+            AppLog.put("刷新目录书封面失败\n${e.message}", e)
         }
     }
 
@@ -344,11 +369,11 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
         launchRefreshing {
             // 目录书源是整个目录 (且远端目录书没有可下载的单文件), 不参与“从 WebDav 拉更新”
             // WebDav 目录书从原始目录侧车重读 (只处理远端目录, 不下载书籍本体)
-            if (book.isLocal && book.isMediaDirBook &&
+            val sideCoverWritten = if (book.isLocal && book.isMediaDirBook &&
                 book.bookUrl.startsWith(BookType.webDavTag)
             ) {
                 refreshWebDavDirInfo(book)
-            }
+            } else false
             if (book.isLocal && !book.isImage && !book.isRemoteVideo &&
                 !book.isMediaDirBook
             ) {
@@ -371,9 +396,11 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
                 }
             }
             val toc = try {
-                loadBookInfo(
+                val loadedToc = loadBookInfo(
                     book, bookSource, canReName, runPreUpdateJs, isSearchBook, forceMediaDirReload
                 )
+                upWebDavDirCoverFromToc(book, loadedToc, sideCoverWritten)
+                loadedToc
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {

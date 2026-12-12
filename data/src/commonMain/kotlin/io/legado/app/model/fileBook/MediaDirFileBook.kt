@@ -7,10 +7,11 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isImage
+import io.legado.app.help.coroutine.runBlockingInScope
 import io.legado.app.model.audio.AUDIO_LRC_SIDECAR_VARIABLE
 import io.legado.app.utils.AlphanumComparator
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * 目录书/压缩包书封面文件的变量键: 导入/解析时记下选中的约定名封面项, 正文分页不再把它当页。
@@ -29,8 +30,8 @@ const val MEDIA_DIR_COVER_VARIABLE = "mediaDirCoverRef"
  *   不按 document id 拆父目录); 未命中的不参与章节遍历;
  * - 章节目录/媒体文件清单每次现场列举, 目录被增删改后由重扫取最新结果。
  *
- * 目录访问只经 [FileBookAccessor] 的目录引用入口 ([FileBookAccessor.listDirChildren] /
- * [FileBookAccessor.openLocalFileRef]), 普通书文件定位不受影响。
+ * 本地目录访问经 [FileBookAccessor], 远程目录访问经 [RemoteDirAccess]。
+ * 扫描继承调用协程, 同步章节、正文与图片流接口各在边界桥接一次。
  */
 object MediaDirFileBook : BaseFileBook {
     override fun upBookInfo(book: Book) {
@@ -43,23 +44,38 @@ object MediaDirFileBook : BaseFileBook {
         }
     }
 
-    override fun getChapterList(book: Book): ArrayList<BookChapter> = getChapterList(book, null)
-
-    /**
-     * 导入专用入口: 本次章节枚举挂调用方请求 Job, 取消时中止正在进行的远程列举。
-     *
-     * 阅读路径仍走 [getChapterList] (无请求 Job), 语义不变。
-     */
-    fun getChapterList(book: Book, parent: Job?): ArrayList<BookChapter> {
-        val root = children(book.bookUrl, required = true, parent = parent)!!
-        val chapters = if (book.isImage) {
-            comicChapters(book, root, parent)
-        } else {
-            mediaChapters(book, root, audio = book.isAudio, parent)
+    override fun getChapterList(book: Book): ArrayList<BookChapter> =
+        runBlockingInScope(EmptyCoroutineContext) {
+            val root = children(book.bookUrl, required = true)!!
+            val chapters = if (book.isImage) {
+                comicChapters(book, root)
+            } else {
+                mediaChapters(book, root, audio = book.isAudio)
+            }
+            // 目录书没有可读文件, 字数位显示条目数: 解析目录时顺手给出, 不额外遍历
+            book.wordCount = "${chapters.size}章"
+            ArrayList(chapters)
         }
-        // 目录书没有可读文件, 字数位显示条目数: 解析目录时顺手给出, 不额外遍历
-        book.wordCount = "${chapters.size}章"
-        return ArrayList(chapters)
+
+    /** 只找首个匹配媒体即停止, 供目录导入取首文件封面, 不构造章节对象。 */
+    suspend fun firstImportMediaRef(book: Book, root: List<DirEntry>? = null): String? {
+        val mediaRegex = if (book.isAudio) MediaChapterFormats.audioRegex else MediaChapterFormats.videoRegex
+        return firstMediaRef(root ?: children(book.bookUrl, required = true)!!, mediaRegex)
+    }
+
+    private suspend fun firstMediaRef(
+        entries: List<DirEntry>,
+        mediaRegex: Regex,
+    ): String? {
+        for (entry in sorted(entries)) {
+            if (entry.name.startsWith(".")) continue
+            if (!entry.isDir && mediaRegex.matches(entry.name)) return entry.ref
+            if (entry.isDir) {
+                val sub = children(entry.ref, required = false) ?: continue
+                firstMediaRef(sub, mediaRegex)?.let { return it }
+            }
+        }
+        return null
     }
 
     override fun getContent(book: Book, chapter: BookChapter): String? {
@@ -67,10 +83,12 @@ object MediaDirFileBook : BaseFileBook {
         if (!book.isImage) return if (chapter.isVolume) null else chapter.url
         if (chapter.isVolume) return null
         val excluded = coverRef(book)
-        val pages = if (chapter.url == book.bookUrl) {
-            sorted(rootImages(children(book.bookUrl, required = false, parent = null) ?: emptyList(), excluded))
-        } else {
-            collectImages(chapter.url, excluded, parent = null)
+        val pages = runBlockingInScope(EmptyCoroutineContext) {
+            if (chapter.url == book.bookUrl) {
+                sorted(rootImages(children(book.bookUrl, required = false) ?: emptyList(), excluded))
+            } else {
+                collectImages(chapter.url, excluded)
+            }
         }
         if (pages.isEmpty()) return null
         // 远程引用带服务器身份属性 (JSON 内含双引号): 属性值用单引号定界, 取出即是原引用
@@ -82,7 +100,7 @@ object MediaDirFileBook : BaseFileBook {
         if (RemoteDirAccess.isRemoteRef(href)) RemoteDirAccess.openFile(href)
         else FileBookProviders.get().openLocalFileRef(href)
 
-    private fun comicChapters(book: Book, root: List<DirEntry>, parent: Job?): List<BookChapter> {
+    private suspend fun comicChapters(book: Book, root: List<DirEntry>): List<BookChapter> {
         val chapters = ArrayList<BookChapter>()
         val excluded = coverRef(book)
         // 根目录散图 = 整目录一章 (目录本身作章节地址, 正文只列根目录图片; 封面文件不入页)
@@ -95,7 +113,7 @@ object MediaDirFileBook : BaseFileBook {
         for (entry in sorted(root)) {
             if (entry.name.startsWith(".")) continue
             if (!entry.isDir) continue
-            if (collectImages(entry.ref, excluded, parent).isEmpty()) continue
+            if (collectImages(entry.ref, excluded).isEmpty()) continue
             chapters.add(
                 BookChapter(url = entry.ref, title = entry.name, bookUrl = book.bookUrl)
             )
@@ -103,11 +121,10 @@ object MediaDirFileBook : BaseFileBook {
         return chapters
     }
 
-    private fun mediaChapters(
+    private suspend fun mediaChapters(
         book: Book,
         root: List<DirEntry>,
         audio: Boolean,
-        parent: Job?,
     ): List<BookChapter> {
         val mediaRegex = if (audio) MediaChapterFormats.audioRegex else MediaChapterFormats.videoRegex
         val chapters = ArrayList<BookChapter>()
@@ -115,7 +132,7 @@ object MediaDirFileBook : BaseFileBook {
             if (entry.name.startsWith(".")) continue
             if (entry.isDir) {
                 val files = ArrayList<Triple<String, DirEntry, String?>>()
-                collectMedia(entry.ref, mediaRegex, "", files, parent)
+                collectMedia(entry.ref, mediaRegex, "", files)
                 if (files.isEmpty()) continue
                 // 卷章只有分组语义: 正文不会被读, 地址用卷目录引用保持旧→新映射可配对
                 chapters.add(
@@ -155,19 +172,18 @@ object MediaDirFileBook : BaseFileBook {
     }
 
     /** 递归收集卷内媒体文件 (相对卷目录的路径 → 目录项 → 同级同基名 `.lrc` 引用), 保持名称序遍历顺序。 */
-    private fun collectMedia(
+    private suspend fun collectMedia(
         dirRef: String,
         mediaRegex: Regex,
         prefix: String,
         out: MutableList<Triple<String, DirEntry, String?>>,
-        parent: Job?,
     ) {
-        val entries = sorted(children(dirRef, required = false, parent = parent) ?: return)
+        val entries = sorted(children(dirRef, required = false) ?: return)
         for (entry in entries) {
             if (entry.name.startsWith(".")) continue
             val relativePath = if (prefix.isEmpty()) entry.name else "$prefix/${entry.name}"
             if (entry.isDir) {
-                collectMedia(entry.ref, mediaRegex, relativePath, out, parent)
+                collectMedia(entry.ref, mediaRegex, relativePath, out)
             } else if (mediaRegex.matches(entry.name)) {
                 out.add(Triple(relativePath, entry, sidecarRef(entries, entry.name)))
             }
@@ -181,12 +197,12 @@ object MediaDirFileBook : BaseFileBook {
     }
 
     /** 递归收集章节目录内的图片页 (只列图片, 不分章节; 封面文件本身不当页)。 */
-    private fun collectImages(dirRef: String, excludeRef: String?, parent: Job?): List<DirEntry> {
+    private suspend fun collectImages(dirRef: String, excludeRef: String?): List<DirEntry> {
         val pages = ArrayList<DirEntry>()
-        for (entry in sorted(children(dirRef, required = false, parent = parent) ?: return pages)) {
+        for (entry in sorted(children(dirRef, required = false) ?: return pages)) {
             if (entry.name.startsWith(".")) continue
             if (entry.isDir) {
-                pages.addAll(collectImages(entry.ref, excludeRef, parent))
+                pages.addAll(collectImages(entry.ref, excludeRef))
             } else if (AppPattern.imgFileRegex.matches(entry.name) && entry.ref != excludeRef) {
                 pages.add(entry)
             }
@@ -213,9 +229,9 @@ object MediaDirFileBook : BaseFileBook {
      * @param required true = 根目录, 不可读时抛出 (目录书没有可用目录); false = 卷/章子目录,
      *   不可读时记日志跳过, 不因单个子目录让整本目录不可用
      */
-    private fun children(dirRef: String, required: Boolean, parent: Job?): List<DirEntry>? {
+    private suspend fun children(dirRef: String, required: Boolean): List<DirEntry>? {
         val result = try {
-            if (RemoteDirAccess.isRemoteRef(dirRef)) RemoteDirAccess.listChildren(dirRef, parent)
+            if (RemoteDirAccess.isRemoteRef(dirRef)) RemoteDirAccess.listChildren(dirRef)
             else FileBookProviders.get().listDirChildren(dirRef)
         } catch (e: CancellationException) {
             throw e

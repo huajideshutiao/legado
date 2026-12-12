@@ -8,6 +8,7 @@ import io.legado.app.help.copyToFileAtomically
 import io.legado.app.help.coroutine.runBlockingInScope
 import io.legado.app.help.coroutine.printStackTraceOnDebug
 import io.legado.app.help.http.OkHttpClientProviders
+import io.legado.app.help.http.newCallConsume
 import io.legado.app.help.http.newCallResponse
 import io.legado.app.help.http.text
 import io.legado.app.model.analyzeRule.AnalyzeUrlCore
@@ -175,9 +176,9 @@ actual open class WebDav actual constructor(
     @Throws(WebDavException::class, CancellationException::class)
     actual suspend fun listFiles(): List<WebDavFile> {
         propFindResponse()?.let { body ->
-            val normalizedPath = path.removeSuffix("/")
+            val normalizedPath = httpUrl?.removeSuffix("/")
             return parseBody(body).filter {
-                it.path.removeSuffix("/") != normalizedPath
+                it.httpUrl?.removeSuffix("/") != normalizedPath
             }
         }
         return emptyList()
@@ -201,16 +202,19 @@ actual open class WebDav actual constructor(
             String.format(DIR, requestProps.toString() + "\n")
         }
         val url = httpUrl ?: return null
-        return webDavClient.newCallResponse {
+        return webDavClient.newCallConsume(0, {
             url(url)
             addHeader("Depth", depth.toString())
             // 添加RequestBody对象，可以只返回的属性。如果设为null，则会返回全部属性
             // 注意：尽量手动指定需要返回的属性。若返回全部属性，可能后由于Prop.java里没有该属性名，而崩溃。
             val requestBody = requestPropsStr.toRequestBody("text/plain".toMediaType())
             method("PROPFIND", requestBody)
-        }.apply {
-            checkResult(this)
-        }.body.text()
+        }) { response ->
+            response.use {
+                checkResult(it)
+                it.body.text()
+            }
+        }
     }
 
     /**
@@ -370,8 +374,12 @@ actual open class WebDav actual constructor(
      */
     @Throws(WebDavException::class, CancellationException::class)
     actual suspend fun download(): ByteArray {
-        return downloadInputStream().use {
-            it.readBytes()
+        val url = httpUrl ?: throw WebDavException("WebDav下载出错\nurl为空")
+        return webDavClient.newCallConsume(0, { url(url) }) { response ->
+            response.use {
+                checkResult(it)
+                it.body.byteStream().readBytes()
+            }
         }
     }
 

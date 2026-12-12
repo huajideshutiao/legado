@@ -87,12 +87,16 @@ object FileBookLocalImportShared {
             origin = dirRef,
             type = type,
         )
-        // 漫画目录没有侧车封面: 排序第一张图当显示封面 (正文里仍是第一页)
+        // 封面按目录引用派生到固定缓存路径: 先写封面再拒绝会覆盖书架里那本书的封面
+        // 或留下无记录引用的封面文件
+        FileBookRemoteImportShared.requireNoDuplicateShelfBook(book)
         if (dirType == LocalMediaDirType.comic) {
-            // 首图封面按目录引用派生到固定缓存路径: 先写封面再拒绝会覆盖书架里那本书的封面
-            // 或留下无记录引用的封面文件
-            FileBookRemoteImportShared.requireNoDuplicateShelfBook(book)
+            // 漫画目录没有侧车封面: 排序第一张图当显示封面 (正文里仍是第一页)
             writeFirstPageCover(book, accessor)
+        } else {
+            MediaDirFileBook.firstImportMediaRef(book)?.let {
+                FileBookRemoteImportShared.upMediaDirCover(book, it)
+            }
         }
         return FileBookRemoteImportShared.importBook(book)
     }

@@ -52,9 +52,11 @@ object LocalAudioLyrics {
     suspend fun readText(ref: String): String? = withContext(IoDispatcher) {
         runCatching {
             // 引用形态决定打开方式: 远程目录书的侧车走远程文件客户端, 其余走书籍访问器的本地文件入口
-            val stream = if (RemoteDirAccess.isRemoteRef(ref)) RemoteDirAccess.openFile(ref)
-            else FileBookProviders.get().openLocalFileRef(ref)
-            stream?.readAllAndClose()?.decodeToString()
+            if (RemoteDirAccess.isRemoteRef(ref)) {
+                RemoteDirAccess.readBytes(ref).decodeToString()
+            } else {
+                FileBookProviders.get().openLocalFileRef(ref)?.readAllAndClose()?.decodeToString()
+            }
         }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
