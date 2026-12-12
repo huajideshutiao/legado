@@ -178,13 +178,19 @@ class VideoGestureController(
         val responseHeight = height / 2f
         when (gestureMode) {
             VideoGestureMode.PROGRESS -> {
+                val duration = durationMs()
+                if (duration <= 0L) {
+                    gestureMode = VideoGestureMode.CANCELLED
+                    setGestureText(null)
+                    return
+                }
                 // 整宽映射 ±3 分钟, 相对当前进度 (实际容器宽, 原 app screenWidth 已对齐)
                 position = (positionMs() + (x - startX) / width * 180_000).toLong()
-                    .coerceIn(0L, durationMs())
+                    .coerceIn(0L, duration)
                 setGestureText(
                     "%s / %s".format(
                         position.toDurationTime(),
-                        durationMs().toDurationTime(),
+                        duration.toDurationTime(),
                     )
                 )
             }
@@ -203,7 +209,7 @@ class VideoGestureController(
                 setGestureText("音量: %d%%".format((delta / volumeMax * 100).toInt()))
             }
 
-            VideoGestureMode.NONE -> {}
+            VideoGestureMode.NONE, VideoGestureMode.CANCELLED -> {}
         }
     }
 
@@ -213,7 +219,7 @@ class VideoGestureController(
             speedBoosted = false
         }
         when (gestureMode) {
-            VideoGestureMode.PROGRESS -> {
+            VideoGestureMode.PROGRESS -> if (durationMs() > 0L) {
                 seekTo(position)
                 // 仅原在播才续播 (用户拍板 2026-08; 拖动前已暂停则不强制播放)
                 if (wasPlayingAtDown && !isPlaying()) onPlayPause()
@@ -384,7 +390,7 @@ class VideoGestureController(
     }
 }
 
-private enum class VideoGestureMode { NONE, PROGRESS, BRIGHTNESS, VOLUME }
+private enum class VideoGestureMode { NONE, PROGRESS, BRIGHTNESS, VOLUME, CANCELLED }
 
 /**
  * 手势层 (原 app AndroidVideoGestureOverlay / desktop DesktopVideoGestureOverlay 各写一份,

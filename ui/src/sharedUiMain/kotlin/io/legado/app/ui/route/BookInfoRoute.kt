@@ -70,7 +70,6 @@ import io.legado.app.ui.root.toReadRoute
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.ui.widget.dialog.WaitDialogHandle
 import io.legado.app.utils.FlowBus
-import io.legado.app.utils.systemCurrentTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filter
@@ -373,16 +372,6 @@ fun BookInfoRoute(
                 state.book ?: book,
                 scope = screenModel.pageScope,
             )
-        }
-
-        // 置顶: 更新 order + durChapterTime
-        override fun onTopBook() {
-            val b = state.book ?: book
-            scope.launch(IoDispatcher) {
-                b.order = AppDbProviders.get().bookDao.minOrder() - 1
-                b.durChapterTime = systemCurrentTimeMillis()
-                AppDbProviders.get().bookDao.update(b)
-            }
         }
 
         // 登录: 统一登录入口, URL 登录桌面端直开登录窗口 (2026-08-07);

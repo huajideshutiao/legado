@@ -526,6 +526,7 @@ class OhosVideoPlayerController(
         ended = false
         bufferingPercent = 0
         cachedBufferedMs = 0L
+        cachedDuration = 0L
         // 本次装载的起播位置: 与 videoUrl 同拍下发 (见 VideoPlayViewModelShared.startPositionMs),
         // 首屏恢复进度 / 书签定位 / 刷新续播 / 切清晰度都靠它, >0 时也照常起播
         pendingStartSeekMs = screenModel.shared.startPositionMs.value

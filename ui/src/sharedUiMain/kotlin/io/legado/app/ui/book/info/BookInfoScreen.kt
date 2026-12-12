@@ -117,7 +117,6 @@ import legado.ui.generated.resources.set_book_variable
 import legado.ui.generated.resources.set_source_variable
 import legado.ui.generated.resources.share
 import legado.ui.generated.resources.split_long_chapter
-import legado.ui.generated.resources.to_top
 import legado.ui.generated.resources.upload_to_remote
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
@@ -138,7 +137,7 @@ import org.jetbrains.compose.resources.stringResource
  *
  * String key (string):
  *   - book_info / edit / share / more_menu (已存在) / bg_image
- *   - upload_to_remote / download_to_local / to_top / login / review
+ *   - upload_to_remote / download_to_local / login / review
  *   - set_source_variable / set_book_variable / copy_book_url / copy_toc_url
  *   - allow_update / split_long_chapter (已存在) / clear_cache / log (已存在)
  *   - book_name / author / loading / read_dur_progress / other
@@ -221,7 +220,6 @@ interface BookInfoUiActions {
     fun onRefresh()
     fun onUploadBook()
     fun onDownloadToLocal()
-    fun onTopBook()
     fun onLogin()
     fun onOpenCommentDialog()
     fun onSetSourceVariable()
@@ -572,8 +570,6 @@ private fun InfoOverflowMenu(
             // 展开时求值可见性,对照 onMenuOpened
             val menu = state.menuState
             val dismiss = { expanded = false }
-            // 刷新: 等价下拉刷新 (onRefresh), 无下拉手势的端 (如桌面) 走此入口
-            MenuItem(rememberString("refresh")) { dismiss(); actions.onRefresh() }
             // 目录书的源是一整个目录 (远端目录书更是远程引用): 没有可上传/下载的单文件
             val mediaDirBook = state.book?.isMediaDirBook == true
             if (menu.isLocal && state.book?.isVideo != true && !mediaDirBook) {
@@ -586,7 +582,6 @@ private fun InfoOverflowMenu(
                     dismiss(); actions.onDownloadToLocal()
                 }
             }
-            MenuItem(stringResource(Res.string.to_top)) { dismiss(); actions.onTopBook() }
             if (menu.sourceHasLogin) {
                 MenuItem(stringResource(Res.string.login)) { dismiss(); actions.onLogin() }
             }

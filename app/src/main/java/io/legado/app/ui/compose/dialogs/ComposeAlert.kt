@@ -165,7 +165,7 @@ class AlertBuilder(val context: Context) {
         text: String = "",
         filterValues: List<String>? = null,
         onDelete: ((String) -> Unit)? = null,
-        autoFocus: Boolean = false,
+        autoFocus: Boolean = true,
     ): () -> String {
         val state = mutableStateOf(text)
         content = {

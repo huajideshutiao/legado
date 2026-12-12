@@ -2,11 +2,14 @@
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import io.legado.app.ui.compose.component.AlertButton
 import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.component.AppUnderlineTextField
@@ -16,7 +19,7 @@ import legado.ui.generated.resources.ok
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * 通用文本输入对话框 (sharedUiMain, 供 Android/Desktop/iOS 复用)。
+ * 通用单输入对话框，显示时聚焦输入框，供 Android/Desktop/iOS/鸿蒙复用。
  *
  * 对照 app 端 alert DSL 的 editTextView + okButton + cancelButton 模式
  * (如 alertLocalPassword / showUserAgentDialog / importBookshelfAlert), 抽出共享 Compose 版本。
@@ -43,6 +46,7 @@ fun TextInputDialog(
     onDismiss: () -> Unit,
 ) {
     var text by remember { mutableStateOf(initialValue) }
+    val focusRequester = remember { FocusRequester() }
     AppAlertDialog(
         onDismissRequest = onDismiss,
         title = title,
@@ -59,7 +63,8 @@ fun TextInputDialog(
             value = text,
             onValueChange = { text = it },
             label = hint,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
         )
+        LaunchedEffect(Unit) { focusRequester.requestFocus() }
     }
 }

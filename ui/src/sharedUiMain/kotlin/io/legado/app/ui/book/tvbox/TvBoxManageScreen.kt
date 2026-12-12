@@ -332,6 +332,7 @@ fun TvBoxManageScreen(
 
     if (showAddDialog) {
         var urlText by remember { mutableStateOf("") }
+        val focusRequester = remember { FocusRequester() }
         AppAlertDialog(
             onDismissRequest = { showAddDialog = false },
             title = addSourceText,
@@ -342,8 +343,10 @@ fun TvBoxManageScreen(
                     label = null,
                     placeholder = "https://",
                     singleLine = true,
+                    focusRequester = focusRequester,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                LaunchedEffect(Unit) { focusRequester.requestFocus() }
             },
             okButton = AlertButton(
                 text = confirmText,
