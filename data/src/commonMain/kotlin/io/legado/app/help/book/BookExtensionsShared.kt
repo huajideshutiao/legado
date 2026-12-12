@@ -256,7 +256,7 @@ fun BaseBook.primaryStr(): String {
  * 对照原 app 端 [io.legado.app.base.BaseReadViewModel.addToBookshelf] → `Book.save()`
  * 与 `delBook` 的 DB 部分, 从桌面/iOS/鸿蒙的 toggleBookshelf 实现提炼下沉:
  * - 下架: 删章节 + 删书 (desktop/iOS/ohos 原有行为)
- * - 上架: 补 order + 合并同名书阅读进度 + 去 notShelf 标记后按 bookUrl 存在性 update/insert
+ * - 上架: 合并同名书阅读进度 + 去 notShelf 标记后按 bookUrl 存在性 update/insert
  *   (对照原 addToBookshelf; 去 notShelf 不可省略, 否则书架查询与发现页绿点会过滤掉该书)
  *
  * 平台专属行为 (删除确认弹窗 / 本地文件删除 / 缓存清理) 由各端在调用前后自行处理。
@@ -275,7 +275,6 @@ suspend fun Book.toggleBookshelfCore(
     } else {
         // 冲突判定必须早于任何状态/进度/写库副作用 (对齐原版 addToBookshelf 的顺序, 无事务)
         requireNoConflictingShelfBook()
-        if (order == 0) order = appDb.bookDao.minOrder() - 1
         // 仅当 (name, author) 命中不同 bookUrl 时合并其进度, 避免同一资源自我复制
         appDb.bookDao.getBook(name, author)?.takeIf { it.bookUrl != bookUrl }?.let {
             durChapterIndex = it.durChapterIndex
@@ -402,7 +401,7 @@ fun Book.updateTo(newBook: Book): Book {
     newBook.durChapterPos = durChapterPos
     newBook.durChapterTime = durChapterTime
     newBook.group = group
-    newBook.order = order
+    newBook.pinned = pinned
     newBook.customCoverUrl = customCoverUrl
     newBook.customIntro = customIntro
     newBook.customTag = customTag

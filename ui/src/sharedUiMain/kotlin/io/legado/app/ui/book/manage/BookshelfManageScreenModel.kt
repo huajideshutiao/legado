@@ -4,6 +4,9 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookGroup
+import io.legado.app.data.entities.getRealBookSort
+import io.legado.app.data.entities.sortedByBookSort
+import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.book.BookFilter
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isImage
@@ -11,7 +14,6 @@ import io.legado.app.help.book.isVideo
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.screenModelScope
-import io.legado.app.utils.cnCompare
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,7 +26,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.concurrent.Volatile
-import kotlin.math.max
 
 /**
  * 书架管理 ScreenModel (KMP): 托管 groups/books/selected 状态,
@@ -85,7 +86,14 @@ class BookshelfManageScreenModel(
                 .catch {
                     AppLog.put("书架管理界面获取分组数据失败\n${it.message}", it)
                 }.flowOn(IoDispatcher).conflate().collect { groups ->
+                    val globalSort = AppConfigProviders.get().bookshelfSort
+                    val currentGroupId = _state.value.groupId
+                    val oldSort = _state.value.groups.find { it.groupId == currentGroupId }
+                        ?.getRealBookSort(globalSort) ?: globalSort
+                    val newSort = groups.find { it.groupId == currentGroupId }
+                        ?.getRealBookSort(globalSort) ?: globalSort
                     _state.update { it.copy(groups = groups) }
+                    if (newSort != oldSort) upBookDataByGroupId(currentGroupId)
                 }
         }
     }
@@ -123,13 +131,7 @@ class BookshelfManageScreenModel(
         booksFlowJob = scope.launch {
             val bookSort = resolveBookSort(groupId)
             appDb.bookDao.flowByGroup(groupId).map { list ->
-                when (bookSort) {
-                    1 -> list.sortedByDescending { it.latestChapterTime }
-                    2 -> list.sortedWith { o1, o2 -> o1.name.cnCompare(o2.name) }
-                    3 -> list.sortedBy { it.order }
-                    4 -> list.sortedByDescending { max(it.latestChapterTime, it.durChapterTime) }
-                    else -> list.sortedByDescending { it.durChapterTime }
-                }
+                list.sortedByBookSort(bookSort)
             }.catch {
                 AppLog.put("书架管理界面获取书籍列表失败\n${it.message}", it)
             }.flowOn(IoDispatcher).conflate().collect { list ->
@@ -141,7 +143,6 @@ class BookshelfManageScreenModel(
                     upBookData()
                     loadCacheFiles(list)
                 }
-                _state.update { it.copy(canDrag = bookSort == 3) }
             }
         }
     }
@@ -229,26 +230,6 @@ class BookshelfManageScreenModel(
                 }
             }
 
-            is BookshelfManageUiEvent.Move -> {
-                _state.update { state ->
-                    state.copy(
-                        books = state.books.toMutableList()
-                            .apply { add(event.to, removeAt(event.from)) }
-                    )
-                }
-            }
-
-            BookshelfManageUiEvent.PersistOrder -> {
-                val books = _state.value.books
-                books.forEachIndexed { index, book -> book.order = index + 1 }
-                scope.launch(IoDispatcher) {
-                    // 只 PATCH order 列; 整行 update 会把内存副本里的旧元数据写回去
-                    appDb.runInTransactionSuspending {
-                        books.forEach { appDb.bookDao.upOrder(it.bookUrl, it.order) }
-                    }
-                }
-            }
-
             is BookshelfManageUiEvent.SelectGroupFromMenu -> selectGroupFromMenu(event.group)
         }
     }
@@ -259,7 +240,7 @@ class BookshelfManageScreenModel(
 }
 
 /**
- * 下沉的 UI 状态: books/groups/searchKey/searchHint/bookshelfTypeFilter/canDrag。
+ * 下沉的 UI 状态: books/groups/searchKey/searchHint/bookshelfTypeFilter。
  * 勾选集合 ([BookshelfManageScreenModel.selected]) 独立于本状态 (任务3): 勾选变化不产生
  * 新的 UiState 实例, 避免整页重组。平台专属状态 (downloadRunning/export 开关) 由宿主持有,
  * 在 Composition 时合并入 BookshelfManageState 传给 Screen。
@@ -272,7 +253,6 @@ data class BookshelfManageUiState(
     val searchKey: String = "",
     val searchHint: String = "",
     val bookshelfTypeFilter: Int = 0,
-    val canDrag: Boolean = false,
 )
 
 sealed interface BookshelfManageUiEvent {
@@ -296,12 +276,6 @@ sealed interface BookshelfManageUiEvent {
 
     /** 选中区间填充 */
     object CheckSelectedInterval : BookshelfManageUiEvent
-
-    /** 拖拽移动 */
-    data class Move(val from: Int, val to: Int) : BookshelfManageUiEvent
-
-    /** 拖拽落库 (按当前顺序重排 order 后 update) */
-    object PersistOrder : BookshelfManageUiEvent
 
     /** 从菜单选择分组 (切换 groupId 重新订阅 books) */
     data class SelectGroupFromMenu(val group: BookGroup) : BookshelfManageUiEvent

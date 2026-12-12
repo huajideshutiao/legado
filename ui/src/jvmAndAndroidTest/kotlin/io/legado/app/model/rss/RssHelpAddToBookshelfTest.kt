@@ -44,7 +44,7 @@ class RssHelpAddToBookshelfTest {
     @Test
     fun `上架落目录并按真实 url 归行`() = runBlocking {
         insertSource("rss://a")
-        // 同名书带进度: 上架时按原语义迁移 (order 已非 0, 不会被置底逻辑改写)
+        // 同名书带进度: 上架时按原语义迁移
         db.bookDao.insert(
             Book(
                 bookUrl = "rss://a/old",
@@ -54,7 +54,6 @@ class RssHelpAddToBookshelfTest {
                 durChapterIndex = 4,
                 durChapterPos = 30,
                 durChapterTitle = "第5篇",
-                order = 1,
                 type = BookType.rss,
             )
         )
@@ -85,7 +84,7 @@ class RssHelpAddToBookshelfTest {
     @Test
     fun `两本 RSS 书各自归行目录不串`() = runBlocking {
         insertSource("rss://b")
-        db.bookDao.insert(Book(bookUrl = "rss://b/seed", origin = "rss://b", name = "种子", author = "", order = 1))
+        db.bookDao.insert(Book(bookUrl = "rss://b/seed", origin = "rss://b", name = "种子", author = ""))
         val feedA = "rss://b/feed-a"
         val feedB = "rss://b/feed-b"
         val bookA = Book(bookUrl = feedA, origin = "rss://b", name = "源A", author = "", type = BookType.rss)

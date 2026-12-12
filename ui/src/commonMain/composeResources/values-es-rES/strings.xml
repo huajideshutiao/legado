@@ -164,7 +164,6 @@
     <string name="bookshelf_px_0">Lista de recientes</string>
     <string name="bookshelf_px_1">Fecha de actualización</string>
     <string name="bookshelf_px_2">Título del libro</string>
-    <string name="bookshelf_px_3">Ordenar manualmente</string>
     <string name="searchHistory">Historial de búsqueda</string>
     <string name="clear">Limpiar</string>
     <string name="showLine">Divisor de pantalla</string>
@@ -197,6 +196,7 @@
     <string name="paragraph_size">Espacio entre párrafos</string>
     <string name="to_top">Encima</string>
     <string name="selection_to_top">Selection To Top</string>
+    <string name="selection_unpin">Desanclar seleccionados</string>
     <string name="to_bottom">Debajo</string>
     <string name="selection_to_bottom">Selection To Bottom</string>
     <string name="threads_num">Líneas actuales %s</string>

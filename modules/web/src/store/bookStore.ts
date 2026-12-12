@@ -126,16 +126,11 @@ export const useBookStore = defineStore('book', {
         const resp = await API.getBookShelf(groupId)
         const { isSuccess, data, errorMsg } = resp.data
         if (isSuccess === true) {
-          const sorted = data.sort((a: Book, b: Book) => {
-            const x = a['durChapterTime'] || 0
-            const y = b['durChapterTime'] || 0
-            return y - x
-          })
-          this.shelfGroupCache[key] = sorted
+          this.shelfGroupCache[key] = data
           if (String(this.currentGroupId ?? 'all') === key) {
-            this.shelf = sorted
+            this.shelf = data
           }
-          return sorted
+          return data
         } else {
           if (errorMsg?.includes('还没有添加小说')) {
             this.shelfGroupCache[key] = []

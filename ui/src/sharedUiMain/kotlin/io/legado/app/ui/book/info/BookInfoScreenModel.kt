@@ -589,10 +589,13 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
     /** 对照 app 端 Book.save() (BookExtensions), shared 无该扩展。 */
     private suspend fun saveBook(book: Book) {
         book.removeType(BookType.notShelf)
-        if (appDb.bookDao.has(book.bookUrl)) {
-            appDb.bookDao.update(book)
-        } else {
-            appDb.bookDao.insert(book)
+        appDb.runInTransactionSuspending {
+            if (appDb.bookDao.has(book.bookUrl)) {
+                appDb.bookDao.getBook(book.bookUrl)?.let { book.pinned = it.pinned }
+                appDb.bookDao.update(book)
+            } else {
+                appDb.bookDao.insert(book)
+            }
         }
     }
 

@@ -79,6 +79,8 @@ import legado.ui.generated.resources.loading
 import legado.ui.generated.resources.local_book
 import legado.ui.generated.resources.no_group
 import legado.ui.generated.resources.screen
+import legado.ui.generated.resources.selection_to_top
+import legado.ui.generated.resources.selection_unpin
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -110,7 +112,7 @@ fun BookshelfManageRoute(
             screenLabel = screenLabel,
             noGroupLabel = noGroupLabel,
             // 对照原版 AppConfig.getBookSortByGroupId: 分组自定义排序 (bookSort>=0) 优先,
-            // 否则回退全局 bookshelfSort (3=手动排序可拖拽, canDrag 由 ScreenModel 解析)
+            // 否则回退全局 bookshelfSort
             resolveBookSort = { groupId ->
                 val group = runCatching {
                     AppDbProviders.get().bookGroupDao.getByID(groupId)
@@ -253,7 +255,6 @@ fun BookshelfManageRoute(
             searchKey = uiState.searchKey,
             searchHint = uiState.searchHint,
             bookshelfTypeFilter = uiState.bookshelfTypeFilter,
-            canDrag = uiState.canDrag,
             groups = uiState.groups,
             // 导出开关读取平台持久化值 (对照 AppConfig.exportUseReplace 等)
             exportUseReplace = platform.exportUseReplace(),
@@ -266,8 +267,6 @@ fun BookshelfManageRoute(
         BookshelfManageCallbacks(
             onBack = { navigator.pop() },
             onQueryChange = { screenModel.dispatch(BookshelfManageUiEvent.SetQuery(it)) },
-            onMove = { from, to -> screenModel.dispatch(BookshelfManageUiEvent.Move(from, to)) },
-            onPersistOrder = { screenModel.dispatch(BookshelfManageUiEvent.PersistOrder) },
             onSelectAll = { all -> screenModel.dispatch(BookshelfManageUiEvent.SelectAll(all)) },
             onRevertSelection = { screenModel.dispatch(BookshelfManageUiEvent.RevertSelection) },
             // 批量栏主按钮: 弹分组选择对话框 (移入选中书籍到分组)
@@ -581,6 +580,8 @@ private data class ManageLabels(
     val downloadCount: String,
     val clearCacheSuccess: String,
     val localBook: String,
+    val selectionToTop: String,
+    val selectionUnpin: String,
 )
 
 @Composable
@@ -598,6 +599,8 @@ private fun rememberManageLabels(): ManageLabels = ManageLabels(
     downloadCount = stringResource(Res.string.download_count),
     clearCacheSuccess = stringResource(Res.string.clear_cache_success),
     localBook = stringResource(Res.string.local_book),
+    selectionToTop = stringResource(Res.string.selection_to_top),
+    selectionUnpin = stringResource(Res.string.selection_unpin),
 )
 
 /** 批量栏溢出菜单项 (对照 app 端 selectActions) */
@@ -615,6 +618,12 @@ private fun buildSelectActions(
         // 导出全部: 委托平台, 传入选中书籍 (对照 exportAll)
         SelectAction(labels.exportAll) {
             platform.exportAllBooks(screenModel.selection())
+        },
+        SelectAction(labels.selectionToTop) {
+            upPinned(screenModel, scope, true)
+        },
+        SelectAction(labels.selectionUnpin) {
+            upPinned(screenModel, scope, false)
         },
         SelectAction(labels.allowUpdate) {
             upCanUpdate(screenModel, scope, true)
@@ -636,6 +645,21 @@ private fun buildSelectActions(
             screenModel.dispatch(BookshelfManageUiEvent.CheckSelectedInterval)
         },
     )
+}
+
+/** 批量更新选中书籍的置顶标记, 数据变更由 Room flow 刷新列表 */
+private fun upPinned(
+    screenModel: BookshelfManageScreenModel,
+    scope: kotlinx.coroutines.CoroutineScope,
+    pinned: Boolean,
+) {
+    val urls = screenModel.selection().map { it.bookUrl }
+    if (urls.isEmpty()) return
+    scope.launch(IoDispatcher) {
+        AppDbProviders.get().runInTransactionSuspending {
+            urls.forEach { AppDbProviders.get().bookDao.upPinned(it, pinned) }
+        }
+    }
 }
 
 /** 批量更新选中书籍的 canUpdate 标记 (对照 app 端 upCanUpdate) */

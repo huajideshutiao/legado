@@ -178,6 +178,7 @@
     <string name="enable_selection">启用所选</string>
     <string name="disable_selection">禁用所选</string>
     <string name="selection_to_top">置顶所选</string>
+    <string name="selection_unpin">取消置顶所选</string>
     <string name="selection_to_bottom">置底所选</string>
     <string name="export_selection">导出所选</string>
     <string name="book_info">书籍信息</string>
@@ -448,7 +449,6 @@
     <string name="bookshelf_px_0">按阅读时间</string>
     <string name="bookshelf_px_1">按更新时间</string>
     <string name="bookshelf_px_2">按书名</string>
-    <string name="bookshelf_px_3">手动排序</string>
     <string name="bookshelf_px_4">综合排序</string>
     <string name="bookshelf_px_5">按作者</string>
     <string name="theme_list">主题列表</string>
@@ -776,7 +776,6 @@
     <string name="book_sort_reading_time">按阅读时间</string>
     <string name="book_sort_update_time">按更新时间</string>
     <string name="book_sort_name">按书名</string>
-    <string name="book_sort_manual">手动排序</string>
     <string name="book_sort_comprehensive">综合排序</string>
     <string name="book_sort_author">按作者</string>
     <string name="txt_toc_rule_edit_name">名称</string>
@@ -1756,7 +1755,6 @@ Windows: winget install shinchiro.mpv 或 scoop install mpv,
         <item>按阅读时间</item>
         <item>按更新时间</item>
         <item>按书名</item>
-        <item>手动排序</item>
         <item>综合排序</item>
         <item>按作者</item>
     </string-array>

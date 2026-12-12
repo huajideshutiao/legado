@@ -163,7 +163,6 @@
     <string name="bookshelf_px_0">Theo danh sách gần đây</string>
     <string name="bookshelf_px_1">Theo thời gian cập nhật</string>
     <string name="bookshelf_px_2">Theo tên sách</string>
-    <string name="bookshelf_px_3">Sắp xếp thủ công</string>
     <string name="searchHistory">Lịch sử tìm kiếm</string>
     <string name="clear">Xóa</string>
     <string name="showLine">Hiển thị dải phân cách</string>
@@ -196,6 +195,7 @@
     <string name="paragraph_size">Khoảng cách đoạn</string>
     <string name="to_top">Lên đầu</string>
     <string name="selection_to_top">Chọn lên đầu</string>
+    <string name="selection_unpin">Bỏ chọn lên đầu</string>
     <string name="to_bottom">Xuống cuối</string>
     <string name="selection_to_bottom">Chọn xuống cuối</string>
     <string name="threads_num">Số luồng hiện tại %s</string>

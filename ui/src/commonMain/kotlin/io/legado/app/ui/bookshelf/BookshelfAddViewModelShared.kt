@@ -104,8 +104,6 @@ class BookshelfAddViewModelShared(private val scope: CoroutineScope) {
                                     if (dbBook != null) {
                                         BookshelfManagePlatformProviders.get()
                                             .migrateBook(dbBook, book, toc)
-                                    } else {
-                                        book.order = appDb.bookDao.minOrder() - 1
                                     }
                                     appDb.bookDao.insert(book)
                                     appDb.bookChapterDao.insert(*toc.toTypedArray())

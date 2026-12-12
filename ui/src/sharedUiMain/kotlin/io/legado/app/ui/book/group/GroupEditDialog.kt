@@ -1,4 +1,4 @@
-﻿// I18N KEYS: group_edit, group_add, pt_auto_refresh, book_sort_default, book_sort_reading_time, book_sort_update_time, book_sort_name, book_sort_manual, book_sort_comprehensive, book_sort_author
+﻿// I18N KEYS: group_edit, group_add, pt_auto_refresh, book_sort_default, book_sort_reading_time, book_sort_update_time, book_sort_name, book_sort_comprehensive, book_sort_author
 package io.legado.app.ui.book.group
 
 import androidx.compose.foundation.clickable
@@ -50,7 +50,6 @@ import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.book_sort_author
 import legado.ui.generated.resources.book_sort_comprehensive
 import legado.ui.generated.resources.book_sort_default
-import legado.ui.generated.resources.book_sort_manual
 import legado.ui.generated.resources.book_sort_name
 import legado.ui.generated.resources.book_sort_reading_time
 import legado.ui.generated.resources.book_sort_update_time
@@ -70,7 +69,7 @@ import org.jetbrains.compose.resources.stringResource
  * 但去掉对 Android Fragment / registerHandleFile / appDb / ViewModel 的依赖, 改为纯
  * @Composable + 回调形式:
  * - 调用方传入 [group] (null=新增) 与 [onConfirm] / [onDismiss] / [onDelete] 回调
- * - 字段: 分组名 (AppUnderlineTextField) + 排序 (AppDropdownField, 7 项对照 @array/book_sort)
+ * - 字段: 分组名 (AppUnderlineTextField) + 排序 (AppDropdownField, 6 项)
  *   + 自动刷新 (AppCheckbox)
  * - 确认时把字段写回 [group] (编辑态) 或新 [BookGroup] (新增态), 通过 [onConfirm] 回传;
  *   实际 DB 持久化 (viewModel.upGroup / addGroup) 由调用方决定
@@ -85,8 +84,7 @@ import org.jetbrains.compose.resources.stringResource
  *   可用 [coverSlot] 覆盖注入平台实现; 选图缺省走 [PlatformServiceProviders] 文件选择器,
  *   可用 [onPickCover] 覆盖
  * - 排序选项原用 stringArrayResource(R.array.book_sort), 该数组未在 rememberStringArray
- *   注册且不能修改 ResourceProvider.jvm.kt, 在文件内用 7 个新 key 硬编码 (值与 app 端
- *   values-zh/strings.xml 对齐)
+ *   注册且不能修改 ResourceProvider.jvm.kt, 在文件内用 5 个新 key 加默认值硬编码
  * - 空名称通过共享 Toaster 提示，行为与 Android 原版一致。
  *
  * # 样式 (Arco Design 规范)
@@ -121,9 +119,15 @@ fun GroupEditDialog(
 
     var cover by remember(group) { mutableStateOf(editingGroup.cover) }
     var groupName by remember(group) { mutableStateOf(editingGroup.groupName) }
-    // 越界排序值回落 -1 (对齐原 spinner count 校验: bookSort + 1 in 0..6)
+    // 旧手动排序 3 归一为默认 0, 其余越界值回落 -1
     var bookSort by remember(group) {
-        mutableIntStateOf(if (editingGroup.bookSort + 1 in 0..6) editingGroup.bookSort else -1)
+        mutableIntStateOf(
+            when (val sort = editingGroup.bookSort) {
+                3 -> 0
+                -1, 0, 1, 2, 4, 5 -> sort
+                else -> -1
+            }
+        )
     }
     var enableRefresh by remember(group) { mutableStateOf(editingGroup.enableRefresh) }
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -151,13 +155,12 @@ fun GroupEditDialog(
     // 分组封面渲染槽: 与书架同源 (LocalGroupCoverSlot → SharedGroupCover), 保持行为一致;
     // 显式 coverSlot 参数仍可覆盖 (桌面等宿主注入平台实现)
     val groupCoverSlot = LocalGroupCoverSlot.current
-    // 7 项排序, 对应 app 端 R.array.book_sort (values-zh 中文值)
+    val sortValues = listOf(-1, 0, 1, 2, 4, 5)
     val sortEntries = listOf(
         stringResource(Res.string.book_sort_default),
         stringResource(Res.string.book_sort_reading_time),
         stringResource(Res.string.book_sort_update_time),
         stringResource(Res.string.book_sort_name),
-        stringResource(Res.string.book_sort_manual),
         stringResource(Res.string.book_sort_comprehensive),
         stringResource(Res.string.book_sort_author),
     )
@@ -233,6 +236,7 @@ fun GroupEditDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 SortRow(
+                    sortValues = sortValues,
                     bookSort = bookSort,
                     sortEntries = sortEntries,
                     onSortSelected = { bookSort = it },
@@ -277,13 +281,10 @@ fun GroupEditDialog(
     }
 }
 
-/**
- * 排序选择行, 对照原 AppCompatSpinner (@array/book_sort, 选中位 = bookSort + 1)。
- *
- * 选中后回调 [onSortSelected] 传入 `index - 1` (即 bookSort 值, 范围 -1..5)。
- */
+/** 排序选择行, 选中后回调 [onSortSelected] 传入对应真实排序值。 */
 @Composable
 private fun SortRow(
+    sortValues: List<Int>,
     bookSort: Int,
     sortEntries: List<String>,
     onSortSelected: (Int) -> Unit,
@@ -302,8 +303,8 @@ private fun SortRow(
         )
         AppDropdownField(
             options = sortEntries,
-            selectedIndex = bookSort + 1,
-            onSelect = { onSortSelected(it - 1) },
+            selectedIndex = sortValues.indexOf(bookSort),
+            onSelect = { onSortSelected(sortValues[it]) },
         )
     }
 }

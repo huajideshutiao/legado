@@ -8,6 +8,8 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.getRealBookSort
+import io.legado.app.data.entities.sortedByBookSort
 import io.legado.app.exception.InvalidBooksDirException
 import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.CacheManager
@@ -25,7 +27,6 @@ import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.fileBook.FileBookProviders
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.GSON
-import io.legado.app.utils.cnCompare
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.isSecurityException
 import io.legado.app.utils.stackTraceStr
@@ -61,7 +62,7 @@ import kotlin.text.getOrNull
  *   (FileBookAccessor 新增 saveBookFileFromPath 重载, commonMain 无法直接 File.inputStream())
  * - `WebBook.getBookInfoAwait` / `getChapterListAwait` / `getContentAwait` → 直接调用 (已下沉)
  * - `CacheManager.put/delete/get` → 直接调用 (已下沉)
- * - `String.cnCompare` → 直接调用 (已下沉 commonMain, expect/actual 分派 ICU)
+ * - 书架排序 → 复用 `sortedByBookSort` / `BookGroup.getRealBookSort` (已下沉 commonMain)
  * - `book.save()` / `book.delete()` 扩展 (app 端 BookExtensions.kt, 依赖 appDb/ReadBook)
  *   → 内联展开为 AppDbProviders.get().bookDao 操作 + ReadBookStateProvider (ReadBook 单例未下沉)
  * - `ReadBook.book` / `ReadBook.webBookProgress` → [ReadBookStateProvider] 注入
@@ -91,21 +92,19 @@ object BookController {
      */
     suspend fun getBooks(parameters: Map<String, List<String>>): ReturnData {
         val groupId = parameters["groupId"]?.firstOrNull()?.toLong()
+        val appDb = AppDbProviders.get()
+        val bookshelfSort = AppConfigProviders.get().bookshelfSort
         val books = if (groupId == null) {
-            AppDbProviders.get().bookDao.all().filterNot { (it.type and BookType.notShelf) > 0 }
+            appDb.bookDao.all().filterNot { (it.type and BookType.notShelf) > 0 }
         } else {
-            AppDbProviders.get().bookDao.flowByGroup(groupId).first()
+            appDb.bookDao.flowByGroup(groupId).first()
         }
-        val data = when (AppConfigProviders.get().bookshelfSort) {
-            1 -> books.sortedByDescending { it.latestChapterTime }
-            2 -> books.sortedWith { o1, o2 ->
-                o1.name.cnCompare(o2.name)
-            }
-
-            3 -> books.sortedBy { it.order }
-            else -> books.sortedByDescending { it.durChapterTime }
+        val bookSort = if (groupId == null) {
+            bookshelfSort
+        } else {
+            appDb.bookGroupDao.getByID(groupId)?.getRealBookSort(bookshelfSort) ?: bookshelfSort
         }
-        return ReturnData().setData(data)
+        return ReturnData().setData(books.sortedByBookSort(bookSort))
     }
 
     /**
@@ -251,7 +250,10 @@ object BookController {
                 // 不会留下 B Book + A chapters。Web 正文/目录读取由同一锁隔离发布窗口。
                 val chapterDao = AppDbProviders.get().bookChapterDao
                 chapterDao.delByBook(book.bookUrl)
-                if (bookDao.has(book.bookUrl)) bookDao.update(book) else bookDao.insert(book)
+                AppDbProviders.get().runInTransactionSuspending {
+                    bookDao.getBook(book.bookUrl)?.let { book.pinned = it.pinned }
+                    if (bookDao.has(book.bookUrl)) bookDao.update(book) else bookDao.insert(book)
+                }
                 if (toc.isNotEmpty()) chapterDao.insert(*toc.toTypedArray())
                 return@withLock returnData.setData(toc)
             } catch (e: Exception) {
@@ -481,7 +483,10 @@ object BookController {
                 book.apply { removeType(BookType.notShelf) }
             }
             AppWebDavShared.uploadBookProgress(saved)
-            if (existing != null) bookDao.update(saved) else bookDao.insert(saved)
+            AppDbProviders.get().runInTransactionSuspending {
+                bookDao.getBook(book.bookUrl)?.let { saved.pinned = it.pinned }
+                if (existing != null) bookDao.update(saved) else bookDao.insert(saved)
+            }
             return returnData.setData("")
         }
         return returnData.setErrorMsg("格式不对")
@@ -510,10 +515,11 @@ object BookController {
      */
     suspend fun saveBookProgress(postData: String?): ReturnData {
         val returnData = ReturnData()
+        val bookDao = AppDbProviders.get().bookDao
         GSON.fromJsonObject<BookProgress>(postData)
             .onFailure { it.printStackTraceOnDebug() }
             .getOrNull()?.let { bookProgress ->
-                AppDbProviders.get().bookDao.getBook(bookProgress.name, bookProgress.author)?.let { book ->
+                bookDao.getBook(bookProgress.name, bookProgress.author)?.let { book ->
                     book.durChapterIndex = bookProgress.durChapterIndex
                     book.durChapterPos = bookProgress.durChapterPos
                     book.durChapterTitle = bookProgress.durChapterTitle
@@ -521,7 +527,10 @@ object BookController {
                     AppWebDavShared.uploadBookProgress(bookProgress) {
                         book.syncTime = systemCurrentTimeMillis()
                     }
-                    AppDbProviders.get().bookDao.update(book)
+                    AppDbProviders.get().runInTransactionSuspending {
+                        bookDao.getBook(book.bookUrl)?.let { book.pinned = it.pinned }
+                        bookDao.update(book)
+                    }
                     // ReadBook 同步 (app 端 ReadBook 单例未下沉, 通过 provider 注入):
                     // 当前阅读书与进度书同名同作者时, 更新 ReadBook.webBookProgress
                     val readBookProvider = ReadBookStateProviders.getOrNull()

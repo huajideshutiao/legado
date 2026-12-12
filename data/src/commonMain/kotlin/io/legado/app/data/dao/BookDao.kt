@@ -131,9 +131,6 @@ interface BookDao {
     @Query("SELECT COUNT(*) FROM books")
     suspend fun allBookCount(): Int
 
-    @Query("select min(`order`) from books")
-    suspend fun minOrder(): Int
-
     @Query("select exists(select 1 from books where bookUrl = :bookUrl)")
     suspend fun has(bookUrl: String): Boolean
 
@@ -256,12 +253,8 @@ interface BookDao {
         durChapterTitle: String?
     )
 
-    /**
-     * 仅 PATCH 排序列; 书架管理拖拽排序持有的是长生命周期内存副本,
-     * 整行 update 会把副本里的旧元数据写回去.
-     */
-    @Query("update books set `order` = :order where bookUrl = :bookUrl")
-    suspend fun upOrder(bookUrl: String, order: Int)
+    @Query("update books set pinned = :pinned where bookUrl = :bookUrl")
+    suspend fun upPinned(bookUrl: String, pinned: Boolean)
 
     @Query("update books set `group` = `group` - :group where `group` & :group > 0")
     suspend fun removeGroup(group: Long)

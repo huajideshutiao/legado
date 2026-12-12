@@ -63,7 +63,6 @@ object FileBookRemoteImportShared {
         downloadFile: Boolean,
     ): Book {
         val accessor = FileBookProviders.get()
-        val bookDao = AppDbProviders.get().bookDao
         // 本请求: 解包/落库/导入都挂在发起这次远程导入的协程上 (取消原样终结)
         val requestJob = currentCoroutineContext()[Job]
         val origin = remoteOrigin(path, serverID)
@@ -77,7 +76,6 @@ object FileBookRemoteImportShared {
                 author = "",
                 originName = name,
                 latestChapterTime = lastModify,
-                order = bookDao.minOrder() - 1,
                 origin = origin,
                 type = BookType.video or BookType.local,
             )
@@ -100,7 +98,6 @@ object FileBookRemoteImportShared {
                 author = "",
                 originName = name,
                 latestChapterTime = lastModify,
-                order = bookDao.minOrder() - 1,
                 origin = origin,
                 type = BookType.audio or BookType.local,
             )
@@ -125,7 +122,6 @@ object FileBookRemoteImportShared {
                     author = "",
                     originName = name,
                     latestChapterTime = lastModify,
-                    order = bookDao.minOrder() - 1,
                     origin = origin,
                     type = BookType.image or BookType.local
                 ).apply {
@@ -148,7 +144,6 @@ object FileBookRemoteImportShared {
                     author = "",
                     originName = name,
                     latestChapterTime = lastModify,
-                    order = bookDao.minOrder() - 1,
                     origin = origin,
                     type = BookType.text or BookType.local
                 ).apply {
@@ -251,7 +246,6 @@ object FileBookRemoteImportShared {
             originName = metadata?.name?.takeIf { it.isNotBlank() } ?: displayName,
             origin = dirRef,
             latestChapterTime = systemCurrentTimeMillis(),
-            order = AppDbProviders.get().bookDao.minOrder() - 1,
             type = when (dirType) {
                 LocalMediaDirType.video -> BookType.video or BookType.local or BookType.mediaDir
                 LocalMediaDirType.audio -> BookType.audio or BookType.local or BookType.mediaDir

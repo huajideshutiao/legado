@@ -787,7 +787,8 @@ object AppWebDavShared {
         val bookProgressFiles = WebDav(bookProgressUrl, auth, dynamicAuth).listFiles()
         val map = hashMapOf<String, WebDavFile>()
         bookProgressFiles.forEach { map[it.displayName] = it }
-        AppDbProviders.get().bookDao.all().forEach { book ->
+        val appDb = AppDbProviders.get()
+        appDb.bookDao.all().forEach { book ->
             val progressFileName = getProgressFileName(book.name, book.author)
             val webDavFile = map[progressFileName] ?: return@forEach
             if (webDavFile.lastModify <= book.syncTime) {
@@ -804,7 +805,10 @@ object AppWebDavShared {
                     book.durChapterTitle = bookProgress.durChapterTitle
                     book.durChapterTime = bookProgress.durChapterTime
                     book.syncTime = systemCurrentTimeMillis()
-                    AppDbProviders.get().bookDao.update(book)
+                    appDb.runInTransactionSuspending {
+                        appDb.bookDao.getBook(book.bookUrl)?.let { book.pinned = it.pinned }
+                        appDb.bookDao.update(book)
+                    }
                 }
             }
         }

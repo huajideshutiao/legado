@@ -671,6 +671,7 @@ class UpdateBookShared(
                 book.durChapterTitle = it.getDisplayTitle(replaceRules, book.getUseReplaceRule())
             }
         }
+        book.pinned = curBook.pinned
         book.canUpdate = curBook.canUpdate
         book.readConfig = curBook.readConfig
     }

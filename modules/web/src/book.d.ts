@@ -54,8 +54,8 @@ export type Book = BaseBook & {
   durChapterTime: number
   // 刷新书架时更新书籍信息
   canUpdate: boolean
-  // 手动排序
-  order: number
+  // 是否置顶 (缺失表示 false, KS_JSON encodeDefaults=false)
+  pinned?: boolean
   //书源排序
   originOrder: number
   //阅读设置

@@ -123,7 +123,7 @@ object NativeJsPropertyBridge {
         1728 -> (obj as? Book)?.let { qjs_NewInt32(ctx, it.durChapterPos) } // durChapterPos
         1729 -> (obj as? Book)?.let { longToJsValue(ctx, it.durChapterTime) } // durChapterTime
         1730 -> (obj as? Book)?.let { qjs_NewBool(ctx, if (it.canUpdate) 1 else 0) } // canUpdate
-        1731 -> (obj as? Book)?.let { qjs_NewInt32(ctx, it.order) } // order
+        1731 -> (obj as? Book)?.let { qjs_NewBool(ctx, if (it.pinned) 1 else 0) } // pinned
         1732 -> (obj as? Book)?.let { longToJsValue(ctx, it.syncTime) } // syncTime
         1733 -> (obj as? Book)?.let { stringListToJsArray(ctx, it.downloadUrls ?: emptyList()) } // downloadUrls
         1734 -> (obj as? Book)?.let { qjs_NewInt32(ctx, it.lastChapterIndex) } // lastChapterIndex (val, 只读)
@@ -436,7 +436,7 @@ object NativeJsPropertyBridge {
             jsUndefined()
         }
         methodId == 2731 -> (obj as? Book)?.let { b ->
-            toIntOrNull(args.getOrNull(0))?.let { b.order = it }
+            (args.getOrNull(0) as? Boolean)?.let { b.pinned = it }
             jsUndefined()
         }
         methodId == 2732 -> (obj as? Book)?.let { b ->
@@ -908,7 +908,7 @@ function __createBookObj(handle) {
     Object.defineProperty(obj, "durChapterPos", { get: function() { return __nativeDispatch(handle, 1728, []); }, set: function(v) { __nativeDispatch(handle, 2728, [v]); } });
     Object.defineProperty(obj, "durChapterTime", { get: function() { return __nativeDispatch(handle, 1729, []); }, set: function(v) { __nativeDispatch(handle, 2729, [v]); } });
     Object.defineProperty(obj, "canUpdate", { get: function() { return __nativeDispatch(handle, 1730, []); }, set: function(v) { __nativeDispatch(handle, 2730, [v]); } });
-    Object.defineProperty(obj, "order", { get: function() { return __nativeDispatch(handle, 1731, []); }, set: function(v) { __nativeDispatch(handle, 2731, [v]); } });
+    Object.defineProperty(obj, "pinned", { get: function() { return __nativeDispatch(handle, 1731, []); }, set: function(v) { __nativeDispatch(handle, 2731, [v]); } });
     Object.defineProperty(obj, "syncTime", { get: function() { return __nativeDispatch(handle, 1732, []); }, set: function(v) { __nativeDispatch(handle, 2732, [v]); } });
     Object.defineProperty(obj, "downloadUrls", { get: function() { return __nativeDispatch(handle, 1733, []); }, set: function(v) { __nativeDispatch(handle, 2733, [v]); } });
     Object.defineProperty(obj, "lastChapterIndex", { get: function() { return __nativeDispatch(handle, 1734, []); } }); // val 只读

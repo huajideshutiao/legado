@@ -121,9 +121,8 @@ data class Book(
     // 刷新书架时更新书籍信息
     @ColumnInfo(defaultValue = "1")
     var canUpdate: Boolean = true,
-    // 手动排序
     @ColumnInfo(defaultValue = "0")
-    var order: Int = 0,
+    var pinned: Boolean = false,
     //书源排序
     @ColumnInfo(defaultValue = "0")
     override var originOrder: Int = 0,
@@ -249,6 +248,7 @@ data class Book(
             appDb.runInTransactionSuspending {
                 appDb.bookDao.getBook(bookUrl)?.let { latest ->
                     copyProgressFrom(latest)
+                    pinned = latest.pinned
                     appDb.bookDao.update(this@Book)
                 }
             }
@@ -308,7 +308,7 @@ data class Book(
         newBook.durChapterPos = durChapterPos
         newBook.durChapterTime = durChapterTime
         newBook.group = group
-        newBook.order = order
+        newBook.pinned = pinned
         newBook.customCoverUrl = customCoverUrl
         newBook.customIntro = customIntro
         newBook.customTag = customTag

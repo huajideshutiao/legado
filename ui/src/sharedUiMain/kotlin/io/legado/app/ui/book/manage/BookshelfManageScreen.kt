@@ -71,7 +71,6 @@ import legado.ui.generated.resources.replace_purify
 import legado.ui.generated.resources.start
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
-import sh.calvin.reorderable.ReorderableCollectionItemScope
 
 /**
  * 书架管理 Screen (KMP 版, 替代 app 端原 BookshelfManageScreen)。
@@ -86,8 +85,7 @@ import sh.calvin.reorderable.ReorderableCollectionItemScope
  * - RuleManageScaffold / SelectActionBar / AppTitleBar / AppSearchField /
  *   AppDropdownMenu / OverflowMenu 等组件已在 shared, 直接复用
  *
- * @param state      列表状态 (数据/查询/筛选/分组/导出开关等; 勾选/下载态已拆为独立参数)
- * @param callbacks  事件回调 (查询/选中/拖拽/单项操作/批量操作/导航)
+ * @param callbacks  事件回调 (查询/选中/单项操作/批量操作/导航)
  * @param listState  外部传入的网格状态, 供 dragSelectable 边缘拖选复用
  * @param listModifier 施加于网格的 modifier (如 dragSelectable)
  * @param coverSlot  封面渲染槽: 默认经 LocalBookCoverSlot 落到 SharedBookCover, 也可由调用方注入;
@@ -121,7 +119,7 @@ fun BookshelfManageScreen(
     RuleManageScaffold(
         items = state.books,
         itemKey = { it.bookUrl },
-        onMove = { from, to -> callbacks.onMove(from, to) },
+        onMove = { _, _ -> },
         listState = listState,
         listModifier = listModifier,
         emptyText = stringResource(Res.string.empty),
@@ -152,7 +150,6 @@ fun BookshelfManageScreen(
         },
     ) { item ->
         BookItem(
-            state = state,
             callbacks = callbacks,
             book = item,
             checked = checkedMap[item.bookUrl] == true,
@@ -175,7 +172,6 @@ data class BookshelfManageState(
     val searchKey: String = "",
     val searchHint: String = "",
     val bookshelfTypeFilter: Int = 0,
-    val canDrag: Boolean = false,
     val groups: List<BookGroup> = emptyList(),
     val exportUseReplace: Boolean = false,
     val enableCustomExportChecked: Boolean = false,
@@ -193,8 +189,6 @@ data class BookshelfManageState(
 data class BookshelfManageCallbacks(
     val onBack: () -> Unit = {},
     val onQueryChange: (String) -> Unit = {},
-    val onMove: (Int, Int) -> Unit = { _, _ -> },
-    val onPersistOrder: () -> Unit = {},
     val onSelectAll: (Boolean) -> Unit = {},
     val onRevertSelection: () -> Unit = {},
     val onMainAction: () -> Unit = {},
@@ -351,8 +345,7 @@ private fun CheckDropdownItem(text: String, checked: Boolean, onClick: () -> Uni
 
 /** 书籍条目(对照 item_arrange_book):复选框 + 封面 + 名/作者/来源/分组/缓存 + 下载 + 改分组 + 删除。 */
 @Composable
-private fun ReorderableCollectionItemScope.BookItem(
-    state: BookshelfManageState,
+private fun BookItem(
     callbacks: BookshelfManageCallbacks,
     book: Book,
     checked: Boolean,
@@ -377,14 +370,10 @@ private fun ReorderableCollectionItemScope.BookItem(
         if (direct != null) direct
         else groupNameMap.filterKeys { it and book.group > 0 }.values.joinToString(",")
     }
-    // 长按=拖拽排序(仅手动排序);点按 root=切换选中;点封面=打开详情(避让长按拖拽,不再 combinedClickable)
+    // 点按 root=切换选中;点封面=打开详情
     Row(
         Modifier
             .fillMaxWidth()
-            .longPressDraggableHandle(
-                enabled = state.canDrag,
-                onDragStopped = callbacks.onPersistOrder,
-            )
             .clickable { callbacks.onToggle(book, !checked) }
             .padding(
                 top = DesignTokens.spacingDefault,

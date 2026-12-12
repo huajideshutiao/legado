@@ -118,6 +118,7 @@ object BookChapterLoader {
                             val latest = appDb.bookDao.getBook(curBook.bookUrl)
                             if (latest != null) {
                                 curBook.copyProgressFrom(latest)
+                                curBook.pinned = latest.pinned
                                 appDb.bookDao.update(curBook)
                             } else {
                                 appDb.bookDao.insert(curBook)
@@ -286,8 +287,14 @@ object BookChapterLoader {
                             val active = activeProgress?.invoke()
                             latest?.let {
                                 candidate.copyProgressFrom(it)
+                                candidate.pinned = it.pinned
                                 if (!book.isLocal && list.size > it.totalChapterNum) {
                                     candidate.lastCheckCount = list.size - it.totalChapterNum
+                                }
+                            }
+                            if (latest == null && oldBook.bookUrl != book.bookUrl) {
+                                appDb.bookDao.getBook(oldBook.bookUrl)?.let {
+                                    candidate.pinned = it.pinned
                                 }
                             }
                             val currentDbChapter = appDb.bookChapterDao

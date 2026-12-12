@@ -164,7 +164,6 @@
     <string name="bookshelf_px_0">By recent list</string>
     <string name="bookshelf_px_1">By update time</string>
     <string name="bookshelf_px_2">By book title</string>
-    <string name="bookshelf_px_3">By sort manually</string>
     <string name="searchHistory">Search history</string>
     <string name="clear">Clear</string>
     <string name="showLine">Display divider</string>
@@ -197,6 +196,7 @@
     <string name="paragraph_size">Paragraph spacing</string>
     <string name="to_top">To Top</string>
     <string name="selection_to_top">Selection To Top</string>
+    <string name="selection_unpin">選択の固定を解除</string>
     <string name="to_bottom">To Bottom</string>
     <string name="selection_to_bottom">Selection To Bottom</string>
     <string name="threads_num">Current threads %s</string>

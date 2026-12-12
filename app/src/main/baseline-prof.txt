@@ -22427,7 +22427,6 @@ HSPLio/legado/app/data/entities/Book;->getLastCheckTime()J
 PLio/legado/app/data/entities/Book;->getLatestChapterTime()J
 PLio/legado/app/data/entities/Book;->getLatestChapterTitle()Ljava/lang/String;
 HSPLio/legado/app/data/entities/Book;->getName()Ljava/lang/String;
-PLio/legado/app/data/entities/Book;->getOrder()I
 HSPLio/legado/app/data/entities/Book;->getOrigin()Ljava/lang/String;
 PLio/legado/app/data/entities/Book;->getOriginName()Ljava/lang/String;
 PLio/legado/app/data/entities/Book;->getOriginOrder()I
@@ -25080,7 +25079,6 @@ HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->access$get_bookGroups$p(Lio/
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->access$get_currentGroupId$p(Lio/legado/app/ui/bookshelf/BookshelfViewModel;)Lkotlinx/coroutines/flow/MutableStateFlow;
 PLio/legado/app/ui/bookshelf/BookshelfViewModel;->access$get_refreshingUrls$p(Lio/legado/app/ui/bookshelf/BookshelfViewModel;)Lkotlinx/coroutines/flow/MutableStateFlow;
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->access$onGroupBooks(Lio/legado/app/ui/bookshelf/BookshelfViewModel;JLjava/util/List;)V
-HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->access$sortBooks(Lio/legado/app/ui/bookshelf/BookshelfViewModel;Ljava/util/List;I)Ljava/util/List;
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->access$sortOf(Lio/legado/app/ui/bookshelf/BookshelfViewModel;J)I
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->autoUpdateGroup(JLjava/util/List;)V
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->ensureGroupFlow(J)V
@@ -25098,7 +25096,6 @@ HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->onGroupBooks(JLjava/util/Lis
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->onGroupPageComposed(J)V
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->selectGroup(J)V
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->setBookshelfActive(Z)V
-HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->sortBooks(Ljava/util/List;I)Ljava/util/List;
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->sortOf(J)I
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->startBookGroupsFlow()V
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel;->startGroupFlow(J)V
@@ -25114,9 +25111,6 @@ HSPLio/legado/app/ui/bookshelf/BookshelfViewModel$observeUpBookshelfEvents$1;->i
 Lio/legado/app/ui/bookshelf/BookshelfViewModel$observeUpBookshelfEvents$1$1;
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel$observeUpBookshelfEvents$1$1;-><init>(Lio/legado/app/ui/bookshelf/BookshelfViewModel;)V
 PLio/legado/app/ui/bookshelf/BookshelfViewModel$observeUpBookshelfEvents$1$1;->emit(Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-Lio/legado/app/ui/bookshelf/BookshelfViewModel$sortBooks$$inlined$sortedByDescending$3;
-HSPLio/legado/app/ui/bookshelf/BookshelfViewModel$sortBooks$$inlined$sortedByDescending$3;-><init>()V
-HSPLio/legado/app/ui/bookshelf/BookshelfViewModel$sortBooks$$inlined$sortedByDescending$3;->compare(Ljava/lang/Object;Ljava/lang/Object;)I
 Lio/legado/app/ui/bookshelf/BookshelfViewModel$startBookGroupsFlow$1;
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel$startBookGroupsFlow$1;-><init>(Lio/legado/app/ui/bookshelf/BookshelfViewModel;Lkotlin/coroutines/Continuation;)V
 HSPLio/legado/app/ui/bookshelf/BookshelfViewModel$startBookGroupsFlow$1;->create(Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;
@@ -43613,7 +43607,6 @@ HSPLio/legado/app/data/entities/Book;->getIntro()Ljava/lang/String;
 HSPLio/legado/app/data/entities/Book;->getKind()Ljava/lang/String;
 HSPLio/legado/app/data/entities/Book;->getLatestChapterTime()J
 HSPLio/legado/app/data/entities/Book;->getLatestChapterTitle()Ljava/lang/String;
-HSPLio/legado/app/data/entities/Book;->getOrder()I
 HSPLio/legado/app/data/entities/Book;->getOriginName()Ljava/lang/String;
 HSPLio/legado/app/data/entities/Book;->getOriginOrder()I
 HSPLio/legado/app/data/entities/Book;->getReadConfig()Lio/legado/app/data/entities/Book$ReadConfig;

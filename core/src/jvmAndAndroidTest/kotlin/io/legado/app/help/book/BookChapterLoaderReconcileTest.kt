@@ -73,7 +73,7 @@ class BookChapterLoaderReconcileTest {
                 durChapterTitle = "第8章",
                 totalChapterNum = 100,
                 group = 3,
-                order = -5,
+                pinned = true,
                 customCoverUrl = "c.png",
                 customIntro = "简介",
             )
@@ -105,7 +105,7 @@ class BookChapterLoaderReconcileTest {
         assertEquals("第8章", row.durChapterTitle)
         assertEquals(100, row.totalChapterNum)
         assertEquals(3L, row.group)
-        assertEquals(-5, row.order)
+        assertTrue(row.pinned)
         assertEquals("c.png", row.customCoverUrl)
         assertEquals("简介", row.customIntro)
         // 也没有多出一行 (整行 update 走了 has→update 分支)

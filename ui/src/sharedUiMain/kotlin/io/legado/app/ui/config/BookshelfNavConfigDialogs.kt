@@ -64,7 +64,6 @@ import legado.ui.generated.resources.bookshelf_list_show_kind
 import legado.ui.generated.resources.bookshelf_px_0
 import legado.ui.generated.resources.bookshelf_px_1
 import legado.ui.generated.resources.bookshelf_px_2
-import legado.ui.generated.resources.bookshelf_px_3
 import legado.ui.generated.resources.bookshelf_px_4
 import legado.ui.generated.resources.bookshelf_px_5
 import legado.ui.generated.resources.bookshelf_show_group_count
@@ -121,7 +120,7 @@ fun BookshelfLayoutConfigDialog(onDismiss: () -> Unit) {
         prefs.putInt(PreferKey.bookGroupStyle, 0)
     }
     var initSort = appConfig.bookshelfSort
-    if (initSort !in 0..5) {
+    if (initSort == 3 || initSort !in 0..5) {
         initSort = 0
         prefs.putInt(PreferKey.bookshelfSort, 0)
     }
@@ -141,9 +140,10 @@ fun BookshelfLayoutConfigDialog(onDismiss: () -> Unit) {
     val colors = AppTheme.colors
     val groupStyles = stringArrayResource(Res.array.group_style)
     val itemStyles = stringArrayResource(Res.array.explore_item_style)
+    val sortValues = listOf(0, 1, 2, 4, 5)
     val sortLabelRes = listOf(
         Res.string.bookshelf_px_0, Res.string.bookshelf_px_1, Res.string.bookshelf_px_2,
-        Res.string.bookshelf_px_3, Res.string.bookshelf_px_4, Res.string.bookshelf_px_5,
+        Res.string.bookshelf_px_4, Res.string.bookshelf_px_5,
     )
 
     AppDialogScaffold(
@@ -385,19 +385,20 @@ fun BookshelfLayoutConfigDialog(onDismiss: () -> Unit) {
             )
             Column(Modifier.selectableGroup()) {
                 sortLabelRes.forEachIndexed { i, res ->
+                    val value = sortValues[i]
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .selectable(
-                                selected = bookshelfSort.intValue == i,
+                                selected = bookshelfSort.intValue == value,
                                 role = Role.RadioButton,
-                                onClick = { bookshelfSort.intValue = i },
+                                onClick = { bookshelfSort.intValue = value },
                             )
                             .padding(vertical = DesignTokens.spacingXs),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         AppRadioButton(
-                            selected = bookshelfSort.intValue == i,
+                            selected = bookshelfSort.intValue == value,
                             onClick = null
                         )
                         Text(

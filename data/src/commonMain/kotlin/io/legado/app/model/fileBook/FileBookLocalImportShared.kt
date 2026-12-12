@@ -7,7 +7,6 @@ import kotlinx.coroutines.runBlocking
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.BookType
-import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.exception.EmptyFileException
 import io.legado.app.exception.NoStackTraceException
@@ -83,7 +82,6 @@ object FileBookLocalImportShared {
             author = "",
             originName = name,
             latestChapterTime = systemCurrentTimeMillis(),
-            order = AppDbProviders.get().bookDao.minOrder() - 1,
             origin = dirRef,
             type = type,
         )
@@ -226,7 +224,6 @@ object FileBookLocalImportShared {
             author = author,
             originName = fileName,
             latestChapterTime = lastModified,
-            order = AppDbProviders.get().bookDao.minOrder() - 1,
             origin = storedRef,
             type = type
         )
