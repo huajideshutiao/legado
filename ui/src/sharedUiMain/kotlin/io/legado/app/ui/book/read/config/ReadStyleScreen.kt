@@ -63,6 +63,7 @@ import legado.ui.generated.resources.text_font
 import legado.ui.generated.resources.text_font_weight
 import legado.ui.generated.resources.text_font_weight_converter
 import legado.ui.generated.resources.text_indent
+import legado.ui.generated.resources.text_indent_level
 import legado.ui.generated.resources.text_letter_spacing
 import legado.ui.generated.resources.text_size
 import org.jetbrains.compose.resources.painterResource
@@ -255,8 +256,11 @@ fun ReadStyleScreen(
     var styleSelect by remember(refresh) {
         mutableIntStateOf(controller.styleSelect)
     }
+    var indentLevel by remember(refresh) { mutableIntStateOf(controller.paragraphIndent.length) }
     var showTextBoldSelector by remember { mutableStateOf(false) }
     var showTextIndentSelector by remember { mutableStateOf(false) }
+
+    val indentLabel = stringResource(Res.string.text_indent_level, indentLevel)
 
     fun changeBgTextConfig(index: Int) {
         if (index != controller.styleSelect) {
@@ -307,7 +311,7 @@ fun ReadStyleScreen(
                 actions.showFontSelect()
             }
             Spacer(Modifier.weight(1f))
-            StrokeTextChip(textIndentStr, textColor = colors.secondaryText) {
+            StrokeTextChip(indentLabel, textColor = colors.secondaryText) {
                 showTextIndentSelector = true
             }
             Spacer(Modifier.weight(1f))
@@ -487,6 +491,7 @@ fun ReadStyleScreen(
             onItemSelected = { index ->
                 // 对齐 app 端: ReadBookConfig.paragraphIndent = "　".repeat(index)
                 controller.paragraphIndent = "　".repeat(index)
+                indentLevel = index
                 actions.onPostConfig(
                     listOf(ReadConfigChange.CHAPTER_STYLE, ReadConfigChange.LOAD_CONTENT)
                 )

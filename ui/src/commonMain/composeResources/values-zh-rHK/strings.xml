@@ -304,6 +304,7 @@
     <string name="to">至</string>
     <string name="use_regex">使用正則表達式</string>
     <string name="text_indent">縮進</string>
+    <string name="text_indent_level">縮進%1$d</string>
     <string name="indent_0">無縮進</string>
     <string name="indent_1">一字符縮進</string>
     <string name="indent_2">二字符縮進</string>

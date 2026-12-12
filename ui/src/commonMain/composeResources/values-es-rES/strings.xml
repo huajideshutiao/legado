@@ -309,6 +309,7 @@
     <string name="to">Para</string>
     <string name="use_regex">Usando Regex</string>
     <string name="text_indent">Sangría</string>
+    <string name="text_indent_level">Sangría %1$d</string>
     <string name="indent_0">Ninguno</string>
     <string name="indent_1">Sangría con 1 carácter</string>
     <string name="indent_2">Sangría con 2 carácter</string>

@@ -307,6 +307,7 @@
     <string name="to">Para</string>
     <string name="use_regex">Usando Regex</string>
     <string name="text_indent">Indentação</string>
+    <string name="text_indent_level">Indentação %1$d</string>
     <string name="indent_0">Nenhum</string>
     <string name="indent_1">Indentação com 1 caract.</string>
     <string name="indent_2">Indentação com 2 caract.</string>

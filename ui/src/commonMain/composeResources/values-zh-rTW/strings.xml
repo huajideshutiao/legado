@@ -314,6 +314,7 @@
     <string name="to">至</string>
     <string name="use_regex">使用正規表示式</string>
     <string name="text_indent">縮排</string>
+    <string name="text_indent_level">縮排%1$d</string>
     <string name="indent_0">無縮排</string>
     <string name="indent_1">一字元縮排</string>
     <string name="indent_2">二字元縮排</string>

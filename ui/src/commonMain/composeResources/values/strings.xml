@@ -1343,6 +1343,7 @@
     <string name="text_font">Font</string>
     <string name="text_font_weight_converter">Text font weight switching</string>
     <string name="text_indent">Indent</string>
+    <string name="text_indent_level">Indent %1$d</string>
     <string name="text_letter_spacing">Word spacing</string>
     <string name="text_underline">Text underline</string>
     <string name="threads_num">Current threads %s</string>

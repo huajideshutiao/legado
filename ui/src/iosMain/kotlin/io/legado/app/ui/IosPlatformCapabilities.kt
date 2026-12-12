@@ -952,13 +952,6 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
         enqueueExport(books, label = " (自定义章节)") { ExportMode.CustomEpub(scopeChapters, size) }
     }
 
-    override fun toggleExportUseReplace() {
-        val enabled = !prefs.getBoolean(PreferKey.exportUseReplace, true)
-        prefs.putBoolean(PreferKey.exportUseReplace, enabled)
-    }
-
-    override fun exportUseReplace(): Boolean = prefs.getBoolean(PreferKey.exportUseReplace, true)
-
     override fun showExportConfig() {
         // 弹共享实现 (与鸿蒙/安卓/桌面同一形制): 表单 + 确定, 字段与原版 dialog_export_config.xml 对齐
         dispatch_async(dispatch_get_main_queue()) {

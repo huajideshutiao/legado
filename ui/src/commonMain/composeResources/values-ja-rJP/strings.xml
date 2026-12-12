@@ -309,6 +309,7 @@
     <string name="to">To</string>
     <string name="use_regex">Using Regex</string>
     <string name="text_indent">Indent</string>
+    <string name="text_indent_level">インデント%1$d</string>
     <string name="indent_0">None</string>
     <string name="indent_1">Indent with 1 chars</string>
     <string name="indent_2">Indent with 2 chars</string>

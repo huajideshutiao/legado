@@ -309,6 +309,7 @@
     <string name="to">Đến</string>
     <string name="use_regex">Sử dụng Regex</string>
     <string name="text_indent">Thụt lề</string>
+    <string name="text_indent_level">Thụt lề %1$d</string>
     <string name="indent_0">Không có</string>
     <string name="indent_1">Thụt lề 1 ký tự</string>
     <string name="indent_2">Thụt lề 2 ký tự</string>

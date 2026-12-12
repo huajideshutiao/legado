@@ -501,7 +501,10 @@ fun SearchScreen(
                     (!manualStopped && hasMore && viewModel.hasSearchCondition),
                 showStop = isSearching,
                 onClick = viewModel::onFabClick,
-                modifier = Modifier.align(Alignment.BottomEnd),
+                // 对照原版 fbStartStop.applyNavigationBarMargin(true): 按钮在导航栏上方
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(rememberNavigationBarPaddingValues()),
             )
         }
     }

@@ -1410,6 +1410,7 @@ Windows: winget install shinchiro.mpv 或 scoop install mpv,
     <string name="text_font">字体</string>
     <string name="text_font_weight_converter">文章字重切换</string>
     <string name="text_indent">缩进</string>
+    <string name="text_indent_level">缩进%1$d</string>
     <string name="text_letter_spacing">字距</string>
     <string name="text_underline">文字下划线</string>
     <string name="threads_num">当前线程数 %s</string>

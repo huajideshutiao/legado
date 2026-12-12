@@ -247,19 +247,24 @@ fun BookshelfManageRoute(
         uiState.groups.filter { it.groupId > 0 }.associate { it.groupId to it.groupName }
     }
 
+    // 导出开关: 切换后立即刷新勾选状态(对照原版每次打开菜单重读配置)
+    var exportUseReplace by remember { mutableStateOf(platform.exportUseReplace()) }
+    var enableCustomExport by remember { mutableStateOf(platform.enableCustomExport()) }
+    var exportToWebDav by remember { mutableStateOf(platform.exportToWebDav()) }
+
     // UiState → BookshelfManageState (不含 refreshTick/selected/downloadRunning:
     // 三者均已拆为独立状态, 事件/勾选不再重建本 state 实例, 不再整页重组)
-    val state = remember(uiState) {
+    val state = remember(uiState, exportUseReplace, enableCustomExport, exportToWebDav) {
         BookshelfManageState(
             books = uiState.books,
             searchKey = uiState.searchKey,
             searchHint = uiState.searchHint,
             bookshelfTypeFilter = uiState.bookshelfTypeFilter,
             groups = uiState.groups,
-            // 导出开关读取平台持久化值 (对照 AppConfig.exportUseReplace 等)
-            exportUseReplace = platform.exportUseReplace(),
-            enableCustomExportChecked = platform.enableCustomExport(),
-            exportToWebDav = platform.exportToWebDav(),
+            // 导出开关使用页面内状态, 切换回调会同步更新
+            exportUseReplace = exportUseReplace,
+            enableCustomExportChecked = enableCustomExport,
+            exportToWebDav = exportToWebDav,
         )
     }
 
@@ -337,9 +342,18 @@ fun BookshelfManageRoute(
             // 平台专属文件 I/O (对照 exportAllUseBookSource)
             onExportAllUseBookSource = { platform.exportAllUseBookSource() },
             // 导出开关切换 (对照 toggleEnableReplace / toggleCustomExport / toggleExportWebDav)
-            onToggleEnableReplace = { platform.toggleExportUseReplace() },
-            onToggleCustomExport = { platform.toggleCustomExport() },
-            onToggleExportWebDav = { platform.toggleExportWebDav() },
+            onToggleEnableReplace = {
+                platform.toggleExportUseReplace()
+                exportUseReplace = platform.exportUseReplace()
+            },
+            onToggleCustomExport = {
+                platform.toggleCustomExport()
+                enableCustomExport = platform.enableCustomExport()
+            },
+            onToggleExportWebDav = {
+                platform.toggleExportWebDav()
+                exportToWebDav = platform.exportToWebDav()
+            },
             // 平台专属导出配置弹窗 (对照 showExportConfig)
             onShowExportConfig = { platform.showExportConfig() },
             // 日志对话框
