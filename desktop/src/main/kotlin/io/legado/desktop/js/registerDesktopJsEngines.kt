@@ -1,7 +1,6 @@
 package io.legado.desktop.js
 
 import io.legado.app.help.coroutine.Coroutine
-import io.legado.app.help.file.desktopAppCacheDir
 import io.legado.app.model.SharedJsScope
 import io.legado.app.model.script.JsBindingInjector
 import io.legado.app.model.script.JsEngineType
@@ -12,9 +11,6 @@ import io.legado.app.utils.RemoteAssetsUtils
 import io.legado.app.utils.TcDictCachePathProvider
 import io.legado.app.utils.isCachedTcDictUsable
 import io.legado.desktop.image.DesktopImageOps
-import java.io.File
-import java.nio.file.Files
-import java.nio.file.Paths
 
 /**
  * 桌面端 JS 引擎注册入口。
@@ -76,25 +72,15 @@ fun registerDesktopJsEngines() {
 /**
  * 桌面端简繁词典缓存文件定位器。
  *
- * 指向 `{java.io.tmpdir}/legado/cache/tc_cache/` 目录,
- * 与 [io.legado.app.help.file.DesktopAppFilesDir] 的 cacheDir 同根。
+ * 直接复用 [RemoteAssetsUtils.getTcCachePath]: 定位方与下载方必须是同一个文件,
+ * 各拼一套子目录时下载成功也不会被定位方看到, 转换永远用不上缓存。
  *
- * # 与 app 端 [io.legado.app.utils.TcDictCachePathProvider] (ChineseUtilsProvider.kt) 差异
- * - app 端 lambda 内置 `RemoteAssetsUtils.downloadTcIfNeeded(fileName, isCachedTcDictUsable)`
- *   后台拉取副作用, 缺失即异步下载 (依赖 Coroutine.async + RemoteAssetsUtils);
- * - 桌面端同语义: 缓存文件缺失/为空时经 `Coroutine.async` 后台拉取 quick-transfer
- *   默认词典, 副作用在 loadDict 实际调用时触发 (对照 app 端 ChineseUtilsProvider 的下载副作用);
- *   词典存临时目录, 行为可用但不持久化。
+ * 缓存缺失或不可用时经 `Coroutine.async` 后台拉取, 副作用在 loadDict 实际调用时触发
+ * (对照 app 端 ChineseUtilsProvider); 可用判据与加载方同一条 ([isCachedTcDictUsable]),
+ * 两侧判据不一致时坏缓存永远不会重下。
  */
 private val DesktopTcDictCachePathProvider = TcDictCachePathProvider { fileName ->
-    // 与 DesktopAppFilesDir.cacheDir 同根: 系统临时目录 {java.io.tmpdir}/legado/cache
-    val cacheRoot = Paths.get(desktopAppCacheDir(), "tc_cache")
-    Files.createDirectories(cacheRoot)
-    val file = File(cacheRoot.toFile(), fileName)
-    // 缺失即后台拉取 (对照 app 端 registerAndroidChineseUtils 的下载副作用,
-    // 2026-08-06 补: 此前桌面端只定位不下载, 每次启动回落 quick-transfer 默认词典加载慢);
-    // 可用的判据与加载方同一条 ([isCachedTcDictUsable]), 并原样传给下载入口 (下载侧不自带判据):
-    // 两侧判据不一致时, 加载方判不可用而下载方当有效, 坏缓存永远不会重下
+    val file = RemoteAssetsUtils.getTcCachePath(fileName)
     if (!isCachedTcDictUsable(file)) {
         Coroutine.async {
             RemoteAssetsUtils.downloadTcIfNeeded(fileName, ::isCachedTcDictUsable)

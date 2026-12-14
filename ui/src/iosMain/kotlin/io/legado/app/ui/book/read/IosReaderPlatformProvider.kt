@@ -398,11 +398,11 @@ private class IosReadAloudControls(
     override fun stop() = IosReadAloudHost.stop()
 
     override fun prevChapter() {
-        screenModel.viewModel.moveToPrevChapter()
+        screenModel.viewModel.moveToPrevChapter(toLast = false, resetOffset = true)
     }
 
     override fun nextChapter() {
-        screenModel.viewModel.moveToNextChapter()
+        screenModel.viewModel.moveToNextChapter(resetOffset = true)
     }
 
     override fun prevParagraph() = IosReadAloudHost.prevParagraph()

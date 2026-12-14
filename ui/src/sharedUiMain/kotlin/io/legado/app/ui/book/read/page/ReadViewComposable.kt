@@ -350,9 +350,8 @@ fun ReadViewComposable(
                 0 -> onClick(null)
                 1 -> viewModel.turnPageByClick(PageDirectionShared.NEXT)
                 2 -> viewModel.turnPageByClick(PageDirectionShared.PREV)
-                3 -> viewModel.moveToNextChapter()
-                // 原版 moveToPrevChapter(toLast = false)：切上一章后落到章首而非章末
-                4 -> viewModel.moveToPrevChapter(toLast = false)
+                3 -> viewModel.moveToNextChapter(resetOffset = true)
+                4 -> viewModel.moveToPrevChapter(toLast = false, resetOffset = true)
                 else -> onAction(action)
             }
         }

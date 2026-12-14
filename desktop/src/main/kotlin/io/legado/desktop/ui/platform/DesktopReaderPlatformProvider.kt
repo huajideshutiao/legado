@@ -457,11 +457,11 @@ private class DesktopReadAloudControls(
     override fun stop() = DesktopReadAloudHost.stop()
 
     override fun prevChapter() {
-        screenModel.viewModel.moveToPrevChapter()
+        screenModel.viewModel.moveToPrevChapter(toLast = false, resetOffset = true)
     }
 
     override fun nextChapter() {
-        screenModel.viewModel.moveToNextChapter()
+        screenModel.viewModel.moveToNextChapter(resetOffset = true)
     }
 
     override fun prevParagraph() = DesktopReadAloudHost.prevParagraph()

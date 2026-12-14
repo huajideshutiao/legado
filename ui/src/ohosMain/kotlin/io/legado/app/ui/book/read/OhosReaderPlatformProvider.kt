@@ -384,11 +384,11 @@ private class OhosReadAloudControls(
     override fun stop() = OhosReadAloudHost.stop()
 
     override fun prevChapter() {
-        screenModel.viewModel.moveToPrevChapter()
+        screenModel.viewModel.moveToPrevChapter(toLast = false, resetOffset = true)
     }
 
     override fun nextChapter() {
-        screenModel.viewModel.moveToNextChapter()
+        screenModel.viewModel.moveToNextChapter(resetOffset = true)
     }
 
     override fun prevParagraph() = OhosReadAloudHost.prevParagraph()

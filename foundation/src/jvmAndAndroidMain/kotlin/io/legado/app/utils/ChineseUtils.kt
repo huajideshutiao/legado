@@ -1,11 +1,11 @@
 package io.legado.app.utils
 
-
 import com.github.liuyueyi.quick.transfer.Trie
-
 import com.github.liuyueyi.quick.transfer.dictionary.BasicDictionary
 import com.github.liuyueyi.quick.transfer.dictionary.DictionaryContainer
 import com.github.liuyueyi.quick.transfer.dictionary.DictionaryFactory
+import io.legado.app.constant.AppConst
+import io.legado.app.constant.AppLog
 import java.io.File
 
 private val T2S_EXCLUDE_LIST = listOf(
@@ -28,8 +28,8 @@ private val T2S_EXCLUDE_LIST = listOf(
 
 /**
  * 简繁词典缓存文件定位器。宿主(app)启动早期注册,注入 RemoteAssetsUtils 的 tc 缓存路径
- * (缺失即后台拉取的副作用由宿主 lambda 内置)。未注册时 loadDict 直接放行,
- * 由 quick-transfer 懒加载自带默认词典(无缓存冷启动)。
+ * (缺失即后台拉取的副作用由宿主 lambda 内置)。未注册或缓存词表不完整时 loadDict 直接放行,
+ * 由 quick-transfer 懒加载自带默认词典。
  */
 fun interface TcDictCachePathProvider {
     fun getPath(fileName: String): File
@@ -93,19 +93,36 @@ actual object ChineseUtils {
 
     actual fun s2t(content: String): String {
         loadDict(TransType.SIMPLE_TO_TRADITIONAL)
+        if (useEmbeddedConverter(TransType.SIMPLE_TO_TRADITIONAL)) {
+            return ChineseSimplifiedConverter.s2t(content)
+        }
         return com.github.liuyueyi.quick.transfer.ChineseUtils.s2t(content)
     }
 
     actual fun t2s(content: String): String {
         if (!fixed) fixT2sDict()
         loadDict(TransType.TRADITIONAL_TO_SIMPLE)
+        if (useEmbeddedConverter(TransType.TRADITIONAL_TO_SIMPLE)) {
+            return ChineseSimplifiedConverter.t2s(content)
+        }
         return com.github.liuyueyi.quick.transfer.ChineseUtils.t2s(content)
     }
 
+    /**
+     * Android 安装包排除了依赖自带的简繁词表 (减体积), 缓存词表未接管时必须用内嵌单字映射:
+     * 依赖加载缺资源会抛异常, 章节标题与正文都会转换失败。桌面 jar 自带词表, 照旧用依赖。
+     */
+    private fun useEmbeddedConverter(transType: TransType): Boolean =
+        AppConst.JS_PLATFORM == "android" && !isLoaded(transType)
+
     actual fun unLoad(vararg transType: TransType) {
-        com.github.liuyueyi.quick.transfer.ChineseUtils.unLoad(*transType.map { it.toQuick() }.toTypedArray())
+        // 与装载同序且同一把锁: 装载是"建容器 → 加标记", 卸载必须"清标记 → 卸容器"。
+        // 反过来两个操作之间会留下"标记说已加载、容器已卸掉"的不一致状态。
         synchronized(loadedSet) {
             transType.forEach { loadedSet.remove(it) }
+            com.github.liuyueyi.quick.transfer.ChineseUtils.unLoad(
+                *transType.map { it.toQuick() }.toTypedArray()
+            )
         }
     }
 
@@ -115,7 +132,7 @@ actual object ChineseUtils {
     }
 
     actual fun loadDict(transType: TransType) {
-        if (loadedSet.contains(transType)) return
+        if (isLoaded(transType)) return
 
         // 未注册缓存定位器: 放行让 quick-transfer 懒加载自带默认词典(无缓存冷启动)
         val provider = pathProviderImpl ?: return
@@ -124,56 +141,66 @@ actual object ChineseUtils {
             TransType.SIMPLE_TO_TRADITIONAL -> listOf("s2t.txt")
             TransType.TRADITIONAL_TO_SIMPLE -> listOf("t2s.txt", "t2hk.txt", "t2tw.txt")
         }
+        // 先把本方向所有词表的路径位一次: provider 在定位时触发缺失下载, 逐个定位才能让
+        // 全部缺失词表都有机会下载, 不能第一份缺失就返回
+        val files = fileNames.map { it to provider.getPath(it) }
+        if (!files.all { (_, file) -> isCachedTcDictUsable(file) }) return
 
         // commonMain TransType 映射到 quick-transfer TransType, 用其 type 作为 map key
         val quickTransType = transType.toQuick()
         val charMap = HashMap<Char, Char>(8192)
         val trie = Trie<String>()
         var maxLen = 2
-        var hasCached = false
-        var allCached = true
 
-        fileNames.forEach { fileName ->
-            val file = provider.getPath(fileName)
-            if (isCachedTcDictUsable(file)) {
-                hasCached = true
-                runCatching {
-                    file.inputStream().bufferedReader().useLines { lines ->
-                        lines.forEach { line ->
-                            if (line.isNotEmpty() && !line.startsWith(DictionaryFactory.SHARP)) {
-                                @Suppress("UNCHECKED_CAST")
-                                val pair = splitMethod.invoke(
-                                    null,
-                                    line,
-                                    DictionaryFactory.EQUAL
-                                ) as Array<String>
-                                if (pair.size >= 2) {
-                                    val key = pair[0]
-                                    val value = pair[1]
-                                    if (key.length == 1 && value.length == 1) {
-                                        charMap[key[0]] = value[0]
-                                    } else {
-                                        trie.add(key, value)
-                                        if (key.length > maxLen) maxLen = key.length
-                                    }
+        // 每份必要词表都要实际解析出映射才接管容器: 容器命中即不再加载库自带的
+        // classpath 词表, 空或残缺词典会让转换静默变成原样返回
+        for ((fileName, file) in files) {
+            val mapped = runCatching {
+                var count = 0
+                file.inputStream().bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        if (line.isNotEmpty() && !line.startsWith(DictionaryFactory.SHARP)) {
+                            @Suppress("UNCHECKED_CAST")
+                            val pair = splitMethod.invoke(
+                                null,
+                                line,
+                                DictionaryFactory.EQUAL
+                            ) as Array<String>
+                            if (pair.size >= 2) {
+                                val key = pair[0]
+                                val value = pair[1]
+                                if (key.length == 1 && value.length == 1) {
+                                    charMap[key[0]] = value[0]
+                                } else {
+                                    trie.add(key, value)
+                                    if (key.length > maxLen) maxLen = key.length
                                 }
+                                count++
                             }
                         }
                     }
                 }
-            } else {
-                allCached = false
+                count
+            }.getOrElse { e ->
+                AppLog.put("解析简繁词表失败 $fileName\n${e.message}")
+                0
+            }
+            if (mapped <= 0) {
+                AppLog.put("简繁词表无有效映射, 不接管字典: $fileName")
+                return
             }
         }
 
-        val map = getDictionaryMap()
-        if (hasCached || !map.containsKey(quickTransType.type)) {
-            val dictionary = BasicDictionary(quickTransType.type, charMap, trie, maxLen)
-            map[quickTransType.type] = dictionary
-            if (allCached && hasCached) {
-                loadedSet.add(transType)
-            }
+        synchronized(loadedSet) {
+            // 解析在锁外, 期间可能已被别的调用装好或已卸载: 锁内复查后再决定是否发布
+            if (loadedSet.contains(transType)) return
+            getDictionaryMap()[quickTransType.type] =
+                BasicDictionary(quickTransType.type, charMap, trie, maxLen)
+            loadedSet.add(transType)
         }
     }
+
+    private fun isLoaded(transType: TransType): Boolean =
+        synchronized(loadedSet) { loadedSet.contains(transType) }
 
 }

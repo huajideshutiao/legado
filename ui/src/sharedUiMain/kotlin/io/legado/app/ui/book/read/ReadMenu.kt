@@ -657,11 +657,12 @@ open class BaseReadMenuState(
     }
 
     override fun clickPre() {
-        screenModel.viewModel.moveToPrevChapter()
+        // 切章按钮一律落到章首: 上一章不取上一章末页, 滚动模式偏移也归零
+        screenModel.viewModel.moveToPrevChapter(toLast = false, resetOffset = true)
     }
 
     override fun clickNext() {
-        screenModel.viewModel.moveToNextChapter()
+        screenModel.viewModel.moveToNextChapter(resetOffset = true)
     }
 
     override fun clickCatalog() {
