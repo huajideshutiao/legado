@@ -23,6 +23,13 @@ interface BookChapterDao {
     @Query("select * from chapters where bookUrl = :bookUrl and `index` = :index")
     suspend fun getChapter(bookUrl: String, index: Int): BookChapter?
 
+    /** 下载与阅读回查只允许使用当前来源的在架目录。 */
+    @Query("""select c.* from chapters c join books b on b.bookUrl = c.bookUrl
+        where c.bookUrl = :bookUrl and b.origin = :origin
+        and (b.type & ${io.legado.app.constant.BookType.notShelf}) = 0
+        and c.`index` between :start and :end order by c.`index`""")
+    suspend fun getShelfChapters(bookUrl: String, origin: String, start: Int, end: Int): List<BookChapter>
+
     @Query("select * from chapters where bookUrl = :bookUrl and url = :url")
     suspend fun getChapterByUrl(bookUrl: String, url: String): BookChapter?
 

@@ -524,9 +524,9 @@ private fun runDesktopApp() = application {
                     // 只在会话真在跑时才停: 未注册实现时 get() 会直接报错, 不能靠异常当分支
                     if (AudioPlayCommanders.getOrNull()?.isServiceRunning == true) {
                         AudioPlayShared.stop()
-                        // 会话结束只把引擎位置写回内存, 落库仍是异步的: 不等写完就结束进程会丢当前收听位置
-                        AudioPlayShared.saveReadAwait()
                     }
+                    // 托盘先停止、随后退出时，也要等同一笔最终保存。
+                    AudioPlayShared.saveReadAwait()
                     runCatching { ActiveReadBookRegistry.current?.saveReadAwait() }
                     // 缓存下载 / 书源校验 / 导出先停再退: 进程在导出写到一半时结束会留下半截文件
                     runCatching { DesktopPlatformCapabilities.stopBackgroundTasksAwait() }

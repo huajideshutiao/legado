@@ -11,6 +11,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.BookChapterLoader
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.isUpError
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfigProviders
@@ -131,9 +132,6 @@ class UpdateBookShared(
 
     private val bookSourceCacheLock = SynchronizedObject()
     private val bookSourceCache = LruCache<String, SourceWrapper>(16)
-
-    // KMP: addDownload 原子性保护 (替代 @Synchronized, Native 端 @Synchronized 无效)
-    private val addDownloadLock = SynchronizedObject()
 
     private class SourceWrapper(val source: BookSource?)
 
@@ -366,9 +364,7 @@ class UpdateBookShared(
                         source = source,
                         updateInfo = true,
                     ).let { accepted ->
-                        // 预下载以实际接纳目录与库内最新书为准, 不用联网前的旧快照
-                        val latestBook = appDb.bookDao.getBook(book.bookUrl) ?: book
-                        addDownload(source, latestBook, accepted)
+                        addDownload(source, book, accepted)
                     }
                 } catch (e: Throwable) {
                     currentCoroutineContext().ensureActive()
@@ -572,7 +568,7 @@ class UpdateBookShared(
         val book = appDb.bookDao.getBook(bookUrl) ?: return
         val source = getBookSource(book.origin)
         if (source == null) {
-            markUpdateError(book.bookUrl, touchLastCheckTime = false)
+            markUpdateError(bookUrl, book.origin, touchLastCheckTime = false)
             return
         }
         try {
@@ -606,16 +602,14 @@ class UpdateBookShared(
                 source = source,
                 updateInfo = updateInfo,
             ).let { accepted ->
-                // 预下载以实际接纳目录与库内最新书为准, 不用联网前的旧快照
-                val latestBook = appDb.bookDao.getBook(book.bookUrl) ?: book
-                addDownload(source, latestBook, accepted)
+                addDownload(source, book, accepted)
             }
             postEvent(EventBus.UP_BOOKSHELF, book.bookUrl)
         } catch (e: Throwable) {
             currentCoroutineContext().ensureActive()
             AppLog.put("${book.name} 更新目录失败\n${e.message}", e)
             // 这里可能因为时间太长书籍信息已经更改, 所以只基于事务内最新行补更新错误标记
-            markUpdateError(book.bookUrl, touchLastCheckTime = true)
+            markUpdateError(bookUrl, source.bookSourceUrl, touchLastCheckTime = true)
         }
     }
 
@@ -624,9 +618,10 @@ class UpdateBookShared(
      *
      * 不再用联网前的旧快照整行覆盖, 避免冲掉并发写入的进度/元数据。
      */
-    private suspend fun markUpdateError(bookUrl: String, touchLastCheckTime: Boolean) {
+    private suspend fun markUpdateError(bookUrl: String, origin: String, touchLastCheckTime: Boolean) {
         appDb.runInTransactionSuspending {
             val latest = appDb.bookDao.getBook(bookUrl) ?: return@runInTransactionSuspending
+            if (latest.origin != origin || latest.isNotShelf) return@runInTransactionSuspending
             if (!touchLastCheckTime && latest.isUpError) return@runInTransactionSuspending
             latest.addType(BookType.updateError)
             if (touchLastCheckTime) {
@@ -639,36 +634,26 @@ class UpdateBookShared(
     /**
      * 添加预下载任务。
      *
-     * preDownloadNum == 0 时关闭; 仅主内容类型为 text 的书籍进入
-     * (updateError/local/archive/notShelf 等状态位可附加)。
+     * preDownloadNum == 0 时关闭，仅预下载正式在架的网络文本书。
      * 缓存范围 [durChapterIndex, endIndex], endIndex =
      * min(实际接纳最后一章 index, durChapterIndex + preDownloadNum), 两端包含;
      * 实际接纳目录为空时不入队。app/desktop/iOS/鸿蒙共用此准入。
      *
-     * getOrCreate + addDownload 由 [addDownloadLock] 保证原子性。
+     * 缓存入口重新读取同源正式书，旧刷新完成后不能把另一来源的目录交给原书源。
      */
-    // KMP: @Synchronized 改 synchronized(addDownloadLock) (Native 端 @Synchronized 无效)
-    // 保护 getOrCreate + addDownload 原子性, 避免并发产生两个 CacheBookModel
-    private fun addDownload(
+    private suspend fun addDownload(
         source: BookSource,
         book: Book,
         chapters: List<BookChapter>,
     ) {
         if (appConfig.preDownloadNum == 0) return
-        // 自动缓存只服务纯文本书籍: 主内容类型必须恰好是 text;
-        // updateError/local/archive/notShelf 等状态位不影响准入, text+其它内容类型混合则不允许。
         if ((book.type and BookType.allBookType) != BookType.text) return
         // 实际接纳的空目录没有可预下载章节
         val lastChapterIndex = chapters.lastOrNull()?.index ?: return
-        synchronized(addDownloadLock) {
-            // 结束章节 index (含): 不超过实际接纳最后一章, 不超过当前阅读 + preDownloadNum
-            val endIndex = min(
-                lastChapterIndex,
-                book.durChapterIndex.plus(appConfig.preDownloadNum)
-            )
-            val cacheBook = CacheBookShared.getOrCreate(source, book)
-            cacheBook.addDownload(book.durChapterIndex, endIndex)
-        }
+        val cacheBook = CacheBookShared.getOrCreate(book.bookUrl, source.bookSourceUrl) ?: return
+        val start = cacheBook.book.durChapterIndex
+        val end = min(lastChapterIndex, start + appConfig.preDownloadNum)
+        if (start <= end) cacheBook.addDownload(start, end)
     }
 
     /**

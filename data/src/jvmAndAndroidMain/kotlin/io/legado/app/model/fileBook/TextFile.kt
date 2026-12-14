@@ -32,9 +32,10 @@ class TextFile(book: Book) {
         override fun upBookInfo(book: Book) {}
 
         @Throws(FileNotFoundException::class)
-        override fun getChapterList(book: Book): ArrayList<BookChapter> {
-            return getTextFile(book).getChapterList()
-        }
+        override fun getChapterList(book: Book): ArrayList<BookChapter> = getChapterList(book, null)
+
+        override fun getChapterList(book: Book, charset: String?): ArrayList<BookChapter> =
+            getTextFile(book).core.getChapterList(charset)
 
         @Synchronized
         @Throws(FileNotFoundException::class)

@@ -220,11 +220,9 @@ class BookshelfManageViewModelShared(
                     book.sessionCopy().delBookCore(deleteOriginal)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: LocalBookSourceFileDeleteException) {
-                    reportLocalBookSourceFileDeleteFailure(book, e)
                 } catch (e: Throwable) {
                     currentCoroutineContext().ensureActive()
-                    AppLog.put("删除书籍《${book.name}》失败\n${e.message}", e, true)
+                    reportBookshelfFailure(book, e, deleting = true)
                 }
             }
         }
@@ -401,6 +399,19 @@ class BookshelfManageViewModelShared(
         }
     }
 
+}
+
+/** 四端共用的书架操作反馈。桌面的日志通道不显示界面提示。 */
+fun reportBookshelfFailure(book: Book, e: Throwable, deleting: Boolean) {
+    if (e is CancellationException) throw e
+    if (e is LocalBookSourceFileDeleteException) {
+        reportLocalBookSourceFileDeleteFailure(book, e)
+        return
+    }
+    val action = if (deleting) "删除书籍" else "加入书架"
+    val message = "$action《${book.name}》失败\n${e.message.orEmpty()}"
+    AppLog.put(message, e)
+    Toasters.get().toast(message)
 }
 
 /**

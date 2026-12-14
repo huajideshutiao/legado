@@ -31,7 +31,6 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.exception.InvalidBooksDirException
-import io.legado.app.exception.LocalBookSourceFileDeleteException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.CrashHandler
@@ -74,7 +73,7 @@ import io.legado.app.ui.book.import.local.ImportBookShared
 import io.legado.app.ui.book.import.local.ImportBookViewModel
 import io.legado.app.ui.book.info.WebFileFlowTexts
 import io.legado.app.ui.book.info.runWebFileReadFlow
-import io.legado.app.ui.book.manage.reportLocalBookSourceFileDeleteFailure
+import io.legado.app.ui.book.manage.reportBookshelfFailure
 import io.legado.app.ui.book.read.config.FontItem
 import io.legado.app.ui.book.read.config.saveFontBytesToInternalDir
 import io.legado.app.ui.book.source.BookSourceSort
@@ -841,7 +840,7 @@ class AndroidPlatformCapabilities(
                 runCatching { book.toggleBookshelfCore(false, chapters) }
                     .onSuccess { activity.runOnUiThread { onComplete(it) } }
                     .onFailure {
-                        AppLog.put("书架操作失败\n${it.message}", it, true)
+                        reportBookshelfFailure(book, it, deleting = false)
                         activity.runOnUiThread { onComplete(false) }
                     }
             }
@@ -878,11 +877,7 @@ class AndroidPlatformCapabilities(
                 }
             }.onSuccess { activity.runOnUiThread { onComplete(null) } }
                 .onFailure { e ->
-                    AppLog.put("删除书籍失败\n${e.message}", e, e !is LocalBookSourceFileDeleteException)
-                    // 只有源文件没删掉才是"库里已删、文件还在" (见 delBookCore), 与书架删除同一文案
-                    if (e is LocalBookSourceFileDeleteException) {
-                        reportLocalBookSourceFileDeleteFailure(book, e)
-                    }
+                    reportBookshelfFailure(book, e, deleting = true)
                     activity.runOnUiThread { onComplete(false) }
                 }
         }

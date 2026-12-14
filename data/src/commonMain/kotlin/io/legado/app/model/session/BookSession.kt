@@ -20,6 +20,7 @@ import io.legado.app.help.book.isRss
 import io.legado.app.help.book.isWebFile
 import io.legado.app.help.book.updateTo
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.model.CacheBookShared
 import io.legado.app.model.chapter.ChapterProgressWriteGate
 import io.legado.app.model.chapter.ChapterTocUpdater
 import io.legado.app.model.fileBook.FileBook
@@ -342,20 +343,21 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
     suspend fun refreshToc(runPreUpdateJs: Boolean = true, charset: String? = null): List<BookChapter> {
         if (target !== this) return target.refreshToc(runPreUpdateJs, charset)
         if (!state.value.ready) return ensureChapterList()
-        request(Change.Refresh) {
-            reload(Change.Refresh, runPreUpdateJs) { book ->
-                if (charset != null && book.isLocal) book.charset = charset
-            }
-        }?.await()
+        request(Change.Refresh) { reload(Change.Refresh, runPreUpdateJs, charset) }?.await()
         return target.state.value.chapters.map { it.copy() }
     }
 
-    private suspend fun reload(change: Change, runPreUpdateJs: Boolean, prepare: (Book) -> Unit = {}) {
+    private suspend fun reload(
+        change: Change,
+        runPreUpdateJs: Boolean,
+        charset: String? = null,
+        prepare: (Book) -> Unit = {},
+    ) {
         val current = state.value
         val book = current.book.sessionCopy()
         prepare(book)
         val source = current.source?.copy()
-        val chapters = BookChapterLoader.fetchCatalog(book, source, runPreUpdateJs)
+        val chapters = BookChapterLoader.fetchCatalog(book, source, runPreUpdateJs, charset)
         BookChapterLoader.commit(current.book, book, chapters, source, this, change)
     }
 
@@ -458,6 +460,7 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
                 if (saved.sessionKey == key) {
                     update { it.copy(book = saved.sessionCopy().keepSessionFields(it.book)) }
                 } else {
+                    CacheBookShared.stopFor(key)
                     BookSessionStore.move(this, saved, BookSessionState(saved.sessionCopy()))
                 }
             }

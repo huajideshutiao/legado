@@ -660,8 +660,7 @@ class ReadBookViewModelShared(
     /**
      * 正文预下载 (与漫画模式共用实现)。
      *
-     * guard 传 null: 文字侧下载走 [CacheBookShared], 并发去重由其 onDownloadSet 保证;
-     * 它的完成回调不经本 VM, 占了装载标记无处释放会永久堵住该章。
+     * 文字侧由 [CacheBookShared] 的 onDownloadSet 去重，完成回调由平台接收。
      */
     private fun newPreDownloader() = ChapterPreDownloader(
         scope = contentScope,
@@ -677,10 +676,8 @@ class ReadBookViewModelShared(
         hasContent = { chapter ->
             readBook.book.value?.let { BookStorageProviders.get().hasContent(it, chapter) } == true
         },
-        // 失败计数同步自 CacheBookShared.errorDownloadMap（原版经 CacheBook 回调写 ReadBook.downloadFailChapters）
-        syncFailCount = { chapter -> CacheBookShared.errorDownloadMap[chapter.primaryStr()] },
-        // 租约只属于漫画侧 (本构造 guard=null); 文字下载的并发去重由 CacheBookShared 负责
-        download = { chapter, semaphore, _ -> downloadForPreload(chapter, semaphore) },
+        syncFailCount = { chapter -> readBook.bookValue?.let { CacheBookShared.failureCount(it, chapter) } },
+        download = { chapter, semaphore -> downloadForPreload(chapter, semaphore) },
     )
 
     private var preDownloader = newPreDownloader()
@@ -693,9 +690,7 @@ class ReadBookViewModelShared(
         val book = readBook.book.value ?: return
         val bookSource = readBook.bookSource.value ?: return
         val cacheBook = CacheBookShared.getOrCreate(bookSource, book)
-        if (cacheBook.chapterList == null) {
-            cacheBook.chapterList = readBook.chapterList.value
-        }
+        cacheBook.chapterList = readBook.chapterList.value
         cacheBook.download(downloadScope, chapter, semaphore)
     }
 
@@ -1306,11 +1301,12 @@ class ReadBookViewModelShared(
     private suspend fun refreshChapterListFromSession(
         book: Book,
         ownerScope: CoroutineScope,
+        charset: String? = null,
     ): List<BookChapter> {
         if (!isContentRequestCurrent(ownerScope, book)) return emptyList()
         val session = bookSession() ?: return emptyList()
         try {
-            session.refreshToc(charset = book.charset)
+            return session.refreshToc(charset = charset)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -1320,7 +1316,6 @@ class ReadBookViewModelShared(
             AppLog.put("加载目录失败\n${e.message}", e)
             return emptyList()
         }
-        return session.state.value.chapters
     }
 
     private suspend fun loadDirectoryForReading(): List<BookChapter>? = try {
@@ -1590,9 +1585,7 @@ class ReadBookViewModelShared(
         val bookSource = readBook.bookSource.value
         return if (bookSource != null) {
             val cacheBook = CacheBookShared.getOrCreate(bookSource, book)
-            if (cacheBook.chapterList == null) {
-                cacheBook.chapterList = readBook.chapterList.value
-            }
+            cacheBook.chapterList = readBook.chapterList.value
             cacheBook.downloadAwait(chapter)
         } else {
             val msg = if (book.isLocal) "无内容" else "没有书源"
@@ -2405,12 +2398,12 @@ class ReadBookViewModelShared(
      * 会话解析一次并提交目录 (本地书重解析文件 / 网络书调 WebBook), 目录变化后的
      * 活动章对齐与滑窗重排由 state 观察一次接纳; 失败保持现状不破坏内存目录。
      */
-    fun loadChapterList(book: Book) {
+    fun loadChapterList(book: Book, charset: String? = null) {
         // 对照原版 ReadBookActivity.loadChapterList：更新目录期间整页显示"更新目录中…"
         readBook.upMsg(appString(AppStringKey.toc_updateing))
         val ownerScope = contentScope
         scope.launch {
-            val list = refreshChapterListFromSession(book, ownerScope)
+            val list = refreshChapterListFromSession(book, ownerScope, charset)
             if (!isContentRequestCurrent(ownerScope, book)) return@launch
             if (list.isEmpty()) {
                 // 对照原版 loadChapterListAwait 失败分支：显示"加载目录失败"（目录保持现状）

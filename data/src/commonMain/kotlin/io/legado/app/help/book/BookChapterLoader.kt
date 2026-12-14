@@ -7,6 +7,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.model.CacheBookShared
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.session.BookSession
 import io.legado.app.model.session.BookSessionStore
@@ -72,9 +73,10 @@ object BookChapterLoader {
         book: Book,
         source: BookSource?,
         runPreUpdateJs: Boolean = false,
+        charset: String? = null,
     ): List<BookChapter> = withContext(IoDispatcher) {
         try {
-            val result = if (book.isLocal) FileBook.getChapterList(book)
+            val result = if (book.isLocal) FileBook.getChapterList(book, charset)
             else WebBook.getChapterListAwait(checkNotNull(source) { "书源不存在" }, book, runPreUpdateJs)
                 .getOrThrow()
             check(result.isNotEmpty()) { "目录为空" }
@@ -244,6 +246,7 @@ object BookChapterLoader {
                 }
                 if (active != null) active.withReader { submit(it) } else submit(null)
                 val result = checkNotNull(accepted)
+                if (shelf && oldKey != newKey) CacheBookShared.stopFor(oldKey)
                 if (active != null && oldKey != newKey) {
                     val destination = BookSessionStore.move(active, result.book, result.sessionState())
                     destination.observe()

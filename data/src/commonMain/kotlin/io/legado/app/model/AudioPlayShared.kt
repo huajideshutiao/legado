@@ -241,7 +241,7 @@ object AudioPlayShared {
             session.awaitLoaded()
         } catch (e: CancellationException) {
             // 取消/被取代: 不接管观察; 若绑定仍属本书则解除 (退出/直投后不得被旧请求复活)
-            releasePlaybackIfBoundTo(ref)
+            releasePlayback(session)
             throw e
         } catch (e: Throwable) {
             // 失败时也只为仍是当前绑定的会话挂观察 (详情页修复后仍能跟随); 失败仍抛给调用方
@@ -286,9 +286,13 @@ object AudioPlayShared {
 
     /** 有指定目标时只释放该书的播放绑定。 */
     fun releasePlaybackIfBoundTo(ref: BookRef?) {
+        val session = playbackSession() ?: return
+        if (ref == null || session.current.key == ref.contentKey) releasePlayback(session)
+    }
+
+    internal fun releasePlayback(session: BookSession) {
         withBindingLock {
-            val session = playbackSession() ?: return@withBindingLock
-            if (ref != null && session.current.key != ref.contentKey) return@withBindingLock
+            if (!isCurrentPlayback(session)) return@withBindingLock
             contentObserveJob?.cancel()
             contentObserveJob = null
             observedSession = null
@@ -386,17 +390,15 @@ object AudioPlayShared {
                 resetMediaForContentLocked(copy)
                 return@withStateBlocking
             }
-            // 同内容: 目录重排后按已接纳章址对齐当前章, 媒体/位置保持不变
-            val activeUrl = activeChapterUrl
+            // 停播后 READY 已清，保留的直链仍属于原章，重接时也须按章址对齐。
+            val activeUrl = activeChapterUrl ?: durChapter?.url
             if (activeUrl == null) {
                 durChapter = copy.chapterList.getOrNull(durChapterIndex)
                 return@withStateBlocking
             }
             val mapped = copy.chapterList.firstOrNull { it.url == activeUrl }
             if (mapped == null) {
-                // 活动章已被新目录删除: 旧 READY 不再代表当前目标
-                clearReadyLocked()
-                durChapter = copy.chapterList.getOrNull(durChapterIndex)
+                resetMediaForContentLocked(copy)
                 return@withStateBlocking
             }
             syncActiveChapterIndex()
@@ -432,6 +434,7 @@ object AudioPlayShared {
             if (request.chapterUrl != targetUrl) return@withStateBlocking false
             readyBookKey = key
             readyAttempt = request.id
+            durChapterPos = request.positionMs
             readyChapterUrl = request.chapterUrl
             activeChapterUrl = request.chapterUrl
             durChapter = chapterList?.getOrNull(durChapterIndex)
@@ -961,8 +964,12 @@ object AudioPlayShared {
      * 普通保存还要求没有待完成的选择意图; 交接快照只认真实旧 READY, 不受普通意图令牌影响。
      */
     fun progressSnapshot(forHandoff: Boolean = false): ChapterProgressSnapshot? =
+        snapshot(forHandoff, null, 0)
+
+    private fun snapshot(forHandoff: Boolean, request: AudioPlayRequest?, positionMs: Int): ChapterProgressSnapshot? =
         progressWriteGate.snapshotBlocking {
             val attempt = readyAttempt ?: return@snapshotBlocking null
+            if (request != null && request.id != attempt) return@snapshotBlocking null
             val key = readyBookKey
             if (key == null || key != acceptedBookKey) return@snapshotBlocking null
             val currentBook = book ?: return@snapshotBlocking null
@@ -976,6 +983,7 @@ object AudioPlayShared {
             if (chapter.bookUrl != key.bookUrl) return@snapshotBlocking null
             val index = chapter.index
             if (index != durChapterIndex) return@snapshotBlocking null
+            if (request != null) durChapterPos = positionMs
             ChapterProgressSnapshot(
                 book = currentBook,
                 durChapterIndex = index,
@@ -1016,9 +1024,16 @@ object AudioPlayShared {
         }
     }
 
-    fun saveRead(forHandoff: Boolean = false) {
-        val snapshot = progressSnapshot(forHandoff) ?: return
+    fun saveRead() {
+        val snapshot = progressSnapshot() ?: return
         saveReadScope.launch { saveReadSnapshot(snapshot) }
+    }
+
+    private val finalSave = atomic<Job?>(null)
+
+    internal fun saveFinalPosition(request: AudioPlayRequest, positionMs: Int) {
+        val last = snapshot(true, request, positionMs) ?: return
+        finalSave.value = saveReadScope.launch { saveReadSnapshot(last) }
     }
 
     /** 音频进度保存作用域: 进程级, 归音频会话寿命 (换书只换书籍任务, 不换它)。 */
@@ -1039,8 +1054,8 @@ object AudioPlayShared {
      * 供退出流程在结束进程前确保当前位置已写回库 (异步版会在进程结束前被截断)。
      */
     suspend fun saveReadAwait() {
-        val snapshot = progressSnapshot() ?: return
-        saveReadSnapshot(snapshot)
+        finalSave.value?.join()
+        progressSnapshot()?.let { saveReadSnapshot(it) }
     }
 
     /**

@@ -522,8 +522,10 @@ private class LeasedFileBook(
 
     override fun upBookInfo(book: Book) = withLease(book) { delegate.upBookInfo(it) }
 
-    override fun getChapterList(book: Book): ArrayList<BookChapter> =
-        withLease(book) { delegate.getChapterList(it) }
+    override fun getChapterList(book: Book): ArrayList<BookChapter> = getChapterList(book, null)
+
+    override fun getChapterList(book: Book, charset: String?): ArrayList<BookChapter> =
+        withLease(book) { delegate.getChapterList(it, charset) }
 
     override fun getContent(book: Book, chapter: BookChapter): String? =
         withLease(book) { delegate.getContent(it, chapter) }

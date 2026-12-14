@@ -679,7 +679,7 @@ fun ReaderRoute(
         // 请求重载目录 (对照 app 端 loadChapterList → viewModel.loadChapterList(book))
         launch {
             ReadBookEvents.loadChapterList.collect { book ->
-                screenModel.viewModel.loadChapterList(book)
+                screenModel.viewModel.loadChapterList(book, charset = book.charset)
             }
         }
         // 页内选区已消失 → 平台收起浮动文本操作菜单 (对照旧 onCancelSelect → textActionMenu.dismiss;
@@ -1166,7 +1166,7 @@ fun ReaderRoute(
                 TocDialogHost(
                     book = book,
                     navigator = navigator,
-                    // 反转/重排会让弹窗目录重新编号: 先把当次目录提交给实例, 序号才有效
+                    // 点击时只取章址，真正定位时再按会话最新目录解析。
                     onOpenChapter = { chapter, index, pos, chapters ->
                         closeDialog()
                         screenModel.openChapterFromToc(chapters, index, pos, chapter?.url)

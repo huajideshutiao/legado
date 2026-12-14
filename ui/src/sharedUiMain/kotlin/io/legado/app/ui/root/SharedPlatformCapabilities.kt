@@ -11,7 +11,6 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.Review
 import io.legado.app.exception.InvalidBooksDirException
-import io.legado.app.exception.LocalBookSourceFileDeleteException
 import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.book.delBookCore
 import io.legado.app.help.book.toggleBookshelfCore
@@ -23,7 +22,7 @@ import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.storage.DataStorageProviders
 import io.legado.app.help.toast.Toasters
 import io.legado.app.ui.book.info.WebFileImportShared
-import io.legado.app.ui.book.manage.reportLocalBookSourceFileDeleteFailure
+import io.legado.app.ui.book.manage.reportBookshelfFailure
 import io.legado.app.ui.book.read.config.FontItem
 import io.legado.app.ui.book.read.config.importFontFileToInternalDir
 import io.legado.app.ui.route.encodeReviewListDialogPayload
@@ -158,7 +157,7 @@ interface SharedPlatformCapabilities : PlatformCapabilities {
             runCatching { book.toggleBookshelfCore(inBookshelf = false, chapters = chapters) }
                 .onSuccess { withContext(mainDispatcher) { onComplete(it) } }
                 .onFailure {
-                    AppLog.put("书架操作失败\n${it.message}", it, true)
+                    reportBookshelfFailure(book, it, deleting = false)
                     withContext(mainDispatcher) { onComplete(false) }
                 }
         }
@@ -179,11 +178,7 @@ interface SharedPlatformCapabilities : PlatformCapabilities {
             runCatching { book.delBookCore(deleteOriginal) }
                 .onSuccess { withContext(mainDispatcher) { onComplete(null) } }
                 .onFailure { e ->
-                    AppLog.put("删除书籍失败\n${e.message}", e, e !is LocalBookSourceFileDeleteException)
-                    // 只有源文件没删掉才是"库里已删、文件还在" (见 delBookCore), 与书架删除同一文案
-                    if (e is LocalBookSourceFileDeleteException) {
-                        reportLocalBookSourceFileDeleteFailure(book, e)
-                    }
+                    reportBookshelfFailure(book, e, deleting = true)
                     withContext(mainDispatcher) { onComplete(false) }
                 }
         }

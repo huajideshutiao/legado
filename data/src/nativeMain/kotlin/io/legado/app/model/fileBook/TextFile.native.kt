@@ -30,9 +30,10 @@ object TextFile : BaseFileBook {
 
     override fun upBookInfo(book: Book) {}
 
-    override fun getChapterList(book: Book): ArrayList<BookChapter> {
-        return getCore(book).getChapterList()
-    }
+    override fun getChapterList(book: Book): ArrayList<BookChapter> = getChapterList(book, null)
+
+    override fun getChapterList(book: Book, charset: String?): ArrayList<BookChapter> =
+        getCore(book).getChapterList(charset)
 
     override fun getContent(book: Book, chapter: BookChapter): String {
         return synchronized(lock) { getCore(book).getContent(chapter) }

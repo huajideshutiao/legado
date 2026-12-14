@@ -42,6 +42,9 @@ interface BaseFileBook {
      */
     fun getChapterList(book: Book): ArrayList<BookChapter>
 
+    /** 本地 TXT 可显式指定编码；其他文件类型沿用普通目录解析。 */
+    fun getChapterList(book: Book, charset: String?): ArrayList<BookChapter> = getChapterList(book)
+
     /**
      * 获取章节正文 (从文件解析内容)。
      *

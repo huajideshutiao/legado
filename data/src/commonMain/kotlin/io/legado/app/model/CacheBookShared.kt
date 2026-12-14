@@ -30,7 +30,10 @@ import io.legado.app.model.CacheBookShared.processScope
 import io.legado.app.model.CacheBookShared.startProcessJob
 import io.legado.app.model.analyzeRule.AnalyzeRuleFactories
 import io.legado.app.model.analyzeRule.AnalyzeUrlFactories
+import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.session.sessionCopy
+import io.legado.app.model.session.sessionKey
+import io.legado.app.ui.root.BookContentKey
 import io.legado.app.model.video.VideoMediaParser
 import io.legado.app.model.webBook.WebBook.getContentAwait
 import io.legado.app.model.webBook.WebBook.getBookInfoAwait
@@ -138,19 +141,15 @@ object CacheBookShared {
     /** 调度 job 启动互斥 */
     private val processLock = SynchronizedObject()
 
-    /**
-     * 已成功下载的章节主键集合 (对照 app 端 CacheBook.successDownloadSet)。
-     *
-     * 用于 downloadSummary 统计 + 避免重复下载 (onSuccess 时 add)。
-     */
-    val successDownloadSet = newConcurrentSet<String>()
+    /** 按书址、来源和章址统计成功数与失败次数，异源试读不消耗下载队列的重试机会。 */
+    val successDownloadSet = newConcurrentSet<Pair<BookContentKey, String>>()
+    val errorDownloadMap = newConcurrentMap<Pair<BookContentKey, String>, Int>()
 
-    /**
-     * 失败章节主键 -> 累计错误次数 (对照 app 端 CacheBook.errorDownloadMap)。
-     *
-     * 达到 3 次后不再重试 (对照 app 端 onPostError 中 `if ((errorDownloadMap[...] ?: 0) < 3)`)。
-     */
-    val errorDownloadMap = newConcurrentMap<String, Int>()
+    fun failureCount(book: Book, chapter: BookChapter): Int? = errorDownloadMap[book.sessionKey to chapter.url]
+
+    internal fun stopFor(key: BookContentKey) {
+        cacheBookMap[key.bookUrl]?.takeIf { it.book.sessionKey == key }?.stop()
+    }
 
     /**
      * 按 bookUrl 获取或创建 [CacheBookModelShared] (对照 app 端 CacheBook.getOrCreate(bookUrl))。
@@ -160,13 +159,15 @@ object CacheBookShared {
      * @param bookUrl 书籍唯一标识
      * @return 本地书、书籍无书源或不存在时返回 null
      */
-    suspend fun getOrCreate(bookUrl: String): CacheBookModelShared? {
-        val book = AppDbProviders.get().bookDao.getBook(bookUrl) ?: return null
-        if (book.isLocal) return null
-        val bookSource =
-            AppDbProviders.get().bookSourceDao.getBookSource(book.origin) ?: return null
-        return getOrCreate(bookSource, book)
-    }
+    suspend fun getOrCreate(bookUrl: String, expectedOrigin: String? = null): CacheBookModelShared? =
+        BookSessionStore.withCatalogWrite(bookUrl) {
+            val db = AppDbProviders.get()
+            val book = db.bookDao.getBook(bookUrl) ?: return@withCatalogWrite null
+            if (book.isLocal || book.isNotShelf) return@withCatalogWrite null
+            if (expectedOrigin != null && book.origin != expectedOrigin) return@withCatalogWrite null
+            val source = db.bookSourceDao.getBookSource(book.origin) ?: return@withCatalogWrite null
+            getOrCreate(source, book, forQueue = true)
+        }
 
     /**
      * 入队一段章节的缓存下载 (app 服务 / 桌面与 iOS 鸿蒙启动器的缓存入口共用)。
@@ -191,7 +192,7 @@ object CacheBookShared {
             // 区分取不到的原因: 书不在库、本地书内容即源文件、书源被删的处置不同
             val book = AppDbProviders.get().bookDao.getBook(bookUrl)
             val msg = when {
-                book == null -> "无法开始缓存: 书籍不在书架"
+                book == null || book.isNotShelf -> "无法开始缓存: 书籍不在书架"
                 book.isLocal -> "无法开始缓存《${book.name}》: 本地书内容即源文件, 无需缓存"
                 else -> "无法开始缓存《${book.name}》: 书源已删除或失效"
             }
@@ -222,7 +223,10 @@ object CacheBookShared {
      * @param bookSource 书源 (存在时更新, 书源可能会变化, 必须更新)
      * @param book 书籍
      */
-    fun getOrCreate(bookSource: BookSource, book: Book): CacheBookModelShared {
+    fun getOrCreate(bookSource: BookSource, book: Book): CacheBookModelShared =
+        getOrCreate(bookSource, book, forQueue = false)
+
+    private fun getOrCreate(bookSource: BookSource, book: Book, forQueue: Boolean): CacheBookModelShared {
         val (current, previous) = synchronized(lock) {
             updateBookSource(bookSource)
             val old = cacheBookMap[book.bookUrl]
@@ -231,8 +235,8 @@ object CacheBookShared {
                 return old
             }
             val model = CacheBookModelShared(bookSource, book)
-            // 临时试读只使用单章下载，不得替换同址异源的后台下载队列。
-            if (old != null && book.isNotShelf) return model
+            // 只有已核对正式记录的下载入口可以替换另一来源的队列。
+            if (old != null && !forQueue) return model
             cacheBookMapRef.casUpdate { it + (book.bookUrl to model) }
             model to old
         }
@@ -252,8 +256,7 @@ object CacheBookShared {
 
     /** 清理所有下载任务 + 清空 map (对照 app 端 CacheBook.close) */
     fun close() {
-        cacheBookMap.forEach { it.value.stop() }
-        cacheBookMapRef.casUpdate { emptyMap() }
+        cacheBookMapRef.getAndSet(emptyMap()).values.forEach { it.stop() }
         successDownloadSet.clear()
         errorDownloadMap.clear()
     }
@@ -443,7 +446,7 @@ object CacheBookShared {
             // null 表示请求的归属已失效，不能再用原来源补载。
             suspend fun useStoredCatalog(): Boolean? = AppDbProviders.get().readSnapshot {
                 val stored = bookDao.getBook(original.bookUrl)
-                if (stored == null || stored.origin != original.origin) return@readSnapshot null
+                if (stored == null || stored.isNotShelf || stored.origin != original.origin) return@readSnapshot null
                 val chapters = bookChapterDao.getChapterList(stored.bookUrl)
                 if (chapters.isEmpty()) return@readSnapshot false
                 book = stored.apply { totalChapterNum = chapters.size }
@@ -515,16 +518,18 @@ object CacheBookShared {
             return false
         }
 
-        fun stop() = synchronized(lock) {
-            cacheBookMapRef.casUpdate { cur ->
-                if (cur[book.bookUrl] === this) cur - book.bookUrl else cur
+        fun stop() {
+            synchronized(lock) {
+                isStopped = true
+                cacheBookMapRef.casUpdate { cur ->
+                    if (cur[book.bookUrl] === this) cur - book.bookUrl else cur
+                }
+                waitDownloadSet.clear()
+                batchDownloadSet.clear()
+                isLoading = false
+                retryingCount = 0
             }
-            waitDownloadSet.clear()
-            batchDownloadSet.clear()
             tasks.clear()
-            isStopped = true
-            isLoading = false
-            retryingCount = 0
             postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
         }
 
@@ -556,22 +561,28 @@ object CacheBookShared {
         private fun onSuccess(chapter: BookChapter) = synchronized(lock) {
             onDownloadSet.remove(chapter.index)
             batchDownloadSet.remove(chapter.index)
-            successDownloadSet.add(chapter.primaryStr())
-            errorDownloadMap.remove(chapter.primaryStr())
+            val key = book.sessionKey to chapter.url
+            successDownloadSet.add(key)
+            errorDownloadMap.remove(key)
+        }
+
+        private fun recordFailure(chapter: BookChapter, error: Throwable): Int {
+            val key = book.sessionKey to chapter.url
+            val failures = errorDownloadMap[key] ?: 0
+            if (error is ConcurrentException) return failures
+            errorDownloadMap[key] = failures + 1
+            return failures + 1
         }
 
         private fun onPreError(chapter: BookChapter, error: Throwable) = synchronized(lock) {
             retryingCount++
-            if (error !is ConcurrentException) {
-                errorDownloadMap[chapter.primaryStr()] =
-                    (errorDownloadMap[chapter.primaryStr()] ?: 0) + 1
-            }
+            recordFailure(chapter, error)
             onDownloadSet.remove(chapter.index)
         }
 
         private fun onPostError(chapter: BookChapter, error: Throwable) = synchronized(lock) {
             //重试3次
-            if ((errorDownloadMap[chapter.primaryStr()] ?: 0) < 3 && !isStopped) {
+            if ((failureCount(book, chapter) ?: 0) < 3 && !isStopped) {
                 waitDownloadSet.add(chapter.index)
             } else {
                 batchDownloadSet.remove(chapter.index)
@@ -588,15 +599,12 @@ object CacheBookShared {
 
         private fun onError(chapter: BookChapter, error: Throwable) = synchronized(lock) {
             // 阅读页单章请求没有批量调度器, 失败只记次数, 不留下无人处理的等待任务。
-            if (error !is ConcurrentException) {
-                errorDownloadMap[chapter.primaryStr()] =
-                    (errorDownloadMap[chapter.primaryStr()] ?: 0) + 1
-            }
+            val failures = recordFailure(chapter, error)
             onDownloadSet.remove(chapter.index)
             if (chapter.index in batchDownloadSet && !isStopped) {
                 waitDownloadSet.add(chapter.index)
             }
-            if ((errorDownloadMap[chapter.primaryStr()] ?: 0) >= 3) {
+            if (failures >= 3) {
                 AppLog.put(
                     "下载${book.name}-${chapter.title}失败\n${error.message}",
                     error
@@ -660,8 +668,12 @@ object CacheBookShared {
                 onDownloadSet.add(idx)
                 idx
             }
-            // 锁外: chapter DAO 查询 (suspend, 不能在 synchronized 块内调用)
-            val chapter = AppDbProviders.get().bookChapterDao.getChapter(book.bookUrl, chapterIndex)
+            // 批量队列只读同源在架目录，当前章和下一章来自同一份快照。
+            val key = book.sessionKey
+            val chapters = AppDbProviders.get().bookChapterDao.getShelfChapters(
+                key.bookUrl, key.origin, chapterIndex, chapterIndex + 1,
+            )
+            val chapter = chapters.firstOrNull { it.index == chapterIndex }
             if (chapter == null) {
                 synchronized(lock) {
                     onDownloadSet.remove(chapterIndex)
@@ -744,7 +756,7 @@ object CacheBookShared {
                         tasks.add(it)
                     }
                 } else {
-                    val nextChapterUrl = chapterList?.getOrNull(chapter.index + 1)?.url
+                    val nextChapterUrl = chapters.getOrNull(1)?.url
                     Coroutine.async(
                         scope,
                         context,
@@ -910,7 +922,7 @@ object CacheBookShared {
             // 锁内只做集合状态变更 + LAZY 任务构造; start() 在锁外, 避免任务快速完成时
             // 同步回调 onSuccess/onError 重入非重入锁自死锁 (atomicfu Native 端非重入)
             val task = synchronized(lock) {
-                if (onDownloadSet.contains(chapter.index)) {
+                if (isStopped || onDownloadSet.contains(chapter.index)) {
                     return
                 }
                 onDownloadSet.add(chapter.index)

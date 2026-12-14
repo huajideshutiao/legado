@@ -431,9 +431,9 @@ class AudioPlayManager(
         if (!loadGuard.tryAdd(index)) return
         val book = AudioPlayShared.book
         val bookSource = AudioPlayShared.bookSource
-        if (book == null || (bookSource == null && !book.isLocalMediaBook())) {
+        if (book == null) {
             loadGuard.releaseNow(index)
-            session.onToast("book or source is null")
+            session.onToast("未找到播放书籍")
             return
         }
         // 切源重新装载时作废并清理先前的章节任务
@@ -627,7 +627,7 @@ class AudioPlayManager(
      * 对标 app 端 `AudioPlayService.contentLoadFinish`。
      */
     private fun contentLoadFinish(chapter: BookChapter, content: String, fromCache: Boolean = false) {
-        if (chapter.index != AudioPlayShared.durChapterIndex) return
+        if (chapter.url != AudioPlayShared.durChapter?.url || chapter.bookUrl != AudioPlayShared.book?.bookUrl) return
         AudioPlayShared.durPlayUrl = content
         playingCacheKey = if (fromCache) mediaCacheKey(AudioPlayShared.book, chapter) else null
         val isPlayToEnd =
@@ -645,7 +645,7 @@ class AudioPlayManager(
 
     /** 缓存章节的键: 书址+章址, 跨书同地址不串。 */
     private fun mediaCacheKey(book: Book?, chapter: BookChapter): String =
-        "${book?.bookUrl}\u0000${chapter.url}"
+        "${book?.bookUrl}\u0000${book?.origin}\u0000${chapter.url}"
 
     /**
      * 本章可用的缓存媒体副本 (仅线上音视频书); 已确认播不出的章节不再命中。
@@ -693,7 +693,7 @@ class AudioPlayManager(
             return PlayContent(url, fromCache = false)
         }
         val content = chapter.resourceUrl
-            ?: getContentAwait(requireNotNull(bookSource), book, chapter, needSave = false)
+            ?: getContentAwait(requireNotNull(bookSource) { "书源不存在，且本章未下载" }, book, chapter, needSave = false)
         return PlayContent(content, fromCache = false)
     }
 

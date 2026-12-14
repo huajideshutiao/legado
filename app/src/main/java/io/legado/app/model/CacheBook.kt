@@ -62,10 +62,13 @@ object CacheBook {
         ) {
             if (canceled) return
             val readBook = ActiveReadBookRegistry.current ?: return
-            if (readBook.bookValue?.bookUrl != book.bookUrl) return
+            val current = readBook.bookValue ?: return
+            if (current.bookUrl != book.bookUrl || current.origin != book.origin) return
             // 只处理当前章 (对照原版 contentLoadFinish 的 offset 0 分支: 同章重载保留 durChapterPos);
             // 前后章由切章时的 launchChapterLoad 补载, 这里调 loadChapter 会把阅读器跳走
-            if (chapter.index != readBook.durChapterIndexValue) return
+            if (chapter.index != readBook.durChapterIndexValue ||
+                readBook.chapterList.value.getOrNull(chapter.index)?.url != chapter.url
+            ) return
             ActiveReadBookRegistry.currentViewModel
                 ?.loadChapter(chapter.index, keepScrollOffset = !resetPageOffset)
         }

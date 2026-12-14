@@ -10,6 +10,7 @@ import io.legado.app.help.toast.Toasters
 import io.legado.app.model.AudioPlayCommander
 import io.legado.app.model.AudioPlayShared
 import io.legado.app.model.ReadTimeRecorder
+import io.legado.app.model.session.BookSession
 import io.legado.app.ui.root.BookContentKey
 import io.legado.app.utils.postEvent
 import kotlinx.coroutines.CancellationException
@@ -156,6 +157,9 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
     private val playSlot = SingleJobSlot(host.scope)
 
     private var sleepTimer: SleepTimer? = null
+
+    /** 只释放本宿主已接管的播放绑定，等待目录的新书由发起页面持有。 */
+    private var playbackBinding: BookSession? = null
 
     /** 剩余定时分钟 (通知标题要显示)。 */
     val timerMinute: Int get() = sleepTimer?.minutes ?: 0
@@ -308,6 +312,7 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
 
     override fun loadPlayUrl() {
         ensureRunning()
+        playbackBinding = AudioPlayShared.playbackSession()
         manager.loadPlayUrl()
     }
 
@@ -360,17 +365,16 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         if (!isRunning) return
         isRunning = false
         playSlot.cancel()
-        val retiredId = currentRequest?.id ?: lastRetiredRequestId
+        val request = currentRequest
+        if (request != null) AudioPlayShared.saveFinalPosition(request, manager.positionMs)
+        val retiredId = request?.id ?: lastRetiredRequestId
         if (retiredId != 0L) lastRetiredRequestId = retiredId
         host.onRetirePlayback(retiredId)
         currentRequest = null
         sleepTimer?.cancel()
         sleepTimer = null
         ReadTimeRecorder.endImmediately(ReadTimeRecorder.Source.AUDIO)
-        AudioPlayShared.durChapterPos = manager.positionMs
-        AudioPlayShared.saveRead(forHandoff = true)
-        // 会话终结: 释放播放侧内容绑定 (页面自己的绑定按页面寿命另行释放)
-        AudioPlayShared.releasePlayback()
+        releaseBinding()
         manager.cancelProgressJob()
         manager.cancelPreload()
         manager.cancelChapterLoad()
@@ -414,8 +418,14 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         stopPlay()
         // 起播失败后没有在播/暂停的媒体: 不把内容绑定永久留给无媒体的会话
         // (下次按键经 ensurePlaybackBinding 重新接通)
-        AudioPlayShared.releasePlayback()
+        releaseBinding()
         host.onHostStopRequest()
+    }
+
+    private fun releaseBinding() {
+        val binding = playbackBinding ?: return
+        playbackBinding = null
+        AudioPlayShared.releasePlayback(binding)
     }
 
     /**
@@ -441,6 +451,7 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
     private suspend fun triggerPlay(playNew: Boolean) {
         // 起播前先接通内容会话 (同书复用已装载目标; 解绑后重按播放才重新接)
         if (!AudioPlayShared.ensurePlaybackBinding()) return
+        playbackBinding = AudioPlayShared.playbackSession()
         val playUrl = AudioPlayShared.durPlayUrl
         if (playUrl.isEmpty()) {
             // 刚接通/刚换内容: 直链尚未装载, 先按当前章址拉链接

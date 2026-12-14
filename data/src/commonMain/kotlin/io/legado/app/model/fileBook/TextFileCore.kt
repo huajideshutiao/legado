@@ -83,14 +83,15 @@ internal class TextFileCore(var book: Book) {
     /**
      * 获取目录
      */
-    fun getChapterList(): ArrayList<BookChapter> {
+    fun getChapterList(charsetOverride: String? = null): ArrayList<BookChapter> {
         val modified = book.isLocalModified()
-        if (book.charset == null || book.tocUrl.isBlank() || modified) {
+        if (charsetOverride != null) book.charset = charsetOverride
+        if (book.charset.isNullOrBlank() || book.tocUrl.isBlank() || modified) {
             FileBookProviders.get().getBookInputStream(book).useStream { bis ->
                 val buffer = ByteArray(bufferSize)
                 val length = bis.read(buffer)
                 if (length == -1) throw EmptyFileException("Unexpected Empty Txt File")
-                if (book.charset.isNullOrBlank() || modified) {
+                if (book.charset.isNullOrBlank() || (modified && charsetOverride == null)) {
                     val sample = buffer.copyOf(length)
                     book.charset = EncodingDetect.getEncode(
                         if (length == buffer.size) completeTxtEncodingSample(sample) else sample

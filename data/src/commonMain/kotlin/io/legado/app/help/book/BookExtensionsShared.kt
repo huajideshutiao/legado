@@ -17,6 +17,7 @@ import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.lib.webdav.Authorization
 import io.legado.app.lib.webdav.WebDav
+import io.legado.app.model.CacheBookShared
 import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.script.JsEngines
@@ -287,6 +288,7 @@ suspend fun Book.toggleBookshelfCore(
                 latest
             } ?: return@withCatalogWrite false
             if (!removed.isNotShelf) {
+                CacheBookShared.stopFor(removed.sessionKey)
                 BookSessionStore.shelfChanged(removed, null, false)
             }
             null
