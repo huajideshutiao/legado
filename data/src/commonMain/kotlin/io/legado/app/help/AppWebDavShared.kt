@@ -528,6 +528,10 @@ object AppWebDavShared {
      * [uploadLocalBook] 通道 (Android 实现自读 `content://` 流后按字节上传) —— 平台差异完全落在既有
      * expect/actual 内, 共享层不需要新的平台钩子。
      *
+     * 上传成功后只更新**实际同书同来源**记录的 origin/lastCheckTime: 上传是网络操作,
+     * 期间书可能已被换源/删除或其他写入改动; 按最新行核实来源后只改这两列,
+     * 不用上传前快照整行覆盖并发字段。
+     *
      * @param book 书籍实体 (须为本地书, 否则上传会失败报错)
      * @param serverID 远程服务器 ID (默认 null, 与 app 端 defaultBookWebDav 一致)
      * @param auth 目标 WebDav 凭据; 不传则用配置绑定客户端 (每次真实发送按当前配置快照取凭据,
@@ -550,11 +554,27 @@ object AppWebDavShared {
             // content:// 等无文件系统路径的引用: 走既有平台通道 (Android 自读流后按字节上传)
             webDav.uploadLocalBook(book.bookUrl)
         }
-        book.origin = BookType.webDavTag + CustomUrl(putUrl)
+        val newOrigin = BookType.webDavTag + CustomUrl(putUrl)
             .putAttribute("serverID", serverID)
             .toString()
-        book.lastCheckTime = systemCurrentTimeMillis()
-        AppDbProviders.get().bookDao.update(book)
+        val lastCheckTime = systemCurrentTimeMillis()
+        val appDb = AppDbProviders.get()
+        val updated = appDb.runInTransactionSuspending {
+            val latest = appDb.bookDao.getBook(book.bookUrl)
+            if (latest != null && latest.origin == book.origin) {
+                latest.origin = newOrigin
+                latest.lastCheckTime = lastCheckTime
+                appDb.bookDao.update(latest)
+                true
+            } else {
+                false
+            }
+        }
+        // 只有确实命中了上传前那个同来源行才同步内存实体, 不再让旧快照表示已上传
+        if (updated) {
+            book.origin = newOrigin
+            book.lastCheckTime = lastCheckTime
+        }
     }
 
     /**
@@ -779,6 +799,8 @@ object AppWebDavShared {
      * 拉取所有书籍进度并写回本地数据库 (仅当云端进度比本地新时更新)。
      *
      * 与 app 端 [io.legado.app.help.AppWebDav.downloadAllBookProgress] 同语义。
+     * 下载/解析在事务外; 写回前在同一事务内重读该书最新行, 用最新行判断同步时间与进度,
+     * 只 PATCH 同步进度五列, 不带旧快照整行覆盖 (不碰 pinned/分组/元数据)。
      */
     suspend fun downloadAllBookProgress() {
         val auth = authorization ?: return
@@ -796,18 +818,23 @@ object AppWebDavShared {
                 return@forEach
             }
             getBookProgress(book)?.let { bookProgress ->
-                if (bookProgress.durChapterIndex > book.durChapterIndex
-                    || (bookProgress.durChapterIndex == book.durChapterIndex
-                        && bookProgress.durChapterPos > book.durChapterPos)
-                ) {
-                    book.durChapterIndex = bookProgress.durChapterIndex
-                    book.durChapterPos = bookProgress.durChapterPos
-                    book.durChapterTitle = bookProgress.durChapterTitle
-                    book.durChapterTime = bookProgress.durChapterTime
-                    book.syncTime = systemCurrentTimeMillis()
-                    appDb.runInTransactionSuspending {
-                        appDb.bookDao.getBook(book.bookUrl)?.let { book.pinned = it.pinned }
-                        appDb.bookDao.update(book)
+                appDb.runInTransactionSuspending {
+                    // 下载期间进度/来源可能又变了: 判断与写入以事务内最新行为准
+                    val latest = appDb.bookDao.getBook(book.bookUrl)
+                    if (latest != null && webDavFile.lastModify > latest.syncTime &&
+                        (bookProgress.durChapterIndex > latest.durChapterIndex
+                            || (bookProgress.durChapterIndex == latest.durChapterIndex
+                                && bookProgress.durChapterPos > latest.durChapterPos))
+                    ) {
+                        appDb.bookDao.patchSyncedProgress(
+                            bookUrl = latest.bookUrl,
+                            origin = latest.origin,
+                            index = bookProgress.durChapterIndex,
+                            pos = bookProgress.durChapterPos,
+                            title = bookProgress.durChapterTitle,
+                            time = bookProgress.durChapterTime,
+                            syncTime = systemCurrentTimeMillis(),
+                        )
                     }
                 }
             }

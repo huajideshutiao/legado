@@ -6,7 +6,6 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.BookSourceType
 import io.legado.app.constant.BookType
-import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.BaseBook
 import io.legado.app.data.entities.Book
@@ -22,10 +21,12 @@ import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.script.JsEngines
 import io.legado.app.model.script.buildScriptBindings
+import io.legado.app.model.session.BookSessionStore
+import io.legado.app.model.session.sessionCopy
+import io.legado.app.model.session.sessionKey
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.encodeStringMap
 import io.legado.app.utils.normalizeFileName
-import io.legado.app.utils.postEvent
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -259,6 +260,11 @@ fun BaseBook.primaryStr(): String {
  * - 上架: 合并同名书阅读进度 + 去 notShelf 标记后按 bookUrl 存在性 update/insert
  *   (对照原 addToBookshelf; 去 notShelf 不可省略, 否则书架查询与发现页绿点会过滤掉该书)
  *
+ * 事务与归属: 整个目录写与 [BookSessionStore.withCatalogWrite] 同锁, 库内一次事务提交;
+ * 下架只在库中仍是同一书址、同一来源且同一种在架状态的行上删记录/章节 —— 临时书清理
+ * 因此不会误删正式记录, 也不会删异源记录。上架仍在同一事务内做同名进度合并与远端视频
+ * 同名冲突检查。目录事务提交后、writer 外才通知 [BookSessionStore.shelfChanged]。
+ *
  * 平台专属行为 (删除确认弹窗 / 本地文件删除 / 缓存清理) 由各端在调用前后自行处理。
  *
  * @return null = 下架成功 (书已从书架删除); true = 上架成功; false = 操作失败
@@ -268,27 +274,54 @@ suspend fun Book.toggleBookshelfCore(
     chapters: List<BookChapter>? = null,
 ): Boolean? {
     val appDb = AppDbProviders.get()
-    return if (inBookshelf) {
-        appDb.bookChapterDao.delByBook(bookUrl)
-        appDb.bookDao.delete(this)
-        null
-    } else {
-        // 冲突判定必须早于任何状态/进度/写库副作用 (对齐原版 addToBookshelf 的顺序, 无事务)
-        requireNoConflictingShelfBook()
-        // 仅当 (name, author) 命中不同 bookUrl 时合并其进度, 避免同一资源自我复制
-        appDb.bookDao.getBook(name, author)?.takeIf { it.bookUrl != bookUrl }?.let {
-            durChapterIndex = it.durChapterIndex
-            durChapterPos = it.durChapterPos
-            durChapterTitle = it.durChapterTitle
+    return BookSessionStore.withCatalogWrite(bookUrl) {
+        if (inBookshelf) {
+            appDb.runInTransactionSuspending {
+                val latest = appDb.bookDao.getBook(bookUrl)
+                // 只删除库中仍是同一书址、同一来源且同一种在架状态的行;
+                // 临时书清理不会命中同书址的正式行或异源行。
+                if (latest != null && latest.origin == origin &&
+                    latest.isNotShelf == isNotShelf
+                ) {
+                    appDb.bookChapterDao.delByBook(bookUrl)
+                    appDb.bookDao.delete(latest)
+                }
+            }
+            // 临时书清理不是书架状态变化; 在架书下架成功后才通知会话
+            if (!isNotShelf) {
+                BookSessionStore.shelfChanged(this, null, false)
+            }
+            null
+        } else {
+            val merged = appDb.runInTransactionSuspending {
+                // 冲突判定必须早于任何状态/进度/写库副作用 (对齐原版 addToBookshelf 的顺序)
+                requireNoConflictingShelfBook()
+                val stored = appDb.bookDao.getBook(bookUrl)
+                check(stored == null || stored.origin == origin) { "同书址已属于另一来源" }
+                val current = BookSessionStore.find(sessionKey)?.state?.value
+                val candidate = (stored?.takeUnless { it.isNotShelf } ?: current?.book ?: this@toggleBookshelfCore)
+                    .sessionCopy().apply { group = this@toggleBookshelfCore.group }
+                appDb.bookDao.getBook(name, author)?.takeIf { it.bookUrl != bookUrl }?.let {
+                    candidate.durChapterIndex = it.durChapterIndex
+                    candidate.durChapterPos = it.durChapterPos
+                    candidate.durChapterTitle = it.durChapterTitle
+                }
+                candidate.removeType(BookType.notShelf)
+                if (stored != null) appDb.bookDao.update(candidate)
+                else appDb.bookDao.insert(candidate)
+                val full = current?.chapters?.takeIf { it.isNotEmpty() } ?: chapters
+                full?.takeIf { it.isNotEmpty() && (stored == null || stored.isNotShelf) }?.let {
+                    appDb.bookChapterDao.delByBook(bookUrl)
+                    appDb.bookChapterDao.insert(*it.toTypedArray())
+                }
+                candidate to full
+            }
+            val (saved, full) = merged
+            copyProgressFrom(saved)
+            removeType(BookType.notShelf)
+            BookSessionStore.shelfChanged(saved, full, true)
+            true
         }
-        removeType(BookType.notShelf)
-        if (appDb.bookDao.has(bookUrl)) appDb.bookDao.update(this)
-        else appDb.bookDao.insert(this)
-        chapters?.takeIf { it.isNotEmpty() }?.let {
-            appDb.bookChapterDao.delByBook(bookUrl)
-            appDb.bookChapterDao.insert(*it.toTypedArray())
-        }
-        true
     }
 }
 
@@ -320,6 +353,10 @@ suspend fun Book.requireNoConflictingShelfBook() {
  * 供未入架临时书清理 (目录页返回未选章节) 与确认后的下架共用。
  * 应用缓存/封面由统一删除入口一并清理, 源文件按需删除。
  *
+ * 正式记录/章节只在库中仍是同书址、同来源的在架行时由 [toggleBookshelfCore] 删除;
+ * 临时书清理最多删同书址同来源的临时残留行, 不删正式记录, 也不删异源记录,
+ * 其余只做内存 notShelf 标记与既有缓存/原件处理。
+ *
  * 本地书源文件删不掉时抛 [LocalBookSourceFileDeleteException], 供调用方如实提示。
  * 是否删源文件按 [canDeleteLocalSourceFile] 与勾选判定: 远端 bookUrl 只清应用缓存/封面,
  * 不发远端删除; 本地 bookUrl (含已下载的 WebDav 副本) 尊重用户勾选。
@@ -339,37 +376,6 @@ suspend fun Book.delBookCore(deleteOriginal: Boolean = false) {
         // 访问器的删除失败只有源文件一种 (缓存与封面在它内部尽力而为), 包成专门类型供调用方如实提示
         throw LocalBookSourceFileDeleteException(e.message.orEmpty(), e)
     }
-}
-
-/**
- * 跨平台书籍换源核心落库与事件分发 (对应 archive 端 BaseReadViewModel.changeTo)。
- *
- * 1. 迁移旧书进度/分组等字段到新书 (this.migrateTo(newBook, toc))
- * 2. 若在书架中，清除 updateError 标记，从 DB 删除旧书，插入新书与新目录
- * 3. 广播 EventBus.SOURCE_CHANGED 事件
- *
- * @param newBook 新书实体
- * @param toc 新章节列表
- * @param inBookshelf 是否在书架中 (默认通过 `!isNotShelf` 判断)
- * @return 迁移并落库后的新书实体
- */
-suspend fun Book.changeSourceTo(
-    newBook: Book,
-    toc: List<BookChapter>,
-    inBookshelf: Boolean = !isNotShelf,
-): Book {
-    migrateTo(newBook, toc)
-    if (inBookshelf) {
-        newBook.removeType(BookType.updateError)
-        withContext(IoDispatcher) {
-            val appDb = AppDbProviders.get()
-            appDb.bookDao.delete(this@changeSourceTo)
-            appDb.bookDao.insert(newBook)
-            appDb.bookChapterDao.insert(*toc.toTypedArray())
-        }
-    }
-    postEvent(EventBus.SOURCE_CHANGED, newBook.bookUrl)
-    return newBook
 }
 
 /**
@@ -423,20 +429,6 @@ fun Book.copyProgressFrom(other: Book) {
     durChapterTitle = other.durChapterTitle
     durChapterTime = other.durChapterTime
     lastCheckCount = other.lastCheckCount
-}
-
-/**
- * 目录事务提交后发布已提交的 index/title; 若共享 Book 的章内位置在事务期间已前进,
- * 保留它自己的较新 pos/time, 不用事务开始时的 candidate 覆盖。
- */
-fun Book.copyTocProgressFrom(other: Book, preservePosition: Boolean) {
-    durChapterIndex = other.durChapterIndex
-    durChapterTitle = other.durChapterTitle
-    lastCheckCount = other.lastCheckCount
-    if (!preservePosition) {
-        durChapterPos = other.durChapterPos
-        durChapterTime = other.durChapterTime
-    }
 }
 
 /**

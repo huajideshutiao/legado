@@ -24,7 +24,6 @@ import io.legado.app.help.compat.CatVodPlaybackProviders
 import io.legado.app.help.compat.CatVodPlaybackSnapshot
 import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
-import io.legado.app.help.book.changeSourceTo
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.ui.about.AppLogDialog
@@ -53,7 +52,6 @@ import io.legado.app.ui.root.RouteResultPayload
 import io.legado.app.ui.root.RouteResults
 import io.legado.app.ui.root.ScreenModelStore
 import io.legado.app.ui.root.asBook
-import io.legado.app.ui.root.contentKey
 import io.legado.app.ui.root.toRouteRef
 import io.legado.app.utils.format
 import kotlinx.coroutines.flow.combine
@@ -118,17 +116,32 @@ fun VideoPlayRoute(
     // 按完整播放目标接纳内容 (单页复用后同一模型换目标): 同一本书/同一媒体输入不重装,
     // 同书新章/位置走轻量定位, 另一书/来源变化/直投↔书/地址或请求头或 mime 变化走完整交接。
     // 键里不带 Book 对象: Book 是可变实体, 同一本书加载后字段会变 (会误触发重装)。
-    LaunchedEffect(
-        route.playTarget, route.chapterIndex, route.chapterPos,
-        route.tocChapterIndex, route.tocChapterPos,
-    ) {
+    suspend fun accept(r: AppRoute.VideoPlay) {
         screenModel.acceptRouteTarget(
-            target = route.playTarget,
-            chapterIndex = route.tocChapterIndex ?: route.chapterIndex,
-            chapterPos = route.tocChapterPos ?: route.chapterPos,
-            isSearchBook = route.book is BookRef.Search,
-            tocChapter = route.tocChapterIndex != null,
+            target = r.playTarget,
+            chapterIndex = r.chapterIndex,
+            chapterPos = r.chapterPos,
+            isSearchBook = r.book is BookRef.Search,
+            tocSelection = r.tocSelection,
         )
+    }
+    // 首次按自身参数执行; 之后每次复用导航都执行 (对照 onNewIntent), 参数相同的再次选择
+    // 不能因为值相等被丢掉
+    LaunchedEffect(Unit) {
+        // 已接纳过目标的模型 = 宿主重建 (配置变化等) 复用的同一实例: 路由快照里的定位
+        // 可能早已用过, 再执行一次会把用户后来切到的章拉回旧书签。新页面首帧没有目标,
+        // 仍按路由参数接纳; 真正的新请求由复用导航通道送达
+        if (!screenModel.hasAcceptedRouteTarget) accept(route)
+        navigator.newIntentsFor(entry.id).collect { intent ->
+            (intent as? AppRoute.VideoPlay)?.let { accept(it) }
+        }
+    }
+
+    // 冷恢复种子跟随当前已接纳书籍 (含换源等引擎内部转绑后的独立快照); 不产生新导航。
+    LaunchedEffect(entry.id) {
+        screenModel.acceptedBookRef.collect { ref ->
+            if (ref != null) navigator.updateBookRef(entry.id, ref)
+        }
     }
 
     // 计时 + 落库上传 (对照 app onResume/onPause; onCleared 兜底释放播放器)。
@@ -144,24 +157,18 @@ fun VideoPlayRoute(
     LaunchedEffect(Unit) {
         navigator.resultsFor(entry.id).collect { result ->
             when (result.key) {
-                RouteResults.TOC -> {
-                    // 目录/书签回传当前书章位并加载章节 (保留本页原有进度保存时点)
-                    (result.payload as? RouteResultPayload.Toc)?.let { toc ->
-                        // 本页目录/书签回传是用户显式章节选择: 与选集点击同源登记 carrier
-                        // 后走既有 loadChapter 注册 (接受即取消在飞 initJob); persistProgress=
-                        // false 避免覆盖刚写入的 durChapterPos, 负值 = 片尾编码原样保留
-                        screenModel.onRouteChapterSelected(toc.chapterIndex, toc.chapterPos)
-                    }
-                }
-
                 RouteResults.CHANGE_SOURCE -> {
                     // 换源回传新 source + book + toc: 迁移落库并冻结新源身份后按外部章节装载
                     (result.payload as? RouteResultPayload.ChangeSource)?.let { cs ->
                         scope.launch {
-                            screenModel.shared.curBook?.changeSourceTo(
-                                cs.book, cs.toc, !cs.book.isNotShelf
-                            )
-                            screenModel.onSourceChanged(cs.book, cs.source, cs.toc)
+                            try {
+                                screenModel.changeSource(cs.source, cs.book, cs.toc)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                AppLog.put("换源失败\n${e.message}", e)
+                                screenModel.shared.reportPlayError("换源失败: ${e.message}")
+                            }
                         }
                     }
                 }
@@ -369,11 +376,13 @@ fun VideoPlayRoute(
     // 只补这一个入口: 原版 onPause() 本身不暂停 (只结束计时 + saveRead + uploadProgress),
     // 所以“退后台继续出声”是原版行为, 不在这里改。
     val onTitleClick: () -> Unit = {
-        // 直投无书: 没有详情页可去 (入口在直投态已不渲染, 这里只堆兼其他路径误调)
-        if (book != null) {
+        // 直投无书: 没有详情页可去 (入口在直投态已不渲染, 这里只堆兼其他路径误调)。
+        // 取引擎当前书而非路由旧快照: 换源后 bookUrl/origin 已随 Session 变更。
+        val currentBook = screenModel.shared.curBook ?: book
+        if (currentBook != null) {
             screenModel.onPausePlayback()
             navigator.push(
-                AppRoute.BookInfo(book.toRouteRef()),
+                AppRoute.BookInfo(currentBook.toRouteRef()),
                 resultKey = RouteResults.BOOK_INFO,
             )
         }

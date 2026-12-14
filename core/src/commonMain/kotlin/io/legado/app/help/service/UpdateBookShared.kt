@@ -6,9 +6,9 @@ import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
-import io.legado.app.help.book.BookStorageProviders
-import io.legado.app.help.book.ContentProcessorProviders
+import io.legado.app.help.book.BookChapterLoader
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isUpError
@@ -19,7 +19,6 @@ import io.legado.app.help.coroutine.newFixedThreadPoolDispatcher
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
 import io.legado.app.help.service.UpdateBookShared.Companion.AUTO_UPDATE_STALE_MS
-import io.legado.app.model.ActiveReadBookRegistry
 import io.legado.app.model.CacheBookShared
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.FlowBus
@@ -30,6 +29,7 @@ import kotlinx.atomicfu.AtomicInt
 import kotlinx.atomicfu.atomic
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,8 +62,8 @@ import kotlin.math.min
  * - CacheBook: app 端 CacheBook 单例 / 桌面 DesktopCacheBook (都是 CacheBookShared 薄壳)
  * - bookSourceCache: app 端 androidx LruCache / 本类纯 Kotlin [LruCache] 逐条淘汰
  *   (commonMain 无 accessOrder LinkedHashMap, 命中重插队尾 + 超容量淘汰队首)
- * - ReadBook.onChapterListUpdated: 经 [ActiveReadBookRegistry.current] 通知当前阅读实例
- *   (对照 app 端 MainViewModel 直接调 ReadBook 单例; 仅发 UP_BOOKSHELF 书架转圈消费, 阅读侧不刷新章节)
+ * - 目录落库统一经 [BookChapterLoader.commitCatalog]: 事务内合并最新字段并按章址对齐进度,
+ *   会话/库订阅方自行观察接纳结果, 本类不再二次整行写或另行通知阅读实例
  *
  * 生命周期: class 非 object, 各端 VM 持有实例 (upTocJob 等任务状态每 VM 独立);
  * onCleared 释放。模式参考 [CacheBookShared]。
@@ -305,7 +305,7 @@ class UpdateBookShared(
      * 强制刷新书籍信息, 无视 canUpdate 属性 (用于菜单项)。
      * 对照 app 端 `MainViewModel.forceRefresh(books)`。
      *
-     * 与 [upToc] 区别: upToc 只刷新目录 (getChapterListAwait), forceRefresh 还会先刷书籍详情
+     * 与 [upToc] 区别: upToc 只刷新目录 ([BookChapterLoader.fetchCatalog]), forceRefresh 还会先刷书籍详情
      * (getBookInfoAwait), 用于书源规则变更后整体回填。本地书跳过。
      *
      * 任一刷新任务在跑时拒绝重复触发, toast 提示 (对照 app 端 R.string.force_refresh_busy)。
@@ -333,8 +333,8 @@ class UpdateBookShared(
      * 并发刷新书籍信息 (对照 app 端 `MainViewModel.refreshBook`)。
      *
      * 入参是 bookUrl 而非 Book: onEachParallel 限流后排书可能等较久, 期间用户可能修改进度 /
-     * 分组等, 必须执行时从 DB 重查最新值, 否则 [syncBookProgress] 拷回的是入队时的旧快照,
-     * update 会冲掉用户的并发修改。
+     * 分组等, 必须执行时从 DB 重查最新值; 写入统一交 [BookChapterLoader.commitCatalog]
+     * 在事务内合并最新字段, 不再按入队旧快照整行覆盖。
      */
     private suspend fun refreshBook(bookUrls: List<String>) {
         upPool()
@@ -355,34 +355,21 @@ class UpdateBookShared(
                     return@onEachParallel
                 }
                 try {
-                    // 在 WebBook 修改 book 字段前快照 (replace 用 oldBook 按旧 bookUrl 删除,
-                    // 必须保存修改前的 bookUrl, 与 app 端 `val oldBook = book.copy()` 一致)
                     val oldBook = book.copy()
-                    val oldBookUrl = book.bookUrl
                     WebBook.getBookInfoAwait(source, book)
-                    val toc = WebBook.getChapterListAwait(source, book).getOrThrow()
+                    val toc = BookChapterLoader.fetchCatalog(book, source)
                     book.removeType(BookType.updateError)
-                    val bookUrlChanged = book.bookUrl != bookUrl
-                    // 合并 DB 写入: 用 suspend 事务 (KMP 安全, 无 runBlocking 死锁风险)。
-                    // 三端一致: Room KMP 真事务 (BEGIN IMMEDIATE, 抛异常自动回滚),
-                    // 下沉实现见 AppDatabase.runInImmediateTransaction
-                    appDb.runInTransactionSuspending {
-                        // 进度读取与整行写入同事务, 避免联网期间另一条目录事务重置后被旧快照冲掉
-                        syncBookProgress(book, oldBookUrl)
-                        if (bookUrlChanged) appDb.bookDao.replace(oldBook, book)
-                        else appDb.bookDao.update(book)
-                        appDb.bookChapterDao.delByBook(bookUrl)
-                        appDb.bookChapterDao.insert(*toc.toTypedArray())
+                    BookChapterLoader.commitCatalog(
+                        oldBook = oldBook,
+                        book = book,
+                        chapters = toc,
+                        source = source,
+                        updateInfo = true,
+                    ).let { accepted ->
+                        // 预下载以实际接纳目录与库内最新书为准, 不用联网前的旧快照
+                        val latestBook = appDb.bookDao.getBook(book.bookUrl) ?: book
+                        addDownload(source, latestBook, accepted)
                     }
-                    // bookUrl 变更时迁移本地缓存目录 (对照 app 端 BookHelp.updateCacheFolder)
-                    if (bookUrlChanged) {
-                        BookStorageProviders.get().updateCacheFolder(oldBook, book)
-                    }
-                    // 通知正在阅读的书目录已更新 (原版 MainViewModel 三连中的 ReadBook.onChapterListUpdated;
-                    // 下沉时丢失: UP_BOOKSHELF 仅书架转圈消费, 阅读侧无人刷新章节, 不补则要重开书才见新章)
-                    ActiveReadBookRegistry.current?.onChapterListUpdated(book)
-                    // 预下载后续章节 (对照 app 端 addDownload, 受 preDownloadNum 控制)
-                    addDownload(source, book)
                 } catch (e: Throwable) {
                     currentCoroutineContext().ensureActive()
                     AppLog.put("${book.name} 强制刷新失败\n${e.message}", e)
@@ -513,8 +500,10 @@ class UpdateBookShared(
     /**
      * 启动目录更新 job, 从等待队列持续拉 bookUrl 并发执行 (对照 app 端 startUpTocJob)。
      *
-     * 与 [refreshBook] 区别: 仅刷目录 (getChapterListAwait), 不刷书籍详情; 当 book.tocUrl
+     * 与 [refreshBook] 区别: 仅刷目录 ([BookChapterLoader.fetchCatalog]), 不刷书籍详情; 当 book.tocUrl
      * 为空时先调 getBookInfoAwait 补全 tocUrl; 失败回退到详情页重新开始。
+     *
+     * 目录与书籍字段统一交 [BookChapterLoader.commitCatalog] 提交, 不再由本类分步整行写。
      *
      * 完成后在 onCompletion 中触发 [cacheBook] 预下载 (对照 app 端 startUpTocJob.onCompletion
      * 内 `if (it == null && cacheBookJob == null && !CacheBookService.isRun) cacheBook()`)。
@@ -572,10 +561,10 @@ class UpdateBookShared(
      * 流程:
      * 1. 从 DB 查最新 book (入队后可能已被其他流程修改)
      * 2. 取书源 (带 LRU 缓存), 找不到则标记 updateError 写回
-     * 3. tocUrl 为空先 getBookInfoAwait 补全, 再 getChapterListAwait 拉目录
-     * 4. 失败回退: 带 tocUrl 刷新失败时, 重走 getBookInfoAwait + getChapterListAwait
-     * 5. [syncBookProgress] 同步阅读进度, 避免冲掉用户并发修改
-     * 6. 写回 DB (book + chapter), postEvent 通知 UI
+     * 3. tocUrl 为空先 getBookInfoAwait 补全, 再经 [BookChapterLoader.fetchCatalog] 拉目录
+     * 4. 失败回退: 带 tocUrl 刷新失败时, 重走 getBookInfoAwait + fetchCatalog
+     * 5. 目录与书籍字段统一交 [BookChapterLoader.commitCatalog] 在事务内合并最新字段并对齐进度
+     * 6. postEvent 通知 UI (写库/会话发布由统一提交完成)
      *
      * 失败时标记 updateError + 更新 lastCheckTime, 避免短时间内反复重试失败书。
      */
@@ -583,97 +572,68 @@ class UpdateBookShared(
         val book = appDb.bookDao.getBook(bookUrl) ?: return
         val source = getBookSource(book.origin)
         if (source == null) {
-            if (!book.isUpError) {
-                book.addType(BookType.updateError)
-                appDb.bookDao.update(book)
-            }
+            markUpdateError(book.bookUrl, touchLastCheckTime = false)
             return
         }
         try {
-            // 在 WebBook 修改 book 字段前快照 (replace 用 oldBook 按旧 bookUrl 删除,
-            // 必须保存修改前的 bookUrl, 与 app 端 `val oldBook = book.copy()` 一致)
             val oldBook = book.copy()
-            val oldBookUrl = book.bookUrl
+            var updateInfo = false
             var tocResult = if (book.tocUrl.isBlank()) {
                 WebBook.getBookInfoAwait(source, book)
-                WebBook.getChapterListAwait(source, book)
+                updateInfo = true
+                runCatching { BookChapterLoader.fetchCatalog(book, source) }
             } else {
-                WebBook.runPreUpdateJs(source, book)
-                WebBook.getChapterListAwait(source, book)
+                runCatching {
+                    BookChapterLoader.fetchCatalog(book, source, runPreUpdateJs = true)
+                }
             }
 
             // 失败回退逻辑: 如果带 tocUrl 刷新失败, 尝试从详情页重新开始
+            val failure = tocResult.exceptionOrNull()
+            if (failure is CancellationException) throw failure
             if (tocResult.isFailure && book.tocUrl.isNotBlank()) {
                 WebBook.getBookInfoAwait(source, book)
-                tocResult = WebBook.getChapterListAwait(source, book)
+                updateInfo = true
+                tocResult = runCatching { BookChapterLoader.fetchCatalog(book, source) }
             }
 
             val toc = tocResult.getOrThrow()
             book.removeType(BookType.updateError)
-            val bookUrlChanged = book.bookUrl != bookUrl
-            // KMP: 用 suspend 事务 (runInTransactionSuspending), 禁用 runBlocking (Native 端死锁)
-            // updateToc 本身是 suspend, 可直接调 suspend 版本事务, block 内 DAO 也是 suspend
-            appDb.runInTransactionSuspending {
-                // 进度读取与整行写入同事务, 避免联网期间另一条目录事务重置后被旧快照冲掉
-                syncBookProgress(book, oldBookUrl)
-                if (bookUrlChanged) appDb.bookDao.replace(oldBook, book)
-                else appDb.bookDao.update(book)
-                appDb.bookChapterDao.delByBook(bookUrl)
-                appDb.bookChapterDao.insert(*toc.toTypedArray())
+            BookChapterLoader.commitCatalog(
+                oldBook = oldBook,
+                book = book,
+                chapters = toc,
+                source = source,
+                updateInfo = updateInfo,
+            ).let { accepted ->
+                // 预下载以实际接纳目录与库内最新书为准, 不用联网前的旧快照
+                val latestBook = appDb.bookDao.getBook(book.bookUrl) ?: book
+                addDownload(source, latestBook, accepted)
             }
-            // bookUrl 变更时迁移本地缓存目录 (对照 app 端 BookHelp.updateCacheFolder)
-            if (bookUrlChanged) {
-                BookStorageProviders.get().updateCacheFolder(oldBook, book)
-            }
-            // 通知正在阅读的书目录已更新 (原版 MainViewModel 三连中的 ReadBook.onChapterListUpdated;
-            // 下沉时丢失: UP_BOOKSHELF 仅书架转圈消费, 阅读侧无人刷新章节, 不补则要重开书才见新章)
-            ActiveReadBookRegistry.current?.onChapterListUpdated(book)
-            // 预下载后续章节 (对照 app 端 addDownload, 受 preDownloadNum 控制)
-            addDownload(source, book)
             postEvent(EventBus.UP_BOOKSHELF, book.bookUrl)
         } catch (e: Throwable) {
             currentCoroutineContext().ensureActive()
             AppLog.put("${book.name} 更新目录失败\n${e.message}", e)
-            // 这里可能因为时间太长书籍信息已经更改, 所以重新获取
-            appDb.bookDao.getBook(book.bookUrl)?.let { latest ->
-                latest.addType(BookType.updateError)
-                latest.lastCheckTime = systemCurrentTimeMillis()
-                appDb.bookDao.update(latest)
-            }
+            // 这里可能因为时间太长书籍信息已经更改, 所以只基于事务内最新行补更新错误标记
+            markUpdateError(book.bookUrl, touchLastCheckTime = true)
         }
     }
 
     /**
-     * 同步阅读进度到刷新后的 book (对照 app 端 `Book.sync(oldBook)`, 不简化)。
+     * 只对事务内最新书籍行标记更新错误; 源缺失分支重复失败不重写时间。
      *
-     * app 端 sync 依赖 `ContentProcessor.get(this).getTitleReplaceRules()` 重算 durChapterTitle
-     * (ContentProcessor 重 Android 依赖, 未下沉), 本类用 [ContentProcessorProviders.get]
-     * (各端 actual 注册, app 端桥接 ContentProcessor, 桌面端桥接 replaceRuleDao) 替代,
-     * 行为一致:
-     * - 查标题作用域替换规则
-     * - 用 [getDisplayTitle] 应用替换规则 + [getUseReplaceRule] 判断是否启用
-     *
-     * @param book 刷新后的 book (会被修改字段)
-     * @param oldBookUrl 刷新前的 bookUrl (用于从 DB 查当前阅读进度)
+     * 不再用联网前的旧快照整行覆盖, 避免冲掉并发写入的进度/元数据。
      */
-    private suspend fun syncBookProgress(book: Book, oldBookUrl: String) {
-        val curBook = appDb.bookDao.getBook(oldBookUrl) ?: return
-        book.durChapterTime = curBook.durChapterTime
-        book.durChapterPos = curBook.durChapterPos
-        if (book.durChapterIndex != curBook.durChapterIndex) {
-            book.durChapterIndex = curBook.durChapterIndex
-            // 应用标题替换规则 (对照 app 端 Book.sync: ContentProcessor.get(this).getTitleReplaceRules()
-            // + it.getDisplayTitle(replaceRules, getUseReplaceRule()))
-            // 用 ContentProcessorProviders 替代 ContentProcessor 单例 (各端 actual 已注册),
-            // 行为一致: 查 replaceRuleDao.findEnabledByTitleScope + 应用替换规则
-            val replaceRules = ContentProcessorProviders.get().getTitleReplaceRules(book)
-            appDb.bookChapterDao.getChapter(book.bookUrl, curBook.durChapterIndex)?.let {
-                book.durChapterTitle = it.getDisplayTitle(replaceRules, book.getUseReplaceRule())
+    private suspend fun markUpdateError(bookUrl: String, touchLastCheckTime: Boolean) {
+        appDb.runInTransactionSuspending {
+            val latest = appDb.bookDao.getBook(bookUrl) ?: return@runInTransactionSuspending
+            if (!touchLastCheckTime && latest.isUpError) return@runInTransactionSuspending
+            latest.addType(BookType.updateError)
+            if (touchLastCheckTime) {
+                latest.lastCheckTime = systemCurrentTimeMillis()
             }
+            appDb.bookDao.update(latest)
         }
-        book.pinned = curBook.pinned
-        book.canUpdate = curBook.canUpdate
-        book.readConfig = curBook.readConfig
     }
 
     /**
@@ -682,22 +642,28 @@ class UpdateBookShared(
      * preDownloadNum == 0 时关闭; 仅主内容类型为 text 的书籍进入
      * (updateError/local/archive/notShelf 等状态位可附加)。
      * 缓存范围 [durChapterIndex, endIndex], endIndex =
-     * min(totalChapterNum - 1, durChapterIndex + preDownloadNum), 两端包含;
-     * app/desktop/iOS/鸿蒙共用此准入。
+     * min(实际接纳最后一章 index, durChapterIndex + preDownloadNum), 两端包含;
+     * 实际接纳目录为空时不入队。app/desktop/iOS/鸿蒙共用此准入。
      *
      * getOrCreate + addDownload 由 [addDownloadLock] 保证原子性。
      */
     // KMP: @Synchronized 改 synchronized(addDownloadLock) (Native 端 @Synchronized 无效)
     // 保护 getOrCreate + addDownload 原子性, 避免并发产生两个 CacheBookModel
-    private fun addDownload(source: BookSource, book: Book) {
+    private fun addDownload(
+        source: BookSource,
+        book: Book,
+        chapters: List<BookChapter>,
+    ) {
         if (appConfig.preDownloadNum == 0) return
         // 自动缓存只服务纯文本书籍: 主内容类型必须恰好是 text;
         // updateError/local/archive/notShelf 等状态位不影响准入, text+其它内容类型混合则不允许。
         if ((book.type and BookType.allBookType) != BookType.text) return
+        // 实际接纳的空目录没有可预下载章节
+        val lastChapterIndex = chapters.lastOrNull()?.index ?: return
         synchronized(addDownloadLock) {
-            // 结束章节 index (含): 不超过最后章节 - 1, 不超过当前阅读 + preDownloadNum
+            // 结束章节 index (含): 不超过实际接纳最后一章, 不超过当前阅读 + preDownloadNum
             val endIndex = min(
-                book.totalChapterNum - 1,
+                lastChapterIndex,
                 book.durChapterIndex.plus(appConfig.preDownloadNum)
             )
             val cacheBook = CacheBookShared.getOrCreate(source, book)

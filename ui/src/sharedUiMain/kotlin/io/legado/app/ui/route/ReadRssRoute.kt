@@ -16,21 +16,17 @@ import com.fleeksoft.ksoup.nodes.Entities
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
-import io.legado.app.data.AppDbProviders
-import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
-import io.legado.app.help.IntentData
 import io.legado.app.help.RssToolbarActions
-import io.legado.app.help.book.BookChapterLoader
-import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.showSourceLogin
 import io.legado.app.help.toast.Toasters
 import io.legado.app.help.tts.OneShotTts
-import io.legado.app.model.chapter.resolveChapter
 import io.legado.app.model.rss.RssHelp
 import io.legado.app.model.script.runScriptWithContext
+import io.legado.app.model.session.BookSession
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.book.rss.ReadRssScreen
 import io.legado.app.ui.book.rss.ReadRssScreenModel
 import io.legado.app.ui.book.rss.ReadRssUiActions
@@ -43,13 +39,13 @@ import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.root.OnRouteLifecycle
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.AppRoute
-import io.legado.app.ui.root.BookRef
+import io.legado.app.ui.root.BookContentKey
+import io.legado.app.ui.root.ChapterSelection
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.RouteResultPayload
 import io.legado.app.ui.root.RouteResults
 import io.legado.app.ui.root.ScreenModelStore
-import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.toRouteRef
 import io.legado.app.ui.rss.ReadRssViewModelShared
 import io.legado.app.ui.rss.RssJsActions
@@ -91,25 +87,28 @@ fun ReadRssRoute(
     screenModelStore: ScreenModelStore,
 ) {
     val route = entry.route as AppRoute.ReadRss
-    // 本地 copy: 装载入口会补齐 RSS 书的 tocUrl (就地改字段, 不 copy 会改到路由持有的对象)。
-    // remember(route) 固定后 LaunchedEffect(book) 只在换路由时重启。
-    val book = remember(route) { route.book.asBook().copy() }
-
-    val screenModel = screenModelStore.getOrCreateTyped(entry) { ReadRssScreenModel() }
+    val screenModel = screenModelStore.getOrCreateTyped(entry) { ReadRssScreenModel(route.book) }
     val state by screenModel.state.collectAsState()
+
+    // 订阅 Session: 现行书/源/目录/在架态只读自本页会话 (owner=页面模型)。
+    // 首次组合取模型已接纳的会话; 组合重建不按可能过期的路由快照重绑目标,
+    // 真实新意图经 newIntentsFor 重绑并重装; 页面最后出栈时随模型释放。
+    // 不再持有页面自己的书/目录副本, 也不再经 IntentData 固定槽交接。
+    var session by remember { mutableStateOf(screenModel.session) }
+    val sessionState by session.state.collectAsState()
+    val readingBook = sessionState.book
+    val source = sessionState.source
+    val chapters = sessionState.chapters
+    val inShelf = sessionState.inBookshelf
 
     val scope = rememberCoroutineScope()
     val shared = remember { ReadRssViewModelShared(scope) }
     val tts = remember { OneShotTts() }
-    // 登录项/预载书源: 装载对账结果 (跳转拦截与 webJs 读 state.source)
-    var source by remember { mutableStateOf<BookSource?>(null) }
-    // 装载对账后的书 (搜索/发现直达的瘦身副本在这里并回库里那本) + 文章列表;
-    // 正文/目录/进度/收藏一律用它对账, 不用路由快照。
-    var readingBook by remember(book) { mutableStateOf(book) }
-    var chapters by remember(book) { mutableStateOf<List<BookChapter>>(emptyList()) }
-    // 收藏态: 原版 inBookshelf = !book.isNotShelf
-    var inShelf by remember(book) { mutableStateOf(!book.isNotShelf) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    // 冷恢复种子只在内容身份变化时更新 (元数据/进度变化不重写, 恢复时由会话重新装载)
+    var seededBookKey by remember(entry.id) { mutableStateOf<BookContentKey?>(null) }
+    // 随路由/新意图冻结的目录选篇: 交本会话首次接纳时消费一次 (组合重建不重放)
+    var pendingTocSelection by remember { mutableStateOf<ChapterSelection?>(null) }
     // 目录弹窗开关 (目录按钮 → 全高底部弹窗, 同阅读页)
     var showTocDialog by remember { mutableStateOf(false) }
     // WebView 事件桥: 标题/全屏/跳转拦截/朗读取文
@@ -124,104 +123,180 @@ fun ReadRssRoute(
     var showShell by remember { mutableStateOf(!desktopDirect) }
     var rssWindowOpened by remember { mutableStateOf(false) }
 
-    LaunchedEffect(book) {
-        // 换书时撤销在途加载与旧终态 (旧结果不写页面)
+    // 首装/重装: 目标会话统一装载 (已装载复用同一结果)。失败只记日志并沿既有错误通道提示,
+    // 仍按当前已接纳态尝试加载正文 (对照原版 upBook 失败回退后继续)。
+    // ensureLoaded=false = 会话已成功换源 (key 变), 只切换实际内容, 不重新拉取/不再迁移。
+    suspend fun acceptContent(
+        target: BookSession,
+        ensureLoaded: Boolean,
+        tocSelection: ChapterSelection? = null,
+    ) {
+        // 撤销在途加载与旧终态 (旧结果不写页面)
         shared.cancelLoading()
         screenModel.dispatch(ReadRssUiEvent.BookSwitched)
-        screenModel.dispatch(ReadRssUiEvent.TitleChanged(book.name))
-        // 书源读取失败按无源继续 (对照原版 curBookSource 赋值); 取消异常原样抛出
-        val loaded = try {
-            withContext(IoDispatcher) {
-                AppDbProviders.get().bookSourceDao.getBookSource(book.origin)
+        screenModel.dispatch(ReadRssUiEvent.TitleChanged(target.state.value.book.name))
+        if (ensureLoaded) {
+            try {
+                target.awaitLoaded()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("装载 RSS 书籍失败\n${e.message}", e)
+                screenModel.dispatch(ReadRssUiEvent.LoadError(e.message ?: "加载失败", null))
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.put("读取书源出错\n${e.message}", e)
-            null
         }
-        source = loaded
-        // 对照原版 upStarMenu: 有书才显示收藏钮; onMenuOpened 里按 hasLogin 决定登录项
+        // 初始化完成后读最新已接纳态 (装载期间的状态变更以它为准); 完整目录只取这一份
+        val accepted = target.state.value
+        screenModel.dispatch(ReadRssUiEvent.TitleChanged(accepted.book.name))
         screenModel.dispatch(
             ReadRssUiEvent.StarMenuUpdated(
                 starVisible = true,
-                inShelf = inShelf,
-                hasLogin = loaded?.hasLogin() == true,
+                inShelf = accepted.inBookshelf,
+                hasLogin = accepted.source?.hasLogin() == true,
             )
         )
-        launch {
-            shared.state.collect { s ->
-                when (s) {
-                    SharedReadRssUiState.Loading ->
-                        screenModel.dispatch(ReadRssUiEvent.Load)
-
-                    is SharedReadRssUiState.Content -> {
-                        screenModel.dispatch(
-                            ReadRssUiEvent.WebContentReady(
-                                config = WebViewConfig(
-                                    url = s.baseUrl,
-                                    html = s.html,
-                                    headerMap = s.userAgent
-                                        ?.let { mapOf(AppConst.UA_NAME to it) } ?: emptyMap(),
-                                    loadId = s.loadId,
-                                ),
-                                chapter = s.chapter,
-                                source = s.source,
-                            )
-                        )
-                    }
-
-                    is SharedReadRssUiState.Url -> {
-                        screenModel.dispatch(
-                            ReadRssUiEvent.WebContentReady(
-                                config = WebViewConfig(url = s.url, headerMap = s.headerMap, loadId = s.loadId),
-                                chapter = s.chapter,
-                                source = s.source,
-                            )
-                        )
-                    }
-
-                    is SharedReadRssUiState.Error ->
-                        screenModel.dispatch(ReadRssUiEvent.LoadError(s.message, s.chapter))
-                }
-            }
-        }
-        // 装载对账 (对照 archive BaseReadViewModel.upBook): 并回库里那本、补详情、装载文章列表;
-        // 取消异常原样抛出
-        val payload = try {
-            BookChapterLoader.upBook(book, isSearchBook = route.book is BookRef.Search)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.put("装载 RSS 书籍失败\n${e.message}", e)
-            null
-        }
-        // 装载失败时并回库里那本当身份
-        readingBook = payload?.book ?: try {
-            BookChapterLoader.resolveShelfBook(book, route.book is BookRef.Search)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.put("并回书架书籍失败\n${e.message}", e)
-            book
-        }
-        chapters = payload?.chapterList.orEmpty()
-        inShelf = !readingBook.isNotShelf
-        source = payload?.source ?: source
-        screenModel.dispatch(
-            ReadRssUiEvent.StarMenuUpdated(
-                starVisible = true,
-                inShelf = inShelf,
-                hasLogin = source?.hasLogin() == true,
-            )
-        )
-        // 首次装载按目录快照与当前进度确定目标文章
+        // 冻结目录选篇: 真实书键 + 章址在已接纳目录里定位; 失效拒绝, 不回退旧序号
+        val selected = tocSelection
+            ?.takeIf { it.bookKey == accepted.key && it.chapterUrl.isNotEmpty() }
+            ?.let { sel -> accepted.chapters.firstOrNull { it.url == sel.chapterUrl } }
         shared.loadContent(
-            book = readingBook,
-            chapter = resolveChapter(readingBook, readingBook.durChapterIndex, chapters),
-            chapters = chapters,
-            saveProgress = false,
+            book = accepted.book,
+            chapter = selected ?: accepted.chapters.getOrNull(accepted.book.durChapterIndex),
+            chapters = accepted.chapters,
+            saveProgress = selected != null,
         )
+    }
+
+    /**
+     * 目录弹窗选篇 (无整页重置): 按冻结书键+章址在本会话完整目录里定位,
+     * 失效目标直接拒绝 (不回退旧序号), 命中后交既有 RSS 正文保存。
+     */
+    suspend fun selectTocChapter(target: BookSession, selection: ChapterSelection) {
+        if (selection.chapterUrl.isEmpty()) return
+        // 完整会话目录只取一次
+        val snapshot = try {
+            target.awaitLoaded()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("读取订阅目录失败\n${e.message}", e, true)
+            return
+        }
+        if (target !== screenModel.session || selection.bookKey != snapshot.key) return
+        val chapter = snapshot.chapters.firstOrNull { it.url == selection.chapterUrl } ?: return
+        shared.loadContent(
+            book = snapshot.book,
+            chapter = chapter,
+            chapters = snapshot.chapters,
+            saveProgress = true,
+        )
+    }
+
+    // 首装/重装与会话后续变化: 成功换源 (key 变) 只切换内容; 元数据/目录更新只同步
+    // 选篇解析上下文并保留实际文章位置。
+    LaunchedEffect(session) {
+        // 本会话首次接纳: 消费随路由/意图冻结的目录选篇; 组合重建不重放已消费的选篇
+        val frozen = if (screenModel.acceptedSession !== session) {
+            val selection = pendingTocSelection
+                ?: if (screenModel.acceptedSession == null) route.tocSelection else null
+            screenModel.acceptedSession = session
+            selection
+        } else {
+            null
+        }
+        pendingTocSelection = null
+        acceptContent(session, ensureLoaded = true, tocSelection = frozen)
+        var acceptedKey = session.state.value.key
+        session.state.collect { s ->
+            if (s.key != acceptedKey) {
+                acceptedKey = s.key
+                acceptContent(session, ensureLoaded = false)
+            } else {
+                shared.updateSelection(s.book, s.chapters)
+            }
+        }
+    }
+
+    // 真实新意图 (单例页复用): 同一 owner 重绑目标后重装; 组合重建不重放已接纳的路由参数。
+    LaunchedEffect(session) {
+        navigator.newIntentsFor(entry.id).collect { intent ->
+            val r = intent as? AppRoute.ReadRss ?: return@collect
+            val next = screenModel.acceptRoute(r.book)
+            if (next !== session) {
+                // 换目标会话: 记下本意图冻结的目录选篇, 交会话首次接纳效果重装
+                pendingTocSelection = r.tocSelection
+                session = next
+            } else if (r.tocSelection != null) {
+                r.tocSelection?.let { selectTocChapter(next, it) }
+            } else {
+                // 同书真实重复导航: 重装当前目标
+                acceptContent(next, ensureLoaded = true)
+            }
+        }
+    }
+
+    // 正文/地址加载结果 → 页面 WebView 配置 (三态同原版)
+    LaunchedEffect(shared) {
+        shared.state.collect { s ->
+            when (s) {
+                SharedReadRssUiState.Loading ->
+                    screenModel.dispatch(ReadRssUiEvent.Load)
+
+                is SharedReadRssUiState.Content -> {
+                    screenModel.dispatch(
+                        ReadRssUiEvent.WebContentReady(
+                            config = WebViewConfig(
+                                url = s.baseUrl,
+                                html = s.html,
+                                headerMap = s.userAgent
+                                    ?.let { mapOf(AppConst.UA_NAME to it) } ?: emptyMap(),
+                                loadId = s.loadId,
+                            ),
+                            chapter = s.chapter,
+                            source = s.source,
+                        )
+                    )
+                }
+
+                is SharedReadRssUiState.Url -> {
+                    screenModel.dispatch(
+                        ReadRssUiEvent.WebContentReady(
+                            config = WebViewConfig(url = s.url, headerMap = s.headerMap, loadId = s.loadId),
+                            chapter = s.chapter,
+                            source = s.source,
+                        )
+                    )
+                }
+
+                is SharedReadRssUiState.Error ->
+                    screenModel.dispatch(ReadRssUiEvent.LoadError(s.message, s.chapter))
+            }
+        }
+    }
+
+    // 订阅会话态: 冷恢复种子跟随已接纳的内容身份 (换源/导入后更新, 不发新导航);
+    // 在架/书源变化 → 星标菜单; 书名变化 → 标题回退值 (网页 title 到达后不覆盖)。
+    // 在架/收藏由 Room 统一观察经会话态到达, 本页不再自行整行查库。
+    LaunchedEffect(session) {
+        var handledName = ""
+        session.state.collect { s ->
+            if (s.key != seededBookKey) {
+                seededBookKey = s.key
+                // 种子用副本: 会话工作副本会被后续进度/配置继续改写
+                navigator.updateBookRef(entry.id, s.book.sessionCopy().toRouteRef())
+            }
+            screenModel.dispatch(
+                ReadRssUiEvent.StarMenuUpdated(
+                    starVisible = true,
+                    inShelf = s.inBookshelf,
+                    hasLogin = s.source?.hasLogin() == true,
+                )
+            )
+            if (s.book.name != handledName) {
+                handledName = s.book.name
+                screenModel.dispatch(ReadRssUiEvent.TitleChanged(s.book.name))
+            }
+        }
     }
 
     // 朗读状态 → 菜单文案 (对照原版 upTtsMenu)
@@ -256,33 +331,22 @@ fun ReadRssRoute(
     }
 
     // 详情页结果回传: 在详情页里把本书删掉后返回, 本页不能留在已删除的书上;
-    // 其它情况(上架/下架/改名)刷新在架态, 星标跟着变 (对照 ReaderRoute / VideoPlayRoute 同口径)
+    // 上架/下架/改名由会话 (在架由 Room 统一观察) 通知, 星标/书名经上面的会话态订阅跟随。
     LaunchedEffect(Unit) {
         navigator.resultsFor(entry.id).collect { result ->
             if (result.key != RouteResults.BOOK_INFO) return@collect
             if (result.payload is RouteResultPayload.Deleted) {
                 navigator.pop(RouteResultPayload.Deleted)
-                return@collect
             }
-            val dbBook = runCatching {
-                withContext(IoDispatcher) {
-                    AppDbProviders.get().bookDao.getBook(readingBook.bookUrl)
-                }
-            }.getOrNull()
-            inShelf = dbBook != null && !dbBook.isNotShelf
-            screenModel.dispatch(
-                ReadRssUiEvent.StarMenuUpdated(
-                    starVisible = true,
-                    inShelf = inShelf,
-                    hasLogin = source?.hasLogin() == true,
-                )
-            )
         }
     }
 
     fun removeFromShelf() {
         scope.launch {
-            runCatching { withContext(IoDispatcher) { RssHelp.removeFromBookshelf(readingBook) } }
+            runCatching {
+                // 传可写副本: 不改会话只读的书籍状态 (删库/标记由共享下架核心完成)
+                withContext(IoDispatcher) { RssHelp.removeFromBookshelf(readingBook.sessionCopy()) }
+            }
                 .onSuccess {
                     // 同步窗口工具栏星图标 (桌面端直开窗)
                     rssActions.starred = false
@@ -296,23 +360,25 @@ fun ReadRssRoute(
     /**
      * 打开目录弹窗 (目录按钮 + 桌面窗口工具栏目录钮共用)。
      *
-     * 文章列表装载顺序与装载入口一致: 内存 (装载结果) → 本地库 → 回源; 未入架书的目录不落库,
-     * 经 [IntentData.chapterList] 交内存接力 (同阅读页/音频页)。
-     * 弹窗内可能反转/重排目录 (TocScreenModel 已落库), 故关闭时丢弃本层缓存, 下次重读。
+     * 目录由目标会话提供 (已装载/回源), 不再写 IntentData 固定槽; 弹窗内反转/规则应用
+     * 由会话目录提交, 关闭时无需丢弃页面缓存。
      */
     fun openToc() {
         scope.launch {
-            val list = chapters.ifEmpty {
-                runCatching { BookChapterLoader.loadChapterList(readingBook, source) }
-                    .onFailure { AppLog.put("读取目录失败\n${it.message}", it) }
-                    .getOrDefault(emptyList())
-                    .also { chapters = it }
+            // 取页面现行会话 (点击/弹窗前可能刚重绑目标)
+            val target = screenModel.session
+            val list = try {
+                target.ensureChapterList()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("读取目录失败\n${e.message}", e)
+                emptyList()
             }
             if (list.isEmpty()) {
                 Toasters.get().toast(getString(Res.string.chapter_list_empty))
                 return@launch
             }
-            IntentData.chapterList = list
             showTocDialog = true
         }
     }
@@ -331,22 +397,14 @@ fun ReadRssRoute(
             scope.launch {
                 runCatching {
                     withContext(IoDispatcher) {
-                        // 上架时把已装载目录一并落库 (对照原 addToBookshelf 的 chapterListData 落库)
-                        RssHelp.addToBookshelf(readingBook, chapters)
+                        // 上架时把已装载目录一并落库; 传可写副本, 不改会话只读书籍状态
+                        RssHelp.addToBookshelf(readingBook.sessionCopy(), chapters)
                     }
                 }
                     .onSuccess {
-                        inShelf = true
-                        // 同步窗口工具栏星图标 (桌面端直开窗)
+                        // 同步窗口工具栏星图标 (桌面端直开窗); 在架态由会话/Room 通知
                         rssActions.starred = true
                         rssActions.onStarChanged?.invoke(true)
-                        screenModel.dispatch(
-                            ReadRssUiEvent.StarMenuUpdated(
-                                starVisible = true,
-                                inShelf = true,
-                                hasLogin = source?.hasLogin() == true,
-                            )
-                        )
                     }
                     .onFailure { Toasters.get().toast(it.message ?: "收藏失败") }
             }
@@ -407,7 +465,7 @@ fun ReadRssRoute(
     // scope.launch 归队主线程再碰 Compose 状态, onReadAloud 已自行 launch。
     rssActions = remember(entry.id) {
         RssToolbarActions(
-            starred = !book.isNotShelf,
+            starred = inShelf,
             onStarToggle = { scope.launch { windowActionImpls.value.toggleStar() } },
             onRefresh = { scope.launch { windowActionImpls.value.refresh() } },
             onReadAloud = { htmlProvider -> windowActionImpls.value.readAloud(htmlProvider) },
@@ -446,7 +504,8 @@ fun ReadRssRoute(
         // 顶栏点击进详情 (对照本仓文本阅读菜单顶栏、视频播放页顶栏; 原版 RSS 阅读页无此入口)
         override fun onOpenBookInfo() {
             navigator.push(
-                AppRoute.BookInfo(readingBook.toRouteRef()),
+                // 进详情页传可写副本, 不改会话只读的书籍状态
+                AppRoute.BookInfo(readingBook.sessionCopy().toRouteRef()),
                 resultKey = RouteResults.BOOK_INFO,
             )
         }
@@ -553,33 +612,26 @@ fun ReadRssRoute(
         )
     }
 
-    // 目录弹窗 (全高底部弹窗, 与阅读页/音频页同一份 TocContent;
-    // 选篇对齐原版 BookInfoActivity.tocActivityResult: 先落进度再加载正文)
+    // 目录弹窗 (全高底部弹窗, 与阅读页/音频页同一份 TocContent; 选篇同上)
     if (showTocDialog) {
         TocDialogHost(
             book = readingBook,
             navigator = navigator,
-            onOpenChapter = { chapter, chapterIndex, _, tocChapters ->
+            onOpenChapter = { chapter, _, _, _ ->
                 showTocDialog = false
-                // 真实 BookChapter 随弹窗回传 (反转/重排后的 index 不可直接使用); 章不在当前
-                // 目录时仍按 index 提交, 由加载链回退; 当次目录同时服务下一章地址
-                // 选篇即更新页面内存位置, 进度由本次请求副本落库; 章未知时标题不伪造
-                readingBook.durChapterIndex = chapter?.index ?: chapterIndex
-                readingBook.durChapterPos = 0
-                chapter?.let { readingBook.durChapterTitle = it.title }
-                chapters = tocChapters
-                shared.loadContent(
-                    book = readingBook,
-                    chapter = chapter,
-                    chapters = tocChapters,
-                    saveProgress = true,
-                )
+                // 弹窗同样在点击时冻结书键与章址; 失效目标拒绝, 不回退旧序号
+                val bookKey = BookContentKey(readingBook.bookUrl, readingBook.origin)
+                val chapterUrl = chapter?.url
+                if (!chapterUrl.isNullOrEmpty()) {
+                    scope.launch {
+                        selectTocChapter(
+                            screenModel.session,
+                            ChapterSelection(bookKey, chapterUrl, 0),
+                        )
+                    }
+                }
             },
-            onDismiss = {
-                showTocDialog = false
-                // 弹窗内可能改过目录 (反转/重排), 丢弃本层缓存让下次重读
-                chapters = emptyList()
-            },
+            onDismiss = { showTocDialog = false },
         )
     }
 

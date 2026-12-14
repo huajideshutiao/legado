@@ -34,6 +34,15 @@ class RouteBackStack(
     val backStack: StateFlow<List<RouteEntry>> = _backStack.asStateFlow()
 
     /**
+     * 每页的书籍冷恢复种子: 只并入下次快照编码, 不进 [backStack]。
+     *
+     * 不能直接替换 entry 的 route: route 参与 [RouteTransitionState] 的段比较与入栈幂等,
+     * 已落定的转场会因 route 变化被当成新的一段 (当前页重新滑入), SingleTask 重复导航
+     * 也会被打乱。种子只影响冷恢复后重新打开的页面参数; 页面身份/转场 token 不变。
+     */
+    private val bookRefSeeds = mutableMapOf<RouteEntryId, BookRef>()
+
+    /**
      * 收拢快照里同一类内容页的多个 entry: 每类只保留最靠近栈顶的那个, 其它类页面不受影响。
      *
      * 指向被移除 entry 的回传关联 (resultKey + resultTargetEntryId) 一并清掉: 留着会把将来的
@@ -119,9 +128,33 @@ class RouteBackStack(
             resultTargetEntryId = resultKey?.let { entries.getOrNull(reusedIndex - 1)?.id },
             sharedToken = sharedToken,
         )
+        // 复用页换到别的书/无书目标: 丢弃旧书的种子, 否则下次冷恢复会把新目标重绑回旧书;
+        // 同书换目标保留旧种子 (页面装载后可能不再重复上报)
+        bookRefSeeds[reused.id]?.let { seed ->
+            val target = reused.route.restoreBookRef
+            if (target == null || target.contentKey != seed.contentKey) {
+                bookRefSeeds.remove(reused.id)
+            }
+        }
         val removed = entries.subList(reusedIndex + 1, entries.size).toList()
         _backStack.value = entries.subList(0, reusedIndex) + reused
+        removed.forEach { bookRefSeeds.remove(it.id) }
         return RoutePushResult(reused.id, removed)
+    }
+
+    /**
+     * 更新指定页面的书籍冷恢复种子 (页面已接纳的当前书: 初装对账/编辑/换源/导入后调用)。
+     *
+     * 只更新仍在栈中的对应 entry: 不逐出/重建页面, 不写 reuse 意图; 新导航换到别的书时
+     * 会丢弃本种子 (见 [pushWithLaunchMode]), 不会被旧页在回合中重绑。
+     *
+     * @return true = 已登记; false = 该页已不在栈中/无书
+     */
+    fun updateBookRef(entryId: RouteEntryId, ref: BookRef): Boolean {
+        val entry = _backStack.value.firstOrNull { it.id == entryId } ?: return false
+        val current = entry.route.restoreBookRef ?: return false
+        if (current == ref) bookRefSeeds.remove(entryId) else bookRefSeeds[entryId] = ref
+        return true
     }
 
     /**
@@ -131,18 +164,28 @@ class RouteBackStack(
         val old = _backStack.value.last()
         val entry = newEntry(route, old.resultKey, old.resultTargetEntryId)
         _backStack.value = _backStack.value.dropLast(1) + entry
+        bookRefSeeds.remove(old.id)
         return entry.id
     }
 
     fun pop(): Boolean {
         val entries = _backStack.value
         if (entries.size <= 1) return false
+        bookRefSeeds.remove(entries.last().id)
         _backStack.value = entries.dropLast(1)
         return true
     }
 
     fun snapshot(): NavigationSnapshot = NavigationSnapshot(
-        entries = _backStack.value,
+        entries = _backStack.value.map { entry ->
+            // 种子只在编码时并入 (含换源/导入后的新书); 无书条目不应用
+            val seed = bookRefSeeds[entry.id]
+            if (seed != null && entry.route.restoreBookRef != null) {
+                entry.copy(route = entry.route.withRestoreBookRef(seed))
+            } else {
+                entry
+            }
+        },
         overlays = emptyList(),
         nextEntryId = nextEntryId,
     )

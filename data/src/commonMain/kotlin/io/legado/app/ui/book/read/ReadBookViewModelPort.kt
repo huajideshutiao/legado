@@ -7,6 +7,16 @@ package io.legado.app.ui.book.read
  * 由 :ui 提供并 attach。当前仅暴露阅读器装载章节的能力 (CacheBook 等跨模块消费方)。
  */
 interface ReadBookViewModelPort {
-    /** 显式装载指定章节 (打开书/菜单跳章/后台落库后补载)。 */
-    fun loadChapter(index: Int, chapterPos: Int? = null, keepScrollOffset: Boolean = false)
+    /**
+     * 显式装载指定章节 (打开书/菜单跳章/后台落库后补载)。
+     *
+     * @param saveOnAccept 本次装载由用户跳章发起时传 true: 成功后按真实章址补保存进度。
+     *   打开书的首章装载与同章重排传 false。
+     */
+    fun loadChapter(
+        index: Int,
+        chapterPos: Int? = null,
+        keepScrollOffset: Boolean = false,
+        saveOnAccept: Boolean = false,
+    )
 }

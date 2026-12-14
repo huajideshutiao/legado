@@ -38,9 +38,8 @@ sealed interface AppRoute {
         val book: BookRef,
         val chapterIndex: Int? = null,
         val chapterPos: Int? = null,
-        /** 详情页目录章节点击的章位: 不持久化 (导航恢复后丢弃该次点击, 按路由书快照打开) */
-        @Transient val tocChapterIndex: Int? = null,
-        @Transient val tocChapterPos: Int? = null,
+        /** 详情页目录点击的章: 不持久化 (导航恢复后丢弃该次点击, 按路由书快照打开) */
+        @Transient val tocSelection: ChapterSelection? = null,
     ) : AppRoute
 
     @Serializable
@@ -120,9 +119,8 @@ sealed interface AppRoute {
         val book: BookRef,
         val chapterIndex: Int? = null,
         val chapterPos: Int? = null,
-        /** 详情页目录章节点击的章位: 不持久化 (导航恢复后丢弃该次点击, 按路由书快照打开) */
-        @Transient val tocChapterIndex: Int? = null,
-        @Transient val tocChapterPos: Int? = null,
+        /** 详情页目录点击的章: 不持久化 (导航恢复后丢弃该次点击, 按路由书快照打开) */
+        @Transient val tocSelection: ChapterSelection? = null,
     ) : AppRoute
 
     /**
@@ -167,9 +165,8 @@ sealed interface AppRoute {
          * (desktop 忽略小窗意图, 普通现有窗口播放)。
          */
         val isFloat: Boolean = false,
-        /** 详情页目录章节点击的章位: 不持久化 (导航恢复后丢弃该次点击, 按路由书快照打开) */
-        @Transient val tocChapterIndex: Int? = null,
-        @Transient val tocChapterPos: Int? = null,
+        /** 详情页目录点击的章: 不持久化 (导航恢复后丢弃该次点击, 按路由书快照打开) */
+        @Transient val tocSelection: ChapterSelection? = null,
     ) : AppRoute {
         init {
             // 两个字段都没有 = 快照被写坏/伪造 (本项目两个 writer 都必带 target)。
@@ -202,14 +199,12 @@ sealed interface AppRoute {
                 book: BookRef,
                 chapterIndex: Int? = null,
                 chapterPos: Int? = null,
-                tocChapterIndex: Int? = null,
-                tocChapterPos: Int? = null,
+                tocSelection: ChapterSelection? = null,
             ): VideoPlay = VideoPlay(
                 target = VideoPlayTarget.FromBook(book),
                 chapterIndex = chapterIndex,
                 chapterPos = chapterPos,
-                tocChapterIndex = tocChapterIndex,
-                tocChapterPos = tocChapterPos,
+                tocSelection = tocSelection,
             )
         }
     }
@@ -220,9 +215,8 @@ sealed interface AppRoute {
         val book: BookRef,
         val chapterIndex: Int? = null,
         val chapterPos: Int? = null,
-        /** 详情页目录章节点击的章位: 不持久化 (导航恢复后丢弃该次点击, 按路由书快照打开) */
-        @Transient val tocChapterIndex: Int? = null,
-        @Transient val tocChapterPos: Int? = null,
+        /** 详情页目录点击的章: 不持久化 (导航恢复后丢弃该次点击, 按路由书快照打开) */
+        @Transient val tocSelection: ChapterSelection? = null,
     ) : AppRoute
 
     @Serializable
@@ -231,7 +225,11 @@ sealed interface AppRoute {
 
     @Serializable
     @SerialName("read_rss")
-    data class ReadRss(val book: BookRef) : AppRoute
+    data class ReadRss(
+        val book: BookRef,
+        /** 详情目录点击的章: 不持久化 (导航恢复后丢弃该次点击, 按路由书快照打开) */
+        @Transient val tocSelection: ChapterSelection? = null,
+    ) : AppRoute
 
     @Serializable
     @SerialName("book_info_edit")
@@ -443,7 +441,21 @@ val BookRef.originKey: String
     }
 
 /** 内容身份 (书): 书址 + 来源。两个不可变值, 由路由快照拍下后冻结。 */
+@Serializable
 data class BookContentKey(val bookUrl: String, val origin: String)
+
+/**
+ * 目录选篇的点击受理项: 书键 + 点击时冻结的章址 + 章内位置。
+ *
+ * 只作本次点击的瞬态 (路由上 @Transient, 不随导航快照持久化): 目标页必须先在目标
+ * 会话的完整目录里按 [chapterUrl] 定位, 已知章址不存在即拒绝该次选择, 不回退旧序号;
+ * 首次进入/换书不得沿用旧目录。
+ */
+data class ChapterSelection(
+    val bookKey: BookContentKey,
+    val chapterUrl: String,
+    val position: Int,
+)
 
 val BookRef.contentKey: BookContentKey get() = BookContentKey(bookUrl, originKey)
 
@@ -464,29 +476,74 @@ fun SearchBook.toRouteRef(): BookRef = BookRef.Search(this)
 fun Book.toReadRoute(): AppRoute = toRouteRef().toReadRoute()
 
 // 由 BookRef 构造阅读类路由, 保留 chapterIndex/chapterPos (供 OpenBook/OpenReader 外部启动定位章节)
-// 与 tocChapterIndex/tocChapterPos (详情页目录章节点击, 不持久化, 进度写入归目标页)
+// 与 tocSelection (详情页目录点击, 不持久化, 进度写入归目标页)
 fun BookRef.toReadRoute(
     chapterIndex: Int? = null,
     chapterPos: Int? = null,
-    tocChapterIndex: Int? = null,
-    tocChapterPos: Int? = null,
+    tocSelection: ChapterSelection? = null,
 ): AppRoute {
     val book = asBook()
     return when {
         book.isAudio -> AppRoute.AudioPlay(
-            this, chapterIndex, chapterPos, tocChapterIndex, tocChapterPos,
+            this, chapterIndex, chapterPos, tocSelection,
         )
         book.isVideo -> AppRoute.VideoPlay(
-            this, chapterIndex, chapterPos, tocChapterIndex, tocChapterPos,
+            this, chapterIndex, chapterPos, tocSelection,
         )
         book.isImage -> AppRoute.MangaReader(
-            this, chapterIndex, chapterPos, tocChapterIndex, tocChapterPos,
+            this, chapterIndex, chapterPos, tocSelection,
         )
-        book.isRss -> AppRoute.ReadRss(this)
+        book.isRss -> AppRoute.ReadRss(this, tocSelection)
         else -> AppRoute.Reader(
-            this, chapterIndex, chapterPos, tocChapterIndex, tocChapterPos,
+            this, chapterIndex, chapterPos, tocSelection,
         )
     }
+}
+
+/** 路由自带的书籍恢复引用 (无书页面为 null)。 */
+internal val AppRoute.restoreBookRef: BookRef?
+    get() = when (this) {
+        is AppRoute.BookInfo -> book
+        is AppRoute.Reader -> book
+        is AppRoute.AudioPlay -> book
+        is AppRoute.VideoPlay -> when (val t = playTarget) {
+            is VideoPlayTarget.FromBook -> t.book
+            is VideoPlayTarget.Direct -> null
+        }
+        is AppRoute.MangaReader -> book
+        is AppRoute.Toc -> book
+        is AppRoute.ReadRss -> book
+        is AppRoute.BookInfoEdit -> book
+        is AppRoute.Bookmark -> book
+        is AppRoute.ReviewList -> book
+        is AppRoute.SearchContent -> book
+        is AppRoute.KeywordHighlight -> book
+        else -> null
+    }
+
+/**
+ * 用 [ref] 替换路由的书籍恢复引用 (只供冷恢复快照使用); 已消费的瞬态选篇
+ * ([tocSelection]) 一并丢弃。页面身份/转场 token 与普通定位 (chapterIndex/chapterPos) 不变。
+ */
+internal fun AppRoute.withRestoreBookRef(ref: BookRef): AppRoute = when (this) {
+    is AppRoute.BookInfo -> copy(book = ref)
+    is AppRoute.Reader -> copy(book = ref, tocSelection = null)
+    is AppRoute.AudioPlay -> copy(book = ref, tocSelection = null)
+    is AppRoute.VideoPlay -> when (target) {
+        is VideoPlayTarget.FromBook -> copy(target = VideoPlayTarget.FromBook(ref))
+        // 旧快照只写 legacyBook: 保持旧形态, 只替换书引用
+        null -> copy(legacyBook = ref)
+        is VideoPlayTarget.Direct -> this
+    }
+    is AppRoute.MangaReader -> copy(book = ref, tocSelection = null)
+    is AppRoute.Toc -> copy(book = ref)
+    is AppRoute.ReadRss -> copy(book = ref, tocSelection = null)
+    is AppRoute.BookInfoEdit -> copy(book = ref)
+    is AppRoute.Bookmark -> copy(book = ref)
+    is AppRoute.ReviewList -> copy(book = ref)
+    is AppRoute.SearchContent -> copy(book = ref)
+    is AppRoute.KeywordHighlight -> copy(book = ref)
+    else -> this
 }
 
 fun BookRef.asBook(): Book = when (this) {

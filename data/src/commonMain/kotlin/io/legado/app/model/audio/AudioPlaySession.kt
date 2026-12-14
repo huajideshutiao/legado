@@ -212,10 +212,7 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         manager.clearPendingSeek()
         AudioPlayShared.status = Status.STOP
         // 切章/停止/目录末尾共用本路径: 只保存书籍信息, 未入架的书保持未入架。
-        // 目录已删除当前章时旧会话仍可能持有旧进度, 不加这条守卫会把整行 update 写回已重置的旋转行。
-        if (!AudioPlayShared.progressDetached) {
-            AudioPlayShared.book?.saveWithoutShelfChange()
-        }
+        AudioPlayShared.book?.saveWithoutShelfChange()
         postEvent(EventBus.AUDIO_STATE, Status.STOP)
         manager.clearLoading()
         // 会话还活着 (切章也走这里), 只更新播放态不撤会话。
@@ -373,6 +370,8 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         ReadTimeRecorder.endImmediately(ReadTimeRecorder.Source.AUDIO)
         AudioPlayShared.durChapterPos = manager.positionMs
         AudioPlayShared.saveRead()
+        // 会话终结: 释放播放侧内容绑定 (页面自己的绑定按页面寿命另行释放)
+        AudioPlayShared.releasePlayback()
         manager.cancelProgressJob()
         manager.cancelPreload()
         manager.cancelChapterLoad()
@@ -414,6 +413,9 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         hasRefreshedOnPlayError = false
         ReadTimeRecorder.end(ReadTimeRecorder.Source.AUDIO)
         stopPlay()
+        // 起播失败后没有在播/暂停的媒体: 不把内容绑定永久留给无媒体的会话
+        // (下次按键经 ensurePlaybackBinding 重新接通)
+        AudioPlayShared.releasePlayback()
         host.onHostStopRequest()
     }
 
@@ -438,7 +440,15 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
      * 同一直链且引擎没闲着就跳过, 免得重复命令打断正在播的音频 ([playNew] 强制重播)。
      */
     private suspend fun triggerPlay(playNew: Boolean) {
+        // 起播前先接通内容会话 (同书复用已装载目标; 解绑后重按播放才重新接)
+        AudioPlayShared.ensurePlaybackBinding()
         val playUrl = AudioPlayShared.durPlayUrl
+        if (playUrl.isEmpty()) {
+            // 刚接通/刚换内容: 直链尚未装载, 先按当前章址拉链接
+            // (正文到手后经 onTriggerPlay 再跑一次本流程, 不在这里裸播空地址)
+            manager.loadPlayUrl()
+            return
+        }
         if (url == playUrl && !playNew &&
             host.controller.playbackState != AudioPlayController.STATE_IDLE
         ) return
@@ -530,7 +540,6 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
     override fun onPlaybackEnded(attemptId: Long) {
         handleEngineCallback {
             if (currentRequest?.id != attemptId) return@handleEngineCallback
-            if (AudioPlayShared.isProgressWriteRetired()) return@handleEngineCallback
             manager.cancelProgressJob()
             manager.clearPendingSeek()
             AudioPlayShared.playPositionChanged(host.controller.duration.toInt())
@@ -556,7 +565,6 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         handleEngineCallback {
             val request = currentRequest ?: return@handleEngineCallback
             if (request.id != attemptId) return@handleEngineCallback
-            if (AudioPlayShared.isProgressWriteRetired()) return@handleEngineCallback
             hasRefreshedOnPlayError = false
             host.onPlaybackReady()
             AudioPlayShared.onSessionReady(request)
@@ -582,7 +590,6 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
     override fun onPlaybackError(attemptId: Long, error: Throwable) {
         handleEngineCallback {
             if (currentRequest?.id != attemptId) return@handleEngineCallback
-            if (AudioPlayShared.isProgressWriteRetired()) return@handleEngineCallback
             if (host.onPlayerErrorIntercept(error, attemptId)) return@handleEngineCallback
             if (!hasRefreshedOnPlayError && AudioPlayShared.directUrl == null) {
                 // 首错静默: 直链多半过期了, 清掉 resourceUrl 重新解析一次

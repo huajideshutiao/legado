@@ -7,7 +7,7 @@ import io.legado.app.ui.book.searchContent.SearchResult
 /**
  * IntentData Android 部分: 依赖 app 端 `SearchResult` (UI 类) 的属性.
  *
- * 核心部分 (book/source/chapterList/chapter/bigData/put/get) 已下沉至
+ * 核心部分 (book/source/chapter/bigData/put/get) 已下沉至
  * data/src/commonMain/kotlin/io/legado/app/help/IntentData.kt.
  *
  * 本文件仅保留 `searchResultList` 属性, 作为 [IntentData] 扩展属性,

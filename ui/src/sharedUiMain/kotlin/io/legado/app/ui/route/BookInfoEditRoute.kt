@@ -8,13 +8,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.toast.Toasters
-import io.legado.app.model.ActiveReadBookRegistry
 import io.legado.app.ui.book.changecover.CoverStorageServiceProviders
 import io.legado.app.ui.book.info.edit.BookInfoEditScreen
 import io.legado.app.ui.book.info.edit.BookInfoEditScreenModel
 import io.legado.app.ui.book.info.edit.BookInfoEditUiActions
 import io.legado.app.ui.book.info.edit.BookInfoEditUiEvent
-import io.legado.app.ui.book.info.edit.BookInfoEditViewModelShared
 import io.legado.app.ui.bookshelf.CoverSlotRatio
 import io.legado.app.ui.bookshelf.LocalBookCoverSlot
 import io.legado.app.ui.root.AppNavigator
@@ -25,7 +23,6 @@ import io.legado.app.ui.root.PlatformServiceProviders
 import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.RouteResultPayload
 import io.legado.app.ui.root.ScreenModelStore
-import io.legado.app.ui.root.asBook
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -48,10 +45,6 @@ fun BookInfoEditRoute(
 
     val screenModel = screenModelStore.getOrCreateTyped(entry) {
         BookInfoEditScreenModel(
-            shared = BookInfoEditViewModelShared(
-                scope = scope,
-                readBookUpdater = ActiveReadBookRegistry::updateIfCurrent,
-            ),
             updateCacheFolder = { oldBook, newBook ->
                 BookStorageProviders.get().updateCacheFolder(oldBook, newBook)
             },
@@ -59,7 +52,8 @@ fun BookInfoEditRoute(
     }
 
     LaunchedEffect(bookUrl) {
-        screenModel.loadBook(route.book.asBook())
+        // 传路由的 BookRef: 页面绑定自己的 Session, 编辑落在 Session 当前实体的隔离草稿上
+        screenModel.loadBook(route.book)
     }
 
     val state by screenModel.state.collectAsState()
@@ -71,8 +65,9 @@ fun BookInfoEditRoute(
 
         override fun onSave() {
             screenModel.dispatch(BookInfoEditUiEvent.Save {
-                // 对齐原版 saveData 末尾 IntentData.book = book; finish(): 回传编辑后的同一对象,
-                // 详情页只替换内存对象驱动 UI, 不网络重拉不写 DB (避免顶掉 customCoverUrl)
+                // 对齐原版 saveData 末尾 IntentData.book = book; finish(): 回传提交后的实体
+                // (Session.editBook 合并结果), 详情页只替换内存对象驱动 UI, 不网络重拉不写 DB
+                // (避免顶掉 customCoverUrl)
                 screenModel.book?.let { navigator.pop(RouteResultPayload.BookEdited(it)) }
             })
         }

@@ -2,7 +2,10 @@ package io.legado.app.ui.book.rss
 
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
+import io.legado.app.model.session.BookSession
+import io.legado.app.model.session.BookSessionStore
 import io.legado.app.ui.browser.WebViewConfig
+import io.legado.app.ui.root.BookRef
 import io.legado.app.ui.root.ScreenModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,8 +40,27 @@ data class ReadRssUiState(
  * RSS 阅读 shared ScreenModel: 托管 [ReadRssUiState]。
  * 实际抓取 (RssHelp/WebBook/AnalyzeUrl) 走 [io.legado.app.ui.rss.ReadRssViewModelShared],
  * 本类只承接 UI 状态与事件。
+ *
+ * 同时是本页书籍会话的 owner: 换书/新意图经 [acceptRoute] 同一 owner 重绑目标, 页面被压栈
+ * (目录/详情/换源) 期间保持会话, 最后离开导航栈 ([onCleared]) 时才释放。
  */
-class ReadRssScreenModel : ScreenModel {
+class ReadRssScreenModel(initialBook: BookRef) : ScreenModel {
+
+    /** 本页持有的书籍会话 (持有期间引用稳定, 换源后 state 与调用跟随目标)。 */
+    var session: BookSession = BookSessionStore.bind(this, initialBook)
+        private set
+
+    /** 已完成首次接纳的会话 (组合重建不重放随路由冻结的目录选篇)。 */
+    var acceptedSession: BookSession? = null
+        internal set
+
+    /** 真实新意图: 同一 owner 重绑目标 (同书返回同一会话), 供单例页复用调用。 */
+    fun acceptRoute(ref: BookRef): BookSession =
+        BookSessionStore.bind(this, ref).also { session = it }
+
+    override fun onCleared() {
+        BookSessionStore.release(this)
+    }
 
     private val _state = MutableStateFlow(ReadRssUiState())
     val state: StateFlow<ReadRssUiState> = _state.asStateFlow()

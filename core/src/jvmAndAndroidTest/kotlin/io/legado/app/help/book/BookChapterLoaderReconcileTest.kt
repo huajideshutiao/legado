@@ -9,11 +9,14 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.SearchBook
-import io.legado.app.help.IntentData
+import io.legado.app.data.AppDatabaseProvider
+import io.legado.app.data.AppDatabaseProviders
+import io.legado.app.model.session.BookSessionStore
+import io.legado.app.ui.root.toRouteRef
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertSame
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -44,11 +47,14 @@ class BookChapterLoaderReconcileTest {
         driver = BundledDatabaseDriver(dbPath)
         db = driver.appDatabase
         AppDbProviders.register(TestDbAccessor(db))
-        IntentData.chapterList = null
+        AppDatabaseProviders.register(object : AppDatabaseProvider {
+            override val appDb = db
+        })
     }
 
     @After
     fun tearDown() {
+        AppDatabaseProviders.reset()
         driver.close()
         AppDbProviders.unregister()
         listOf(dbPath, "$dbPath-wal", "$dbPath-shm").forEach { runCatching { File(it).delete() } }
@@ -113,7 +119,7 @@ class BookChapterLoaderReconcileTest {
     }
 
     @Test
-    fun `未入架搜索书不被并走且用内存交接的目录`() = runBlocking {
+    fun `未入架搜索书不被并走且复用活跃目录`() = runBlocking {
         val sourceUrl = "src://b"
         insertSource(sourceUrl)
         // 库里有一本同名书 —— 未入架时不能并过去 (否则会把临时的搜索书当成书架书读)
@@ -137,15 +143,15 @@ class BookChapterLoaderReconcileTest {
             tocUrl = "$sourceUrl/toc/temp",
         ).toBook()
         thin.addType(BookType.notShelf)
-        // 详情页交接的内存目录 (未入架书目录不落库)
-        IntentData.chapterList = listOf(
-            BookChapter(bookUrl = thin.bookUrl, title = "第一篇", index = 0, url = "u0")
-        )
-
-        val result = BookChapterLoader.upBook(thin, isSearchBook = true)
+        val result = BookSessionStore.withBook(thin.toSearchBook().toRouteRef()) {
+            BookChapterLoader.commitCatalog(
+                thin, thin, listOf(BookChapter(bookUrl = thin.bookUrl, title = "第一篇", index = 0, url = "u0")),
+            )
+            BookChapterLoader.upBook(thin, isSearchBook = true)
+        }
 
         assertEquals("$sourceUrl/book/temp", result.book.bookUrl)
-        assertSame(thin, result.book)
+        assertNotSame(thin, result.book)
         assertTrue(result.book.isNotShelf)
         assertEquals(1, result.chapterList.size)
         assertEquals("第一篇", result.chapterList.first().title)

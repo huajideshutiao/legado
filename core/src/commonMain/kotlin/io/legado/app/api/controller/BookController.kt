@@ -31,6 +31,7 @@ import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.isSecurityException
 import io.legado.app.utils.stackTraceStr
 import io.legado.app.utils.systemCurrentTimeMillis
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -60,7 +61,8 @@ import kotlin.text.getOrNull
  * - `FileBook.saveBookFile(File(fileData).inputStream(), fileName)`
  *   → `FileBookProviders.get().saveBookFileFromPath(fileData, fileName)`
  *   (FileBookAccessor 新增 saveBookFileFromPath 重载, commonMain 无法直接 File.inputStream())
- * - `WebBook.getBookInfoAwait` / `getChapterListAwait` / `getContentAwait` → 直接调用 (已下沉)
+ * - `WebBook.getBookInfoAwait` / `getContentAwait` → 直接调用 (已下沉);
+ *   目录拉取与提交统一走 [BookChapterLoader] (fetchCatalog / commitCatalog)
  * - `CacheManager.put/delete/get` → 直接调用 (已下沉)
  * - 书架排序 → 复用 `sortedByBookSort` / `BookGroup.getRealBookSort` (已下沉 commonMain)
  * - `book.save()` / `book.delete()` 扩展 (app 端 BookExtensions.kt, 依赖 appDb/ReadBook)
@@ -234,28 +236,31 @@ object BookController {
                     oldBook
                 }
 
+                val oldBookSnapshot = oldBook?.copy() ?: book.copy()
+                var updateInfo = oldBook == null || sourceChanged
                 if (source != null && book.tocUrl.isBlank()) {
                     WebBook.getBookInfoAwait(source, book)
                     // Web API 以请求 url 为稳定主键；书源详情规则不得在本次请求中悄然换主键。
                     book.bookUrl = bookUrl
+                    updateInfo = true
                 }
-                val keepNotShelf = oldBook == null || (oldBook.type and BookType.notShelf) > 0
-                // 禁止复用的 Loader 在网络返回后先行写入半套 Book/chapters；由本临界区统一发布。
-                book.addType(BookType.notShelf)
-                val toc = BookChapterLoader.fetchFromSource(book, source)
-                if (!keepNotShelf) book.removeType(BookType.notShelf)
-                if (sourceChanged) BookStorageProviders.get().delContent(oldBook)
+                val toc = BookChapterLoader.fetchCatalog(book, source)
 
-                // 发布顺序为「删旧目录 → 更新 Book/origin → 插入新目录」；任何单步失败最多留下空目录，
-                // 不会留下 B Book + A chapters。Web 正文/目录读取由同一锁隔离发布窗口。
-                val chapterDao = AppDbProviders.get().bookChapterDao
-                chapterDao.delByBook(book.bookUrl)
-                AppDbProviders.get().runInTransactionSuspending {
-                    bookDao.getBook(book.bookUrl)?.let { book.pinned = it.pinned }
-                    if (bookDao.has(book.bookUrl)) bookDao.update(book) else bookDao.insert(book)
-                }
-                if (toc.isNotEmpty()) chapterDao.insert(*toc.toTypedArray())
-                return@withLock returnData.setData(toc)
+                // Web 目录/临时记录统一交 commitCatalog: 事务内合并旧记录最新字段并按章址
+                // 对齐进度; allowTemporary 支持尚未入架记录新建, 已入架沿用实际归属。
+                val committed = BookChapterLoader.commitCatalog(
+                    oldBook = oldBookSnapshot,
+                    book = book,
+                    chapters = toc,
+                    updateInfo = updateInfo,
+                    source = source,
+                    allowTemporary = true,
+                )
+                // 指定来源变更的旧缓存只在统一提交成功后清理
+                if (sourceChanged) BookStorageProviders.get().delContent(oldBook)
+                return@withLock returnData.setData(committed)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 return@withLock returnData.setErrorMsg(e.message ?: "refresh toc error")
             }
@@ -520,17 +525,20 @@ object BookController {
             .onFailure { it.printStackTraceOnDebug() }
             .getOrNull()?.let { bookProgress ->
                 bookDao.getBook(bookProgress.name, bookProgress.author)?.let { book ->
-                    book.durChapterIndex = bookProgress.durChapterIndex
-                    book.durChapterPos = bookProgress.durChapterPos
-                    book.durChapterTitle = bookProgress.durChapterTitle
-                    book.durChapterTime = bookProgress.durChapterTime
+                    // Web 进度只 PATCH 进度与同步时间; 其余列由库内最新行持有,
+                    // 不按本请求旧快照整行覆盖。上传失败时保留原 syncTime。
                     AppWebDavShared.uploadBookProgress(bookProgress) {
                         book.syncTime = systemCurrentTimeMillis()
                     }
-                    AppDbProviders.get().runInTransactionSuspending {
-                        bookDao.getBook(book.bookUrl)?.let { book.pinned = it.pinned }
-                        bookDao.update(book)
-                    }
+                    bookDao.patchSyncedProgress(
+                        bookUrl = book.bookUrl,
+                        origin = book.origin,
+                        index = bookProgress.durChapterIndex,
+                        pos = bookProgress.durChapterPos,
+                        title = bookProgress.durChapterTitle,
+                        time = bookProgress.durChapterTime,
+                        syncTime = book.syncTime,
+                    )
                     // ReadBook 同步 (app 端 ReadBook 单例未下沉, 通过 provider 注入):
                     // 当前阅读书与进度书同名同作者时, 更新 ReadBook.webBookProgress
                     val readBookProvider = ReadBookStateProviders.getOrNull()

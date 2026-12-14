@@ -115,6 +115,8 @@ data class TocUiState(
     val searching: Boolean,
     val searchKey: String,
     val chapters: List<BookChapter>,
+    /** 完整目录 (未按搜索/模拟追读裁剪); 空 = 本页未拿到完整目录, 宿主不得据此发布目录 */
+    val fullChapters: List<BookChapter>,
     val collapsedVolumes: Set<Int>,
     val displayTitleMap: Map<String, String>,
     val cacheFileNames: Set<String>,
@@ -132,6 +134,7 @@ data class TocUiState(
             searching = false,
             searchKey = "",
             chapters = emptyList(),
+            fullChapters = emptyList(),
             collapsedVolumes = emptySet(),
             displayTitleMap = emptyMap(),
             cacheFileNames = emptySet(),

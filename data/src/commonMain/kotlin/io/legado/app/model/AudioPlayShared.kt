@@ -18,35 +18,53 @@ import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
+import io.legado.app.help.book.BookLoadResult
 import io.legado.app.model.AudioPlayShared.bookSourceOf
 import io.legado.app.model.AudioPlayShared.durLrc
-import io.legado.app.model.AudioPlayShared.resetData
 import io.legado.app.model.audio.AudioPlayRequest
 import io.legado.app.model.audio.AudioSpectrum
 import io.legado.app.model.chapter.ChapterProgressSnapshot
-import io.legado.app.model.chapter.ChapterProgressSnapshotTicket
 import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.chapter.ChapterProgressWriteGate
-import io.legado.app.model.chapter.ChapterPositionAt
-import io.legado.app.model.chapter.SelectionCommitResult
 import io.legado.app.model.chapter.resolveChapter
+import io.legado.app.model.session.BookSession
+import io.legado.app.model.session.BookSessionState
+import io.legado.app.model.session.BookSessionStore
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.root.BookContentKey
+import io.legado.app.ui.root.BookRef
+import io.legado.app.ui.root.contentKey
 import io.legado.app.ui.root.screenModelScope
+import io.legado.app.ui.root.toRouteRef
 import io.legado.app.utils.postEvent
 import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.concurrent.Volatile
 
 /**
  * 音频播放跨组件共享状态 + Service 派发包装 (KMP shared/commonMain 版本)。
  *
  * 原 app 端 `io.legado.app.model.AudioPlay` object 整体下沉, app 端通过
  * `typealias AudioPlay = AudioPlayShared` 保持 100+ 调用点零改动。
+ *
+ * # 内容归属
+ * 书籍/目录/书源/在架不再由本对象持有: 播放侧按 [playbackOwner] 绑定
+ * [BookSessionStore] 会话 ([openPlayback]), 只把会话状态镜像到本对象的展示字段,
+ * 可变引擎 (资源直链/章节长度/歌词引用) 写会话给出的工作副本。页面另持自己的绑定,
+ * 会话随宿主终结 ([releasePlayback]) 才解绑, 因此 A 书退出界面仍按会话继续播,
+ * 打开 B 书页面不会改到 A 的绑定。
  *
  * # 平台差异处理
  * - **Service 派发**: 原 `sendAction(action) { putExtra(...) }` 走
@@ -62,11 +80,6 @@ import kotlin.concurrent.Volatile
  * - **appDb**: 改为 `AppDbProviders.get().bookChapterDao` (已下沉 provider)。
  * - **进度落库**: 走 [io.legado.app.model.chapter.ChapterProgressStore] (四模式共用,
  *   内部经 provider 访问 DAO 与标题替换规则)。
- *
- * # 保留不动的逻辑 (与 app 端完全一致)
- * - 跨 Activity / Service 的可见状态 (book, chapter, durPlayUrl, lrc 等)
- * - 与 state 强耦合的写入操作 (saveRead, saveDurChapter, upDurChapter, playPositionChanged)
- * - 章节切换核心逻辑 (prev/next/skipTo/setProgress, playMode 决定 newIndex)
  *
  * # 不在这里 (与 app 端一致)
  * - 歌词解析: 见 [LrcParser]
@@ -124,12 +137,34 @@ object AudioPlayShared {
         set(value) {
             field = if (value.isNaN()) SPEED_DEFAULT else value.coerceIn(SPEED_MIN, SPEED_MAX)
         }
+
+    /**
+     * 当前播放书籍 (会话工作副本镜像; 直投为 null)。
+     *
+     * 展示/播控/引擎直接读它; 目录/来源/在架随内容会话更新 (见 [openPlayback] 与状态接管)。
+     * 写入点只在本对象 (镜像) 与页面显隐字段, 别处不得就地改目录/来源。
+     */
     var book: Book? = null
 
-    /** 已接纳的内容身份 (Main 接纳时落账)。 */
+    /**
+     * 播放内容绑定所有者 (进程内唯一): 播放会话结束才释放, 与页面/目录弹窗的绑定互不影响。
+     *
+     * 只用普通对象作 owner: 不能拿可变实体或 entryId 当 owner (换书不等于换所有者)。
+     */
+    private val playbackOwner = Any()
+
+    /** 播放内容状态订阅 (换绑时切到新会话, 解绑时取消)。 */
+    private var contentObserveJob: Job? = null
+    private var observedSession: BookSession? = null
+    private val contentObserveScope = screenModelScope("音频内容接管", IoDispatcher)
+
+    /** 已接管的内容身份 (换书/换源的判定依据; 未接纳为 null)。 */
     private var acceptedBookKey: BookContentKey? = null
 
-    /** 实际媒体已就绪的书身份 (只由 tagged READY 登记). */
+    /** 已接管会话状态的展示签名: 普通进度变化不重排目录/不重发标题。 */
+    private var mirroredMeta: ContentMeta? = null
+
+    /** 实际媒体已就绪的书身份 (只由 tagged READY 登记)。 */
     private var readyBookKey: BookContentKey? = null
 
     /** 真正发出 READY 的媒体 attempt; 用于禁止旧媒体借当前全局状态认领。 */
@@ -138,10 +173,6 @@ object AudioPlayShared {
     /** 该 attempt 冻结的真实章节地址; 目录重排后按 URL 映射当前目标, 不持章对象。 */
     private var readyChapterUrl: String? = null
 
-    /** 内容会话代次: 只在换书/换源/新内容接纳时递增, 不随切章/暂停变化。 */
-    var contentSessionEpoch = 0L
-        private set
-
     /** 普通进度快照的选择意图门禁: 显式切章/重选与普通写入按音频会话串行。 */
     private val progressWriteGate = ChapterProgressWriteGate()
 
@@ -149,191 +180,442 @@ object AudioPlayShared {
     private val attemptIds = atomic(0L)
     fun nextAttemptId(): Long = attemptIds.incrementAndGet()
 
-    /** 用户显式切章/重选的章节地址; 只按本次 attempt 的 URL 与当前目标定位解除 detach。 */
-    private var pendingChapterSelectionUrl: String? = null
-
-    /** 旧内容交接已退休普通写权; 旧媒体迟到的 READY 不得重新接纳。 */
-    @Volatile
-    private var progressWriteRetired = false
-
-    /** 新内容被接纳: 旧书的就绪身份作废 (目录/媒体尚未就绪)。 */
-    fun acceptContent(key: BookContentKey) = progressWriteGate.withStateBlocking {
-        acceptContentLocked(key)
-    }
-
-    /** [acceptContent] 的门内写块: 调用方须已持 [progressWriteGate]。 */
-    private fun acceptContentLocked(key: BookContentKey) {
-        // 同内容重入时旧媒体仍是真实已就绪目标: 取消此前被中止的交接门禁。
-        val sameReadyTarget = acceptedBookKey == key &&
-            readyBookKey == key &&
-            readyChapterUrl != null &&
-            activeChapterUrl == readyChapterUrl &&
-            pendingChapterSelectionUrl == null
-        if (sameReadyTarget) progressWriteRetired = false
-        if (acceptedBookKey != key) {
-            contentSessionEpoch++
-            readyAttempt = null
-            readyChapterUrl = null
-        }
-        acceptedBookKey = key
-        directUrl = null
-        directTitle = null
-        // 同内容重入保持原就绪身份 (媒体未重装)
-        if (readyBookKey != key) {
-            readyBookKey = null
-        }
-        pendingChapterSelectionUrl = null
-    }
-
-    /**
-     * 仅由 tagged attempt READY 调用: 登记的是发起该媒体的冻结请求, 而不是回调时的全局书/章。
-     * 当前已接纳内容已换代时直接忽略, 旧媒体 READY 不能改新书的就绪身份。
-     */
-    fun onSessionReady(request: AudioPlayRequest) {
-        if (progressWriteRetired) return
-        progressWriteGate.withStateBlocking {
-        val key = request.bookKey ?: request.book?.let { BookContentKey(it.bookUrl, it.origin) }
-        if (key != null && acceptedBookKey != key) return@withStateBlocking
-        // 目录选章提交中/等待定位: 旧 attempt 的章址不等当前选定地址必须拒绝,
-        // 不能在 gate 释放间隙把旧章重新发布为活动章
-        if (pendingChapterSelectionUrl != null && request.chapterUrl != pendingChapterSelectionUrl) {
-            return@withStateBlocking
-        }
-        readyBookKey = key
-        readyAttempt = request.id
-        readyChapterUrl = request.chapterUrl
-        activeChapterUrl = request.chapterUrl
-        // 只有显式重选的真实新 attempt READY 才恢复; 按 URL 与当前目录映射定位,
-        // 不比较跨目录不稳定的章对象或发起时的旧 index。
-        val selectedUrl = pendingChapterSelectionUrl
-        if (selectedUrl != null && request.chapterUrl == selectedUrl) {
-            val selectedChapter = chapterList?.firstOrNull { it.url == selectedUrl }
-            if (selectedChapter != null) {
-                // READY 是新 attempt 的唯一接纳点: 按当前目录的 URL 映射恢复目标序号,
-                // 不沿用发起选择时可能已被目录重排替换的旧 index。
-                durChapterIndex = selectedChapter.index
-                durChapter = selectedChapter
-                book?.durChapterIndex = selectedChapter.index
-                if (progressDetached) progressDetached = false
-                pendingChapterSelectionUrl = null
-            }
-        }
-        }
-    }
-
-    /** 最新目录选章请求的交接代次 (fresh 固定槽消费才设置; 页内选章/直投/换书作废)。 */
-    @Volatile
-    var tocRequestGeneration: Long? = null
-
-    fun progressGate(): ChapterProgressWriteGate = progressWriteGate
-
-    fun <T> progressSnapshotState(
-        bypassSelection: Boolean = false,
-        block: (ChapterProgressSnapshotTicket) -> T,
-    ): T = progressWriteGate.snapshotBlocking(bypassSelection, block)
-
-    /** 目录选章进度提交: owner 门禁内核验本请求仍是最新接纳、真实活动章已是所选则零写
-     *  保持; 否则 await 两列 PATCH, 成功同锁内失效旧活动章并冻结选定地址 (旧 attempt
-     *  READY 在 onSessionReady 按冻结地址拦截), 失败内存状态完全不改并返回 [Failed]。
-     *  整段在非 Main 调度器执行 (原语内切 Default): 锁跨 IO, 避免 Main 段 withStateBlocking
-     *  的 runBlocking 与本段互等。
-     *  [isNewContent] = 换内容接纳: 新书目录尚未装载, TOC raw index 直接两列写库,
-     *  不用旧书 chapterList/playableIndex/simulatedChapterSize 推导或判同章 (旧 READY
-     *  与新书无关); 新书可播映射与定位仍由既有 loader 在新目录 READY 后完成。 */
-    suspend fun commitTocSelection(
-        bookUrl: String,
-        index: Int,
-        pos: Int,
-        generation: Long?,
-        isNewContent: Boolean = false,
-    ): SelectionCommitResult = ChapterProgressStore.commitChapterSelection(
-        progressWriteGate,
-        isLatestRequest = { generation == null || tocRequestGeneration == generation },
-        isRealSameChapter = sameChapter@{
-            if (isNewContent) return@sameChapter null
-            val target = playableIndex(index, step = 1)
-            if (target != null && activeChapterUrl != null &&
-                chapterList?.getOrNull(target)?.url == activeChapterUrl
-            ) ChapterPositionAt(durChapterIndex, durChapterPos) else null
-        },
-        write = {
-            if (isNewContent) {
-                AppDbProviders.get().bookDao.upDurChapter(bookUrl, index, pos)
-            } else {
-                if (index !in 0..<simulatedChapterSize) {
-                    throw IllegalStateException("目录选章超出可播范围")
-                }
-                val target = playableIndex(index, step = 1)
-                    ?: throw IllegalStateException("目录选章无可播目标")
-                AppDbProviders.get().bookDao.upDurChapter(bookUrl, target, pos)
-            }
-        },
-        onCommittedLocked = {
-            activeChapterUrl = null
-            if (!isNewContent) {
-                pendingChapterSelectionUrl = playableIndex(index, step = 1)
-                    ?.let { chapterList?.getOrNull(it)?.url }
-            }
-        },
-    )
-
-    /** 旧内容退休时先关闭普通写权; 交接票据仍可完成旧内容的最后一次保存。 */
-    fun invalidateProgressWrite(retireTocSelection: Boolean = false) {
-        progressWriteGate.withStateBlocking {
-            if (retireTocSelection) tocRequestGeneration = null
-            progressWriteRetired = true
-            // 同一门禁内解除当前章归属: 退休后的普通快照读不到旧 READY 目标
-            activeChapterUrl = null
-        }
-    }
-
-    /** 交接退休窗口内的旧媒体终止事件不得再推进旧内容。 */
-    fun isProgressWriteRetired(): Boolean = progressWriteRetired
-
-    /** 交接快照归属: 旧『实际已就绪身份』。 */
-    val readyIdentity: BookContentKey? get() = readyBookKey
-
-    /** 交接边界可核验的真实 READY attempt。 */
-    val readyAttemptIdentity: Long? get() = readyAttempt
-
-    /** 交接边界可核验的真实已接纳章地址 (不暴露章对象)。 */
-    val readyChapterUrlIdentity: String? get() = readyChapterUrl
-
     /** 已接纳内容身份 (失败目录/未接纳为 null)。 */
     val acceptedIdentity: BookContentKey? get() = acceptedBookKey
 
+    fun progressGate(): ChapterProgressWriteGate = progressWriteGate
+
+    // region 内容会话接管
+
+    /** 播放侧当前内容会话 (页面可经它读同一份内容; 对账/换源后原引用仍转发最终目标)。 */
+    fun playbackSession(): BookSession? = BookSessionStore.current(playbackOwner)
+
     /**
-     * 纯内存换内容清理 (Main): 只停旧媒体并清旧业务归属, 服务与后台 scope 不动。
-     * 请求书仅作轻量展示, 不登记为已生效。
+     * 已接纳当前书 (镜像工作副本; 换书/换源/编辑后随会话更新)。
+     *
+     * 供页面/导航跟随"播放器现行书": 页面重绑冷恢复种子 (AppNavigator.updateBookRef)
+     * 与标题/书源入口刷新都按它, 不再重读路由入口快照。
      */
-    fun beginContentSwitch(requestedBook: Book) = progressWriteGate.withStateBlocking {
-        contentSessionEpoch++
-        progressWriteRetired = true
-        stopPlay()
-        progressWriteRetired = false
+    val currentBook = MutableStateFlow<Book?>(null)
+
+    /**
+     * 绑定提交锁: 只串行"绑定落定/观察挂载/解绑"三段 (均为非挂起的小段),
+     * 不含装载等待、门禁内的库写与播放器动作。顺序即后到请求胜。
+     */
+    private val bindingLock = SynchronizedObject()
+
+    private fun <T> withBindingLock(block: () -> T): T = synchronized(bindingLock, block)
+
+    /** 该会话仍是否当前播放绑定 (对账/换源后原引用转发最终目标, 按内容键比较)。 */
+    private fun isCurrentPlayback(session: BookSession): Boolean =
+        BookSessionStore.current(playbackOwner)?.state?.value?.key == session.state.value.key
+
+    /**
+     * 接上播放内容再起播 (页面/无头同一入口): 换内容先保存旧内容最后进度并停旧媒体,
+     * 登记绑定后装载目录, 用会话当前状态接管。
+     *
+     * 只有仍是当前绑定的请求才接管镜像/挂观察并返回结果; 装载期间已被换绑/解绑时返回
+     * null (旧任务不得接管后来请求的观察, 也不得据此报成功或起播)。失败照旧抛出。
+     */
+    suspend fun openPlayback(ref: BookRef): BookLoadResult? {
+        val key = ref.contentKey
+        if (key != acceptedBookKey) {
+            // 旧内容最后进度: 快照在门禁内拍摄; 写库与停播都不在主线程占门禁
+            val handoff = progressSnapshot(forHandoff = true)
+            if (handoff != null) {
+                withContext(IoDispatcher) {
+                    withContext(NonCancellable) { ChapterProgressStore.save(handoff) }
+                }
+            }
+            // 停旧媒体在主线程 (平台引擎/播控同步要求), 不依调用方所在调度器
+            withContext(mainDispatcher) { stopPlay() }
+        }
+        currentCoroutineContext().ensureActive()
+        val session = BookSessionStore.bind(playbackOwner, ref)
+        val result = try {
+            // 绑定后立刻核验协作取消: 被退出/直投取消的旧请求不得留下绑定
+            currentCoroutineContext().ensureActive()
+            // 活动进度提供者挂在会话上: 目录提交在会话门禁内按真实 READY 目标取进度
+            session.attachReader(playbackOwner, progressWriteGate) { tocProgress() }
+            session.ensureLoaded()
+        } catch (e: CancellationException) {
+            // 取消/被取代: 不接管观察; 若绑定仍属本书则解除 (退出/直投后不得被旧请求复活)
+            releasePlaybackIfBoundTo(ref)
+            throw e
+        } catch (e: Throwable) {
+            // 失败时也只为仍是当前绑定的会话挂观察 (详情页修复后仍能跟随); 失败仍抛给调用方
+            withBindingLock { observeContentLocked(session) }
+            throw e
+        }
+        return withContext(IoDispatcher) {
+            withBindingLock {
+                // 装载期间已换绑/解绑: 旧结果不得接管镜像、观察或报成功
+                if (!isCurrentPlayback(session)) return@withBindingLock null
+                adoptState(session.state.value)
+                observeContentLocked(session)
+                result
+            }
+        }
+    }
+
+    /**
+     * 起播前确认内容已接上会话: 已有绑定且已装载时以绑定内容为准 (换源/对账后镜像可能尚未跟上,
+     * 不能按旧镜像重绑旧书); 无绑定/未装载时按镜像当前书重新接通。
+     */
+    suspend fun ensurePlaybackBinding() {
+        val bound = playbackSession()
+        if (bound != null) {
+            val state = bound.state.value
+            if (state.ready) {
+                // 绑定内容就是当前播放目标: 镜像落后时按绑定状态对齐 (不反向重绑旧书)
+                val mirrorKey = book?.let { BookContentKey(it.bookUrl, it.origin) } ?: return
+                if (mirrorKey != state.key) {
+                    val switched = acceptedBookKey != state.key
+                    // 先接管 (清旧媒体身份) 再同步停播: 停播不得异步晚到杀掉新媒体
+                    val adopted = withContext(IoDispatcher) {
+                        withBindingLock { if (isCurrentPlayback(bound)) adoptState(state) else false }
+                    }
+                    if (adopted && switched) stopPlaybackFor(state)
+                }
+                // 上一起播被取消时可能没来得及挂观察: 这里补齐 (仅一份, 已存活不重挂)
+                withBindingLock { observeContentLocked(bound) }
+                return
+            }
+        }
+        val currentBook = book ?: return
+        openPlayback(currentBook.toRouteRef())
+    }
+
+    /**
+     * 解绑播放内容: 会话终结、起播失败、直投换内容与页面仅浏览退出时调用。
+     *
+     * 先摘活动进度提供者再释放绑定; 会话已不在时无需再摘。页面自己的绑定按页面寿命另行释放。
+     */
+    fun releasePlayback() {
+        withBindingLock {
+            contentObserveJob?.cancel()
+            contentObserveJob = null
+            observedSession = null
+            playbackSession()?.detachReader(playbackOwner)
+            BookSessionStore.release(playbackOwner)
+        }
+    }
+
+    /**
+     * 仅当播放侧绑定仍是 [ref] 时解绑 (旧请求不得解掉后来请求/新内容的绑定)。
+     */
+    fun releasePlaybackIfBoundTo(ref: BookRef) {
+        withBindingLock {
+            val session = playbackSession() ?: return@withBindingLock
+            if (session.state.value.key != ref.contentKey) return@withBindingLock
+            contentObserveJob?.cancel()
+            contentObserveJob = null
+            observedSession = null
+            session.detachReader(playbackOwner)
+            BookSessionStore.release(playbackOwner)
+        }
+    }
+
+    /**
+     * 挂会话状态观察 (调用方持 [bindingLock]): 只为当前绑定, 不取消后来请求的观察。
+     * 已有一份仍在跟随同一内容键的观察时直接复用 (对账/换源后原引用仍转发目标)。
+     */
+    private fun observeContentLocked(session: BookSession) {
+        if (!isCurrentPlayback(session)) return
+        val observing = observedSession
+        if (contentObserveJob?.isActive == true &&
+            observing?.state?.value?.key == session.state.value.key
+        ) return
+        contentObserveJob?.cancel()
+        observedSession = session
+        contentObserveJob = contentObserveScope.launch {
+            session.state.collect { state ->
+                // 已解绑/换绑: 旧会话的队列回调不再改播放镜像 (按当前绑定内容键核验)
+                val bound = BookSessionStore.current(playbackOwner) ?: return@collect
+                if (bound.state.value.key != state.key) return@collect
+                onContentState(state)
+            }
+        }
+    }
+
+    /**
+     * 会话状态接管。
+     *
+     * 只在展示内容真的变化时接管 (章表/书址/书名/作者/封面/书源/在架/总章数), 普通进度与位置
+     * 变化不拷目录、不重排、不发标题事件。目录尚未装载的状态只记签名, 不拿空目录覆盖当前媒体;
+     * 已换书/换源 (内容键或书源址变化) 时门禁外实际停旧播放, 不让旧媒体继续出声。
+     */
+    private suspend fun onContentState(state: BookSessionState) {
+        val previous = mirroredMeta
+        val meta = metaOf(state)
+        if (meta.sameAs(previous)) return
+        mirroredMeta = meta
+        val switched = state.key != acceptedBookKey ||
+            (previous != null && meta.source?.bookSourceUrl != previous.source?.bookSourceUrl)
+        if (state.chapters.isEmpty()) {
+            // 目录尚未装载: 当前书先跟随, 换了书/源仍要停旧播放 (同步等停完后才继续)
+            currentBook.value = state.book.sessionCopy()
+            if (switched) stopPlaybackFor(state)
+            return
+        }
+        // 门禁内接管 (清旧媒体身份), 再按序同步停旧媒体: 不能被后来请求的新媒体压住或被晚停
+        val adopted = adoptState(state)
+        if (adopted && switched) stopPlaybackFor(state)
+    }
+
+    /**
+     * 门禁外按序停旧媒体 (主线程同步执行); 停之前再核验绑定仍属本次内容,
+     * 已被后来请求换走的绑定不在这里停 (不得晚到停掉新媒体)。
+     */
+    private suspend fun stopPlaybackFor(state: BookSessionState) {
+        withContext(mainDispatcher) {
+            val boundKey = BookSessionStore.current(playbackOwner)?.state?.value?.key
+            if (boundKey == state.key) stopPlay()
+        }
+    }
+
+    /**
+     * 用绑定会话的当前值接管 (目录/书籍/来源/在架), 镜像签名随之更新。
+     *
+     * 总是取 [playbackSession] 的最新状态: 状态观察与起播落定可能并发, 旧值不得写回镜像;
+     * [state] 只作“本次是否仍属当前内容”的核验。
+     */
+    private fun adoptState(state: BookSessionState): Boolean {
+        val current = playbackSession()?.state?.value ?: return false
+        if (current.key != state.key) return false
+        mirroredMeta = metaOf(current)
+        adopt(current.workingCopy(), current)
+        return true
+    }
+
+    /** 用会话工作副本接管书籍/目录/来源/在架; 换内容停媒体, 同内容只对齐目录。 */
+    private fun adopt(copy: BookLoadResult, state: BookSessionState) {
+        val key = BookContentKey(copy.book.bookUrl, copy.book.origin)
+        progressWriteGate.withStateBlocking {
+            val changed = key != acceptedBookKey
+            book = copy.book
+            bookSource = copy.source
+            chapterList = copy.chapterList
+            chapterSize = copy.chapterList.size
+            simulatedChapterSize = if (copy.book.readSimulating()) {
+                copy.book.simulatedTotalChapterNum()
+            } else {
+                copy.chapterList.size
+            }
+            inBookshelf = state.inBookshelf
+            acceptedBookKey = key
+            currentBook.value = copy.book
+            if (changed) {
+                resetMediaForContentLocked(copy)
+                return@withStateBlocking
+            }
+            // 同内容: 目录重排后按已接纳章址对齐当前章, 媒体/位置保持不变
+            val activeUrl = activeChapterUrl
+            if (activeUrl == null) {
+                durChapter = copy.chapterList.getOrNull(durChapterIndex)
+                return@withStateBlocking
+            }
+            val mapped = copy.chapterList.firstOrNull { it.url == activeUrl }
+            if (mapped == null) {
+                // 活动章已被新目录删除: 旧 READY 不再代表当前目标
+                activeChapterUrl = null
+                readyBookKey = null
+                readyAttempt = null
+                readyChapterUrl = null
+                durChapter = copy.chapterList.getOrNull(durChapterIndex)
+                return@withStateBlocking
+            }
+            syncActiveChapterIndex()
+        }
+    }
+
+    /** 换内容: 只重置媒体归属与位置 (书籍/目录已由 [adopt] 写好)。 */
+    private fun resetMediaForContentLocked(copy: BookLoadResult) {
         status = Status.STOP
-        book = requestedBook
-        progressDetached = false
-        pendingChapterSelectionUrl = null
-        chapterList = null
-        bookSource = null
-        durChapter = null
-        durChapterIndex = requestedBook.durChapterIndex
-        durChapterPos = requestedBook.durChapterPos
+        directUrl = null
+        directTitle = null
+        durChapterIndex = copy.book.durChapterIndex
+        durChapterPos = copy.book.durChapterPos
+        durChapter = copy.chapterList.getOrNull(durChapterIndex)
         activeChapterUrl = null
-        chapterSize = 0
-        simulatedChapterSize = 0
-        durPlayUrl = ""
-        durAudioSize = 0
-        publishedLrcKey = null
-        durLrc.value = null
-        acceptedBookKey = null
         readyBookKey = null
         readyAttempt = null
         readyChapterUrl = null
-        directUrl = null
-        directTitle = null
+        durPlayUrl = ""
+        durAudioSize = 0
+        durCoverUrl = null
+        publishedLrcKey = null
+        durLrc.value = null
+    }
+
+    /** 已接管展示签名: 不含进度/位置 (那两项每秒都变, 不能据此重排目录)。 */
+    private class ContentMeta(
+        val key: BookContentKey,
+        val chapters: List<BookChapter>,
+        val name: String,
+        val author: String,
+        val coverUrl: String?,
+        val customCoverUrl: String?,
+        val source: BookSource?,
+        val inBookshelf: Boolean,
+        val totalChapterNum: Int,
+    ) {
+        /**
+         * 章表按引用比较: 会话每次进度变化都不该重建章表。
+         * 书源按实例比较: 同址源编辑换的是新实例, 只比 URL 会吞掉新规则。
+         */
+        fun sameAs(previous: ContentMeta?): Boolean =
+            previous != null &&
+                key == previous.key &&
+                chapters === previous.chapters &&
+                name == previous.name &&
+                author == previous.author &&
+                coverUrl == previous.coverUrl &&
+                customCoverUrl == previous.customCoverUrl &&
+                source === previous.source &&
+                inBookshelf == previous.inBookshelf &&
+                totalChapterNum == previous.totalChapterNum
+    }
+
+    private fun metaOf(state: BookSessionState) = ContentMeta(
+        key = state.key,
+        chapters = state.chapters,
+        name = state.book.name,
+        author = state.book.author,
+        coverUrl = state.book.coverUrl,
+        customCoverUrl = state.book.customCoverUrl,
+        source = state.source,
+        inBookshelf = state.inBookshelf,
+        totalChapterNum = state.book.totalChapterNum,
+    )
+
+    /**
+     * 仅由 tagged attempt READY 调用: 登记的是发起该媒体的冻结请求, 而不是回调时的全局书/章。
+     * 只接受当前目标章的 READY: 切章/重开/目录重排后旧 attempt 的迟到 READY 不认领,
+     * 也不借当前已就绪身份改进度。
+     */
+    fun onSessionReady(request: AudioPlayRequest) {
+        progressWriteGate.withStateBlocking {
+            val key = request.bookKey
+                ?: request.book?.let { BookContentKey(it.bookUrl, it.origin) }
+                ?: return@withStateBlocking
+            if (key != acceptedBookKey) return@withStateBlocking
+            val targetUrl = chapterList?.getOrNull(durChapterIndex)?.url ?: return@withStateBlocking
+            if (request.chapterUrl != targetUrl) return@withStateBlocking
+            readyBookKey = key
+            readyAttempt = request.id
+            readyChapterUrl = request.chapterUrl
+            activeChapterUrl = request.chapterUrl
+            durChapter = chapterList?.getOrNull(durChapterIndex)
+            book?.durChapterIndex = durChapterIndex
         }
+    }
+
+    /**
+     * 目录选章 (宽窄屏/详情返回同一入口): 按点击时冻结的章址在已接纳目录定位。
+     *
+     * 章址不在当前目录 (章已删/目录未就绪) 拒绝本次选择, 不退回旧序号; 同章 0 重开本章,
+     * 同章正位置只调整章内位置 (不重载媒体), 异章按章址两列写库后切章。
+     *
+     * 判断与提交都在进度门禁内按**当前**真实章址完成 (期间换书/目录重排不会沿用旧序号);
+     * 播放器动作 (停播/装载) 在门禁外施加, 不在门内等主线程/引擎。
+     *
+     * 写库失败不吞: 异常抛给调用方 (页面按既有提示/日志通道反馈), 此时内存状态未改。
+     *
+     * @return false = 本次选择被拒绝 (内存与库均未变)
+     */
+    suspend fun selectChapter(chapterUrl: String, pos: Int): Boolean {
+        // 门禁内的判断+写库在 IO: 库写会挂起, 不能拿主线程充当持锁段
+        val decision: SelectionDecision = withContext(IoDispatcher) {
+            progressWriteGate.withLock {
+                // 已解绑/换绑 (页面退出、直投等) 的旧点击不改当前播放
+                val bound = playbackSession() ?: return@withLock null
+                val currentBook = book ?: return@withLock null
+                val key = BookContentKey(currentBook.bookUrl, currentBook.origin)
+                if (bound.state.value.key != key) return@withLock null
+                // 目录与章址都取门内的最新值: 不能拿进函数时的旧序号判断同章或施加定位
+                val target = chapterList?.firstOrNull { it.url == chapterUrl } ?: return@withLock null
+                if (target.bookUrl != currentBook.bookUrl) return@withLock null
+                val index = target.index
+                if (index !in 0..<simulatedChapterSize) return@withLock null
+                if (playableIndex(index, step = 1) != index) return@withLock null
+                val sameChapter = activeChapterUrl == chapterUrl && durChapterIndex == index
+                if (sameChapter && pos > 0 && pos == durChapterPos) {
+                    return@withLock SelectionDecision.KEEP
+                }
+                ChapterProgressStore.writeSelection(currentBook, chapterUrl, pos)
+                if (sameChapter && pos > 0) return@withLock SelectionDecision.SEEK_IN_CHAPTER
+                // 目标章登记: 旧媒体 READY/进度不得再认领, 待装载直链与位置同步落定
+                activeChapterUrl = null
+                readyBookKey = null
+                readyAttempt = null
+                readyChapterUrl = null
+                durChapterIndex = index
+                durChapterPos = pos
+                durChapter = target
+                durPlayUrl = ""
+                book?.durChapterIndex = index
+                book?.durChapterPos = pos
+                SelectionDecision.RELOAD
+            }
+        } ?: return false
+        // 门禁外的播放器动作在主线程按序完成: 停旧媒体 + 按新章址装载
+        when (decision) {
+            SelectionDecision.KEEP -> return true
+            SelectionDecision.SEEK_IN_CHAPTER -> withContext(mainDispatcher) { adjustProgress(pos) }
+            SelectionDecision.RELOAD -> {
+                ReadTimeRecorder.flushAll()
+                withContext(mainDispatcher) {
+                    stopPlay()
+                    AudioPlayCommanders.get().loadPlayUrl()
+                }
+            }
+        }
+        return true
+    }
+
+    private enum class SelectionDecision { KEEP, SEEK_IN_CHAPTER, RELOAD }
+
+    /**
+     * 纯内存换直投意图清理: 解播放侧绑定与停旧媒体均在门禁外 (可能取消/等待会话任务或引擎动作)。
+     */
+    suspend fun beginDirectContent(url: String, title: String?) {
+        // 释放绑定不进门禁: 可能取消/等待会话自身任务, 与进度写入门禁互锁
+        releasePlayback()
+        progressWriteGate.withStateBlocking {
+            // 直投无书: 先清旧业务归属与目标, 旧媒体 READY 不得再认领
+            book = null
+            chapterList = null
+            bookSource = null
+            durChapter = null
+            durChapterIndex = 0
+            durChapterPos = 0
+            activeChapterUrl = null
+            chapterSize = 0
+            simulatedChapterSize = 0
+            durPlayUrl = url
+            durCoverUrl = null
+            durAudioSize = 0
+            publishedLrcKey = null
+            durLrc.value = null
+            inBookshelf = false
+            acceptedBookKey = null
+            mirroredMeta = null
+            currentBook.value = null
+            readyBookKey = null
+            readyAttempt = null
+            readyChapterUrl = null
+            directUrl = url
+            directTitle = title
+        }
+        // 旧书的听书时长到此收尾; 直投没有可归属的书, 不再计入时长
+        ReadTimeRecorder.end(ReadTimeRecorder.Source.AUDIO)
+        status = Status.STOP
+        // 门禁外实际停旧播放 (主线程/引擎线程); 调用方随后发 play 与本次停播同序
+        withContext(mainDispatcher) { stopPlay() }
+    }
+
+    // endregion
 
     var chapterSize = 0
     var simulatedChapterSize = 0
@@ -346,9 +628,6 @@ object AudioPlayShared {
     var activeChapterUrl: String? = null
         private set
 
-    /** 目录重扫删了当前章: 会话保持当前媒体, 关闭前不再落库进度; 切到新目录里的章后解除。 */
-    var progressDetached = false
-        private set
     var durPlayUrl = ""
     var durCoverUrl: String? = null
 
@@ -454,39 +733,6 @@ object AudioPlayShared {
         private set
     var directTitle: String? = null
         private set
-
-    /** 接纳外部直投音频: 清书籍态、不建书不落库, 只把地址交给播放会话。 */
-    fun beginDirectContent(url: String, title: String?) = progressWriteGate.withStateBlocking {
-        progressWriteRetired = true
-        contentSessionEpoch++
-        stopPlay()
-        progressWriteRetired = false
-        // 旧书的听书时长到此收尾; 直投没有可归属的书, 不再计入时长
-        ReadTimeRecorder.end(ReadTimeRecorder.Source.AUDIO)
-        status = Status.STOP
-        book = null
-        chapterList = null
-        bookSource = null
-        durChapter = null
-        durChapterIndex = 0
-        durChapterPos = 0
-        activeChapterUrl = null
-        chapterSize = 0
-        simulatedChapterSize = 0
-        durPlayUrl = url
-        durCoverUrl = null
-        durAudioSize = 0
-        publishedLrcKey = null
-        durLrc.value = null
-        inBookshelf = false
-        pendingChapterSelectionUrl = null
-        acceptedBookKey = null
-        readyBookKey = null
-        readyAttempt = null
-        readyChapterUrl = null
-        directUrl = url
-        directTitle = title
-        }
 
     // ---------- Service 派发 (经 AudioPlayCommander 抽象, 平台差异见接口注释) ----------
 
@@ -615,156 +861,25 @@ object AudioPlayShared {
         postEvent(EventBus.PLAY_MODE_CHANGED, playMode)
     }
 
-    suspend fun upData(book: Book, source: BookSource?) {
-        // 同书同源重入的复用前提: 本次完整目录数量、目标章索引、目标章 URL 三者全同
-        // (chapterList 已由接纳块先换成新列表; chapterSize 与 durChapter 仍是旧事实)
-        val targetChapter = chapterList?.getOrNull(book.durChapterIndex)
-        if (durChapterIndex != book.durChapterIndex ||
-            this.book?.bookUrl != book.bookUrl ||
-            chapterSize != chapterList?.size ||
-            (!progressDetached && durChapter?.url != targetChapter?.url)
-        ) {
-            resetData(book, source)
-            return
-        }
-        // 重进同书不走 resetData (它会 stop() 打断播放), 但书籍快照要换成新的。
-        // 原版 upData 也不写 this.book —— 这里刻意加, 因为目录弹窗现在收
-        // AudioPlayShared.book 作"现行书籍"(换源后 route 快照的 bookUrl 已失效),
-        // 而目录的显示上界读 book.totalChapterNum: 单例里的书一陈旧, 新增章节就被截掉
-        this.book = book
-        // 目录已就位时重算章节计数, 否则 simulatedChapterSize 停留在
-        // 旧值(首次进入目录未就绪时为 0), 播放完 next() 静默 return → 不切下一首 (对照 origin resetData)
-        if (!chapterList.isNullOrEmpty()) {
-            chapterSize = chapterList!!.size
-            simulatedChapterSize = if (book.readSimulating()) {
-                book.simulatedTotalChapterNum()
-            } else {
-                chapterList!!.size
-            }
-        }
-        durCoverUrl?.let { postEvent(EventBus.AUDIO_COVER, it) }
-        postEvent(EventBus.AUDIO_PROGRESS, durChapterPos)
-    }
-
     /**
-     * @param source 书籍对应书源, 由调用方从书籍装载流程取得
-     * @param expectedEpoch 非空时门内校验内容代次; 不一致不改变任何状态返回 false。
-     * @param acceptKey 非空时门内先按该身份接纳内容 (换书必换代), 与 [acceptContent] 同一写块。
-     * @param resolveChapter false = 不在此处解析当前章 (交服务装载链)。
-     * @return false = 内容代次已变 (让位), 未写入任何状态。
-     */
-    suspend fun resetData(
-        book: Book,
-        source: BookSource?,
-        loadedChapterList: List<BookChapter>? = null,
-        expectedEpoch: Long? = null,
-        acceptKey: BookContentKey? = null,
-        resolveChapter: Boolean = true,
-    ): Boolean {
-        // DB 查询在门禁外完成: 门禁内的状态变更不挂起, 避免阻塞 Main 上的阻塞取锁调用
-        // 目录已在手时章节数直接用列表长度 (于后文), 不再查库
-        val chapterCount = if (loadedChapterList == null) {
-            withContext(IoDispatcher) {
-                AppDbProviders.get().bookChapterDao.getChapterCount(book.bookUrl)
-            }
-        } else 0
-        val epoch: Long? = progressWriteGate.withState {
-        if (expectedEpoch != null && contentSessionEpoch != expectedEpoch) return@withState null
-        acceptKey?.let { acceptContentLocked(it) }
-        if (acceptKey != null) inBookshelf = !book.isNotShelf
-        contentSessionEpoch++
-        progressWriteRetired = true
-        // 换书/换源只停当前播放, 服务保持存活接着装新书: 停服务会让平台在销毁回调与下一条命令
-        // 之间复用同一个服务实例, 而播放器已随销毁释放, 后续装载与起播会全部落在已释放的播放器上
-        stopPlay()
-        progressWriteRetired = false
-        status = Status.STOP
-        this.book = book
-        progressDetached = false
-        pendingChapterSelectionUrl = null
-        activeChapterUrl = null
-        readyBookKey = null
-        readyAttempt = null
-        readyChapterUrl = null
-        ReadTimeRecorder.setBook(ReadTimeRecorder.Source.AUDIO, book.name)
-        if (loadedChapterList != null) {
-            chapterList = loadedChapterList
-        } else if (chapterList?.firstOrNull()?.bookUrl != book.bookUrl) {
-            chapterList = null
-        }
-        chapterSize = chapterList?.size ?: chapterCount
-        simulatedChapterSize =
-            if (book.readSimulating()) book.simulatedTotalChapterNum() else chapterSize
-        bookSource = source
-        durChapterIndex = book.durChapterIndex
-        durChapterPos = book.durChapterPos
-        durPlayUrl = ""
-        durAudioSize = 0
-        directUrl = null
-        directTitle = null
-        postEvent(EventBus.AUDIO_BUFFER_PROGRESS, 0)
-        contentSessionEpoch
-        } ?: return false
-        // resolveChapter 可能查库, 放到门禁外; 内容会话已换代则丢弃这次解析
-        if (resolveChapter) upDurChapter(epoch)
-        return true
-    }
-
-    /**
-     * 目录到货后同步章节计数 (对齐 [resetData] 语义, 参照 ReadBook.updateChapterList)。
+     * 目录重排后按章址把当前播放索引同步到新目录 (追更/重扫/换源的按 url 映射)。
      *
-     * 进入播放页时若 DB 无目录, [resetData] 只能把 simulatedChapterSize 算到 0,
-     * 切章按钮可用性与 skipTo 边界会永久失效; 异步回源成功后必须调用本函数重算。
-     */
-    fun updateChapterList(list: List<BookChapter>) = progressWriteGate.withStateBlocking {
-        updateChapterListLocked(list)
-    }
-
-    /** 目录加载后只发布列表, 不重算计数 (upData 的复用判定依赖旧 chapterSize)。 */
-    fun applyLoadedChapterList(list: List<BookChapter>?) = progressWriteGate.withStateBlocking {
-        chapterList = list
-    }
-
-    /** 调用方已持 owner 门禁时使用。 */
-    fun updateChapterListLocked(list: List<BookChapter>) {
-        val cur = book ?: return
-        // 换书竞态防护: 目录与当前书不匹配时忽略 (对齐 resetData 的 bookUrl 校验),
-        // 防旧书回源协程晚到污染新书的计数/目录
-        if (list.firstOrNull()?.bookUrl != cur.bookUrl) return
-        val currentUrl = activeChapterUrl ?: durChapter?.url
-        if (currentUrl != null && list.none { it.url == currentUrl }) {
-            // 目录交换后当前媒体已不在新目录: 旧会话不再落库进度。
-            // 之后 URL 再出现也不能自动解除 detach, 只有新媒体的真实 READY 才恢复。
-            progressDetached = true
-        }
-        chapterList = list
-        chapterSize = list.size
-        // 模拟追读按日解锁章节数 (与 resetData 一致)
-        simulatedChapterSize = if (cur.readSimulating()) {
-            cur.simulatedTotalChapterNum()
-        } else {
-            list.size
-        }
-    }
-
-    /**
-     * 目录重排后按章址把当前播放索引同步到新目录 (目录更新按 url 映射新旧 index)。
-     *
-     * 当前章址不在新目录时保持当前媒体不动, 只标记不再落库进度 (旧章已从目录删除):
-     * 关闭后重新打开读已重置的第一可播放章与章内位置。
+     * 当前章址不在新目录: 保持索引不动, 与上游一致 (换源换了另一套章节就沿用同一序号)。
      */
     fun syncActiveChapterIndex() {
         val currentUrl = activeChapterUrl ?: durChapter?.url ?: return
         val list = chapterList ?: return
         val mapped = list.indexOfFirst { it.url == currentUrl }
-        if (mapped < 0) {
-            progressDetached = true
-            return
-        }
+        if (mapped < 0) return
+        val changed = durChapterIndex != mapped
         durChapterIndex = mapped
         durChapter = list[mapped]
-        activeChapterUrl = currentUrl
         book?.durChapterIndex = mapped
+        // 章序变了要发副标题: 界面在同一事件里重算副标题与"上一章/下一章"可用性,
+        // 否则目录重排后按钮仍按旧顺序显示 (本可点却被禁用)
+        // 不在此提升 activeChapterUrl: 活动章身份只由真实 READY (onSessionReady) 写,
+        // 否则刚解析出地址、媒体还没就绪的章会被当成"正在播", 之后重选同章被跳过而停在失败态
+        if (changed) postEvent(EventBus.AUDIO_SUB_TITLE, list[mapped].title)
     }
 
     /** 本地音视频书 (含媒体目录书): 目录书的一级子目录是卷, 不是可播章。 */
@@ -810,15 +925,13 @@ object AudioPlayShared {
         }
     }
 
-    suspend fun upDurChapter(expectedContentEpoch: Long? = null) {
+    suspend fun upDurChapter() {
         val book = book ?: return
         // 内存目录优先, 库兜底 (实现已收敛至 resolveChapter, 四模式共用; 原 chapterList?.get()
         // 在目录滞后于 durChapterIndex 时会抛 IndexOutOfBounds)
         val resolved = withContext(IoDispatcher) {
             resolveChapter(book, durChapterIndex, chapterList)
         }
-        // resetData 解析期间内容已换代: 旧解析结果不得覆盖新书/新源状态
-        if (expectedContentEpoch != null && contentSessionEpoch != expectedContentEpoch) return
         durChapter = resolved
         durAudioSize = durChapter?.end?.toInt() ?: 0
         val lrcKey = book.bookUrl to durChapterIndex
@@ -849,31 +962,25 @@ object AudioPlayShared {
         }
     }
 
-    /** @return false = 施加资格核验失败 (被更新选择取代), 未做任何状态变更与装载。 */
-    fun skipTo(index: Int, startPos: Int = 0, expectedGeneration: Long? = null): Boolean {
+    /** @return false = 越界/无可播章, 未做任何状态变更与装载。 */
+    fun skipTo(index: Int, startPos: Int = 0): Boolean {
         if (index !in 0..<simulatedChapterSize) return false
         val target = playableIndex(index, step = 1) ?: return false
         ReadTimeRecorder.flushAll()
-        var claimed = false
         progressWriteGate.withStateBlocking {
-            if (expectedGeneration != null) {
-                // post-commit 施加资格: 本请求仍是最新接纳才认领施加, 被更新选择取代则
-                // 不停播不写状态不清最新代次 (其提交接手施加)
-                if (tocRequestGeneration != expectedGeneration) return@withStateBlocking
-            } else {
-                // 页内选章是最新接纳者: 与提交事务同一门禁排序, 使在飞目录选章 handoff 请求失权
-                tocRequestGeneration = null
-            }
-            claimed = true
             stopPlay()
-            pendingChapterSelectionUrl = chapterList?.getOrNull(target)?.url
+            // 目标章未就绪: 清活动章身份, 旧 attempt 的迟到 READY 不得再认领
+            activeChapterUrl = null
+            readyBookKey = null
+            readyAttempt = null
+            readyChapterUrl = null
             durChapterIndex = target
             durChapterPos = startPos
+            durChapter = chapterList?.getOrNull(target)
             book?.durChapterPos = startPos
             book?.durChapterIndex = target
             durPlayUrl = ""
         }
-        if (!claimed) return false
         saveRead()
         AudioPlayCommanders.get().loadPlayUrl()
         return true
@@ -884,12 +991,14 @@ object AudioPlayShared {
         val target = playableIndex(durChapterIndex - 1, step = -1) ?: return
         ReadTimeRecorder.flushAll()
         progressWriteGate.withStateBlocking {
-            // 页内选章是最新接纳者: 与提交事务同一门禁排序, 使在飞目录选章 handoff 请求失权
-            tocRequestGeneration = null
             stopPlay()
-            pendingChapterSelectionUrl = chapterList?.getOrNull(target)?.url
+            activeChapterUrl = null
+            readyBookKey = null
+            readyAttempt = null
+            readyChapterUrl = null
             durChapterIndex = target
             durChapterPos = 0
+            durChapter = chapterList?.getOrNull(target)
             durPlayUrl = ""
             // 同步落到 book (saveRead 是 async 落库): doLoadPlayUrl 的章节作废校验
             // (chapter.index != book.durChapterIndex) 读 book 即时值, 不同步会误判新章
@@ -919,12 +1028,14 @@ object AudioPlayShared {
         }
         ReadTimeRecorder.flushAll()
         progressWriteGate.withStateBlocking {
-            // 页内选章是最新接纳者: 与提交事务同一门禁排序, 使在飞目录选章 handoff 请求失权
-            tocRequestGeneration = null
             stopPlay()
-            pendingChapterSelectionUrl = chapterList?.getOrNull(newIndex)?.url
+            activeChapterUrl = null
+            readyBookKey = null
+            readyAttempt = null
+            readyChapterUrl = null
             durChapterIndex = newIndex
             durChapterPos = 0
+            durChapter = chapterList?.getOrNull(newIndex)
             durPlayUrl = ""
             // 同步落到 book (saveRead 是 async 落库): 同 prev(), 防 doLoadPlayUrl 的
             // 章节作废校验误判 → LOADING 残留无限转圈 (对齐 skipTo 的同步写法)
@@ -940,23 +1051,16 @@ object AudioPlayShared {
      * 目录提交边界读取的活动目标: 只有本次真实 READY、书身份一致且 durChapter 与活动 URL
      * 同一章同一索引时才上报 URL+位置; 目标未就绪/索引不一致保持进度不动。
      */
-    fun tocProgress(): TocActiveProgress {
-        val key = readyBookKey
-        if (key == null || key != acceptedBookKey) return TocActiveProgress.Preserve
-        val attempt = readyAttempt ?: return TocActiveProgress.Preserve
-        val currentBook = book ?: return TocActiveProgress.Preserve
-        if (currentBook.bookUrl != key.bookUrl || currentBook.origin != key.origin) {
-            return TocActiveProgress.Preserve
-        }
-        val chapterUrl = readyChapterUrl ?: return TocActiveProgress.Preserve
-        if (activeChapterUrl != chapterUrl) return TocActiveProgress.Preserve
-        if (progressDetached) {
-            return TocActiveProgress.Reset(chapterUrl, attempt)
-        }
-        val chapter = chapterList?.firstOrNull { it.url == chapterUrl }
-            ?: return TocActiveProgress.Preserve
-        if (chapter.index != durChapterIndex) return TocActiveProgress.Preserve
-        return TocActiveProgress.Active(chapterUrl, durChapterPos, attempt)
+    fun tocProgress(): TocActiveProgress? {
+        val key = readyBookKey ?: return null
+        if (key != acceptedBookKey) return null
+        val currentBook = book ?: return null
+        if (currentBook.bookUrl != key.bookUrl || currentBook.origin != key.origin) return null
+        val chapterUrl = readyChapterUrl ?: return null
+        if (activeChapterUrl != chapterUrl) return null
+        val chapter = chapterList?.firstOrNull { it.url == chapterUrl } ?: return null
+        if (chapter.index != durChapterIndex) return null
+        return TocActiveProgress(chapterUrl, durChapterPos)
     }
 
     /**
@@ -964,9 +1068,7 @@ object AudioPlayShared {
      * 普通保存还要求没有待完成的选择意图; 交接快照只认真实旧 READY, 不受普通意图令牌影响。
      */
     fun progressSnapshot(forHandoff: Boolean = false): ChapterProgressSnapshot? =
-        progressWriteGate.snapshotBlocking(bypassSelection = forHandoff) { ticket ->
-            if (progressDetached) return@snapshotBlocking null
-            if (!forHandoff && pendingChapterSelectionUrl != null) return@snapshotBlocking null
+        progressWriteGate.snapshotBlocking {
             val key = readyBookKey
             if (key == null || key != acceptedBookKey) return@snapshotBlocking null
             val currentBook = book ?: return@snapshotBlocking null
@@ -986,8 +1088,14 @@ object AudioPlayShared {
                 durChapterPos = durChapterPos,
                 chapter = chapter,
                 chapterUrl = chapterUrl,
-                stillCurrent = { !progressDetached },
-                writeTicket = ticket,
+                // 交接保存允许已让位; 普通保存还要求活动章未换
+                stillCurrent = {
+                    forHandoff || activeChapterUrl == chapterUrl
+                },
+                resolveCurrentChapter = {
+                    chapterList?.firstOrNull { it.url == chapterUrl }
+                },
+                gate = progressWriteGate,
             )
         }
 
@@ -1003,8 +1111,8 @@ object AudioPlayShared {
      * 按固定快照落库并通知书架: 只写库, 不上云 (上云由调用方按原时机另起)。
      */
     suspend fun saveReadSnapshot(snapshot: ChapterProgressSnapshot) {
-        if (progressDetached) return
-        ChapterProgressStore.save(snapshot)
+        // 落库持门禁且事务会挂起: 统一切 IO, 避免主线程持锁等待形成互等
+        withContext(IoDispatcher) { ChapterProgressStore.save(snapshot) }
         postEvent(EventBus.UP_BOOKSHELF, snapshot.book.bookUrl)
     }
 

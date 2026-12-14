@@ -252,20 +252,48 @@ object SourceHelp {
         keys.forEach { evict(it) }
     }
 
-    private suspend fun deleteBookSourceInternal(key: String) {
-        AppDbProviders.get().bookSourceDao.delete(key)
-        AppDbProviders.get().cacheDao.deleteSourceVariables(key)
-        // 对应原 SourceConfig.removeSource(key)
+    /**
+     * 书源行删除/替换在事务提交成功后的既有清理 (源配置 + 源变量缓存 + 封面/探测短时缓存)。
+     *
+     * 只在事务已提交后调用: 回滚或失败时执行会把仍存活的书源行的配置与缓存清掉。
+     */
+    private fun onBookSourceRowCommitted(key: String) {
+        // 对应原 SourceConfig.removeSource(key) + AppCacheManager.clearSourceVariables()
         SourceHelpAccessors.get().onBookSourceDeleted(key)
         evict(key)
     }
 
     suspend fun deleteBookSource(key: String) {
-        deleteBookSourceInternal(key)
-        // 对应原 AppCacheManager.clearSourceVariables() (onBookSourceDeleted 已含,
-        // 但原 deleteBookSource 调用 Internal 后再调 clearSourceVariables, 与 deleteBookSourcesByKeys
-        // 在事务后统一调 onBookSourcesDeleted 含 clearSourceVariables 的语义一致,
-        // 这里 onBookSourceDeleted 已涵盖, 无需重复调用)
+        // 行与该源变量表在同一事务内删除, 提交成功后再做配置/缓存清理
+        AppDbProviders.get().runInTransactionSuspending {
+            AppDbProviders.get().bookSourceDao.delete(key)
+            AppDbProviders.get().cacheDao.deleteSourceVariables(key)
+        }
+        onBookSourceRowCommitted(key)
+    }
+
+    /**
+     * 书源编辑保存的行替换: 同一事务内删旧行 (改 URL 时连同旧 URL 的源变量) 并写入新行 (同址即 REPLACE 覆盖)。
+     *
+     * 原保存路径先 [deleteBookSource] 再 insert: 插入失败会永久丢掉旧行与配置; 现在行改动原子完成,
+     * 附属清理只在提交成功后执行。
+     */
+    suspend fun saveBookSource(oldSource: BookSource?, source: BookSource) {
+        val db = AppDbProviders.get()
+        val replacedUrl = oldSource?.bookSourceUrl?.takeIf { it != source.bookSourceUrl }
+        db.runInTransactionSuspending {
+            if (replacedUrl != null) {
+                db.bookSourceDao.delete(replacedUrl)
+                db.cacheDao.deleteSourceVariables(replacedUrl)
+            }
+            db.bookSourceDao.insert(source)
+        }
+        if (replacedUrl != null) {
+            // 旧 URL 已不存在: 走整源删除的既有清理
+            onBookSourceRowCommitted(replacedUrl)
+        }
+        // 行内容已重写 (含同址改规则): 封面链路的短时源缓存按新 URL 失效
+        evict(source.bookSourceUrl)
     }
 
     suspend fun enableSource(key: String, type: Int, enable: Boolean) {

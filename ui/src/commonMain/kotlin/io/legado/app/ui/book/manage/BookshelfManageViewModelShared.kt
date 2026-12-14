@@ -14,9 +14,11 @@ import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.toast.Toasters
+import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.book.manage.BookshelfManagePlatformProviders.get
 import io.legado.app.ui.compose.platform.syncGetString
+import io.legado.app.ui.root.toRouteRef
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -250,10 +252,8 @@ class BookshelfManageViewModelShared(
      *    - `WebBook.preciseSearchAwait` 精确搜索书籍, 失败记录 AppLog 并跳过;
      *    - tocUrl 为空时 `WebBook.getBookInfoAwait` 取详情, 失败记录 AppLog 并跳过;
      *    - `WebBook.getChapterListAwait` 取目录, 失败记录 AppLog 并跳过; 成功则:
-     *      * `platform.migrateBook(book, newBook, toc)` 迁移进度/分组/自定义字段
-     *        (替代原 `book.migrateTo(newBook, toc)`, 行为等价);
-     *      * `book.removeType(BookType.updateError)` 清更新错误标记;
-     *      * `appDb.bookDao.insert(newBook)` + `appDb.bookChapterDao.insert(*toc)`;
+     *      * 经 [BookSessionStore.withBook] 取该书会话, 调 `changeSource(source, newBook, toc)`
+     *        统一完成迁移、事务落库、转绑与发布, 调用方不再自行整行写/插章节;
      *    - `delay(changeSourceDelay)` 限速 (避免被源封禁, 与原一致)。
      * 3. onStart 推送 batchChangeSourceState=true (Activity 显示 waitDialog);
      *    onFinally 推送 false (Activity 隐藏 waitDialog)。
@@ -287,10 +287,9 @@ class BookshelfManageViewModelShared(
                     .onFailure {
                         AppLog.put("获取目录出错\n${it.message}", it, true)
                     }.getOrNull()?.let { toc ->
-                        platform.migrateBook(book, newBook, toc)
-                        book.removeType(BookType.updateError)
-                        appDb.bookDao.insert(newBook)
-                        appDb.bookChapterDao.insert(*toc.toTypedArray())
+                        BookSessionStore.withBook(book.toRouteRef()) {
+                            it.changeSource(source, newBook, toc)
+                        }
                     }
                 delay(changeSourceDelay)
             }

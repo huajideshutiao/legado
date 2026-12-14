@@ -24,8 +24,8 @@ import io.legado.app.model.analyzeRule.AnalyzeRuleCore
 import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.audio.AudioPlayManager.Companion.NO_SEEK
 import io.legado.app.model.chapter.ChapterLoadingGuard
-import io.legado.app.model.chapter.ChapterTocUpdater
 import io.legado.app.model.chapter.updateResourceUrl
+import io.legado.app.model.session.BookSession
 import io.legado.app.model.webBook.WebBook.getContentAwait
 import io.legado.app.utils.postEvent
 import kotlinx.coroutines.CoroutineScope
@@ -97,20 +97,18 @@ class AudioPlayManager(
     private var cacheBypassKey: String? = null
 
     /**
-     * 目录自动更新 (四模式共用 [ChapterTocUpdater])。
+     * 播到目录尾部时检查目录有无新章 (四模式共用 [BookSession.autoUpdateToc])。
      *
      * 原版音频侧没有这一步: 追更书播到内存目录最后一章就停, 不会去看有没有新章
-     * (文字/漫画都有 upToc), 属缺陷, 此处补齐。
+     * (文字/漫画都有 upToc), 属缺陷, 此处补齐。载体归内容会话: 只请求, 目录更新由
+     * 会话状态观察一次接纳 (见 [AudioPlayShared.openPlayback]); 会话已解绑则不请求。
+     *
+     * @param force 跳过 canUpdate / 剩余章数 / 节流三重守卫
      */
-    private val tocUpdater = ChapterTocUpdater(
-        scope = scope,
-        onUpdated = { _, chapters ->
-            // 发布资格由 upToc 创建时的不可变内容会话 owner 核验; 这里不读每次切章/暂停
-            // 都会变化的 contentGeneration。
-            AudioPlayShared.updateChapterListLocked(chapters)
-            AudioPlayShared.syncActiveChapterIndex()
-        },
-    )
+    fun upToc(force: Boolean = false) {
+        AudioPlayShared.playbackSession()
+            ?.autoUpdateToc(AudioPlayShared.durChapterIndex, force)
+    }
 
     /**
      * 进行中的 seek: 目标 / 出发位置 / 触发时刻, 同一份不可变快照原子发布。
@@ -522,38 +520,6 @@ class AudioPlayManager(
             }
         }
         chapterLoad.casUpdate { it.copy(job = load) }
-    }
-
-    /**
-     * 播到目录尾部时检查目录有无新章 (四模式共用 [ChapterTocUpdater])。
-     *
-     * @param force 跳过 canUpdate / 剩余章数 / 节流三重守卫
-     */
-    fun upToc(force: Boolean = false) {
-        val book = AudioPlayShared.book ?: return
-        val requestSession = AudioPlayShared.contentSessionEpoch
-        tocUpdater.upToc(
-            book = book,
-            bookSource = AudioPlayShared.bookSource,
-            chapterSize = AudioPlayShared.chapterSize,
-            durChapterIndex = AudioPlayShared.durChapterIndex,
-            force = force,
-            activeProgress = {
-                // 在提交边界现读活动目标: 同内容会话内切章后也按最新 READY 定位。
-                AudioPlayShared.tocProgress().takeIf {
-                    val current = AudioPlayShared.book
-                    current != null && current.bookUrl == book.bookUrl &&
-                        current.origin == book.origin
-                }
-            },
-            requestOwner = {
-                val current = AudioPlayShared.book
-                AudioPlayShared.contentSessionEpoch == requestSession &&
-                    current != null && current.bookUrl == book.bookUrl &&
-                    current.origin == book.origin
-            },
-            activeGate = { AudioPlayShared.progressGate() },
-        )
     }
 
     /**

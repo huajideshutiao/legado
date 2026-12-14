@@ -2,6 +2,7 @@ package io.legado.app.ui.route
 
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -16,7 +17,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.BookStorageProviders
-import io.legado.app.help.book.isNotShelf
+import io.legado.app.help.book.isRss
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.bookmark.BookmarkDialog
 import io.legado.app.ui.book.bookmark.BookmarkExporter
@@ -30,12 +31,18 @@ import io.legado.app.ui.compose.platform.AppBackHandler
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.AppRoute
+import io.legado.app.ui.root.BookContentKey
+import io.legado.app.ui.root.BookRef
+import io.legado.app.ui.root.ChapterSelection
 import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.OnRouteLifecycle
 import io.legado.app.ui.root.RouteResultPayload
 import io.legado.app.ui.root.TocSelectionKind
 import io.legado.app.ui.root.asBook
+import io.legado.app.ui.root.contentKey
 import io.legado.app.ui.root.toReadRoute
+import io.legado.app.ui.root.toRouteRef
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.utils.FlowBus
 import kotlinx.coroutines.launch
@@ -55,27 +62,72 @@ fun TocRoute(
     // 栈顶订阅: 目录页搜索拦截只在目录是栈顶时生效 (从搜索结果打开新阅读器后返回键
     // 不被不可见目录页吞掉, 否则第一下返回静默退出搜索, 第二下才退出阅读器)
     val backStack by navigator.backStack.collectAsState()
-    // asBook() 每次 copy() 新实例, remember(route) 固定后 LaunchedEffect(book) 只在换路由时重启
+    // asBook() 每次 copy() 新实例, remember(route) 固定后只在换路由时重启
     val book = remember(route) { route.book.asBook() }
     val resultKey = entry.resultKey
     TocContent(
         book = book,
+        bookRef = route.book,
         navigator = navigator,
         onBack = { navigator.pop() },
         isTopEntry = backStack.lastOrNull()?.id == entry.id,
-        onOpenChapter = { _, chapterIndex, chapterPos, _, selectionKind ->
+        onOpenChapter = { _, _, _, _, _ -> },
+        // 目录内部把点击时的实际书、真实章址和当次目录一并交给宿主; 外层不再摸不可见的模型
+        onOpenChapterResolved = { actualBook, _, chapterIndex, chapterPos, _, chapterUrl, selectionKind ->
+            val actualChapterUrl = chapterUrl?.takeIf { it.isNotBlank() }
             if (resultKey != null) {
                 navigator.pop(
                     payload = RouteResultPayload.Toc(
                         chapterIndex = chapterIndex,
                         chapterPos = chapterPos,
                         selectionKind = selectionKind,
+                        chapterUrl = actualChapterUrl,
+                        bookKey = BookContentKey(actualBook.bookUrl, actualBook.origin),
                     )
                 )
             } else {
-                // 按书类型分流 (对照原版 startReadActivity 的 when(book.isAudio/isVideo/isImage/isRss));
-                // 上一版写死 AppRoute.Reader → RSS/漫画/音视频书会被错开成文本阅读器
-                navigator.push(route.book.toReadRoute(chapterIndex, chapterPos))
+                // 直接打开阅读页的旧入口 (无回传宿主): 仍按实际点击书型分流
+                val targetRef = actualBook.sessionCopy().toRouteRef()
+                if (actualBook.isRss) {
+                    navigator.push(
+                        targetRef.toReadRoute(
+                            tocSelection = actualChapterUrl?.let {
+                                ChapterSelection(
+                                    bookKey = BookContentKey(actualBook.bookUrl, actualBook.origin),
+                                    chapterUrl = it,
+                                    position = chapterPos,
+                                )
+                            },
+                        )
+                    )
+                } else if (selectionKind == TocSelectionKind.Chapter) {
+                    if (actualChapterUrl != null) {
+                        navigator.push(
+                            targetRef.toReadRoute(
+                                tocSelection = ChapterSelection(
+                                    bookKey = BookContentKey(actualBook.bookUrl, actualBook.origin),
+                                    chapterUrl = actualChapterUrl,
+                                    position = chapterPos,
+                                )
+                            )
+                        )
+                    } else {
+                        // 章对象缺地址时退回旧 index+pos 语义, 不能点了不打开
+                        navigator.push(
+                            targetRef.toReadRoute(
+                                chapterIndex = chapterIndex,
+                                chapterPos = chapterPos,
+                            )
+                        )
+                    }
+                } else {
+                    navigator.push(
+                        targetRef.toReadRoute(
+                            chapterIndex = chapterIndex,
+                            chapterPos = chapterPos,
+                        )
+                    )
+                }
             }
         },
         // 目录规则应用由 TocContent 内部完成 (对照原版 TocActivity.upBookAndToc), 路由无额外动作
@@ -157,29 +209,44 @@ fun TocContent(
     onTocRegexChanged: (book: Book, tocRegex: String) -> Unit = { _, _ -> },
     // 目录页是否栈顶: 非栈顶时搜索返回拦截失效 (防不可见目录页吞掉压栈页面的返回键)
     isTopEntry: Boolean = true,
+    // 路由形态传入原 BookRef (保留搜索书身份); 弹窗/直接调用默认按 Book 建快照
+    bookRef: BookRef? = null,
+    // 目录内部解析出的点击上下文: 实际书 + 真实章址; 供路由结果冻结身份
+    onOpenChapterResolved: ((
+        book: Book,
+        chapter: BookChapter?,
+        chapterIndex: Int,
+        chapterPos: Int,
+        chapters: List<BookChapter>,
+        chapterUrl: String?,
+        selectionKind: TocSelectionKind,
+    ) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
-    val screenModel = remember(book.bookUrl) {
+    val modelBookRef = remember(bookRef, book.bookUrl, book.origin) {
+        bookRef ?: book.toRouteRef()
+    }
+    val screenModel = remember(book.bookUrl, book.origin) {
         TocScreenModel(getChapterFiles = { b ->
             BookStorageProviders.get().getChapterFiles(b).toSet()
         })
     }
     val state by screenModel.state.collectAsState()
     val waitDialogVisible by screenModel.waitDialog.collectAsState()
-    // 释放 ScreenModel 的协程 (对照 screenModelStore.onCleared), 挂"在栈期间" (STARTED):
-    // 目录页被压栈时 (如选中章节跳阅读) 不释放, 对照原版目录 Activity 存活
+    // 释放 ScreenModel 的协程与 Session 绑定。路由页在离栈时, 弹窗在组合移除时都要解绑;
+    // onCleared 幂等, 两处同时命中只释放一次。
     OnRouteLifecycle(onLeave = { screenModel.onCleared() })
+    DisposableEffect(screenModel) {
+        onDispose { screenModel.onCleared() }
+    }
 
     // TXT 目录规则对话框显隐 (对照原版 TxtTocRuleDialog: 全高底部弹窗, 基于当前生效规则)
     var showTocRegexDialog by remember { mutableStateOf(false) }
 
-    // 初始化书籍数据: 只按 bookUrl 重启——弹窗形态下 book 参数随阅读页书籍状态变化产生新
-    // 实例 (如目录选章节后 dur 更新), 若按实例重启会反复触发 setBook 全量刷新 → 列表重置/
-    // 滚动/闪烁; 对照原版目录 Activity 打开期间书籍数据变化不重置目录列表。
-    // 各宿主必须传阅读器/播放器的现行书籍 (不是路由快照), 否则当前章高亮、滚动定位与
-    // totalChapterNum 截断都停在进页时的旧值
-    LaunchedEffect(book.bookUrl) {
-        screenModel.dispatch(TocUiEvent.SetBook(book))
+    // 书籍数据只按目标内容身份绑定一次; 弹窗形态下 book 实例随阅读进度变化时,
+    // Session 已发布最新已接纳书, 不能按实例重建目录模型 (会重置列表/滚动/折叠)。
+    LaunchedEffect(screenModel, modelBookRef.contentKey) {
+        screenModel.bind(modelBookRef)
     }
 
     // 对照 Activity.observeLiveBus: SAVE_CONTENT 事件触发 cacheFileNames 增量更新
@@ -200,18 +267,42 @@ fun TocContent(
     var showLogDialog by remember { mutableStateOf(false) }
     var editingBookmark by remember { mutableStateOf<Bookmark?>(null) }
 
-    val actions = remember(screenModel, scope, onBack, onOpenChapter, onTocRegexChanged) {
+    val actions = remember(screenModel, scope, onBack, onOpenChapter, onOpenChapterResolved, onTocRegexChanged) {
         object : TocUiActions {
+            private fun emitOpenChapter(
+                chapter: BookChapter?,
+                chapterIndex: Int,
+                chapterPos: Int,
+                chapters: List<BookChapter>,
+                selectionKind: TocSelectionKind,
+            ) {
+                val resolved = onOpenChapterResolved
+                if (resolved != null) {
+                    resolved(
+                        screenModel.state.value.book ?: book,
+                        chapter,
+                        chapterIndex,
+                        chapterPos,
+                        chapters,
+                        chapter?.url,
+                        selectionKind,
+                    )
+                } else {
+                    onOpenChapter(chapter, chapterIndex, chapterPos, chapters, selectionKind)
+                }
+            }
+
             override fun onBack() {
                 onBack()
             }
 
             // 章节点击: 回传真实章对象 + 定位 + 当次目录快照 (弹窗关闭由宿主 onOpenChapter 处理)
             override fun openChapter(chapter: BookChapter) {
-                onOpenChapter(
+                // 回传完整目录: 搜索/模拟追读只裁剪展示, 展示结果不得当作目录发布
+                emitOpenChapter(
                     chapter,
                     chapter.index, 0,
-                    screenModel.state.value.chapters,
+                    screenModel.state.value.fullChapters,
                     TocSelectionKind.Chapter,
                 )
             }
@@ -228,24 +319,9 @@ fun TocContent(
                 screenModel.dispatch(TocUiEvent.ToggleVolume(volume))
             }
 
-            // 反转章节列表: 重排 index 后 dispatch, 并持久化 (对照原版 TocViewModel.reverseToc)
+            // 反转章节列表: 解析/重编号/持久化全部交给 Session, 这里只发请求
             override fun reverseChapterList() {
-                val current = screenModel.state.value.chapters
-                if (current.isEmpty()) return
-                // 产出副本, 不就地改 index: 这些 BookChapter 实例是经 IntentData 从
-                // 阅读器/播放器内存目录交接过来的同一批对象, 就地改 .index 会让它们的
-                // "列表下标 ↔ chapter.index" 映射整体翻转 (列表顺序没动而 index 全反),
-                // 之后阅读器按下标取章全部错位 (原版 ChapterListFragment 同样就地改, 是上游缺陷)
-                val reversed = current.reversed().mapIndexed { i, c -> c.copy(index = i) }
-                screenModel.dispatch(TocUiEvent.ReverseChapterList(reversed))
-                val curBook = screenModel.state.value.book ?: return
-                curBook.config.reverseToc = !curBook.config.reverseToc
-                scope.launch {
-                    val db = AppDbProviders.get()
-                    // 未入架的书不落库 (books 行都没有), UI 已由上面 dispatch 反转
-                    if (curBook.isNotShelf) return@launch
-                    db.bookChapterDao.insert(*reversed.toTypedArray())
-                }
+                screenModel.reverseChapterList()
             }
 
             // 切换净化标题开关: AppConfig 写回与 state 同步由 ScreenModel 内部完成 (对照 Activity)
@@ -258,11 +334,9 @@ fun TocContent(
                 screenModel.dispatch(TocUiEvent.ToggleCountWords)
             }
 
-            // 翻转拆分长章节开关并重载 TOC (对照 Activity.upBookAndToc + viewModel.upBookTocRule)
+            // 翻转拆分长章节开关: 只发起一次 Session 规则解析, 不在此改书实体
             override fun toggleSplitLongChapter() {
-                val curBook = screenModel.state.value.book ?: return
-                curBook.config.splitLongChapter = !curBook.config.splitLongChapter
-                screenModel.dispatch(TocUiEvent.UpBookTocRule(curBook))
+                screenModel.toggleSplitLongChapter()
             }
 
             // 弹起 TXT 目录规则对话框 (对照原版 TxtTocRuleDialog)
@@ -301,10 +375,14 @@ fun TocContent(
             // 书签点击: 按书签章 index 从当前目录取真实章对象回传 (原 index/pos 语义不变;
             // 章已不在当前目录时传 null, 宿主按 index 自行回退解析, 与原 index 直传行为一致)
             override fun openBookmark(bookmark: Bookmark) {
-                onOpenChapter(
-                    screenModel.state.value.chapters.firstOrNull { it.index == bookmark.chapterIndex },
+                val st = screenModel.state.value
+                // 只回传完整目录: 展示列表被搜索/模拟追读裁剪过, 当目录发布会把库目录改小。
+                // 拿不到完整目录时交空表, 宿主因此不发布目录, 只按序号定位
+                val full = st.fullChapters.takeIf { it.isNotEmpty() } ?: emptyList()
+                emitOpenChapter(
+                    full.firstOrNull { it.index == bookmark.chapterIndex },
                     bookmark.chapterIndex, bookmark.chapterPos,
-                    screenModel.state.value.chapters,
+                    full,
                     TocSelectionKind.Bookmark,
                 )
             }
@@ -358,10 +436,12 @@ fun TocContent(
             navigator = navigator,
             onTocRegexResult = { tocRegex ->
                 showTocRegexDialog = false
-                // 对照原版 TocActivity.onTocRegexDialogResult: book.tocUrl = tocRegex + upBookAndToc
-                curBook.tocUrl = tocRegex
-                screenModel.dispatch(TocUiEvent.UpBookTocRule(curBook))
-                onTocRegexChanged(curBook, tocRegex)
+                // 规则只经 Session 解析一次; 成功后才通知宿主按新目录重排
+                val splitLongChapter = curBook.config.splitLongChapter
+                scope.launch {
+                    val applied = screenModel.applyTocRule(tocRegex, splitLongChapter)
+                    if (applied != null) onTocRegexChanged(applied, tocRegex)
+                }
             },
             onDismiss = { showTocRegexDialog = false },
         )

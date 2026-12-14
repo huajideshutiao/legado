@@ -38,8 +38,6 @@ private const val PRE_DOWNLOAD_DELAY_MS = 1000L
  *
  * @param scope 触发用作用域 (读配置 / 调 upToc)
  * @param downloadScope 下载任务作用域 (独立于 UI, 取消粒度按整批)
- * @param guard 装载守卫; 传 null 表示下载底层自带并发去重 (文字走 CacheBookShared 的
- *   onDownloadSet, 不占本守卫的标记 —— 其完成回调不经宿主, 占了无处释放会永久堵住该章)
  * @param preDownloadNum 预下载章数配置读取 (`AppConfig.preDownloadNum`)
  * @param chapterSize 目录长度
  * @param durChapterIndex 当前章序号
@@ -48,13 +46,11 @@ private const val PRE_DOWNLOAD_DELAY_MS = 1000L
  * @param resolveChapter index → 章节实体 (内存优先库兜底, 见 [resolveChapter])
  * @param hasContent 本地缓存是否已有该章正文
  * @param syncFailCount 从下载底层回填失败次数 (文字: CacheBookShared.errorDownloadMap)
- * @param download 实际下载 (带 [semaphore] 限流); 非空 [ChapterLoadingGuard.LoadLease] 由本类
- *   原子取得, 取得方负责在结果处理完后归还
+ * @param download 实际下载 (带 [semaphore] 限流); 章节占用由调用方自己抢/还, 本类只负责调度
  */
 class ChapterPreDownloader(
     private val scope: CoroutineScope,
     private val downloadScope: CoroutineScope,
-    private val guard: ChapterLoadingGuard?,
     private val preDownloadNum: () -> Int,
     private val chapterSize: () -> Int,
     private val durChapterIndex: () -> Int,
@@ -63,7 +59,7 @@ class ChapterPreDownloader(
     private val resolveChapter: suspend (index: Int) -> BookChapter?,
     private val hasContent: suspend (chapter: BookChapter) -> Boolean,
     private val syncFailCount: ((chapter: BookChapter) -> Int?)? = null,
-    private val download: suspend (chapter: BookChapter, semaphore: Semaphore, lease: ChapterLoadingGuard.LoadLease?) -> Unit,
+    private val download: suspend (chapter: BookChapter, semaphore: Semaphore) -> Unit,
 ) {
     private val semaphore = Semaphore(PRE_DOWNLOAD_CONCURRENCY)
     private var task: Job? = null
@@ -175,8 +171,6 @@ class ChapterPreDownloader(
         syncFailCount?.invoke(chapter)?.let { failChapters[index] = it }
         if ((failChapters[index] ?: 0) >= PRE_DOWNLOAD_MAX_FAIL) return
         delay(PRE_DOWNLOAD_DELAY_MS)
-        // 装载标记与租约同一临界区取得; 没有守卫 (文字模式) 时租约为空, 由底层自带去重
-        val lease = if (guard == null) null else guard.tryAddLeased(index) ?: return
-        download(chapter, semaphore, lease)
+        download(chapter, semaphore)
     }
 }

@@ -9,6 +9,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.ConcurrentException
 import io.legado.app.help.FileUtilsCommon
+import io.legado.app.help.book.BookChapterLoader
 import io.legado.app.help.book.BookHelpProviders
 import io.legado.app.help.book.BookHelpShared
 import io.legado.app.help.book.BookStorageProviders
@@ -30,7 +31,6 @@ import io.legado.app.model.analyzeRule.AnalyzeUrlFactories
 import io.legado.app.model.video.VideoMediaParser
 import io.legado.app.model.webBook.WebBook.getContentAwait
 import io.legado.app.model.webBook.WebBook.getBookInfoAwait
-import io.legado.app.model.webBook.WebBook.getChapterListAwait
 import io.legado.app.utils.concurrent.newConcurrentMap
 import io.legado.app.utils.concurrent.newConcurrentSet
 import io.legado.app.utils.systemCurrentTimeMillis
@@ -434,11 +434,12 @@ object CacheBookShared {
 
         /**
          * 缓存前的目录保障 (对照 app 端 CacheBookService.addDownloadData 的目录为空分支):
-         * 章节为空时先拉详情页补目录地址, 再拉目录批量落库; 检查记录只 PATCH
-         * lastCheckTime/totalChapterNum 列, 整行 update 会冲掉缓存期间并发写入的其他字段。
+         * 章节为空时先拉详情页补全目录地址, 再经 [BookChapterLoader.fetchCatalog] 取目录;
+         * 只在库目录仍为空时由 [BookChapterLoader.commitCatalog] 统一提交 (onlyIfEmpty),
+         * 不覆盖等待期间其他流程已写入的目录/元数据。
          *
          * 失败时本方法自行收尾 ([failToc]): 复位加载中标记并把模型移出下载池, 各端调用点
-         * 只需放弃本次入队。
+         * 只需放弃本次入队; 取消同样先收尾再原样重抛。
          *
          * @return false=拉取失败 (该书的下载任务已在收尾中移除)
          */
@@ -446,45 +447,67 @@ object CacheBookShared {
             val chapterCount = AppDbProviders.get().bookChapterDao.getChapterCount(book.bookUrl)
             if (chapterCount > 0) return true
             setLoading()
-            tocEnsureMutex.withLock {
-                val name = book.name
-                if (book.tocUrl.isEmpty()) {
-                    runCatching {
-                        getBookInfoAwait(bookSource, book)
-                    }.onFailure {
+            try {
+                tocEnsureMutex.withLock {
+                    val name = book.name
+                    val oldBook = book.copy()
+                    var updateInfo = false
+                    if (book.tocUrl.isEmpty()) {
+                        try {
+                            getBookInfoAwait(bookSource, book)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            book.lastCheckTime = systemCurrentTimeMillis()
+                            AppDbProviders.get().bookDao.updateLastCheckTime(
+                                book.bookUrl,
+                                book.lastCheckTime,
+                                book.totalChapterNum
+                            )
+                            AppLog.put("《$name》目录为空且加载详情页失败\n${e.message}", e, false)
+                            return failToc()
+                        }
+                        updateInfo = true
+                    }
+                    val toc = try {
+                        BookChapterLoader.fetchCatalog(book, bookSource)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        if (book.totalChapterNum > 0) {
+                            book.totalChapterNum = 0
+                        }
                         book.lastCheckTime = systemCurrentTimeMillis()
-                        // 只 PATCH 检查记录列; 整行 update 会冲掉缓存期间并发写入的其他字段
                         AppDbProviders.get().bookDao.updateLastCheckTime(
                             book.bookUrl,
                             book.lastCheckTime,
                             book.totalChapterNum
                         )
-                        AppLog.put("《$name》目录为空且加载详情页失败\n${it.message}", it, false)
+                        AppLog.put("《$name》目录为空且加载目录失败\n${e.message}", e, false)
+                        return failToc()
+                    }
+                    try {
+                        BookChapterLoader.commitCatalog(
+                            oldBook = oldBook,
+                            book = book,
+                            chapters = toc,
+                            updateInfo = updateInfo,
+                            source = bookSource,
+                            onlyIfEmpty = true,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        AppLog.put("《$name》目录为空且提交目录失败\n${e.message}", e, false)
                         return failToc()
                     }
                 }
-                getChapterListAwait(bookSource, book).onFailure {
-                    if (book.totalChapterNum > 0) {
-                        book.totalChapterNum = 0
-                    }
-                    book.lastCheckTime = systemCurrentTimeMillis()
-                    // 只 PATCH 检查记录列; 整行 update 会冲掉缓存期间并发写入的其他字段
-                    AppDbProviders.get().bookDao.updateLastCheckTime(
-                        book.bookUrl,
-                        book.lastCheckTime,
-                        book.totalChapterNum
-                    )
-                    AppLog.put("《$name》目录为空且加载目录失败\n${it.message}", it, false)
-                    return failToc()
-                }.getOrNull()?.let { toc ->
-                    AppDbProviders.get().bookChapterDao.insert(*toc.toTypedArray())
-                }
-                // 只 PATCH 检查记录列; 整行 update 会冲掉缓存期间并发写入的其他字段
-                AppDbProviders.get().bookDao.updateLastCheckTime(
-                    book.bookUrl,
-                    book.lastCheckTime,
-                    book.totalChapterNum
-                )
+            } catch (e: CancellationException) {
+                failToc()
+                throw e
+            } catch (e: Throwable) {
+                failToc()
+                throw e
             }
             return true
         }

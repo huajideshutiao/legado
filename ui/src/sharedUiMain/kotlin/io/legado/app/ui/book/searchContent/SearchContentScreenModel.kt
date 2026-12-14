@@ -7,6 +7,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
+import io.legado.app.model.session.BookSessionStore
 import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.screenModelScope
 import kotlinx.coroutines.CancellationException
@@ -80,7 +81,7 @@ class SearchContentScreenModel(
      * @param searchResultList 路由参数携带的已有搜索结果，用于恢复列表。
      * @param position 当前选中结果索引。
      * @param searchWord 当前搜索词。
-     * @param book 当前书籍 (阅读页全文搜索入口经 BookRef 传入; null 回落 IntentData.book)。
+     * @param book 阅读页经 BookRef 传入的书籍种子。
      */
     fun init(
         searchResultList: List<SearchResult>?,
@@ -243,6 +244,7 @@ class SearchContentScreenModel(
     override fun onCleared() {
         searchJob?.cancel()
         initJob?.cancel()
+        BookSessionStore.release(shared)
         scope.cancel()
     }
 }

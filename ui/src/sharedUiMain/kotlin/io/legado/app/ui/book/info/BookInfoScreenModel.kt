@@ -6,8 +6,6 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
-import io.legado.app.help.book.BookChapterLoader
-import io.legado.app.help.book.addType
 import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalTxt
@@ -15,33 +13,36 @@ import io.legado.app.help.book.isMediaDirBook
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.isRemoteVideo
 import io.legado.app.help.book.isType
-import io.legado.app.help.book.isWebFile
-import io.legado.app.help.book.removeType
-import io.legado.app.help.book.updateTo
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.toast.Toasters
 import io.legado.app.lib.webdav.ObjectNotFoundException
-import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.fileBook.FileBookProviders
 import io.legado.app.model.fileBook.FileBookRemoteImportShared
 import io.legado.app.model.fileBook.RemoteDirMetadata
-import io.legado.app.model.webBook.WebBook
+import io.legado.app.model.session.BookSession
+import io.legado.app.model.session.BookSessionState
+import io.legado.app.model.session.BookSessionStore
+import io.legado.app.ui.root.AppRoute
+import io.legado.app.ui.root.BookContentKey
+import io.legado.app.ui.root.BookRef
 import io.legado.app.ui.root.ImportStageOwner
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.ScreenModel
-import io.legado.app.ui.root.AppRoute
+import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.screenModelScope
+import io.legado.app.ui.root.toRouteRef
 import io.legado.app.ui.widget.dialog.WaitDialogHandle
 import io.legado.app.utils.ConvertUtils
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.incrementAndFetch
+import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.atomicfu.atomic
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,20 +53,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.error_get_book_info
-import legado.ui.generated.resources.error_get_chapter_list
-import legado.ui.generated.resources.error_no_source
+import legado.ui.generated.resources.error_load_toc
 import legado.ui.generated.resources.lasted_show
+import legado.ui.generated.resources.no_group
 import org.jetbrains.compose.resources.getString
 
 /**
  * 书籍详情页 shared ScreenModel: 托管 [BookInfoUiState]。
  *
- * app 端 [BookInfoActivity] 观察 ViewModel LiveData 后通过 [dispatch] 推入状态;
- * 桌面/iOS 端可直接构造本类复用。派生状态 (isLandscape/useDevFeat/isDarkTheme/menuState)
- * 由宿主在 Composition 时经 [BookInfoUiState.copy] 覆盖, 不走 dispatch。
+ * 页面数据以绑定到本实例的 [BookSession] 为唯一业务来源：本类只把已接纳书的
+ * book/source/chapters/inBookshelf 映射到展示状态，页面动作仍经 Session 提交。
  */
 @OptIn(ExperimentalAtomicApi::class)
-class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
+class BookInfoScreenModel(
+    initialBook: Book? = null,
+    initialRef: BookRef? = null,
+) : ScreenModel {
 
     private val appDb get() = AppDbProviders.get()
 
@@ -96,16 +99,17 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
         _pendingReaderNavs.update { it - id }
     }
 
+    private val seedBook = initialBook ?: initialRef?.asBook()
     private val _state = MutableStateFlow(
         BookInfoUiState(
-            book = initialBook,
+            book = seedBook,
             bookTick = 0,
             coverTick = 0,
             refreshing = false,
-            inBookshelf = initialBook?.let { !it.isNotShelf } ?: false,
+            inBookshelf = seedBook?.let { !it.isNotShelf } ?: false,
             groupName = "",
             // 目录文案初值 = 已入库的阅读进度 (零查询即知), 不在页面落定前显示假"加载中"
-            tocText = initialBook?.durChapterTitle?.takeIf { it.isNotBlank() },
+            tocText = seedBook?.durChapterTitle?.takeIf { it.isNotBlank() },
             // 最新章节需套本地化模板 (getString 是挂起函数), 首帧留空 —— 对照原版该控件首帧无文本
             lastedTitle = "",
             wordCountText = null,
@@ -115,16 +119,16 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
             menuState = BookInfoMenuState(
                 // 与路由层同一口径 (origin 判定): 路由每次组合都会重算并覆盖本初值,
                 // 两处语义不一就会出现"模型说本地书、菜单按非本地渲染"的错位
-                isLocal = initialBook?.origin == BookType.localTag,
-                isWebDav = initialBook?.origin?.startsWith(BookType.webDavTag) == true,
+                isLocal = seedBook?.origin == BookType.localTag,
+                isWebDav = seedBook?.origin?.startsWith(BookType.webDavTag) == true,
                 hasSource = false,
                 sourceHasLogin = false,
                 sourceHasReviewRule = false,
-                canUpdate = initialBook?.canUpdate ?: true,
-                isLocalTxt = initialBook?.isLocalTxt == true,
-                splitLongChapter = initialBook?.config?.splitLongChapter ?: false,
-                bookUrl = initialBook?.bookUrl,
-                tocUrl = initialBook?.tocUrl,
+                canUpdate = seedBook?.canUpdate ?: true,
+                isLocalTxt = seedBook?.isLocalTxt == true,
+                splitLongChapter = seedBook?.config?.splitLongChapter ?: false,
+                bookUrl = seedBook?.bookUrl,
+                tocUrl = seedBook?.tocUrl,
             ),
         )
     )
@@ -140,9 +144,6 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
      * 导入链用户选择阶段 (下载项候选 / 压缩包条目 / 不支持格式确认)。
      *
      * 随模型存活: 宿重建后新组合读到同一阶段就重显, 请求去留不靠"框还在不在"推断。
-     * 原先的四端各自弹原生框并且有一条 actionLive 单向通道 (replay=0) 把"去设置目录"
-     * 发出去就算完 —— 框一关或没收集者时请求从此没人管, 那条通道已整体删除,
-     * 目录需求改由调用方挂起等真回执 (见 [io.legado.app.ui.root.ensureBookSaveDirSelected])。
      */
     val importStages = ImportStageOwner()
 
@@ -155,29 +156,12 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
     }
 
     /**
-     * 最近一次解析到的目录（对照 app 端 `BookInfoViewModel.chapterListData`）。
-     * 未加书架的书不落库，跳目录页/阅读页只能靠这份内存章节表。
-     */
-    var loadedChapterList: List<BookChapter>? = null
-        private set
-
-    /**
-     * 落地加载是否已开工。放在 ScreenModel 而不是 remember: 模型随路由 entry 存活
-     * (ScreenModelStore.retain), 从阅读页/目录页/编辑页返回本页时组合体重建而模型不重建 ——
-     * 对照原版 `BookInfoViewModel.initData` 的 `curBook != null → return`, 不重复查库/回源,
-     * 也不再二次执行 rss 书的 tocUrl 补位。
-     */
-    var bootStarted: Boolean = false
-
-    /**
      * 当前书源 (对照 app 端 `BookInfoViewModel.curBookSource`), 供菜单/登录/搜索限定当前书源。
      *
      * 随模型跨宿主重建保留: 落地加载只在首次开工时查一次源, 源若只存在组合里"重建后再也拿不回来",
-     * 菜单与登录会误判"无当前书源"。所有换源入口 (落地加载、书源编辑回执、整书换源回执)
-     * 都写这一份。读它即订阅重组 (Compose 状态)。
+     * 菜单与登录会误判"无当前书源"。读它即订阅重组 (Compose 状态)。
      */
-    private val bookSourceState =
-        androidx.compose.runtime.mutableStateOf<BookSource?>(null)
+    private val bookSourceState = androidx.compose.runtime.mutableStateOf<BookSource?>(null)
     var bookSource: BookSource?
         get() = bookSourceState.value
         set(value) {
@@ -198,6 +182,141 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
      * 陈旧结果直接丢弃。
      */
     fun currentBookVersion(): Int = bookVersion.load()
+
+    // 页面绑定。owner 为普通模型实例; Session 只登记目标, 不在此处同步 IO。
+    private var boundRef: BookRef? = initialRef ?: initialBook?.toRouteRef()
+    private var acceptedSession: BookSession? = null
+    private var sessionObserver: Job? = null
+    private var acceptedInitialized = false
+    private var metaSignature: MetaSignature? = null
+
+    /** 仅本页可见的 Session 引用; 不跨页面保存。 */
+    val session: BookSession? get() = acceptedSession
+
+    /** 当前会话已接纳的书; 首次状态到达前回退到展示初值。 */
+    fun currentBook(): Book? = acceptedSession?.state?.value?.book ?: _state.value.book
+
+    init {
+        boundRef?.let(::bindSession)
+    }
+
+    private fun bindSession(ref: BookRef) {
+        sessionObserver?.cancel()
+        acceptedSession = BookSessionStore.bind(this, ref)
+        sessionObserver = acceptedSession?.let { session ->
+            scope.launch { session.state.collect { state -> onSessionState(state) } }
+        }
+    }
+
+    /**
+     * 换到另一个已导入目标 (WebFile 导入后的本地书)。
+     *
+     * 先撤旧观察者再重绑; 已退役目标的引擎收尾由 BookSessionStore 负责。
+     */
+    suspend fun rebind(ref: BookRef) {
+        sessionObserver?.cancelAndJoin()
+        sessionObserver = null
+        boundRef = ref
+        acceptedInitialized = false
+        metaSignature = null
+        bookSource = null
+        acceptedSession = BookSessionStore.bind(this, ref)
+        sessionObserver = acceptedSession?.let { session ->
+            scope.launch { session.state.collect { state -> onSessionState(state) } }
+        }
+    }
+
+    /**
+     * 页面初装/重试/改址都复用正常装载; 已接纳且 ready 的 Session 自身零写返回。
+     * 具体装载、对账与落库由 BookSession 负责, 失败沿既有错误通道提示; 取消必须重抛。
+     */
+    suspend fun ensureLoaded() {
+        val session = acceptedSession ?: return
+        try {
+            session.awaitLoaded()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            currentCoroutineContext().ensureActive()
+            AppLog.put("获取书籍信息失败\n${e.message}", e)
+            Toasters.get().toast(getString(Res.string.error_get_book_info))
+            dispatch(
+                BookInfoUiEvent.UpdateToc(
+                    tocText = getString(Res.string.error_load_toc),
+                    lastedTitle = null,
+                )
+            )
+        }
+    }
+
+    private suspend fun onSessionState(sessionState: BookSessionState) {
+        val accepted = sessionState.book
+        val previous = _state.value
+        val first = !acceptedInitialized
+        val bookChanged = first || previous.book != accepted
+        val lasted = lastedTitleOf(accepted)
+        if (bookChanged) {
+            dispatch(BookInfoUiEvent.ShowBook(accepted, lasted))
+        }
+
+        // 同址书源也可能换对象 (编辑规则/名称): 每次发布都以 Session 当前源为准, 不做同 key 早退
+        bookSource = sessionState.source
+
+        if (first || previous.inBookshelf != sessionState.inBookshelf) {
+            dispatch(BookInfoUiEvent.UpdateBookshelf(sessionState.inBookshelf))
+        }
+
+        val tocText = when {
+            sessionState.chapters.isNotEmpty() -> accepted.durChapterTitle.orEmpty()
+            sessionState.error != null -> getString(Res.string.error_load_toc)
+            sessionState.ready && !sessionState.loading -> getString(Res.string.error_load_toc)
+            else -> previous.tocText
+        }
+        dispatch(
+            BookInfoUiEvent.UpdateToc(
+                tocText = tocText,
+                lastedTitle = lasted.takeIf {
+                    bookChanged || sessionState.chapters.isNotEmpty()
+                },
+            )
+        )
+
+        val signature = MetaSignature.of(accepted)
+        if (first || signature != metaSignature) {
+            metaSignature = signature
+            refreshMeta(accepted)
+        }
+        acceptedInitialized = true
+    }
+
+    /** 分组名与字数随已接纳书的元数据变化更新; 进度变化不重复查库/读文件。 */
+    private suspend fun refreshMeta(book: Book) {
+        try {
+            val groupName = try {
+                appDb.bookGroupDao.getGroupNames(book.group).joinToString(",")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                ""
+            }
+            dispatch(
+                BookInfoUiEvent.UpdateGroup(
+                    groupName.takeIf { it.isNotEmpty() } ?: getString(Res.string.no_group)
+                )
+            )
+            dispatch(
+                BookInfoUiEvent.UpdateWordCount(
+                    wordCountTextOf(book),
+                    currentBookVersion(),
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            currentCoroutineContext().ensureActive()
+            AppLog.put("刷新书籍信息失败\n${e.message}", e)
+        }
+    }
 
     fun dispatch(event: BookInfoUiEvent) {
         when (event) {
@@ -260,9 +379,6 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
      * 叠跑按“后一次取代前一次”处理: 起新协程前先取消在飞那次, 被取代那次**不**派发
      * [BookInfoUiEvent.RefreshDone] (它的 finally 里 isActive 已为 false)。refreshing 是单一
      * 布尔、没有序号可对, 让被取代者照常收尾就会先把后一次的转圈提前掐掉。
-     *
-     * 不加这一层的话, 协程体开头 [PlatformCapabilityProviders.get] 一类在 try 之外的调用报错,
-     * 或协程在 ShowBook 与 UpdateToc 之间被取消, 下拉指示器会永久转圈。
      */
     private var refreshingJob: Job? = null
 
@@ -282,6 +398,9 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
     /**
      * WebDav 目录书刷新: 从目录原始侧车 (NFO/封面) 读非空字段; 不下载书籍本体,
      * 空字段保留旧值。仅处理远端 WebDav 目录, 本地目录不经过这里。
+     *
+     * 只改传给 Session 的工作副本; 书籍/目录字段由 refreshBook 统一提交,
+     * 目录到达后派生的封面路径需在最新记录上单独补 coverUrl (由 [persistRefreshedCover] 完成)。
      */
     private suspend fun refreshWebDavDirInfo(book: Book): Boolean {
         var coverWritten = false
@@ -297,15 +416,11 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
                 metadata.intro?.takeIf { it.isNotBlank() }?.let { book.intro = it }
                 metadata.kind?.takeIf { it.isNotBlank() }?.let { book.kind = it }
                 metadata.coverBytes?.let {
-                    coverWritten = FileBookRemoteImportShared.writeMediaDirCoverBytes(book, it)
-                }
-                withContext(IoDispatcher) {
-                    if (AppDbProviders.get().bookDao.has(book.bookUrl)) {
-                        AppDbProviders.get().bookDao.update(book)
+                    coverWritten = withContext(IoDispatcher) {
+                        FileBookRemoteImportShared.writeMediaDirCoverBytes(book, it)
                     }
                 }
             }
-            if (coverWritten) dispatch(BookInfoUiEvent.BumpCoverTick)
             return coverWritten
         } catch (e: CancellationException) {
             throw e
@@ -316,122 +431,185 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
         }
     }
 
-    /** 侧车无封面时, 用本次已加载目录的首个媒体章补封面, 不重新列目录。 */
+    /**
+     * 目录书刷新后补记封面: 封面路径是普通字段, 不能被 editBook 的
+     * 书名/作者/书址/自定义封面字段子集吞掉。
+     */
+    private suspend fun persistRefreshedCover(book: Book) {
+        val session = acceptedSession ?: return
+        val cover = book.coverUrl ?: return
+        session.updateMetadata(BookContentKey(book.bookUrl, book.origin)) { latest ->
+            latest.coverUrl = cover
+        }
+    }
+
+    /**
+     * 详情页换封面: 在架/未入架都按当前接纳书合并到最新行或临时态。
+     */
+    fun applyCustomCover(coverUrl: String) {
+        val session = acceptedSession ?: return
+        scope.launch {
+            try {
+                val accepted = session.state.value.book
+                session.updateMetadata(
+                    BookContentKey(accepted.bookUrl, accepted.origin),
+                ) { latest ->
+                    latest.customCoverUrl = coverUrl
+                }
+                dispatch(BookInfoUiEvent.BumpCoverTick)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                currentCoroutineContext().ensureActive()
+                AppLog.put("保存封面失败\n${e.message}", e)
+            }
+        }
+    }
+
+    /** 侧车无封面时, 用本次已加载目录的首个媒体章补封面; 只改工作副本并返回是否变化。 */
     private suspend fun upWebDavDirCoverFromToc(
         book: Book,
         toc: List<BookChapter>,
         sideCoverWritten: Boolean,
-    ) {
+    ): Boolean {
         if (sideCoverWritten || !book.isMediaDirBook ||
             !(book.isType(BookType.video) || book.isType(BookType.audio)) ||
             !book.bookUrl.startsWith(BookType.webDavTag)
-        ) return
-        val firstRef = toc.firstOrNull { !it.isVolume }?.url ?: return
-        try {
+        ) return false
+        val firstRef = toc.firstOrNull { !it.isVolume }?.url ?: return false
+        return try {
             withContext(IoDispatcher) {
-                if (!book.customCoverUrl.isNullOrEmpty()) return@withContext
+                if (!book.customCoverUrl.isNullOrEmpty()) return@withContext false
                 val coverPath = FileBookProviders.get().getCoverPath(book.bookUrl)
                 val oldCover = book.coverUrl
-                if (!oldCover.isNullOrEmpty() && oldCover != coverPath) return@withContext
+                if (!oldCover.isNullOrEmpty() && oldCover != coverPath) return@withContext false
                 val hadCache =
                     oldCover == coverPath && FileBookRemoteImportShared.mediaCoverCacheExists(book)
-                if (hadCache) return@withContext
-                if (!FileBookRemoteImportShared.upMediaDirCover(book, firstRef)) return@withContext
+                if (hadCache) return@withContext false
+                if (!FileBookRemoteImportShared.upMediaDirCover(book, firstRef)) {
+                    return@withContext false
+                }
                 val cacheCreated = !hadCache && FileBookRemoteImportShared.mediaCoverCacheExists(book)
-                if (AppDbProviders.get().bookDao.has(book.bookUrl)) {
-                    AppDbProviders.get().bookDao.update(book)
-                }
-                if (oldCover != book.coverUrl || cacheCreated) {
-                    dispatch(BookInfoUiEvent.BumpCoverTick)
-                }
+                oldCover != book.coverUrl || cacheCreated
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             currentCoroutineContext().ensureActive()
             AppLog.put("刷新目录书封面失败\n${e.message}", e)
+            false
         }
     }
 
     /**
-     * 刷新书籍信息 + 目录 (对照 app 端 BookInfoViewModel.refreshBook + BaseReadViewModel.loadBookInfo)。
-     * [bookSource] 由调用方查好传入; 无论成功失败都会 dispatch UpdateToc 解除加载中状态。
+     * 详情页主动刷新。WebDAV/目录侧车等前置在工作副本上做, 章节与书籍落库由 Session 提交。
      */
-    fun refresh(
-        book: Book,
-        bookSource: BookSource?,
-        errorLoadToc: String,
+    fun refreshBook(
         canReName: Boolean = true,
         runPreUpdateJs: Boolean = true,
-        isSearchBook: Boolean = false,
         forceMediaDirReload: Boolean = false,
     ) {
+        val session = acceptedSession ?: return
         launchRefreshing {
-            // 目录书源是整个目录 (且远端目录书没有可下载的单文件), 不参与“从 WebDav 拉更新”
-            // WebDav 目录书从原始目录侧车重读 (只处理远端目录, 不下载书籍本体)
-            val sideCoverWritten = if (book.isLocal && book.isMediaDirBook &&
-                book.bookUrl.startsWith(BookType.webDavTag)
-            ) {
-                refreshWebDavDirInfo(book)
-            } else false
-            if (book.isLocal && !book.isImage && !book.isRemoteVideo &&
-                !book.isMediaDirBook
-            ) {
-                val capabilities = PlatformCapabilityProviders.get()
-                try {
-                    capabilities.refreshWebDavBook(book)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    // 对照 app 端 refreshBook.onError: 远端已删则退回本地书
-                    if (e is ObjectNotFoundException) {
-                        book.origin = BookType.localTag
-                    } else {
-                        AppLog.put("下载远程书籍<${book.name}>失败", e)
-                    }
-                }
-            } else {
-                bookSource?.let {
-                    if (book.originName != it.bookSourceName) book.originName = it.bookSourceName
-                }
-            }
-            val toc = try {
-                val loadedToc = loadBookInfo(
-                    book, bookSource, canReName, runPreUpdateJs, isSearchBook, forceMediaDirReload
+            var sideCoverWritten = false
+            val source = bookSource ?: session.state.value.source
+            try {
+                val result = session.refreshBook(
+                    canReName = canReName,
+                    runPreUpdateJs = runPreUpdateJs,
+                    forceMediaDirReload = forceMediaDirReload,
+                    prepare = { copy ->
+                        // 目录书源是整个目录 (且远端目录书没有可下载的单文件), 不参与“从 WebDav 拉更新”
+                        // WebDav 目录书从原始目录侧车重读 (只处理远端目录, 不下载书籍本体)
+                        if (copy.isLocal && copy.isMediaDirBook &&
+                            copy.bookUrl.startsWith(BookType.webDavTag)
+                        ) {
+                            sideCoverWritten = refreshWebDavDirInfo(copy)
+                        }
+                        if (copy.isLocal && !copy.isImage && !copy.isRemoteVideo &&
+                            !copy.isMediaDirBook
+                        ) {
+                            val capabilities = PlatformCapabilityProviders.get()
+                            try {
+                                capabilities.refreshWebDavBook(copy)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                // 对照 app 端 refreshBook.onError: 远端已删则退回本地书
+                                if (e is ObjectNotFoundException) {
+                                    copy.origin = BookType.localTag
+                                } else {
+                                    AppLog.put("下载远程书籍<${copy.name}>失败", e)
+                                }
+                            }
+                        } else {
+                            source?.let {
+                                if (copy.originName != it.bookSourceName) copy.originName = it.bookSourceName
+                            }
+                        }
+                    },
                 )
-                upWebDavDirCoverFromToc(book, loadedToc, sideCoverWritten)
-                loadedToc
+                val coverChanged = upWebDavDirCoverFromToc(
+                    result.book,
+                    result.chapterList,
+                    sideCoverWritten,
+                )
+                if (sideCoverWritten || coverChanged) {
+                    try {
+                        persistRefreshedCover(result.book)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        currentCoroutineContext().ensureActive()
+                        AppLog.put("保存目录书封面失败\n${e.message}", e)
+                    }
+                    dispatch(BookInfoUiEvent.BumpCoverTick)
+                }
+                if (result.chapterList.isEmpty()) {
+                    dispatch(
+                        BookInfoUiEvent.UpdateToc(
+                            tocText = getString(Res.string.error_load_toc),
+                            lastedTitle = null,
+                        )
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                // 内层 loadBookInfo 的 catch 体本身含挂起调用 (getString/toast), scope 已取消时
-                // 会二次抛取消并落到这里, 补查协程状态避免把同一次取消记成第二条错误日志
                 currentCoroutineContext().ensureActive()
                 AppLog.put("获取书籍信息失败\n${e.message}", e)
                 Toasters.get().toast(getString(Res.string.error_get_book_info))
-                emptyList()
+                dispatch(
+                    BookInfoUiEvent.UpdateToc(
+                        tocText = getString(Res.string.error_load_toc),
+                        lastedTitle = null,
+                    )
+                )
             }
-            // 对照 app 端 showBook + upLoading(false, chapterList)
-            upShowBook(book, toc, errorLoadToc)
         }
     }
 
     /**
-     * 仅拉目录 (对照 app 端 BaseReadViewModel.upBook 中 tocUrl 非空时的 loadChapterList 分支)。
+     * 应用本地 TXT 目录规则/拆分长章开关: 规则解析与提交由 Session 一次性完成。
      */
-    fun loadToc(
-        book: Book,
-        bookSource: BookSource?,
-        errorLoadToc: String,
-        runPreUpdateJs: Boolean = true,
-    ) {
+    fun applyTocRule(tocUrl: String, splitLongChapter: Boolean) {
+        val session = acceptedSession ?: return
         launchRefreshing {
-            val toc = if (book.isType(BookType.mediaDir)) {
-                loadMediaDirChapterList(book, bookSource, runPreUpdateJs)
-            } else {
-                loadChapterList(book, bookSource, runPreUpdateJs)
+            try {
+                session.applyTocRule(tocUrl, splitLongChapter)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                currentCoroutineContext().ensureActive()
+                AppLog.put("获取书籍信息失败\n${e.message}", e)
+                Toasters.get().toast(getString(Res.string.error_get_book_info))
+                dispatch(
+                    BookInfoUiEvent.UpdateToc(
+                        tocText = getString(Res.string.error_load_toc),
+                        lastedTitle = null,
+                    )
+                )
             }
-            upShowBook(book, toc, errorLoadToc)
         }
     }
 
@@ -473,136 +651,35 @@ class BookInfoScreenModel(initialBook: Book? = null) : ScreenModel {
         }
     }
 
-    /** 加载完成后回填书籍与目录文案 (对照 Activity showBook + upLoading(false, chapterList))。 */
-    private suspend fun upShowBook(book: Book, toc: List<BookChapter>, errorLoadToc: String) {
-        if (toc.isNotEmpty()) loadedChapterList = toc
-        val lasted = lastedTitleOf(book)
-        dispatch(BookInfoUiEvent.ShowBook(book, lasted))
-        dispatch(
-            BookInfoUiEvent.UpdateToc(
-                tocText = if (toc.isEmpty()) errorLoadToc else book.durChapterTitle.orEmpty(),
-                lastedTitle = if (toc.isEmpty()) null else lasted,
-            )
-        )
-        dispatch(BookInfoUiEvent.UpdateWordCount(wordCountTextOf(book), currentBookVersion()))
-    }
-
-    /** 对照 app 端 BaseReadViewModel.loadBookInfo。 */
-    private suspend fun loadBookInfo(
-        book: Book,
-        bookSource: BookSource?,
-        canReName: Boolean,
-        runPreUpdateJs: Boolean,
-        isSearchBook: Boolean,
-        forceMediaDirReload: Boolean,
-    ): List<BookChapter> {
-        if (book.isLocal) {
-            val tmp = book.copy()
-            FileBook.upBookInfo(book)
-            // 目录书没有可比较的目录地址: 默认先读已保存章节, 仅缓存为空或用户显式刷新时重新列举。
-            // 首次导入时目录行为空, 仍会走回源扫描; 手动刷新绕过缓存以反映增删文件。
-            if (book.isType(BookType.mediaDir)) {
-                return loadMediaDirChapterList(
-                    book, bookSource, runPreUpdateJs, forceReload = forceMediaDirReload
-                )
-            }
-            // 未入架临时书在库里没有目录行: 走库读只会得到空目录, 必须解析书文件本身
-            return if (book.isNotShelf || tmp.tocUrl != book.tocUrl ||
-                book.totalChapterNum == 0
-            ) {
-                loadChapterList(book, bookSource, runPreUpdateJs)
-            } else {
-                appDb.bookChapterDao.getChapterList(book.bookUrl)
-            }
-        }
-        val source = bookSource ?: let {
-            Toasters.get().toast(getString(Res.string.error_no_source))
-            return emptyList()
-        }
-        return try {
-            WebBook.getBookInfoAwait(source, book, canReName)
-            if (isSearchBook) {
-                val dbBook = appDb.bookDao.getBook(book.bookUrl)
-                    ?: appDb.bookDao.getBook(book.name, book.author)
-                // 搜索来源的书加载详情后书名可能变化, 同源则并回书架那本, 异源则标记不在书架
-                // (对照 app 端 loadBookInfo, 上游 #3652 #4619 #3149)
-                if (dbBook != null && dbBook.origin == book.origin) {
-                    dbBook.updateTo(book)
-                    dispatch(BookInfoUiEvent.UpdateBookshelf(true))
-                } else {
-                    book.addType(BookType.notShelf)
-                    dispatch(BookInfoUiEvent.UpdateBookshelf(false))
-                }
-            }
-            if (_state.value.inBookshelf) saveBook(book)
-            // app 端 webFile 走 loadWebFile 下载导入 (平台专属), shared 只读已入库目录
-            if (book.isWebFile) {
-                appDb.bookChapterDao.getChapterList(book.bookUrl)
-            } else {
-                loadChapterList(book, source, runPreUpdateJs)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            // 退出详情页 (onCleared → scope.cancel) 时 WebBook/JS 链路可能把取消换壳成普通异常,
-            // 类型判断拦不住, 补查协程状态: 已取消按取消路径抛出, 不记"获取书籍信息失败"假错误
-            currentCoroutineContext().ensureActive()
-            AppLog.put("获取书籍信息失败\n${e.message}", e)
-            Toasters.get().toast(getString(Res.string.error_get_book_info))
-            emptyList()
-        }
-    }
-
-    private suspend fun loadMediaDirChapterList(
-        book: Book,
-        bookSource: BookSource?,
-        runPreUpdateJs: Boolean,
-        forceReload: Boolean = false,
-    ): List<BookChapter> {
-        if (!forceReload) {
-            val cached = appDb.bookChapterDao.getChapterList(book.bookUrl)
-            if (cached.isNotEmpty()) return cached
-        }
-        return loadChapterList(book, bookSource, runPreUpdateJs)
-    }
-
-    /** 对照 app 端 BaseReadViewModel.loadChapterList。 */
-    private suspend fun loadChapterList(
-        book: Book,
-        bookSource: BookSource?,
-        runPreUpdateJs: Boolean,
-    ): List<BookChapter> {
-        if (!book.isLocal && bookSource == null) {
-            Toasters.get().toast(getString(Res.string.error_no_source))
-            return emptyList()
-        }
-        return try {
-            BookChapterLoader.fetchFromSource(book, bookSource, runPreUpdateJs)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            Toasters.get().toast(getString(Res.string.error_get_chapter_list))
-            emptyList()
-        }
-    }
-
-    /** 对照 app 端 Book.save() (BookExtensions), shared 无该扩展。 */
-    private suspend fun saveBook(book: Book) {
-        book.removeType(BookType.notShelf)
-        appDb.runInTransactionSuspending {
-            if (appDb.bookDao.has(book.bookUrl)) {
-                appDb.bookDao.getBook(book.bookUrl)?.let { book.pinned = it.pinned }
-                appDb.bookDao.update(book)
-            } else {
-                appDb.bookDao.insert(book)
-            }
-        }
-    }
-
     override fun onCleared() {
-        // 真页退出: 撤本页全部在途请求 (下载/导入/解包) 与待交结果
+        // 真页退出: 撤本页全部在途请求 (下载/导入/解包) 与待交结果, 再解除 Session 绑定
         scope.cancel()
+        acceptedSession = null
+        sessionObserver = null
+        BookSessionStore.release(this)
         _pendingReaderNavs.value = emptyMap()
+    }
+}
+
+private data class MetaSignature(
+    val bookUrl: String,
+    val name: String,
+    val author: String,
+    val group: Long,
+    val wordCount: String?,
+    val isLocal: Boolean,
+    val lastCheckTime: Long,
+) {
+    companion object {
+        fun of(book: Book) = MetaSignature(
+            bookUrl = book.bookUrl,
+            name = book.name,
+            author = book.author,
+            group = book.group,
+            wordCount = book.wordCount,
+            isLocal = book.isLocal,
+            lastCheckTime = book.lastCheckTime,
+        )
     }
 }
 

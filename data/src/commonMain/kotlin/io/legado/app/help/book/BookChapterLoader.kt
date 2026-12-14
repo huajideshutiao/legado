@@ -6,372 +6,263 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
-import io.legado.app.help.IntentData
 import io.legado.app.help.coroutine.IoDispatcher
-import io.legado.app.model.chapter.ChapterProgressWriteGate
 import io.legado.app.model.fileBook.FileBook
+import io.legado.app.model.session.BookSession
+import io.legado.app.model.session.BookSessionStore
+import io.legado.app.model.session.sessionCopy
+import io.legado.app.model.session.sessionKey
 import io.legado.app.model.webBook.PluginSourceDelegates
 import io.legado.app.model.webBook.WebBook
+import io.legado.app.ui.root.toRouteRef
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-/**
- * 书籍与目录装载结果。
- */
 data class BookLoadResult(
     val book: Book,
     val source: BookSource?,
     val chapterList: List<BookChapter>,
 )
 
-/**
- * 跨平台书籍与目录装载统一工具类 (shared commonMain)。
- *
- * 完整还原 archive 分支 [io.legado.app.base.BaseReadViewModel.upBook] 与
- * [io.legado.app.base.BaseReadViewModel.loadChapterList] 的核心流转管线:
- * 1. **来源对账**: 在架且来自搜索/发现列表的书换成库里那本 ([resolveShelfBook])
- * 2. **书源装载**: 本地书为 null，网络书查 `bookSourceDao`
- * 3. **书籍信息补全**: `tocUrl` 为空时回源 `WebBook.getBookInfoAwait`, 在架则落库
- * 4. **目录装载**: 内存交接 (`IntentData`) -> 本地数据库 (`bookChapterDao`) -> 回源拉取 (`FileBook` / `WebBook`)
- * 5. **在架落库**: 重新拉取后自动同步更新 `books` 表与 `book_chapters` 表
- */
+/** 解析只修改本次请求的工作实体。所有整表目录替换共用 [commitCatalog] 的提交边界。 */
 object BookChapterLoader {
-
-    /**
-     * 统一装载书籍核心状态 (对应 archive 端 BaseReadViewModel.upBook)。
-     *
-     * @param book 路由/调用方给的书; 在架且 [isSearchBook] 为真时会换成库里那本
-     * @param isSearchBook 书来自搜索/发现列表的瞬态对象 (BookRef.Search); 决定是否做来源对账
-     *   (同名异源标记 notShelf / 同源并回书架那本), 对应 archive 的 `book is SearchBook`
-     */
     suspend fun upBook(
         book: Book,
         runPreUpdateJs: Boolean = false,
         isSearchBook: Boolean = false,
         forceReload: Boolean = false,
     ): BookLoadResult {
-        // 在架判定取一次, 库查询后再纠正 (archive: inBookshelf = !book.isNotShelf 再按对账结果改)。
-        // 落库门禁必须用它, 不能就地重读 !book.isNotShelf —— 搜索/发现列表的瞬态副本恰好带着
-        // "在架"的 type 位却没有进度/目录, 按它整行 update 会把书架行的进度与元数据抹掉。
-        var inShelf = !book.isNotShelf
-        // 来源对账: 在架且来自搜索/发现列表 → 用库里那本 (archive upBook 的这一步)
-        val curBook = resolveShelfBook(book, isSearchBook)
-        // RSS 书没有"详情页/目录页"之分: 抓取地址就是添加时的 url, tocUrl 空时补上。
-        // 不改 bookUrl —— 它是 books 表主键、也是章节与进度的键: 原版把它换成常量 "data:"
-        // 会让所有 RSS 书挤在同一行/同一章节表上 (后写的 REPLACE 掉先写的), 且 "data:" 在本仓
-        // 另有内联数据 URI 的语义 (isDataUrl/AnalyzeUrl)
-        if (curBook.isRss && curBook.tocUrl.isEmpty()) {
-            curBook.tocUrl = curBook.bookUrl
+        val ref = if (isSearchBook) book.toSearchBook().toRouteRef() else book.toRouteRef()
+        return BookSessionStore.withBook(ref) { session ->
+            if (forceReload) session.refreshBook(runPreUpdateJs = runPreUpdateJs, forceMediaDirReload = true)
+            else session.ensureLoaded()
         }
-
-        val source = if (curBook.isLocal) {
-            null
-        } else {
-            runCatching {
-                withContext(IoDispatcher) {
-                    AppDbProviders.get().bookSourceDao.getBookSource(curBook.origin)
-                }
-            }.onFailure {
-                AppLog.put("读取书源失败 ${curBook.origin}\n${it.message}", it)
-            }.getOrNull()
-        }
-
-        if (source == null && !curBook.isLocal) {
-            throw IllegalStateException("书源不存在: ${curBook.origin}")
-        }
-
-        // 本地书: 从文件重新读详情 (tocUrl/字数/章节数), 对照 archive upBook 的 `FileBook.upBookInfo`
-        if (curBook.isLocal) {
-            withContext(IoDispatcher) { FileBook.upBookInfo(curBook) }
-        }
-
-        // 补读书籍详情 (tocUrl 空, 与 archive 判据一致)
-        var runPreJs = runPreUpdateJs
-        if (source != null && curBook.tocUrl.isEmpty()) {
-            WebBook.getBookInfoAwait(source, curBook)
-            if (isSearchBook) {
-                val dbBook = withContext(IoDispatcher) {
-                    val dao = AppDbProviders.get().bookDao
-                    dao.getBook(curBook.bookUrl) ?: dao.getBook(curBook.name, curBook.author)
-                }
-                // 搜索来源的书加载详情后书名可能变化, 同源则并回书架那本, 异源则标记不在书架
-                // (对照 archive loadBookInfo, #3652 #4619 #3149); 两分支都得纠正 inShelf,
-                // 否则落库门禁用的还是进来时那个值
-                if (dbBook != null && dbBook.origin == curBook.origin) {
-                    dbBook.updateTo(curBook)
-                    inShelf = true
-                } else {
-                    curBook.addType(BookType.notShelf)
-                    inShelf = false
-                }
-            }
-            if (inShelf) {
-                runCatching {
-                    withContext(IoDispatcher) {
-                        // 对照 archive `if (inBookshelf) book.save()`: 去 notShelf 标记 + 有则改无则插
-                        val appDb = AppDbProviders.get()
-                        appDb.runInTransactionSuspending {
-                            curBook.removeType(BookType.notShelf)
-                            val latest = appDb.bookDao.getBook(curBook.bookUrl)
-                            if (latest != null) {
-                                curBook.copyProgressFrom(latest)
-                                curBook.pinned = latest.pinned
-                                appDb.bookDao.update(curBook)
-                            } else {
-                                appDb.bookDao.insert(curBook)
-                            }
-                        }
-                    }
-                }.onFailure {
-                    AppLog.put("保存书籍信息出错\n${it.message}", it)
-                }
-            }
-            // archive 详情分支把 `runPreUpdateJs = inBookshelf` 传给 loadChapterList
-            runPreJs = runPreUpdateJs || inShelf
-        } else {
-            // archive 在 tocUrl 非空/本地书时走 `loadChapterList(book)`, 其 runPreUpdateJs 形参默认 true
-            runPreJs = true
-        }
-
-        // archive 的目录分支: `!inBookshelf || totalChapterNum == 0 → loadChapterList`。
-        // totalChapterNum 为 0 表示目录未装载/已失效, 忽略内存交接与本地库直接回源,
-        // 否则会长期用陈旧目录且该列一直修不回来 (内存交接对未入架书仍优先, 见 loadChapterList)
-        val forceTocReload = forceReload ||
-            (inShelf && !curBook.isLocal && curBook.totalChapterNum == 0)
-        val chapters = loadChapterList(curBook, source, runPreJs, forceTocReload)
-
-        return BookLoadResult(
-            book = curBook,
-            source = source,
-            chapterList = chapters,
-        )
     }
 
-    /**
-     * 来源对账: 在架且来自搜索/发现列表的书换成库里那本 (对照 archive
-     * `BaseReadViewModel.upBook` 的 `if (inBookshelf && isSearchBook) book = appDb.bookDao
-     * .getBook(bookUrl) ?: getBook(name, author) ?: book`)。
-     *
-     * 规则单一出处: [upBook] 与文本阅读装载都走它。缺这步会拿瞬态副本 (无进度、无
-     * totalChapterNum、tocUrl 空) 去取章/起播, 回源拉一次多余详情, 并把书架行整行覆盖。
-     *
-     * @param isSearchBook 书来自搜索/发现列表 (路由的 BookRef.Search)
-     * @return 库中那本 (bookUrl 不成则按 name+author 找, 都没有则原书)
-     */
+    /** 搜索结果同名时也必须同源。Web 临时行有书址和目录，但没有正式入架身份。 */
     suspend fun resolveShelfBook(book: Book, isSearchBook: Boolean): Book {
-        if (book.isNotShelf || !isSearchBook) return book
-        return withContext(IoDispatcher) {
-            val dao = AppDbProviders.get().bookDao
-            dao.getBook(book.bookUrl) ?: dao.getBook(book.name, book.author)
-        } ?: book
+        val dao = AppDbProviders.get().bookDao
+        val row = dao.getBook(book.bookUrl) ?: if (isSearchBook && !book.isNotShelf) {
+            dao.getBook(book.name, book.author)
+        } else null
+        if (row != null && row.origin == book.origin && !row.isNotShelf) return row
+        return book.sessionCopy().apply { addType(BookType.notShelf) }
     }
 
-    /**
-     * 统一加载/确保书籍章节列表 (内存交接 -> 本地数据库 -> 回源拉取 -> 在架落库)。
-     */
-    suspend fun loadChapterList(
-        book: Book,
-        source: BookSource? = null,
-        runPreUpdateJs: Boolean = false,
-        forceReload: Boolean = false,
-    ): List<BookChapter> {
-        // 1. 内存交接 (IntentData)
-        if (!forceReload) {
-            val handoff = IntentData.chapterList?.takeIf { it.firstOrNull()?.bookUrl == book.bookUrl }
-            if (!handoff.isNullOrEmpty()) {
-                return handoff
-            }
-        }
+    suspend fun loadChapterList(book: Book): List<BookChapter> =
+        BookSessionStore.withBook(book.toRouteRef()) { it.ensureChapterList() }
 
-        // 2. 本地数据库 (DB 优先)
-        if (!forceReload) {
-            val dbList = runCatching {
-                withContext(IoDispatcher) {
-                    AppDbProviders.get().bookChapterDao.getChapterList(book.bookUrl)
-                }
-            }.onFailure {
-                AppLog.put("读取本地目录失败\n${it.message}", it)
-            }.getOrNull()
-            if (!dbList.isNullOrEmpty()) {
-                return dbList
-            }
-        }
-
-        // 3. 回源拉取与落库
-        return fetchFromSource(book, source, runPreUpdateJs)
-    }
-
-    /**
-     * 回源拉取章节列表并落库 (对应 archive 端 BaseReadViewModel.loadChapterList)。
-     */
+    /** 非页面装载入口。调用方指定的来源与解析条件由本次操作持有。 */
     suspend fun fetchFromSource(
         book: Book,
         source: BookSource?,
         runPreUpdateJs: Boolean = false,
-        activeProgress: (() -> TocActiveProgress?)? = null,
-        requestOwner: (() -> Boolean)? = null,
-        activeGate: (() -> ChapterProgressWriteGate?)? = null,
-        onCommittedState: ((List<BookChapter>) -> Unit)? = null,
     ): List<BookChapter> {
-        val oldBook = book.copy()
-        val list: List<BookChapter> = try {
-            if (book.isLocal) {
-                withContext(IoDispatcher) { FileBook.getChapterList(book) }
-            } else {
-                val bs = source ?: throw IllegalStateException("书源不存在")
-                WebBook.getChapterListAwait(bs, book, runPreUpdateJs).getOrThrow()
-            }
+        val old = book.sessionCopy()
+        val chapters = fetchCatalog(book, source, runPreUpdateJs)
+        return commit(old, book, chapters, source).chapterList
+    }
+
+    /** 只解析，不写库，不迁移缓存。分页、插件与预更新规则仍由 WebBook 执行。 */
+    suspend fun fetchCatalog(
+        book: Book,
+        source: BookSource?,
+        runPreUpdateJs: Boolean = false,
+    ): List<BookChapter> = withContext(IoDispatcher) {
+        try {
+            val result = if (book.isLocal) FileBook.getChapterList(book)
+            else WebBook.getChapterListAwait(checkNotNull(source) { "书源不存在" }, book, runPreUpdateJs)
+                .getOrThrow()
+            check(result.isNotEmpty()) { "目录为空" }
+            result
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            AppLog.put(tocFailMessage(source, e), e)
+            currentCoroutineContext().ensureActive()
+            val message = source?.let { PluginSourceDelegates.resolve(it)?.tocFailMessage(it, e) }
+            AppLog.put(message ?: "获取目录失败\n${e.message}", e)
             throw e
         }
-
-        // 先按已经取得的旧/新目录迁移缓存, 再在单一 DB 事务中替换目录并重定位进度。
-        if (list.isEmpty()) return list
-        val plan = ChapterTocSync.prepareTocChange(oldBook, list)
-        // 迁移开始前保留取消检查; 一旦进入文件迁移, 迁移+目录/进度提交必须在同一
-        // 不可取消段内完成, 避免 prompt cancellation 把两者拆开。
-        currentCoroutineContext().ensureActive()
-        // NC 段不响应取消, 旧书请求的归属检查必须在这里单独完成; 不能只靠末尾 ensureActive。
-        if (requestOwner?.invoke() == false) return emptyList()
-
-        if (!book.isNotShelf) {
-            val appDb = AppDbProviders.get()
-            // 事务局部 candidate: 失败时共享 book 从未被提前改进度, 不需要 writer 释放后回滚。
-            // 成功后由 onCommitted 在 writer 仍占用时只发布这一小组进度字段。
-            var publishProgress: Book? = null
-            var publishActive: TocActiveProgress? = null
-            try {
-                withContext(NonCancellable + IoDispatcher) {
-                    // NC 段忽略普通取消, 但请求归属已换书时必须在迁移前显式放弃。
-                    if (requestOwner?.invoke() == false) {
-                        throw CancellationException("toc request owner changed")
-                    }
-                    if (oldBook.bookUrl != book.bookUrl) {
-                        BookStorageProviders.get().updateCacheFolder(oldBook, book)
-                    }
-                    ChapterTocSync.migrateTocCache(book, oldBook, plan, list)
-                    val gate = activeGate?.invoke()
-                    suspend fun commitAndPublish() {
-                    appDb.runInTransactionSuspending(
-                        onCommitted = onCommitted@{
-                            if (requestOwner?.invoke() == false) return@onCommitted
-                            gate?.markStateChangedLocked()
-                            val activeNow = activeProgress?.invoke()
-                            val committedActive = publishActive
-                            val committedBook = publishProgress
-                            if (committedActive?.sameCommitState(activeNow) == true) {
-                                val preservePosition =
-                                    committedActive is TocActiveProgress.Active &&
-                                        activeNow is TocActiveProgress.Active &&
-                                        activeNow.chapterPos != committedActive.chapterPos
-                                committedBook?.let {
-                                    book.copyTocProgressFrom(it, preservePosition)
-                                }
-                            }
-                        },
-                        block = {
-                            val latest = if (oldBook.bookUrl == book.bookUrl) {
-                                appDb.bookDao.getBook(book.bookUrl)
-                            } else {
-                                null
-                            }
-                            val candidate = book.copy()
-                            // 先读活动 URL/位置, 再在 candidate 上合并 DB 最新进度;
-                            // 新章计数以事务内最新目录总数为基准; 未增长时保留数据库计数。
-                            val active = activeProgress?.invoke()
-                            latest?.let {
-                                candidate.copyProgressFrom(it)
-                                candidate.pinned = it.pinned
-                                if (!book.isLocal && list.size > it.totalChapterNum) {
-                                    candidate.lastCheckCount = list.size - it.totalChapterNum
-                                }
-                            }
-                            if (latest == null && oldBook.bookUrl != book.bookUrl) {
-                                appDb.bookDao.getBook(oldBook.bookUrl)?.let {
-                                    candidate.pinned = it.pinned
-                                }
-                            }
-                            val currentDbChapter = appDb.bookChapterDao
-                                .getChapter(oldBook.bookUrl, candidate.durChapterIndex)
-                            val progressChanged = ChapterTocSync.applyTocProgress(
-                                candidate, plan, list, active, currentDbChapter
-                            )
-                            if (oldBook.bookUrl == book.bookUrl) {
-                                appDb.bookDao.update(candidate)
-                            } else {
-                                appDb.bookDao.replace(oldBook, candidate)
-                            }
-                            appDb.bookChapterDao.delByBook(oldBook.bookUrl)
-                            appDb.bookChapterDao.insert(*list.toTypedArray())
-                            if (active is TocActiveProgress.Active ||
-                                (active is TocActiveProgress.Reset && progressChanged)
-                            ) {
-                                publishProgress = candidate
-                                publishActive = active
-                            }
-                        },
-                    )
-                    if (requestOwner?.invoke() != false) onCommittedState?.invoke(list)
-                    }
-                    if (gate != null) gate.withLock { commitAndPublish() }
-                    else commitAndPublish()
-                }
-                currentCoroutineContext().ensureActive()
-                if (requestOwner?.invoke() == false) return emptyList()
-            } catch (e: Throwable) {
-                if (e !is CancellationException) {
-                    AppLog.put("目录落库失败\n${e.message}", e)
-                }
-                throw e
-            }
-        } else {
-            withContext(NonCancellable + IoDispatcher) {
-                if (requestOwner?.invoke() == false) {
-                    throw CancellationException("toc request owner changed")
-                }
-                ChapterTocSync.migrateTocCache(book, oldBook, plan, list)
-                val gate = activeGate?.invoke()
-                suspend fun publish() {
-                    val candidate = book.copy()
-                    val active = activeProgress?.invoke()
-                    val currentDbChapter = AppDbProviders.get().bookChapterDao
-                        .getChapter(oldBook.bookUrl, candidate.durChapterIndex)
-                    val progressChanged = ChapterTocSync.applyTocProgress(
-                        candidate, plan, list, active, currentDbChapter
-                    )
-                    val activeNow = activeProgress?.invoke()
-                    if (requestOwner?.invoke() != false &&
-                        active?.sameCommitState(activeNow) == true &&
-                        (active is TocActiveProgress.Active || progressChanged)
-                    ) {
-                        val preservePosition = active is TocActiveProgress.Active &&
-                            activeNow is TocActiveProgress.Active &&
-                            activeNow.chapterPos != active.chapterPos
-                        book.copyTocProgressFrom(candidate, preservePosition)
-                    }
-                    if (requestOwner?.invoke() == false) return
-                    gate?.markStateChangedLocked()
-                    onCommittedState?.invoke(list)
-                }
-                if (gate != null) gate.withLock { publish() } else publish()
-            }
-            currentCoroutineContext().ensureActive()
-            if (requestOwner?.invoke() == false) return emptyList()
-        }
-        return list
     }
 
-    /** 目录失败日志唯一记录点: 委派源由委派给出带来源标识的文案, 其余用通用文案。 */
-    private fun tocFailMessage(source: BookSource?, e: Throwable): String {
-        if (source != null) {
-            PluginSourceDelegates.resolve(source)?.tocFailMessage(source, e)?.let { return it }
+    /** 后台刷新、补载和导出与活动页面共用提交实现，后台工作本身不持有页面。 */
+    suspend fun commitCatalog(
+        oldBook: Book,
+        book: Book,
+        chapters: List<BookChapter>,
+        updateInfo: Boolean = false,
+        allowTemporary: Boolean = false,
+        onlyIfEmpty: Boolean = false,
+        source: BookSource? = null,
+    ): List<BookChapter> = commit(
+        oldBook, book, chapters, source = source, updateInfo = updateInfo, allowTemporary = allowTemporary,
+        onlyIfEmpty = onlyIfEmpty,
+    ).chapterList
+
+    internal enum class Change { Load, Refresh, Growth, Reverse, Rule, Source }
+
+    /** 锁序为书址、活动引擎、Room。解析在调用前完成，媒体文件迁移不持有引擎或数据库。 */
+    internal suspend fun commit(
+        oldBook: Book,
+        book: Book,
+        chapters: List<BookChapter>,
+        source: BookSource? = null,
+        session: BookSession? = null,
+        change: Change = Change.Refresh,
+        updateInfo: Boolean = false,
+        allowTemporary: Boolean = false,
+        onlyIfEmpty: Boolean = false,
+    ): BookLoadResult = withContext(IoDispatcher) {
+        check(chapters.isNotEmpty()) { "目录为空" }
+        val db = AppDbProviders.get()
+        val oldKey = oldBook.sessionKey
+        val newKey = book.sessionKey
+        BookSessionStore.withCatalogChange(oldKey.bookUrl, newKey.bookUrl) {
+            val active = session ?: BookSessionStore.find(oldKey)
+            val current = active?.state?.value
+            val stored = db.bookDao.getBook(oldKey.bookUrl)
+            val sameOrigin = stored?.origin == oldKey.origin
+            val shelf = sameOrigin && stored != null && !stored.isNotShelf
+            if (allowTemporary && stored != null && !sameOrigin) {
+                error("书籍来源已改变")
+            }
+            if (session != null && session.target !== session) throw CancellationException("书籍已切换")
+            if (!oldBook.isNotShelf && !shelf) {
+                throw CancellationException("书籍已移除或已换源")
+            }
+            val persist = shelf || allowTemporary
+            val previous = if (persist && sameOrigin) checkNotNull(stored) else current?.book ?: oldBook
+            val previousList = when {
+                persist && sameOrigin -> db.bookChapterDao.getChapterList(oldKey.bookUrl)
+                else -> current?.chapters.orEmpty()
+            }
+            val effectiveSource = if (book.isLocal) null else db.bookSourceDao.getBookSource(book.origin)
+            if (source != null && (effectiveSource == null || !effectiveSource.equal(source))) {
+                throw IllegalStateException("书源已变更，请重新加载")
+            }
+            if (onlyIfEmpty && previousList.isNotEmpty() ||
+                change == Change.Growth && chapters.size <= previousList.size) {
+                return@withCatalogChange BookLoadResult(previous, effectiveSource, previousList)
+            }
+            val list = if (change == Change.Reverse) {
+                previousList.asReversed().mapIndexed { i, c -> c.copy(index = i) }
+            } else chapters.map { it.copy(bookUrl = book.bookUrl) }
+            check(list.isNotEmpty()) { "目录为空" }
+            if (persist && oldKey != newKey) checkDestination(previous, book)
+            val plan = ChapterTocSync.prepareTocChange(list, previousList)
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) {
+                if (change != Change.Source && oldKey.origin == newKey.origin) {
+                    if (persist && oldKey.bookUrl != newKey.bookUrl) {
+                        BookStorageProviders.get().updateCacheFolder(previous, book)
+                    }
+                    ChapterTocSync.migrateTocCache(book, previous, plan, list)
+                }
+                var accepted: BookLoadResult? = null
+                suspend fun submit(position: TocActiveProgress?) {
+                    fun compose(latest: Book, oldChapter: BookChapter?): Book {
+                        val candidate = when (change) {
+                            Change.Source -> latest.sessionCopy().migrateTo(book.sessionCopy(), list)
+                            Change.Reverse -> latest.sessionCopy().apply { config.reverseToc = !config.reverseToc }
+                            else -> mergeCatalog(latest, oldBook, book, updateInfo, change)
+                        }
+                        if (shelf) candidate.removeType(BookType.notShelf) else candidate.addType(BookType.notShelf)
+                        if (change == Change.Source) candidate.removeType(BookType.updateError)
+                        candidate.totalChapterNum = list.size
+                        if (change != Change.Reverse && change != Change.Source) {
+                            ChapterTocSync.applyTocProgress(candidate, plan, position, oldChapter)
+                        }
+                        return candidate
+                    }
+                    fun publish(result: BookLoadResult) {
+                        accepted = result
+                        if (oldKey == newKey) active?.accept(result)
+                    }
+                    if (persist) {
+                        var result: BookLoadResult? = null
+                        db.runInTransactionSuspending(onCommitted = { publish(checkNotNull(result)) }) {
+                            val latest = db.bookDao.getBook(oldKey.bookUrl)
+                            check(latest?.origin == stored?.origin && latest?.isNotShelf == stored?.isNotShelf) {
+                                "书籍归属已改变"
+                            }
+                            val base = latest ?: previous
+                            val oldChapter = previousList.firstOrNull { it.index == base.durChapterIndex }
+                            val candidate = compose(base, oldChapter)
+                            if (oldKey != newKey) {
+                                checkDestination(base, candidate)
+                                if (oldKey.bookUrl != newKey.bookUrl) db.bookDao.delete(base)
+                            }
+                            when {
+                                latest == null || oldKey.bookUrl != newKey.bookUrl -> db.bookDao.insert(candidate)
+                                else -> db.bookDao.update(candidate)
+                            }
+                            db.bookChapterDao.delByBook(candidate.bookUrl)
+                            db.bookChapterDao.insert(*list.toTypedArray())
+                            result = BookLoadResult(candidate, effectiveSource, list)
+                        }
+                    } else {
+                        val latest = active?.state?.value?.book ?: previous
+                        val candidate = compose(latest, previousList.getOrNull(latest.durChapterIndex))
+                        publish(BookLoadResult(candidate, effectiveSource, list))
+                    }
+                }
+                if (active != null) active.withReader { submit(it) } else submit(null)
+                val result = checkNotNull(accepted)
+                if (active != null && oldKey != newKey) {
+                    val destination = BookSessionStore.move(active, result.book, result)
+                    destination.observe()
+                }
+                result
+            }
         }
-        return "获取目录失败\n${e.message}"
+    }
+
+    internal suspend fun checkDestination(previous: Book, candidate: Book) {
+        val dao = AppDbProviders.get().bookDao
+        val target = dao.getBook(candidate.bookUrl)
+        check(target == null || target.bookUrl == previous.bookUrl || target.isNotShelf) {
+            "目标书籍已在书架"
+        }
+        val duplicate = dao.getBook(candidate.name, candidate.author)
+        check(duplicate == null || duplicate.bookUrl == previous.bookUrl || duplicate.isNotShelf) {
+            "存在相同书名作者书籍"
+        }
+    }
+
+    /** 用事务内的行作底，只合入本次装载负责的列。请求期间的编辑和进度优先。 */
+    private fun mergeCatalog(latest: Book, old: Book, incoming: Book, info: Boolean, change: Change): Book {
+        val result = latest.sessionCopy()
+        result.bookUrl = incoming.bookUrl
+        result.origin = incoming.origin
+        result.tocUrl = incoming.tocUrl
+        result.lastCheckTime = incoming.lastCheckTime
+        result.latestChapterTitle = incoming.latestChapterTitle
+        result.latestChapterTime = incoming.latestChapterTime
+        if (incoming.totalChapterNum > latest.totalChapterNum && !incoming.isLocal) {
+            result.lastCheckCount = incoming.totalChapterNum - latest.totalChapterNum
+        }
+        if (!incoming.isUpError) result.removeType(BookType.updateError)
+        if (change == Change.Rule) result.config.splitLongChapter = incoming.config.splitLongChapter
+        if (latest.variable == old.variable) result.variable = incoming.variable
+        if (incoming.wordCount != old.wordCount) result.wordCount = incoming.wordCount
+        if (latest.durChapterTitle == null && latest.durChapterIndex == incoming.durChapterIndex) {
+            result.durChapterTitle = incoming.durChapterTitle
+        }
+        if (info) {
+            if (latest.name == old.name) result.name = incoming.name
+            if (latest.author == old.author) result.author = incoming.author
+            result.kind = incoming.kind
+            result.coverUrl = incoming.coverUrl
+            result.intro = incoming.intro
+            result.originName = incoming.originName
+            result.charset = incoming.charset
+        }
+        result.infoHtml = incoming.infoHtml
+        result.tocHtml = incoming.tocHtml
+        result.downloadUrls = incoming.downloadUrls?.toList()
+        return result
     }
 }

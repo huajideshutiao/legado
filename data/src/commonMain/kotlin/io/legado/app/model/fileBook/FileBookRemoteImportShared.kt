@@ -231,7 +231,7 @@ object FileBookRemoteImportShared {
             throw NoStackTraceException("该目录没有可导入的内容")
         }
         // 漫画目录没有侧车封面时用排序第一张图当显示封面 (正文里仍是第一页)
-        val metadata = rootChildren?.let {
+        val metadata = rootChildren.let {
             RemoteDirMetadata.read(
                 dirRef,
                 firstImageFallback = dirType == LocalMediaDirType.comic,
@@ -258,7 +258,7 @@ object FileBookRemoteImportShared {
         requireNoDuplicateShelfBook(book)
         val coverWritten = metadata?.coverBytes?.let { writeMediaDirCoverBytes(book, it) } == true
         if (!coverWritten && dirType != LocalMediaDirType.comic) {
-            rootChildren?.let { MediaDirFileBook.firstImportMediaRef(book, it) }
+            rootChildren.let { MediaDirFileBook.firstImportMediaRef(book, it) }
                 ?.let { upMediaDirCover(book, it) }
         }
         return importBook(book)

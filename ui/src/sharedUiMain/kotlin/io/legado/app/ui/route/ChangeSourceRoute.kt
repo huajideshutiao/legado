@@ -20,6 +20,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.book.primaryStr
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.book.changesource.ChangeBookSourcePlatformProviders
 import io.legado.app.ui.book.changesource.ChangeBookSourceViewModelShared
 import io.legado.app.ui.book.changesource.ChangeSourceItemActions
@@ -242,16 +243,20 @@ fun ChangeSourceContent(
     /**
      * 切源核心: 显示 WaitDialog -> getToc -> 成功 onSourceChanged / 失败 AppLog。
      * 对照 app 端 changeSource(searchBook, onSuccess)。
+     *
+     * 取目录会把源详情回写进传入的 Book (`tocUrl`/书名等), 所以命中 bookMap 时传隔离工作副本,
+     * 不让会话缓存的候选实例在提交前被改写; 副本随 onSourceChanged 交给宿主提交。
+     * 会话归属不在这里改, 提交成功后由宿主调 [io.legado.app.ui.book.changesource.onBookSourceChangeCommitted]。
      */
     fun changeSource(searchBook: SearchBook) {
         showWaitDialog = true
-        val targetBook = viewModel.bookMap[searchBook.primaryStr()] ?: searchBook.toBook()
+        val cachedBook = viewModel.bookMap[searchBook.primaryStr()]
+        val targetBook = cachedBook?.sessionCopy() ?: searchBook.toBook()
         tocCoroutine = viewModel.getToc(
             book = targetBook,
             onSuccess = { toc, source ->
                 showWaitDialog = false
                 tocCoroutine = null
-                viewModel.updateSessionOwner(targetBook)
                 onSourceChanged(source, targetBook, toc)
             },
             onError = { e ->
@@ -288,7 +293,6 @@ fun ChangeSourceContent(
         if (isCurBook) {
             val oldBookType = currentState.book?.type
             viewModel.autoChangeSource(oldBookType) { newBook, toc, source ->
-                viewModel.updateSessionOwner(newBook)
                 onSourceChanged(source, newBook, toc)
             }
         }

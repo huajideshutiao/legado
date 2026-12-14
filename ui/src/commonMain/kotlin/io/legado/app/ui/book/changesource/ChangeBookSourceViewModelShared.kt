@@ -410,19 +410,18 @@ class ChangeBookSourceViewModelShared(
     }
 
     /**
-     * 上次会话用的书源集合与当前启用书源是否一致 (启用/禁用/删除/换分组后不再复用旧结果)。
+     * 上次会话用的书源集合与当前启用书源是否一致 (启用/禁用/删除/换分组/同址改规则后不再复用旧结果)。
      *
-     * 判定失败按“不可复用”处理并记日志: 复用只是省重搜的优化, 判定环节出错不能把换源页整个
-     * 拖挂, 降级重搜与原版行为一致。查库走 [IoDispatcher], 本函数在 searchDataFlow 的订阅上下文
-     * (UI 调度器) 执行。
+     * 判据是整行内容 ([BookSource.equal]) 而非仅书源 URL: 同址改规则不换 URL, 只比 URL 会把旧规则搜到的
+     * 结果当新规则结果展示; 排序/名称等改动也让结果里缓存的 `originOrder`/`originName` 过期, 一并重搜。
+     * 判定出错按不可复用处理并记日志: 复用只是省重搜的优化, 降级重搜与原版行为一致。
      */
     private suspend fun sessionSourceSetUnchanged(session: ChangeSourceSession): Boolean {
         return try {
             withContext(IoDispatcher) {
-                val current = loadSearchSources()
-                val currentUrls = current.mapTo(HashSet()) { it.bookSourceUrl }
-                currentUrls.size == session.bookSources.size &&
-                    session.bookSources.all { it.bookSourceUrl in currentUrls }
+                val currentByUrl = loadSearchSources().associateBy { it.bookSourceUrl }
+                currentByUrl.size == session.bookSources.size &&
+                    session.bookSources.all { currentByUrl[it.bookSourceUrl]?.equal(it) == true }
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
@@ -741,6 +740,8 @@ class ChangeBookSourceViewModelShared(
      * 2. 否则 WebBook 取目录, 缓存到 tocMap;
      * 3. onSuccess / onError 回调。
      *
+     * [book] 会被回写取到的源详情 (`tocUrl`/书名等), 调用方须传独立工作副本而非会话缓存里的实例。
+     *
      * 返回 [Coroutine] 供调用方 cancel (Dialog.waitDialog.onCancelListener)。
      */
     fun getToc(
@@ -971,17 +972,6 @@ class ChangeBookSourceViewModelShared(
     }
 
     /**
-     * 整书换源落地后调用: 本会话归属改写为新书。
-     *
-     * 落库的新书继承新源解析的书名/作者, 下次进入换源页按新书键取会话;
-     * 会话键以本类 name/author 字段为准, [onCleared] 存会话即按改写后的键落槽。
-     */
-    fun updateSessionOwner(book: Book) {
-        name = book.name
-        author = book.author
-    }
-
-    /**
      * 释放资源 (对照原 `onCleared`)。
      *
      * app 端 ViewModel.onCleared 调用: 先存本次会话供下次进入复用, 再关闭 searchPool。
@@ -1058,14 +1048,55 @@ private object ChangeSourceSessionCache {
     private val lock = SynchronizedObject()
     private var session: ChangeSourceSession? = null
 
+    /**
+     * 提交先于会话落槽 (换源页还没销毁) 时暂存的归属移交, 由 [put] 套用一次。
+     *
+     * 只留一笔: 同一时刻只有当前换源页的提交会待套用。
+     */
+    private var pendingTransfer: OwnerTransfer? = null
+
+    private data class OwnerTransfer(
+        val oldName: String,
+        val oldAuthor: String,
+        val newName: String,
+        val newAuthor: String,
+    )
+
     /** 取出与 (name, author) 匹配的会话; 不匹配返回 null 且保留原会话 (换书后又回到原书仍可复用)。 */
     fun take(name: String, author: String): ChangeSourceSession? = synchronized(lock) {
         session?.takeIf { it.name == name && it.author == author }
     }
 
+    /** 落槽本次会话; 有待套用的移交且键正是被移交的旧书时直接写成新书键 (移交一次即消费)。 */
     fun put(newSession: ChangeSourceSession) {
         synchronized(lock) {
-            session = newSession
+            val transfer = pendingTransfer
+            pendingTransfer = null
+            session = if (transfer != null &&
+                newSession.name == transfer.oldName &&
+                newSession.author == transfer.oldAuthor
+            ) {
+                newSession.copy(name = transfer.newName, author = transfer.newAuthor)
+            } else {
+                newSession
+            }
+        }
+    }
+
+    /**
+     * 把会话键从旧书 (书名/作者) 改写成新书: 整书换源提交成功后调用。
+     *
+     * 会话已落槽则就地改键, 否则记下等 [put] 套用 —— 否则“先提交成功、后关弹窗”会让移交落空。
+     */
+    fun rekey(oldName: String, oldAuthor: String, newName: String, newAuthor: String) {
+        synchronized(lock) {
+            val current = session
+            if (current != null && current.name == oldName && current.author == oldAuthor) {
+                pendingTransfer = null
+                session = current.copy(name = newName, author = newAuthor)
+            } else {
+                pendingTransfer = OwnerTransfer(oldName, oldAuthor, newName, newAuthor)
+            }
         }
     }
 
@@ -1073,8 +1104,22 @@ private object ChangeSourceSessionCache {
     fun clear() {
         synchronized(lock) {
             session = null
+            pendingTransfer = null
         }
     }
+}
+
+/**
+ * 整书换源落库成功后的统一回调: 把本次搜索会话的归属从旧书移交给新书, 下次对新书打开换源页才能复用。
+ * 必须在提交成功后调用 —— 提交前或失败时调用会把未生效的新身份留在缓存里。
+ */
+fun onBookSourceChangeCommitted(oldBook: Book, newBook: Book) {
+    ChangeSourceSessionCache.rekey(
+        oldName = oldBook.name,
+        oldAuthor = oldBook.author,
+        newName = newBook.name,
+        newAuthor = newBook.author,
+    )
 }
 
 /**

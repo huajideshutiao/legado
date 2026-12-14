@@ -13,7 +13,6 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.Bookmark
-import io.legado.app.help.IntentData
 import io.legado.app.help.toast.Toasters
 import io.legado.app.ui.book.bookmark.BookmarkDialog
 import io.legado.app.ui.book.manga.MangaReaderScreenContent
@@ -80,20 +79,32 @@ fun MangaReaderRoute(
     val backStack by navigator.backStack.collectAsState()
     val scope = rememberCoroutineScope()
 
-    // 目标与定位一起交模型: 换书/同书新定位/同书无定位由模型按冻结内容键分类,
-    // 定位统一在目标目录提交后才施加 (未就绪时只暂存最新一次)。
-    val contentKey = route.book.contentKey
-    LaunchedEffect(
-        contentKey, route.chapterIndex, route.chapterPos,
-        route.tocChapterIndex, route.tocChapterPos,
-    ) {
+    // 目标与定位一起交模型: 换书/同书新定位/同书目录选章由引擎按冻结内容键与
+    // Session 完整目录分类; 目录选章只传本条章址, 不把路由旧序号当权威。
+    suspend fun accept(r: AppRoute.MangaReader) {
         screenModel.acceptRouteContent(
-            book = route.book,
-            key = contentKey,
-            chapterIndex = route.tocChapterIndex ?: route.chapterIndex,
-            chapterPos = route.tocChapterPos ?: route.chapterPos,
-            tocChapter = route.tocChapterIndex != null,
+            book = r.book,
+            key = r.book.contentKey,
+            chapterIndex = r.chapterIndex,
+            chapterPos = r.chapterPos,
+            tocSelection = r.tocSelection?.takeIf { it.bookKey == r.book.contentKey },
         )
+    }
+    // 首次按自身参数执行; 宿主重建已接纳过本目标的模型不重放旧定位。
+    // 之后每次复用导航都执行 —— 复用导航参数可能与上次完全相同
+    // (如反转目录后再选同一序号), 按参数值做键会静默丢掉这次选择
+    LaunchedEffect(Unit) {
+        if (!screenModel.hasAcceptedRouteContent) accept(route)
+        navigator.newIntentsFor(entry.id).collect { intent ->
+            (intent as? AppRoute.MangaReader)?.let { accept(it) }
+        }
+    }
+
+    // 冷恢复种子跟随当前已接纳书籍 (含换源/目录提交后的独立快照); 不产生新导航/转场。
+    LaunchedEffect(entry.id) {
+        screenModel.acceptedBookRef.collect { ref ->
+            if (ref != null) navigator.updateBookRef(entry.id, ref)
+        }
     }
 
     // 订阅子页结果回填 (对照 ReadMangaActivity.Content LaunchedEffect + VideoPlayRoute)
@@ -163,13 +174,6 @@ fun MangaReaderRoute(
     // 目录弹窗显示开关 (窄屏目录入口, 对照阅读页 ReaderDialogEvent.Toc → TocDialogHost)
     var showTocDialog by remember { mutableStateOf(false) }
     val onOpenToc: () -> Unit = {
-        // 目录的内存章节来源 = IntentData.chapterList → TocScreenModel 自身缓存 → DB 兜底
-        // (漫画不进 ActiveReadBookRegistry, 未落库的书只有这一条内存通路)。
-        // IntentData.book 不传: 目录直接收 screenModel.currentBook, 而 IntentData 是"取一次即
-        // 失效"的全局槽, 写了没人取会残留, 被后续深链/详情页的 IntentData.book 消费点捡走
-        IntentData.chapterList = screenModel.chapterList
-        // 目录弹窗 (对照阅读页 ReaderDialogEvent.Toc → TocDialogHost; 原 push Toc 全屏路由,
-        // 迁移后选章经 onOpenChapter 直接处理, 不再走 RouteResults.TOC 回传)
         showTocDialog = true
     }
     // 顶栏标题点击进书籍详情 (对照 app 端 MangaMenu toolbar click → openBookInfoActivity;
@@ -389,16 +393,22 @@ fun MangaReaderRoute(
     }
 
     // 目录弹窗 (对照阅读页 ReaderDialogEvent.Toc → TocDialogHost 全高底部弹窗;
-    // 选章跳转对齐原 RouteResults.TOC 回传消费 → OpenChapter 事件, 关闭由宿主回调处理)
+    // 选章经 OpenChapter 事件处理, 关闭由宿主回调处理)
     if (showTocDialog) {
         TocDialogHost(
             // 必须用阅读器现行书籍, 不能用路由快照 book: 换源后 currentBook 换了 bookUrl,
             // 旧 url 的行已被删, 目录按旧 url 查库只会空白; 进度类字段也停在进入时的值
             book = screenModel.currentBook ?: book,
             navigator = navigator,
-            onOpenChapter = { _, index, pos, _ ->
-                showTocDialog = false
-                screenModel.dispatch(MangaReaderUiEvent.OpenChapter(index, pos))
+            // 反转/重排会让弹窗目录重新编号: 只把点击时冻结的章址交引擎, chapters 参数
+            // 仅供本次点击解析 (不能当权威目录写回; 权威目录来自目标 Session)。
+            onOpenChapter = { chapter, index, pos, chapters ->
+                val chapterUrl = chapter?.url
+                    ?: chapters.firstOrNull { it.index == index }?.url
+                if (!chapterUrl.isNullOrEmpty()) {
+                    showTocDialog = false
+                    screenModel.selectTocChapter(chapterUrl, pos)
+                }
             },
             onDismiss = { showTocDialog = false },
         )

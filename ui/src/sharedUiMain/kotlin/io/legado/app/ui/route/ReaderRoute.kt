@@ -54,6 +54,7 @@ import io.legado.app.help.service.ServiceLaunchers
 import io.legado.app.help.toast.Toasters
 import io.legado.app.model.ActiveReadBookRegistry
 import io.legado.app.model.ReadBookPlatforms
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.bookmark.BookmarkDialog
 import io.legado.app.ui.book.read.CharsetDialog
@@ -110,15 +111,13 @@ import io.legado.app.ui.compose.platform.rememberCustomPageKeys
 import io.legado.app.ui.reader.ReaderDictWord
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.AppRoute
-import io.legado.app.ui.root.BookRef
+import io.legado.app.ui.root.BookContentKey
 import io.legado.app.ui.root.OnRouteLifecycle
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.RouteResultPayload
 import io.legado.app.ui.root.RouteResults
 import io.legado.app.ui.root.ScreenModelStore
-import io.legado.app.ui.root.asBook
-import io.legado.app.ui.root.contentKey
 import io.legado.app.ui.root.toRouteRef
 import io.legado.app.ui.widget.dialog.HelpDialog
 import kotlinx.coroutines.launch
@@ -156,8 +155,6 @@ fun ReaderRoute(
     screenModelStore: ScreenModelStore,
 ) {
     val route = entry.route as AppRoute.Reader
-    // asBook() 每次 copy() 新实例, remember(route) 固定后 LaunchedEffect(book) 只在换路由时重启
-    val book = remember(route) { route.book.asBook() }
     val provider = requireNotNull(ReaderPlatformProviders.getOrNull()) {
         "ReaderPlatformProvider must be registered before opening ReaderRoute"
     }
@@ -274,6 +271,11 @@ fun ReaderRoute(
     LaunchedEffect(Unit) {
         ReadBookEvents.configChange.collect { changes ->
             if (changes.any { it in relayoutChanges }) configVersion++
+            // 正文处理参数变更 (简繁转换/替换规则/对齐等): 丢弃已处理正文重跑正文处理链
+            // (对照原版 UP_CONFIG_LOAD_CONTENT → ReadBook.loadContent(resetPageOffset = false))
+            if (ReadConfigChange.LOAD_CONTENT in changes) {
+                screenModel.viewModel.reloadProcessedContent()
+            }
         }
     }
     // 正文区实测尺寸 / 阅读配置变化 → 以新视口重排（VM 内部对高度-only 变化去抖，
@@ -290,25 +292,41 @@ fun ReaderRoute(
     }
     // endregion
 
-    // 目标与定位一起交模型: 换内容/同内容新定位/同内容无定位由模型按冻结内容键分类,
-    // 定位统一在目标目录提交后才施加 (未就绪时只暂存最新一次)。
+    // 目标与定位一起交模型: 换内容/同内容新定位/同内容无定位由模型按内容身份分类,
+    // 定位统一在目标会话目录提交后才按章址施加 (未就绪时只暂存最新一次)。
     // textAreaSize 首次可用后才交: 首排必用实测视口 (杜绝默认视口先排版再整章重排);
     // 门槛按可用性做 key, 窗口 resize 只改尺寸本身, 不重发目标/定位。
-    val contentKey = route.book.contentKey
     val textAreaReady = textAreaSize != null
-    LaunchedEffect(
-        contentKey, route.chapterIndex, route.chapterPos,
-        route.tocChapterIndex, route.tocChapterPos, textAreaReady,
-    ) {
-        if (!textAreaReady) return@LaunchedEffect
+    suspend fun accept(r: AppRoute.Reader) {
         screenModel.acceptRouteContent(
-            book = book,
-            key = contentKey,
-            chapterIndex = route.tocChapterIndex ?: route.chapterIndex,
-            chapterPos = route.tocChapterPos ?: route.chapterPos,
-            isSearchBook = route.book is BookRef.Search,
-            tocChapter = route.tocChapterIndex != null,
+            ref = r.book,
+            chapterIndex = r.chapterIndex,
+            chapterPos = r.chapterPos,
+            tocSelection = r.tocSelection,
         )
+    }
+    // 首次已接纳过的模型不重放: 只在本模型第一次组合完成时交初始路由, 之后只消费真实复用
+    // 导航 (进程重建后 @Transient 目录选章自然丢弃, 不重放上次点击)。
+    LaunchedEffect(textAreaReady, screenModel) {
+        if (!textAreaReady) return@LaunchedEffect
+        if (!screenModel.hasAcceptedRouteContent) accept(route)
+        navigator.newIntentsFor(entry.id).collect { intent ->
+            (intent as? AppRoute.Reader)?.let { accept(it) }
+        }
+    }
+
+    // 换源/本地书重新定位后书籍身份变化: 更新本 entry 的冷恢复种子 (保持转场/entryId,
+    // 不发新导航)。只按内容身份变化触发, 元数据/进度变化不重写种子。
+    var seededBookKey by remember(entry.id) { mutableStateOf<BookContentKey?>(null) }
+    LaunchedEffect(screenModel, entry.id) {
+        screenModel.viewModel.book.collect { book ->
+            if (book == null) return@collect
+            val key = BookContentKey(book.bookUrl, book.origin)
+            if (key == seededBookKey) return@collect
+            seededBookKey = key
+            // 种子用副本: 引擎工作副本会继续被进度/配置改写, 不能让路由快照与它别名
+            navigator.updateBookRef(entry.id, book.sessionCopy().toRouteRef())
+        }
     }
 
     // 界面状态按**当前菜单控制器实例**建立: 绑定换了就是新的一份, 不回用旧宿主的菜单状态
@@ -754,11 +772,6 @@ fun ReaderRoute(
     LaunchedEffect(screenModel, entry.id) {
         navigator.resultsFor(entry.id).collect { result ->
             when (result.key) {
-                RouteResults.TOC -> {
-                    val payload = result.payload as? RouteResultPayload.Toc ?: return@collect
-                    screenModel.openChapter(payload.chapterIndex, payload.chapterPos)
-                }
-
                 RouteResults.CHANGE_SOURCE -> {
                     val payload =
                         result.payload as? RouteResultPayload.ChangeSource ?: return@collect
@@ -1065,6 +1078,9 @@ fun ReaderRoute(
                     currentType = AppConfigProviders.get().chineseConverterType,
                     onChanged = {
                         replacesModel.dispatch(EffectiveReplacesUiEvent.Init)
+                        // 正文处理参数变更走 LOAD_CONTENT 重新处理正文 (对照原版
+                        // EffectiveReplacesDialog 选择后 replaceRuleChanged → loadContent)
+                        ReadBookEvents.postConfig(ReadConfigChange.LOAD_CONTENT)
                     },
                     onDismiss = { showChineseConverter = false },
                 )
@@ -1150,14 +1166,15 @@ fun ReaderRoute(
                 TocDialogHost(
                     book = book,
                     navigator = navigator,
-                    onOpenChapter = { _, index, pos, _ ->
+                    // 反转/重排会让弹窗目录重新编号: 先把当次目录提交给实例, 序号才有效
+                    onOpenChapter = { chapter, index, pos, chapters ->
                         closeDialog()
-                        screenModel.openChapter(index, pos)
+                        screenModel.openChapterFromToc(chapters, index, pos, chapter?.url)
                     },
-                    onTocRegexChanged = { tocBook, _ ->
-                        // 对照原版 ReadBookActivity.onTocRegexDialogResult: 规则已写入 book.tocUrl,
-                        // 阅读页按新规则重载目录 (本地 txt 重新解析)
-                        screenModel.viewModel.loadChapterList(tocBook)
+                    onTocRegexChanged = { _, _ ->
+                        // TXT 目录规则已由会话解析一次并提交; 阅读页仅重排 (目录变化由
+                        // 会话 state 观察对齐活动章并更新滑窗), 不再二次重拉目录
+                        screenModel.viewModel.onTocRuleApplied()
                     },
                     onDismiss = { closeDialog() },
                 )

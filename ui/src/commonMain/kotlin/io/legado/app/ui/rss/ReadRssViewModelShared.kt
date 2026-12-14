@@ -3,12 +3,12 @@ package io.legado.app.ui.rss
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
-import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.rss.RssContentResult
 import io.legado.app.model.rss.RssHelp.RssLoadRequest
 import io.legado.app.model.rss.RssHelp.loadRssContent
+import io.legado.app.ui.root.BookContentKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,15 +65,21 @@ class ReadRssViewModelShared(
     /** 正文 UI 状态, 宿主 collectAsState 订阅。 */
     val state: StateFlow<ReadRssUiState> = _state.asStateFlow()
 
-    /** 一次选篇: 固定 book/chapter/目录快照与是否保存进度; 同目标刷新复用同一对象。 */
+    /**
+     * 一次选篇: 固定书键/书快照/章/目录快照与是否保存进度; 同目标刷新复用同一对象。
+     *
+     * 书与目录可被会话的元数据/目录更新原地同步 ([updateSelection]), 不重新接受选篇;
+     * 换书/换源由路由撤销后重新接受。
+     */
     private class RssSelection(
-        val book: Book,
-        val chapter: BookChapter?,
-        val chapters: List<BookChapter>,
+        val bookKey: BookContentKey,
+        var book: Book,
+        var chapter: BookChapter?,
+        var chapters: List<BookChapter>,
         saveProgress: Boolean,
     ) {
-        /** 本选篇尚未落库的进度保存事实 (成功落库后清)。 */
-        var progressPending: Boolean = saveProgress && !book.isNotShelf
+        /** 本选篇尚未落库的进度保存事实 (落库/发布成功后清)。未入架书由共享选篇提交只发布内存。 */
+        var progressPending: Boolean = saveProgress
 
         /** 本选篇的加载动作; 新动作取消前一次正文加载。 */
         val actions = MutableStateFlow<RssLoadAction?>(null)
@@ -103,9 +109,12 @@ class ReadRssViewModelShared(
                     withContext(NonCancellable) {
                         if (selection.progressPending) {
                             withContext(IoDispatcher) {
-                                ChapterProgressStore.saveWithoutOwnerGate(book, 0, chapter)
+                                // 共享选篇提交按章址定位并落库 (未入架只发布内存到会话), 失败抛出
+                                if (chapter.url.isNotEmpty()) {
+                                    ChapterProgressStore.writeSelection(book, chapter.url, 0)
+                                }
                             }
-                            // 只在真正落库成功后清掉事实; 失败/取消保持待保存
+                            // 只在真正落库/发布成功后清掉事实; 失败/取消保持待保存
                             selection.progressPending = false
                         }
                     }
@@ -172,6 +181,7 @@ class ReadRssViewModelShared(
         saveProgress: Boolean,
     ) {
         val selection = RssSelection(
+            bookKey = BookContentKey(book.bookUrl, book.origin),
             book = book,
             chapter = chapter,
             chapters = chapters,
@@ -179,6 +189,26 @@ class ReadRssViewModelShared(
         )
         requests.value = selection
         submitAction(selection, refresh = false)
+    }
+
+    /**
+     * 会话已接纳的元数据/目录更新 (不含换源重启): 只同步当前选篇的解析上下文,
+     * 保留实际文章位置, 不重发加载动作。监听只对正在接纳的书生效。
+     */
+    fun updateSelection(book: Book, chapters: List<BookChapter>) {
+        val selection = requests.value ?: return
+        if (selection.bookKey != BookContentKey(book.bookUrl, book.origin)) return
+        // 会话发布的书只读, 选篇只拿引用作下一请求的元数据 (不逐次拷贝实体/目录)
+        selection.book = book
+        if (selection.chapters !== chapters) {
+            selection.chapters = chapters
+            // 目录可能被反转/应用规则: 已选章按章址重新定位; 已知章址失效时保留原选篇章,
+            // 不能换成别的章 (刷新仍按原址请求正文)
+            val url = selection.chapter?.url
+            if (!url.isNullOrEmpty()) {
+                chapters.firstOrNull { it.url == url }?.let { selection.chapter = it }
+            }
+        }
     }
 
     /**

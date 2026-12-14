@@ -1,23 +1,18 @@
 package io.legado.app.model.rss
 
-import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
-import io.legado.app.constant.BookType
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
-import io.legado.app.help.getUserAgent
-import io.legado.app.help.book.addType
-import io.legado.app.help.book.isNotShelf
-import io.legado.app.help.book.toggleBookshelfCore
+import io.legado.app.help.book.BookChapterLoader
 import io.legado.app.help.book.BookHelpShared
+import io.legado.app.help.book.toggleBookshelfCore
+import io.legado.app.help.getUserAgent
 import io.legado.app.model.analyzeRule.AnalyzeUrlFactories
-import io.legado.app.model.chapter.resolveChapter
 import io.legado.app.model.rss.RssHelp.clHtml
 import io.legado.app.model.rss.RssHelp.loadRssContent
 import io.legado.app.model.script.runScriptWithContext
-import io.legado.app.ui.book.read.fetchChapterListFromSource
 import io.legado.app.utils.NetworkUtils
 import kotlinx.coroutines.currentCoroutineContext
 
@@ -77,12 +72,12 @@ object RssHelp {
     }
 
     /**
-     * 取消收藏 (对照 app 端 BaseReadViewModel.delBook: 删章节 + 删书 + 标记 notShelf)。
+     * 取消收藏 (对照 app 端 BaseReadViewModel.delBook): 经四端共用的 [toggleBookshelfCore]
+     * 在书址目录写锁内一次事务删除本书行与目录, 成功后才通知会话 (shelfChanged),
+     * 不在此分步写库; 传可写副本, 不改会话只读书籍状态。
      */
     suspend fun removeFromBookshelf(book: Book) {
-        appDb.bookChapterDao.delByBook(book.bookUrl)
-        appDb.bookDao.delete(book)
-        book.addType(BookType.notShelf)
+        book.toggleBookshelfCore(inBookshelf = true)
     }
 
     /**
@@ -90,8 +85,8 @@ object RssHelp {
      * [io.legado.app.ui.rss.ReadRssViewModelShared.loadContent])。
      *
      * @param book 本篇所属订阅 (页面现行书快照)
-     * @param chapter 用户选中的真实文章; null = 尚未确定, 由加载链按快照/本地库/回源回退解析
-     * @param chapters 接受操作时的当前目录快照 (回退解析与下一章地址用它, 不另取旧目录响应)
+     * @param chapter 用户选中的真实文章; null = 尚未确定, 由本次请求的完整目录快照按当前进度取章
+     * @param chapters 当次已接纳的完整目录快照 (未带时向会话回补一次), 目标章与下一章地址共用这一份
      * @param refresh 手动刷新 (先清当前篇正文缓存再重新获取; 对照文本书当前章重载已有行为)
      * @param saveSelectionProgress 选篇进度保存回调 (是否真正落库由选篇自己的待保存事实决定;
      *   在解析出源/章之后、正文开始之前调用, 同选篇的刷新不再重复保存)
@@ -116,6 +111,10 @@ object RssHelp {
      *    解析出真实地址 + 请求头交 WebView `loadUrl(url, headerMap)`
      * 3. 否则共享数据层获取入口 ([BookHelpShared.getContentAwait]): 缓存命中就显示;
      *    未命中按既有 WebBook 规则解析并落盘
+     *
+     * 本次请求只取一次完整目录 ([RssLoadRequest.chapters] 快照优先, 未带时向会话回补一次),
+     * 目标章解析与下一章地址共用这一份, 不逐层查库/回源 (避免读到别书目录或反复请求);
+     * 取不到目标章时返回 [RssContentResult.Error], 由页面手动刷新重试。
      *
      * 手动刷新 ([RssLoadRequest.refresh]): 请求副本上清先前目录响应, 正文缓存清理与
      * 重新获取由共享获取入口完成; 普通读取保留既有详情/目录响应复用。
@@ -150,16 +149,12 @@ object RssHelp {
                     source = source,
                 )
             }
-            // 未确定的文章按目录快照 → 本地库 → 回源拉取解析 (书架书落库);
-            // 当次目录快照同时服务目标解析与下一章地址
-            var currentChapters = request.chapters
+            // 本次请求只取一次完整会话目录 (当次目录快照优先; 未带目录时向会话回补一次);
+            // 目标章与下一章地址共用这一份 —— 不再逐层回源/查库, 避免读到别书目录或反复请求
+            val chapters = request.chapters.takeIf { it.isNotEmpty() }
+                ?: BookChapterLoader.loadChapterList(book)
             val chapter = request.chapter
-                ?: resolveChapter(book, book.durChapterIndex, request.chapters)
-                ?: fetchChapterListFromSource(
-                    book,
-                    source,
-                    runPerJs = !book.isNotShelf,
-                ).also { currentChapters = it }.getOrNull(book.durChapterIndex)
+                ?: chapters.getOrNull(book.durChapterIndex)
                 ?: throw IllegalStateException("未找到章节 (index=${book.durChapterIndex})")
             knownChapter = chapter
             // 选篇进度: 解析出源/章之后、正文开始之前落库 (由选篇持有一次性事实)
@@ -184,10 +179,10 @@ object RssHelp {
                 )
             }
             // 共享数据层获取入口 (缓存命中即显示; 未命中/刷新按既有规则解析并落盘);
-            // 下一章地址由当次目录快照提供
+            // 下一章地址在同份已接纳目录里按当前章址定位
             val content = BookHelpShared.getContentAwait(
                 source, book, chapter, request.refresh,
-                nextUrlProvider = { nextChapterUrlFor(book, source, chapter, currentChapters) },
+                nextUrlProvider = { nextChapterUrl(chapter, chapters) },
             )
             return RssContentResult.Content(
                 html = clHtml(source, content),
@@ -215,27 +210,10 @@ object RssHelp {
             null
         }
 
-    /**
-     * 下一章原始地址 (供分页正文解析): 当次列表 → 本地目录 → 同一 source 回源拉取;
-     * 仅缓存未命中/强刷时调用, 末章或取不到返回 null。
-     */
-    private suspend fun nextChapterUrlFor(
-        book: Book,
-        source: BookSource,
-        chapter: BookChapter,
-        currentChapters: List<BookChapter>,
-    ): String? {
-        val chaptersForNext = if (currentChapters.isNotEmpty()) {
-            currentChapters
-        } else {
-            val stored = appDb.bookChapterDao.getChapterList(book.bookUrl)
-            if (stored.isNotEmpty()) {
-                stored
-            } else {
-                fetchChapterListFromSource(book, source, runPerJs = !book.isNotShelf)
-            }
-        }
-        return chaptersForNext.getOrNull(chapter.index + 1)?.url
+    /** 下一章原始地址 (分页正文解析): 在同份已接纳目录里按当前章址定位; 末章/未知地址返回 null。 */
+    private fun nextChapterUrl(chapter: BookChapter, chapters: List<BookChapter>): String? {
+        val index = chapters.indexOfFirst { it.url == chapter.url }
+        return if (index < 0) null else chapters.getOrNull(index + 1)?.url
     }
 
     /**

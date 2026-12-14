@@ -1,31 +1,44 @@
 package io.legado.app.ui.book.info.edit
 
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isImage
-import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isRss
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.book.isWebFile
-import io.legado.app.help.book.removeType
+import io.legado.app.help.book.removeAllBookType
+import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.help.coroutine.mainDispatcher
+import io.legado.app.model.session.BookSession
+import io.legado.app.model.session.BookSessionStore
+import io.legado.app.model.session.sessionCopy
+import io.legado.app.ui.root.BookRef
 import io.legado.app.ui.root.ScreenModel
+import io.legado.app.ui.root.screenModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * 书籍信息编辑页 ScreenModel: 托管 [BookInfoEditUiState] 与编辑事件分发。
+ * 书籍信息编辑页 ScreenModel: 托管 [BookInfoEditUiState]、编辑事件分发与落库。
  *
- * 落库核心委托 [BookInfoEditViewModelShared] (loadBook / saveBook)。
+ * 编辑对象是 [BookSession] 当前实体的**隔离草稿** (`state.book`): 改封面、改字段都只落草稿,
+ * 取消或保存失败不污染 Session/路由/阅读页看到的对象; 保存时再取草稿的独立副本提交。
  * [updateCacheFolder] 由宿主注入 (app: BookHelp.updateCacheFolder; 桌面: BookStorageProviders.get().updateCacheFolder)。
  */
 class BookInfoEditScreenModel(
-    private val shared: BookInfoEditViewModelShared,
     private val updateCacheFolder: (oldBook: Book, newBook: Book) -> Unit,
 ) : ScreenModel {
+
+    private val scope = screenModelScope("书籍信息编辑")
 
     private val _state = MutableStateFlow(
         BookInfoEditUiState(
@@ -41,18 +54,31 @@ class BookInfoEditScreenModel(
     )
     val state: StateFlow<BookInfoEditUiState> = _state.asStateFlow()
 
-    /** 当前编辑的 Book (委托 shared.book)。 */
-    val book: Book? get() = shared.book
+    /** 本页绑定的 Session (页面销毁时成对释放)。 */
+    private var session: BookSession? = null
+
+    /** 当前编辑的书籍草稿 (隔离副本, 供封面 slot 读取)。 */
+    val book: Book? get() = _state.value.book
 
     /** 加载书籍并初始化编辑态 (对照原 BookInfoEditActivity.upView)。 */
-    fun loadBook(book: Book) {
-        shared.loadBook(book)
-        upView(book)
+    fun loadBook(bookRef: BookRef) {
+        // 绑定本页 owner: 同一本书的其他页面各自持有自己的绑定, 仅同书换源时跟随
+        val bound = BookSessionStore.bind(this, bookRef)
+        session = bound
+        upView(bound.state.value.book)
+    }
+
+    override fun onCleared() {
+        scope.cancel()
+        if (session != null) {
+            BookSessionStore.release(this)
+            session = null
+        }
     }
 
     private fun upView(book: Book) {
         _state.value = BookInfoEditUiState(
-            book = book,
+            book = book.sessionCopy(),
             name = book.name,
             author = book.author,
             typeIndex = when {
@@ -93,14 +119,14 @@ class BookInfoEditScreenModel(
                 _state.update { it.copy(bookUrl = event.value) }
 
             BookInfoEditUiEvent.RefreshCover -> {
-                val curBook = shared.book ?: return
-                curBook.customCoverUrl = _state.value.coverUrl
+                val draft = _state.value.book ?: return
+                draft.customCoverUrl = _state.value.coverUrl
                 _state.update { it.copy(coverTick = it.coverTick + 1) }
             }
 
             is BookInfoEditUiEvent.CoverChangeTo -> {
-                val curBook = shared.book ?: return
-                curBook.customCoverUrl = event.coverUrl
+                val draft = _state.value.book ?: return
+                draft.customCoverUrl = event.coverUrl
                 _state.update { it.copy(coverUrl = event.coverUrl, coverTick = it.coverTick + 1) }
             }
 
@@ -108,38 +134,78 @@ class BookInfoEditScreenModel(
         }
     }
 
-    /** 落库 (对照原 BookInfoEditActivity.saveData): 字段修改 + type 重算 + customCoverUrl/customIntro + updateCacheFolder + shared.saveBook。 */
+    /**
+     * 组装提交内容 (对照原 BookInfoEditActivity.saveData): 表单写进草稿的**独立副本**,
+     * 草稿本身保持提交前状态 —— 保存失败后再保存时旧书名/作者/书址仍在, 换缓存目录不会算错。
+     */
     private fun save(success: (() -> Unit)?) {
-        val curBook = shared.book ?: return
+        val bound = session ?: return
         val s = _state.value
-        val oldBook = curBook.copy()
-        curBook.name = s.name
-        curBook.author = s.author
-        val local = if (curBook.isLocal) BookType.local else 0
-        val bookType = when (s.typeIndex) {
-            5 -> BookType.rss or local
-            4 -> BookType.video or local
-            3 -> BookType.webFile or local
-            2 -> BookType.image or local
-            1 -> BookType.audio or local
-            else -> BookType.text or local
-        }
-        curBook.removeType(
-            BookType.local,
-            BookType.image,
-            BookType.audio,
-            BookType.text,
-            BookType.video,
-            BookType.webFile,
-            BookType.rss,
+        val draft = s.book ?: return
+        val edited = draft.sessionCopy()
+        edited.name = s.name
+        edited.author = s.author
+        edited.removeAllBookType()
+        edited.addType(
+            when (s.typeIndex) {
+                5 -> BookType.rss
+                4 -> BookType.video
+                3 -> BookType.webFile
+                2 -> BookType.image
+                1 -> BookType.audio
+                else -> BookType.text
+            }
         )
-        curBook.addType(bookType)
-        curBook.customCoverUrl = if (s.coverUrl == curBook.coverUrl) null else s.coverUrl
-        curBook.customIntro = if (s.intro == curBook.intro) null else s.intro
-        updateCacheFolder(oldBook, curBook)
-        shared.saveBook(curBook, s.bookUrl) {
+        edited.customCoverUrl = if (s.coverUrl == edited.coverUrl) null else s.coverUrl
+        edited.customIntro = if (s.intro == edited.intro) null else s.intro
+        edited.bookUrl = s.bookUrl
+        saveBook(bound, edited) { saved ->
+            // 提交成功: 换缓存目录 (原 saveData 在落库前调用), 旧状态用未被改写的草稿
+            updateCacheFolder(draft, saved)
+            _state.update { it.copy(book = saved) }
             success?.invoke()
         }
+    }
+
+    /**
+     * 保存书籍 (对照原 `BookInfoEditViewModel.saveBook`)。
+     *
+     * 1. [BookSession.editBook] 按最新态合并副本并落库 (书名/作者/类型/书址/封面/简介), 失败抛出;
+     * 2. 成功回调 [success] (main 调度器, 参数为合并后的实体; app 端回调内 setResult/finish 必须在 Main);
+     * 3. 取消重抛, 其余异常按 [isSQLiteConstraintException] 区分日志文案。
+     *
+     * @param bookSession 当前书籍绑定的 Session (合并与落库归它)
+     * @param edited 已写入表单的隔离副本
+     */
+    private fun saveBook(bookSession: BookSession, edited: Book, success: ((Book) -> Unit)?) {
+        scope.launch(IoDispatcher) {
+            try {
+                val saved = bookSession.editBook(edited)
+                if (success != null) {
+                    withContext(mainDispatcher) { success(saved) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // 异常日志: 按 SQLiteConstraintException 区分文案 (类名匹配, 不直接引用 android.database.sqlite)
+                if (isSQLiteConstraintException(e)) {
+                    AppLog.put("书籍信息保存失败，存在相同书名作者书籍\n$e", e, true)
+                } else {
+                    AppLog.put("书籍信息保存失败\n$e", e, true)
+                }
+            }
+        }
+    }
+
+    /**
+     * 判断异常是否为 SQLiteConstraintException (该类是 Android 专属, commonMain 不能直接 `is` 引用,
+     * 故按运行时类名匹配; 非 Android 平台类名不符, 走通用失败文案)。
+     */
+    private fun isSQLiteConstraintException(e: Throwable): Boolean {
+        val simpleName = e::class.simpleName
+        val qualifiedName = e::class.qualifiedName
+        return simpleName == "SQLiteConstraintException"
+            || qualifiedName == "android.database.sqlite.SQLiteConstraintException"
     }
 }
 

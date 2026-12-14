@@ -1,27 +1,29 @@
 package io.legado.app.ui.book.toc
 
 import io.legado.app.constant.AppLog
-import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
-import io.legado.app.help.IntentData
-import io.legado.app.help.book.BookChapterLoader
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.readSimulating
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
-import io.legado.app.model.ActiveReadBookRegistry
+import io.legado.app.model.session.BookSession
+import io.legado.app.model.session.BookSessionStore
 import io.legado.app.ui.book.video.buildChapterDisplayList
 import io.legado.app.ui.book.video.defaultCollapsedVolumes
+import io.legado.app.ui.root.BookRef
 import io.legado.app.ui.root.ScreenModel
+import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.screenModelScope
-import io.legado.app.utils.postEvent
+import io.legado.app.ui.root.toRouteRef
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,13 +32,12 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * 目录页 shared ScreenModel：托管 [TocUiState] 与多协程管理，通过 [dispatch] 处理 UI 事件。
  *
- * 宿主 Activity 只负责平台专属行为 (路由跳转 / showDialogFragment / WaitDialog 实例 /
- * EventBus 观察 / 文件导出)，状态与数据操作全部在本类完成。
+ * 目录数据以绑定到本实例的 BookSession 为唯一来源：完整目录只观察 Session,
+ * 搜索与模拟追读上界只是展示派生，不反向写回目录。
  *
  * @param getChapterFiles 平台专属: 列出书籍已缓存章节文件名
  *   (app 端用 `BookHelp.getChapterFiles(book)`)
@@ -60,21 +61,22 @@ class TocScreenModel(
     // 净化标题内部累积, 批量 flush 到 state
     private val displayTitles = linkedMapOf<String, String>()
 
-    // 内存章节表快照 (IntentData 消费一次即失效, 搜索/重载要复用)
-    private var memoryChapterList: List<BookChapter>? = null
-
-    // 多协程管理: 章节加载 / 净化标题 / 书签订阅
-    private var chaptersJob: Job? = null
+    // 多协程管理: Session 观察 / 净化标题 / 书签订阅
+    private var sessionJob: Job? = null
     private var displayTitleJob: Job? = null
     private var bookmarkJob: Job? = null
 
+    private var session: BookSession? = null
+    private var collapseInitialized = false
+    private var cleared = false
+
     fun dispatch(event: TocUiEvent) {
         when (event) {
-            is TocUiEvent.SetBook -> setBook(event.book)
+            is TocUiEvent.SetBook -> bind(event.book.toRouteRef())
             is TocUiEvent.SetSearchMode -> setSearchMode(event.active)
             is TocUiEvent.SetQuery -> setQuery(event.query)
             is TocUiEvent.ToggleVolume -> toggleVolume(event.volume)
-            is TocUiEvent.ReverseChapterList -> reverseChapterListInternal(event.list)
+            is TocUiEvent.ReverseChapterList -> reverseChapterList()
             TocUiEvent.ToggleUseReplace -> toggleUseReplace()
             TocUiEvent.ToggleCountWords -> toggleCountWords()
             is TocUiEvent.AddCacheFile -> addCacheFile(event.name)
@@ -82,43 +84,113 @@ class TocScreenModel(
         }
     }
 
-    // ===== 书籍初始化 =====
-    //
-    // 注: 本类所有 _state 写入必须走 update {} (CAS)。scope 跑在 Dispatchers.Default,
-    // 章节表/缓存文件名/净化标题/书签四条协程分别在 Default/IO 线程上并发读改写同一个 state,
-    // 用 `_state.value = _state.value.copy(...)` 会整字段丢更新 —— 丢掉 chapters 就是"目录空白"。
+    // ===== 书籍绑定 =====
 
-    private fun setBook(book: Book) {
-        if (_state.value.book?.bookUrl == book.bookUrl) {
-            // 同书: 仅同步展示信息 (底部当前章信息/高亮), 不重置列表/滚动/卷折叠——
-            // 弹窗形态下 book 实例随阅读页书籍状态变化 (如目录选章节后 dur 更新) 会产生
-            // 新实例, 若走全量刷新会重置列表并滚动定位, 正是"选章节后列表跳位+闪烁"来源;
-            // 对照原版: 目录 Activity 打开期间书籍数据变化不重置目录列表
-            _state.update {
-                it.copy(
-                    book = book,
-                    durChapterIndex = book.durChapterIndex,
-                    isLocalBook = book.isLocal,
-                )
-            }
-            return
+    /**
+     * 绑定/重绑目录目标。owner 固定为本模型实例; 每次绑定都重置派生展示并重新观察 Session。
+     */
+    fun bind(ref: BookRef) {
+        sessionJob?.cancel()
+        sessionJob = null
+        collapseInitialized = false
+        displayTitles.clear()
+        val initialBook = ref.asBook()
+        _state.update {
+            it.copy(
+                book = initialBook,
+                durChapterIndex = initialBook.durChapterIndex,
+                searching = false,
+                searchKey = "",
+                chapters = emptyList(),
+                fullChapters = emptyList(),
+                collapsedVolumes = emptySet(),
+                displayTitleMap = emptyMap(),
+                cacheFileNames = emptySet(),
+                bookmarks = emptyList(),
+                chapterScroll = TocScrollCmd(0, it.chapterScroll.tick + 1),
+                useReplace = AppConfigProviders.get().tocUiUseReplace,
+                countWords = AppConfigProviders.get().tocCountWords,
+                isLocalBook = initialBook.isLocal,
+            )
         }
-        memoryChapterList = null
+        session = BookSessionStore.bind(this, ref)
+        initCacheFileNames(initialBook)
+        upBookmarks()
+        val current = session ?: return
+        sessionJob = scope.launch {
+            current.state.collect { sessionState -> applySessionState(sessionState) }
+        }
+        // 普通目录装载复用 BookSession 的公共结果; 失败沿目录既有日志通道
+        scope.launch {
+            try {
+                current.awaitLoaded()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                currentCoroutineContext().ensureActive()
+                AppLog.put("LoadTocError:${e.message}", e)
+            }
+        }
+    }
+
+    /**
+     * 完整目录只由 Session 发布; 这里只把完整目录按搜索词/模拟追读上界派生为展示列表。
+     *
+     * 滚动定位与卷折叠只在本次绑定首次拿到目录时初始化; 之后不论进度、搜索、反转还是
+     * 目录更新都保持现状, 不重置用户已折叠的卷和已定位的滚动位置。
+     */
+    private suspend fun applySessionState(sessionState: io.legado.app.model.session.BookSessionState) {
+        val book = sessionState.book
+        val full = sessionState.chapters
+        val previous = _state.value
+        val oldBook = previous.book
+        val newBook = oldBook == null ||
+            oldBook.bookUrl != book.bookUrl ||
+            oldBook.origin != book.origin
+        if (newBook) {
+            collapseInitialized = false
+            displayTitles.clear()
+        }
+
+        val shown = displayedChapters(full, book, previous.searchKey)
+        var collapsed = previous.collapsedVolumes
+        var chapterScroll = previous.chapterScroll
+        var displayTitleMap = previous.displayTitleMap
+        val chaptersChanged = newBook || full != previous.fullChapters || shown != previous.chapters
+        if (full.isNotEmpty() && !collapseInitialized) {
+            collapsed = defaultCollapsedVolumes(shown, book.durChapterIndex)
+            val display = buildChapterDisplayList(shown, collapsed)
+            var scrollPos = 0
+            for ((position, chapter) in display.withIndex()) {
+                if (chapter.index >= book.durChapterIndex) break
+                scrollPos = position
+            }
+            chapterScroll = TocScrollCmd(scrollPos, previous.chapterScroll.tick + 1)
+            collapseInitialized = true
+        }
+        if (chaptersChanged) {
+            displayTitles.clear()
+            displayTitleMap = emptyMap()
+        }
         _state.update {
             it.copy(
                 book = book,
                 durChapterIndex = book.durChapterIndex,
+                chapters = shown,
+                fullChapters = full,
+                collapsedVolumes = collapsed,
+                displayTitleMap = displayTitleMap,
+                chapterScroll = chapterScroll,
                 isLocalBook = book.isLocal,
-                useReplace = AppConfigProviders.get().tocUiUseReplace,
-                countWords = AppConfigProviders.get().tocCountWords,
             )
         }
-        upChapterList(null)
-        initCacheFileNames(book)
-        upBookmarks()
+        if (chaptersChanged) {
+            upDisplayTitles(chapterScroll.pos)
+        }
+        if (newBook || oldBook?.name != book.name || oldBook?.author != book.author) {
+            upBookmarks()
+        }
     }
-
-    // ===== 搜索 =====
 
     private fun setSearchMode(active: Boolean) {
         _state.update { it.copy(searching = active) }
@@ -126,66 +198,43 @@ class TocScreenModel(
     }
 
     private fun setQuery(query: String) {
-        _state.update { it.copy(searchKey = query) }
-        upChapterList(query)
+        val previous = _state.value
+        val book = previous.book ?: return
+        val shown = displayedChapters(previous.fullChapters, book, query)
+        val changed = shown != previous.chapters
+        _state.update {
+            it.copy(
+                searchKey = query,
+                chapters = shown,
+                displayTitleMap = if (changed) emptyMap() else it.displayTitleMap,
+            )
+        }
+        if (changed) {
+            displayTitles.clear()
+            upDisplayTitles(_state.value.chapterScroll.pos)
+        }
         upBookmarks()
     }
 
-    // ===== 目录 =====
+    // ===== 目录展示派生 =====
 
-    /** 对照原 ChapterListFragment.upChapterList：内存章节表优先，DB 兜底 */
-    private fun upChapterList(searchKey: String?) {
-        chaptersJob?.cancel()
-        val book = _state.value.book ?: return
-        val bookUrl = book.bookUrl
-        chaptersJob = scope.launch {
-            val list = withContext(IoDispatcher) {
-                val end = (book.simulatedTotalChapterNum()) - 1
-                // 内存章节表来源：跨页传递的 IntentData → 本地缓存（IntentData 取一次即失效，
-                // 搜索时要复用）→ 阅读页活动章节表。未加书架的书按原版语义不落库，只有内存有目录。
-                val memory = IntentData.chapterList
-                    ?: memoryChapterList
-                    ?: ActiveReadBookRegistry.current?.chapterList?.value?.takeIf { it.isNotEmpty() }
-                // totalChapterNum 尚未回填(end < 0)时不截断，否则内存目录会被裁成空
-                var chapterList = memory?.let {
-                    it.subList(0, if (end < 0) it.size else minOf(end + 1, it.size))
-                }
-                if (chapterList?.firstOrNull()?.bookUrl != bookUrl) {
-                    chapterList = null
-                }
-                chapterList?.let { memoryChapterList = it }
-                when {
-                    searchKey.isNullOrBlank() ->
-                        chapterList ?: appDb.bookChapterDao.getChapterList(bookUrl, 0, end)
-
-                    else -> chapterList?.filter { it.title.contains(searchKey) }
-                        ?: appDb.bookChapterDao.search(bookUrl, searchKey, 0, end)
-                }
-            }
-            setChapterList(list)
-        }
+    /** 可读范围 (模拟追读解锁上界); 章数未回填时不裁剪, 零解锁时无可读章。 */
+    private fun visibleChapters(list: List<BookChapter>, book: Book): List<BookChapter> {
+        if (!book.readSimulating() || book.totalChapterNum <= 0) return list
+        val end = (book.simulatedTotalChapterNum()) - 1
+        if (end < 0) return emptyList()
+        return list.take(minOf(end + 1, list.size))
     }
 
-    private fun setChapterList(list: List<BookChapter>) {
-        val dur = _state.value.durChapterIndex
-        // 目录含卷分组时默认只展开当前章所在分组 (无卷书返回空集, 列表全展开)
-        val collapsed = defaultCollapsedVolumes(list, dur)
-        // 滚动定位基于收合后的显示列表, 否则收起的分组会令 scrollPos 越位
-        val display = buildChapterDisplayList(list, collapsed)
-        var scrollPos = 0
-        for ((position, chapter) in display.withIndex()) {
-            if (chapter.index >= dur) break
-            scrollPos = position
-        }
-        _state.update {
-            it.copy(
-                chapters = list,
-                collapsedVolumes = collapsed,
-                chapterScroll = TocScrollCmd(scrollPos, it.chapterScroll.tick + 1),
-            )
-        }
-        displayTitles.clear()
-        upDisplayTitles(scrollPos)
+    /** 展示范围 = 可读范围后再搜索 (先截断再搜索, 与原版同序)。 */
+    private fun displayedChapters(
+        full: List<BookChapter>,
+        book: Book,
+        searchKey: String,
+    ): List<BookChapter> {
+        val visible = visibleChapters(full, book)
+        return if (searchKey.isBlank()) visible
+        else visible.filter { it.title.contains(searchKey) }
     }
 
     private fun toggleVolume(volume: BookChapter) {
@@ -202,6 +251,7 @@ class TocScreenModel(
         displayTitleJob?.cancel()
         val book = _state.value.book ?: return
         val items = _state.value.chapters
+        if (items.isEmpty()) return
         val useReplace = AppConfigProviders.get().tocUiUseReplace && book.getUseReplaceRule()
         displayTitleJob = scope.launch(Dispatchers.Default) {
             val replaceRules = ContentProcessorProviders.get().getTitleReplaceRules(book)
@@ -215,7 +265,8 @@ class TocScreenModel(
                 _state.update { it.copy(displayTitleMap = snapshot) }
             }
 
-            val order = (startIndex until items.size) + (startIndex - 1 downTo 0)
+            val start = startIndex.coerceIn(0, items.size - 1)
+            val order = (start until items.size) + (start - 1 downTo 0)
             for (i in order) {
                 ensureActive()
                 val item = items[i]
@@ -229,16 +280,10 @@ class TocScreenModel(
         }
     }
 
-    private fun reverseChapterListInternal(list: List<BookChapter>) {
-        if (list.isEmpty()) return
-        memoryChapterList = list
-        setChapterList(list)
-    }
-
     private fun initCacheFileNames(book: Book) {
         scope.launch(IoDispatcher) {
             val names = getChapterFiles(book)
-            _state.update { it.copy(cacheFileNames = it.cacheFileNames + names) }
+            _state.update { it.copy(cacheFileNames = names) }
         }
     }
 
@@ -249,14 +294,12 @@ class TocScreenModel(
     // ===== 菜单开关 =====
 
     private fun toggleUseReplace() {
-        // 对照 Activity: 先写 AppConfig, 再同步 state, 再重载章节
+        // 对照 Activity: 先写 AppConfig, 再同步 state, 只重算标题展示, 不重读目录
         val newValue = !AppConfigProviders.get().tocUiUseReplace
         AppConfigProviders.get().setTocUiUseReplace(newValue)
-        _state.update { it.copy(useReplace = newValue) }
-        displayTitleJob?.cancel()
+        _state.update { it.copy(useReplace = newValue, displayTitleMap = emptyMap()) }
         displayTitles.clear()
-        _state.update { it.copy(displayTitleMap = emptyMap()) }
-        upChapterList(_state.value.searchKey)
+        upDisplayTitles(_state.value.chapterScroll.pos)
     }
 
     private fun toggleCountWords() {
@@ -266,41 +309,57 @@ class TocScreenModel(
         _state.update { it.copy(countWords = newValue) }
     }
 
-    /**
-     * 更新书籍 TOC 规则并刷新章节列表 (对照原版 TocActivity.upBookAndToc + TocViewModel.upBookTocRule)。
-     *
-     * - 显示等待对话框 (宿主观察 [waitDialog] StateFlow)
-     * - 重新拉取本地章节列表 (FileBook.getChapterList)
-     * - 持久化 books/bookChapters 表
-     * - postEvent 通知 ReadBook 同步 (替代 app 端 ReadBook.onChapterListUpdated)
-     * - 更新 state.book + durChapterIndex, 重新加载 UI 章节列表 / 缓存文件名 / 书签
-     *   (对照 Activity.bookData.observe 在 bookData 变化后触发的全套刷新)
-     * - 隐藏等待对话框
-     * - 失败时记录 AppLog (替代 app 端 ReadBook.upMsg("LoadTocError:..."))
-     */
-    private fun upBookTocRule(book: Book) {
-        _waitDialog.value = true
-        scope.launch(IoDispatcher) {
+    /** 反转章节列表: 解析/重编号/持久化全部交给 Session, 这里只发请求。 */
+    fun reverseChapterList() {
+        val st = _state.value
+        // 搜索状态下列表只是展示子集: 反转它会发布残缺目录并重编号
+        if (st.searching || st.searchKey.isNotBlank()) return
+        val current = session ?: return
+        scope.launch {
             try {
-                val chapters = BookChapterLoader.fetchFromSource(book, null)
-                memoryChapterList = chapters
-                postEvent(EventBus.UP_BOOKSHELF, book.bookUrl)
-                _state.update {
-                    it.copy(
-                        book = book,
-                        durChapterIndex = book.durChapterIndex,
-                    )
-                }
-                upChapterList(null)
-                initCacheFileNames(book)
-                upBookmarks()
+                current.reverseChapters()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                if (e is CancellationException) throw e
-                AppLog.put("LoadTocError:${e.message}", e)
-            } finally {
-                _waitDialog.value = false
+                currentCoroutineContext().ensureActive()
+                AppLog.put("反转目录失败\n${e.message}", e)
             }
         }
+    }
+
+    /**
+     * 应用 TXT 目录规则/拆分长章开关: Session 只解析一次并提交, 成功后返回已接纳书。
+     * 调用方据此通知阅读页只重排, 不再二次解析目录。
+     */
+    suspend fun applyTocRule(tocUrl: String, splitLongChapter: Boolean): Book? {
+        val current = session ?: return null
+        _waitDialog.value = true
+        return try {
+            current.applyTocRule(tocUrl, splitLongChapter)
+            val accepted = current.state.value.book
+            initCacheFileNames(accepted)
+            upBookmarks()
+            accepted
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            currentCoroutineContext().ensureActive()
+            AppLog.put("LoadTocError:${e.message}", e)
+            null
+        } finally {
+            _waitDialog.value = false
+        }
+    }
+
+    fun toggleSplitLongChapter() {
+        val book = _state.value.book ?: return
+        val newValue = !book.config.splitLongChapter
+        scope.launch { applyTocRule(book.tocUrl, newValue) }
+    }
+
+    private fun upBookTocRule(book: Book) {
+        // 兼容旧事件: 只按传入规则发起一次 Session 解析, 不写书实体
+        scope.launch { applyTocRule(book.tocUrl, book.config.splitLongChapter) }
     }
 
     // ===== 书签 =====
@@ -332,7 +391,11 @@ class TocScreenModel(
     }
 
     override fun onCleared() {
+        if (cleared) return
+        cleared = true
         scope.cancel()
+        session = null
+        BookSessionStore.release(this)
     }
 }
 

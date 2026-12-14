@@ -3,7 +3,9 @@ package io.legado.app.ui.book.searchContent
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
-import io.legado.app.help.IntentData
+import io.legado.app.model.session.BookSessionStore
+import io.legado.app.model.session.sessionCopy
+import io.legado.app.ui.root.toRouteRef
 import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.isLocal
@@ -63,27 +65,17 @@ class SearchContentViewModelShared(
     var replaceEnabled: Boolean = false
 
     /**
-     * 初始化当前书籍 + bookUrl: 优先路由传入的 [book] (阅读页全文搜索经 BookRef 传入,
-     * 修复: 路由跳转不设 IntentData.book → book 恒 null → 只跳界面不搜索, 2026-08-06),
-     * 否则回落 [IntentData.book] (对照原 SearchContentViewModel.initBook)。
+     * 绑定阅读页的书级会话。搜索使用可写的工作副本，标题简繁转换不改共享目录。
      *
-     * @param book 路由传入的当前书籍 (可为 null, 回落 IntentData.book)
+     * @param book 路由传入的当前书籍
      * @param success 初始化成功回调 (对应原 execute.onSuccess, 切到 [mainDispatcher] 回调,
      *   与原 executeContext=Main 一致; 宿主回调内会 touch Compose/View, 必须在主线程)
      */
     fun initBook(success: () -> Unit, book: Book? = null) {
+        val bound = book?.let { BookSessionStore.bind(this, it.toRouteRef()) }
         scope.launch {
-            if (book != null) {
-                this@SearchContentViewModelShared.book = book
-                bookUrl = book.bookUrl
-            } else {
-                IntentData.book?.let {
-                    // 强转 Book (对照原 app 端 `it as Book`, IntentData.book 类型为 BaseBook?,
-                    // 实际运行场景中总是 Book 类型, 此处保持原强转行为不变)
-                    this@SearchContentViewModelShared.book = it as Book
-                    bookUrl = it.bookUrl
-                }
-            }
+            this@SearchContentViewModelShared.book = bound?.state?.value?.book?.sessionCopy()
+            bookUrl = this@SearchContentViewModelShared.book?.bookUrl.orEmpty()
             // onSuccess 回调: 原 BaseViewModel.execute 的 executeContext 默认 Main,
             // onSuccess 在主线程回调; 此处显式切 mainDispatcher (scope 由宿主注入,
             // SearchContentScreenModel 用 IoDispatcher, 直接回调会在线程池线程 touch
@@ -149,7 +141,7 @@ class SearchContentViewModelShared(
      * 在所有已缓存章节内搜索 query, 返回所有匹配结果。
      *
      * 对照原 SearchContentActivity.startContentSearch 的搜索编排逻辑 (下沉到 shared):
-     * 1. `appDb.bookChapterDao.getChapterList(bookUrl)` 获取所有章节;
+     * 1. 固定本次搜索的完整目录快照，仅读取已缓存的正文。
      * 2. 遍历章节, 跳过未缓存章节 (非本地书且 [cachedChapterNames] 不含章节文件名),
      *    与原 `if (isLocalBook || viewModel.cacheChapterNames.contains(...))` 一致;
      * 3. 对每个已缓存章节调用 [searchChapter];
@@ -181,11 +173,15 @@ class SearchContentViewModelShared(
         cachedChapterNames: Set<String>,
         onResults: suspend (results: List<SearchResult>, totalCount: Int) -> Unit = { _, _ -> }
     ): List<SearchResult> {
-        val book = book ?: return emptyList()
+        val session = BookSessionStore.current(this)?.state?.value
+        val book = session?.book?.sessionCopy() ?: book ?: return emptyList()
+        this.book = book
+        bookUrl = book.bookUrl
         val allResults = mutableListOf<SearchResult>()
-        // isLocal 书籍所有章节都视为已缓存 (与原 Activity.isLocalBook 判断一致)
         val isLocalBook = book.isLocal
-        appDb.bookChapterDao.getChapterList(bookUrl).forEach { chapter ->
+        val chapters = session?.chapters?.takeIf { it.isNotEmpty() }?.map { it.copy() }
+            ?: appDb.bookChapterDao.getChapterList(bookUrl)
+        chapters.forEach { chapter ->
             currentCoroutineContext().ensureActive()
             val results = if (isLocalBook || cachedChapterNames.contains(chapter.getFileName())) {
                 searchChapter(query, chapter)

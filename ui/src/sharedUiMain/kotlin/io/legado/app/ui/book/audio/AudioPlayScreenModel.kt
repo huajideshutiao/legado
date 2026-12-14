@@ -6,37 +6,32 @@ import androidx.compose.ui.unit.dp
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.Status
-import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.AppWebDavShared
-import io.legado.app.help.book.BookChapterLoader
-import io.legado.app.help.book.isNotShelf
-import io.legado.app.help.book.readSimulating
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.coroutine.Coroutine
-import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.toast.Toasters
 import io.legado.app.model.AudioPlayShared
-import io.legado.app.model.chapter.SelectionCommitResult
 import io.legado.app.model.Lrc
 import io.legado.app.model.audioCoverFallback
-import io.legado.app.model.chapter.ChapterProgressSnapshot
+import io.legado.app.model.session.BookSessionStore
 import io.legado.app.ui.root.AppRoute
 import io.legado.app.ui.root.BookContentKey
 import io.legado.app.ui.root.BookRef
+import io.legado.app.ui.root.ChapterSelection
 import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.asBook
+import io.legado.app.ui.root.contentKey
 import io.legado.app.ui.root.screenModelScope
+import io.legado.app.ui.root.toRouteRef
 import io.legado.app.utils.FlowBus
 import io.legado.app.utils.postEvent
-import io.legado.app.utils.systemNanoTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,7 +39,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.Volatile
 
 /**
@@ -56,6 +50,10 @@ import kotlin.concurrent.Volatile
  *   通过订阅 [FlowBus] sticky 事件更新 (对照 Activity.observeLiveBus)
  * - 播放命令 (togglePlay/prev/next/seek/setTimer/setSpeed/changePlayMode) 通过 [dispatch]
  *   派发到 [AudioPlayShared], 由其经 AudioPlayCommander 转发到平台 Service/Player
+ *
+ * 页面另持自己的内容会话绑定 ([pageOwner]): 目录/详情返回按页面目标取目录, 与播放侧绑定
+ * 互不影响 —— 播放 A 退出界面仍活跃, 打开 B 的页面不会改到 A 的绑定; 页面清理由
+ * [onCleared] 释放, 播放侧由音频会话终结释放。
  *
  * 平台专属部分 (coverSlot/blurBgSlot/lrcSlot/timerDialogSlot/speedDialogSlot/titleBarTrailingSlot)
  * 由 [AudioPlayRoute] 注入占位实现, 各端宿主可按需覆盖 (对照 [AudioPlayScreenContent] 参数)。
@@ -141,15 +139,13 @@ object AudioPlayPlatformProviders {
 
 class AudioPlayScreenModel : ScreenModel {
 
-    private companion object {
-        /** 目录回源拉取超时 (防止挂起阻塞初始化)。 */
-        const val DIRECTORY_FETCH_TIMEOUT_MS = 30_000L
-    }
-
     // 自管 scope (ScreenModelStore 调 onCleared 时取消); 异常兜底见 screenModelScope
     private val scope = screenModelScope("音频播放") {
         postEvent(EventBus.AUDIO_LOADING, false)
     }
+
+    /** 本页内容会话绑定所有者: 只在页面目标上装载/取目录, 不动播放侧绑定。 */
+    private val pageOwner = Any()
 
     /** 当前初始化任务: 每页只保留一个, 新 Init 取代并等旧任务真正退休。 */
     private var initJob: Job? = null
@@ -255,7 +251,7 @@ class AudioPlayScreenModel : ScreenModel {
         }
     }
 
-    // region 路由接纳 (AudioPlayRoute 唯一入口; 定位一律在目录提交后施加)
+    // region 路由接纳 (AudioPlayRoute 唯一入口)
     /** 路由接纳的内容身份 (冻结书址+来源, 由路由快照拍下, 即本页唯一的最新请求身份)。 */
     private var acceptedContentKey: BookContentKey? = null
 
@@ -266,10 +262,10 @@ class AudioPlayScreenModel : ScreenModel {
     @Volatile
     private var catalogLoadFailed = false
 
-    /** 本目标最新待定位 (目录未就绪时暂存, 到齐后取最新一次施加)。 */
+    /** 本目标最新待定位: 目录选章按冻结章址, 外部定位/书签按序号 (目录未就绪时暂存最新一次)。 */
+    private var pendingTocSelection: Pair<String, Int>? = null
     private var pendingLocateIndex: Int? = null
     private var pendingLocatePos = 0
-
 
     /** 当前直投音频地址 (null = 书籍音频态)。 */
     private var directUrl: String? = null
@@ -277,118 +273,93 @@ class AudioPlayScreenModel : ScreenModel {
     /**
      * 路由目标 + 定位接纳。
      *
-     * 换书: 冻结内容键、作废旧定位、按本次定位暂存后完整装载 (初始定位同经待定位字段)；
+     * 换书: 冻结内容键、作废旧定位、按本次定位暂存后完整装载 (初始定位同经待定位字段);
      * 同书无定位: 保持当前播放; 同书新定位: 目录已提交则直接定位, 否则暂存最新一次。
-     * 非空 [tocChapter] 表示详情目录章节点击：实际同章保持原位，异章先保存再定位。
+     * 非空 [tocSelection] 表示详情目录/目录弹窗章节点击: 按点击时冻结的章址定位。
      */
     suspend fun acceptRouteContent(
         book: BookRef,
         key: BookContentKey,
         chapterIndex: Int?,
         chapterPos: Int?,
-        /** 详情页目录章节点击: 进度由本页按实际运行章提交 */
-        tocChapter: Boolean = false,
+        /** 详情页目录章节点击: 章址+章内位置由本页按真实章址提交 */
+        tocSelection: ChapterSelection? = null,
     ) {
-        val tocGeneration = if (tocChapter) systemNanoTime() else null
         directUrl = null
         val locateIndex = chapterIndex?.takeIf { it >= 0 }
-        val locatePos = if (locateIndex != null) chapterPos ?: 0 else 0
+        // 目录点击只受理属于本目标书的冻结章址; 别的书的旧点击不改本页
+        val toc = tocSelection?.takeIf { it.bookKey == key }
+        val tocUrl = toc?.chapterUrl
+        val tocPos = toc?.position ?: 0
+        if (acceptedContentKey == key && locateIndex == null && tocUrl == null) return
         val replaceTarget = acceptedContentKey != key
-        if (!replaceTarget && locateIndex == null) return
-        AudioPlayShared.progressGate().withLockBlocking {
-            acceptedContentKey = key
-            AudioPlayShared.tocRequestGeneration = tocGeneration
-            pendingLocateIndex = locateIndex
-            pendingLocatePos = locatePos
-            pendingLocateGeneration = tocGeneration
-        }
-        val catalogReady = locateIndex != null && isCatalogReadyFor(key) &&
-            locateIndex in AudioPlayShared.chapterList.orEmpty().indices
-        if (replaceTarget || (tocGeneration != null && !catalogReady)) {
+        acceptedContentKey = key
+        pendingTocSelection = tocUrl?.let { it to tocPos }
+        pendingLocateIndex = locateIndex
+        pendingLocatePos = if (locateIndex != null) chapterPos ?: 0 else 0
+        // 页面自己的绑定: 目录/详情返回按本页目标取会话, 与播放侧绑定互不影响
+        BookSessionStore.bind(pageOwner, book)
+        val catalogReady = isCatalogReadyFor(key)
+        if (replaceTarget || (tocUrl != null && !catalogReady)) {
             acceptedRequest = book
             catalogLoadFailed = false
-            dispatch(
-                AudioPlayUiEvent.Init(
-                    book, replaceContent = true,
-                    tocCommit = locateIndex?.takeIf { tocGeneration != null }?.let { it to locatePos },
-                    tocGeneration = tocGeneration,
-                )
-            )
+            dispatch(AudioPlayUiEvent.Init(book, replaceContent = replaceTarget))
             return
         }
-        if (catalogReady && tocGeneration != null) {
-            // 目录选章: 门禁内一次性线性化 (取代零写/同章零写), 提交成功才施加既有定位
-            val commitGeneration = tocGeneration
-            scope.launch {
-                when (val committed = AudioPlayShared.commitTocSelection(
-                    book.asBook().bookUrl, locateIndex, locatePos, commitGeneration,
-                )) {
-                    SelectionCommitResult.Committed -> {
-                        currentCoroutineContext().ensureActive()
-                        AudioPlayShared.skipTo(locateIndex, locatePos, commitGeneration)
-                        if (pendingLocateGeneration == commitGeneration) {
-                            pendingLocateIndex = null
-                            pendingLocatePos = 0
-                            pendingLocateGeneration = null
-                        }
-                    }
-                    is SelectionCommitResult.SameChapter -> {
-                        if (pendingLocateGeneration == commitGeneration) {
-                            pendingLocateIndex = null
-                            pendingLocatePos = 0
-                            pendingLocateGeneration = null
-                        }
-                        book.asBook().let {
-                            it.durChapterIndex = committed.actual.index
-                            it.durChapterPos = committed.actual.pos
-                        }
-                    }
-                    SelectionCommitResult.Superseded -> {
-                        if (pendingLocateGeneration == commitGeneration) {
-                            pendingLocateIndex = null
-                            pendingLocatePos = 0
-                            pendingLocateGeneration = null
-                        }
-                    }
-                    is SelectionCommitResult.Failed -> {
-                        AppLog.put("提交选章进度失败\n${committed.error.message}", committed.error)
-                        Toasters.get().toast("提交选章进度失败: ${committed.error.message}")
-                    }
-                }
-            }
-        } else if (catalogReady) {
-            takePendingLocate()?.let { (index, pos) ->
-                applyLocate(index, pos, fromToc = false)
-            }
+        if (tocUrl != null) {
+            // 目录就绪: 本次直接施加, 清掉暂存 (避免后续初始化重放旧选择)
+            pendingTocSelection = null
+            selectTocChapterInternal(tocUrl, tocPos)
+            return
         }
+        takePendingLocate()?.let { (index, pos) -> applyLocate(index, pos) }
     }
 
-    /** 本书当前实际活动章 (READY 会话 + 活动地址 + 目录映射) 是否就是 [index]。 */
-    /** pending 目录定位所属请求的交接代次 (重试装载核验用; 消费/作废时清空)。 */
-    private var pendingLocateGeneration: Long? = null
+    /** 当前页接纳的内容是否就是 [book] (换源/编辑后的导航种子跟随判定)。 */
+    fun isAcceptedContent(book: Book): Boolean =
+        acceptedContentKey == BookContentKey(book.bookUrl, book.origin)
 
-    /** 目录已在本目标上提交 (数据归属按冻结内容键 + 当前已装载书址, 不看加载态)。 */
+    /** 目录已在本目标上提交 (数据归属按冻结内容键 + 当前已接纳身份)。 */
     private fun isCatalogReadyFor(key: BookContentKey): Boolean =
-        AudioPlayShared.chapterList.orEmpty().isNotEmpty() &&
-            AudioPlayShared.book?.let { BookContentKey(it.bookUrl, it.origin) } == key
+        AudioPlayShared.acceptedIdentity == key &&
+            !AudioPlayShared.chapterList.isNullOrEmpty()
 
-    /** 取本目标最新待定位并清空 (目录已就绪时才调用)。 */
+    /** 取本目标最新待定位序号并清空 (目录已就绪时才调用)。 */
     private fun takePendingLocate(): Pair<Int, Int>? {
-        pendingLocateGeneration = null
         val index = pendingLocateIndex ?: return null
         pendingLocateIndex = null
         return index to pendingLocatePos
     }
 
-    /** 现有轻量定位路径: 切章跳转 / 仅位置调整; READY 真同章已在接纳入口去重,
-     *  提交后的目录选章即使章号与预置值相等也实际启动 (不把预置数字当 no-op)。 */
-    private fun applyLocate(index: Int, pos: Int, fromToc: Boolean) {
+    /** 外部定位/书签序号路径: 切章跳转 / 仅位置调整。 */
+    private fun applyLocate(index: Int, pos: Int) {
         when {
-            index != AudioPlayShared.durChapterIndex ->
-                AudioPlayShared.skipTo(index, pos)
-            fromToc -> AudioPlayShared.skipTo(index, pos)
+            index != AudioPlayShared.durChapterIndex -> AudioPlayShared.skipTo(index, pos)
             pos != AudioPlayShared.durChapterPos -> AudioPlayShared.adjustProgress(pos)
         }
+    }
+
+    /**
+     * 目录选章 (宽窄屏面板/弹窗与详情返回同一入口): 章址在点击时冻结, 只按真实章址定位。
+     *
+     * 章址不在当前目标目录时拒绝本次选择 (不退回旧序号), 写库失败沿既有提示/日志通道。
+     * @return false = 本次选择被拒绝或写库失败 (宽屏/窄屏据此决定是否关闭目录)
+     */
+    suspend fun selectTocChapter(chapterUrl: String, pos: Int): Boolean =
+        selectTocChapterInternal(chapterUrl, pos)
+
+    private suspend fun selectTocChapterInternal(chapterUrl: String, pos: Int): Boolean {
+        val accepted = try {
+            AudioPlayShared.selectChapter(chapterUrl, pos)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("提交选章进度失败\n${e.message}", e)
+            Toasters.get().toast("提交选章进度失败: ${e.message}")
+            return false
+        }
+        if (!accepted) AppLog.put("目录选章: 章址不在当前目录\n$chapterUrl")
+        return accepted
     }
 
     /**
@@ -405,23 +376,21 @@ class AudioPlayScreenModel : ScreenModel {
         // 与书籍目标交接同一顺序: 先捕获旧书最后进度 → 旧初始化退休 → 落库 → 接纳直投 → 起播
         val handoffSnapshot = AudioPlayShared.progressSnapshot(forHandoff = true)
         val previousInit = initJob
-        // 直投替换在退休前先关闭旧书普通写权与待执行的选章; 交接票据仍完成最后保存。
-        AudioPlayShared.invalidateProgressWrite(retireTocSelection = true)
-        previousInit?.cancel()
         initJob = scope.launch {
+            previousInit?.cancel()
             previousInit?.join()
             if (handoffSnapshot != null) {
-                withContext(NonCancellable) {
-                    AudioPlayShared.saveReadSnapshot(handoffSnapshot)
-                }
+                withContext(NonCancellable) { AudioPlayShared.saveReadSnapshot(handoffSnapshot) }
             }
             withContext(mainDispatcher) {
                 ensureActive()
                 acceptedContentKey = null
                 acceptedRequest = null
                 catalogLoadFailed = false
+                pendingTocSelection = null
                 pendingLocateIndex = null
-                pendingLocateGeneration = null
+                // 直投无书: 页面绑定不再指向任何目标 (播放侧绑定由直投接纳内解绑)
+                BookSessionStore.release(pageOwner)
                 AudioPlayShared.beginDirectContent(route.url, route.displayTitle)
                 _state.value = AudioPlayUiState(
                     title = route.displayTitle,
@@ -440,263 +409,92 @@ class AudioPlayScreenModel : ScreenModel {
     fun dispatch(event: AudioPlayUiEvent) {
         when (event) {
             is AudioPlayUiEvent.Init -> {
-                // 对照原版 AudioPlayViewModel.initData: upBook(挂起等目录齐, 在架且来自搜索/发现
-                // 列表的书并回库里那本) → 设 chapterList → upData/resetData →
-                // if (status == STOP) loadOrUpPlayUrl。
-                // 目录必须先于 resetData 就位, 否则 upDurChapter 拿不到 durChapter,
-                // AudioPlayManager.loadPlayUrl 会静默 return 而界面死在"数据加载中"。
-                // 换书交接 (S1): 旧音频书仍是实际生效内容时固定它的进度快照, 交进程级作用域保存;
-                // 同书同源只重新进入/定位, 不在此保存。新书初始化 join 这次保存后才读进度。
+                // 换书/首次装载: 先接通内容会话并拉目录 (旧初始化先退休), 再由会话工作副本接管;
+                // 目录到货后施加本目标最新待定位, 最后按播放态决定起播或保持。
                 val incoming = event.book.asBook()
-                val isSearchBook = event.book is BookRef.Search
-                // 本目标冻结内容键 (接纳入口已落账; 决定定位归属与待定位施加)
-                val routeKey = acceptedContentKey
-                // 请求身份: 路由冻结键 (无键时按请求书快照)
-                val requestKey = routeKey ?: BookContentKey(incoming.bookUrl, incoming.origin)
-                // 已有单例内容属于同一冻结键时不重置媒体; 失败目录/新目标走完整换内容
-                val replaceContent = event.replaceContent &&
-                    AudioPlayShared.acceptedIdentity != requestKey
-                // 交接归属取自旧『实际已就绪身份』; 章只按冻结 URL 回当前目录定位
-                val readyIdentity = AudioPlayShared.readyIdentity
-                val readyAttempt = AudioPlayShared.readyAttemptIdentity
-                val readyUrl = AudioPlayShared.readyChapterUrlIdentity
-                val handoffSnapshot = if (replaceContent && readyIdentity != null &&
-                    readyIdentity != requestKey && readyUrl != null && readyAttempt != null
-                ) {
-                    val readyChapterUrl = readyUrl
-                    AudioPlayShared.progressSnapshotState(bypassSelection = true) { ticket ->
-                        if (AudioPlayShared.progressDetached) return@progressSnapshotState null
-                        AudioPlayShared.book
-                            ?.takeIf { readyIdentity.bookUrl == it.bookUrl }
-                            ?.let { previous ->
-                                val chapter = AudioPlayShared.chapterList
-                                    ?.firstOrNull { it.url == readyChapterUrl }
-                                if (chapter == null ||
-                                    chapter.index != AudioPlayShared.durChapterIndex ||
-                                    AudioPlayShared.activeChapterUrl != readyChapterUrl
-                                ) {
-                                    null
-                                } else ChapterProgressSnapshot(
-                                    book = previous,
-                                    durChapterIndex = chapter.index,
-                                    durChapterPos = AudioPlayShared.durChapterPos,
-                                    chapter = chapter,
-                                    chapterUrl = readyChapterUrl,
-                                    stillCurrent = { !AudioPlayShared.progressDetached },
-                                    writeTicket = ticket,
-                                )
-                            }
-                    }
-                } else {
-                    null
-                }
                 val previousInitJob = initJob
-                // 换内容时先关闭旧普通写权; 交接票据仍完成旧内容最后保存。
-                if (replaceContent) AudioPlayShared.invalidateProgressWrite()
                 previousInitJob?.cancel()
                 initJob = scope.launch {
-                    // 1) 旧初始化真正退休 (含其在飞装载/挂起云拉取)
                     previousInitJob?.join()
-                    // 2) 最后一次进度快照落库: 很小的不可取消段, 内部切 IO; 网络不进本段
-                    if (handoffSnapshot != null) {
-                        withContext(NonCancellable) {
-                            AudioPlayShared.saveReadSnapshot(handoffSnapshot)
-                        }
+                    withContext(mainDispatcher) {
+                        ensureActive()
+                        _state.update { it.copy(title = incoming.name, loading = true) }
                     }
-                    // 目录选章进度提交: 旧内容保存与退休完成后、新书装载前——owner 门禁
-                    // 临界段 (退休旧采样+冻结选定地址+await 两列 PATCH, 失败同门禁恢复旧采样
-                    // 后沿既有错误通道); 提交前/后按 fresh 代次核验仍是最新请求
-                    val chainGeneration = event.tocGeneration
-                    event.tocCommit?.let { (commitIndex, commitPos) ->
-                        when (val committed = AudioPlayShared.commitTocSelection(
-                            incoming.bookUrl, commitIndex, commitPos, chainGeneration,
-                            isNewContent = replaceContent,
-                        )) {
-                            SelectionCommitResult.Superseded -> return@launch
-                            is SelectionCommitResult.Failed -> {
-                                ensureActive()
-                                withContext(mainDispatcher) {
-                                    if (routeKey != null && acceptedContentKey != routeKey) return@withContext
-                                    AppLog.put("提交选章进度失败\n${committed.error.message}", committed.error)
-                                    catalogLoadFailed = true
-                                    postEvent(EventBus.AUDIO_LOADING, false)
-                                    Toasters.get().toast("提交选章进度失败: ${committed.error.message}")
-                                }
-                                return@launch
-                            }
-                            is SelectionCommitResult.SameChapter, SelectionCommitResult.Committed -> {}
-                        }
-                        AudioPlayShared.progressGate().withLockBlocking {
-                            if (pendingLocateGeneration == chainGeneration) {
-                                pendingLocateGeneration = null
-                            }
-                        }
-                    }
-                    // 3) Main 卸旧 A (纯内存, 只停媒体, 不碰服务) — 在任何 B 网络/DB 读取之前
-                    if (replaceContent) {
+                    postEvent(EventBus.AUDIO_LOADING, true)
+                    val payload = try {
+                        // 媒体停播/换绑等平台动作在主线程执行 (与切章/停播同线程口径);
+                        // 目录装载在会话内部自行切 IO, 不在主线程阻塞
+                        withContext(mainDispatcher) { AudioPlayShared.openPlayback(event.book) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
                         withContext(mainDispatcher) {
                             ensureActive()
-                            if (routeKey != null && acceptedContentKey != routeKey) return@withContext
-                            AudioPlayShared.beginContentSwitch(incoming)
-                            _state.update {
-                                it.copy(
-                                    title = incoming.name,
-                                    inShelf = false,
-                                    prevEnabled = false,
-                                    nextEnabled = false,
-                                )
-                            }
-                            postEvent(EventBus.AUDIO_LOADING, true)
-                        }
-                    }
-                    var failure: Throwable? = null
-                    // 2) IO: 对账书源 + 拉目录 + 章数 (同步 DB/网络全在这里)
-                    val prepared = withContext(IoDispatcher) {
-                        try {
-                            val payload = withTimeoutOrNull(DIRECTORY_FETCH_TIMEOUT_MS) {
-                                BookChapterLoader.upBook(
-                                    incoming,
-                                    isSearchBook = isSearchBook,
-                                )
-                            }
-                            val book = payload?.book
-                                ?: BookChapterLoader.resolveShelfBook(incoming, isSearchBook)
-                            val source = payload?.source ?: AudioPlayShared.bookSourceOf(book)
-                            Triple(book, source, payload?.chapterList.orEmpty())
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            ensureActive()
-                            if (routeKey != null && acceptedContentKey != routeKey) {
-                                return@withContext null
-                            }
-                            failure = e
-                            AppLog.put("加载书籍失败\n${e.message}", e)
-                            null
-                        }
-                    }
-                    val preparedContent = prepared
-                    if (preparedContent == null) {
-                        // 装载失败 (非取消): Main 核权后按本次请求反馈真实错误, 不接纳空书
-                        withContext(mainDispatcher) {
-                            ensureActive()
-                            if (routeKey != null && acceptedContentKey != routeKey) return@withContext
+                            // 失败旧任务不接管: 已被后来的请求/解绑取代时直接收场
+                            if (acceptedContentKey != event.book.contentKey) return@withContext
                             catalogLoadFailed = true
                             postEvent(EventBus.AUDIO_LOADING, false)
-                            Toasters.get().toast(
-                                failure?.message?.let { "获取目录失败: $it" } ?: "获取目录失败"
-                            )
+                            AppLog.put("加载书籍失败\n${e.message}", e)
+                            Toasters.get().toast("获取目录失败: ${e.message}")
                         }
                         return@launch
                     }
-                    val book = preparedContent.first
-                    val loadedSource = preparedContent.second
-                    val list = preparedContent.third
-                    // 3) Main 核权后成组接纳 (无 DB/文件 IO); 目录没有就不接纳, 不拿空目录静默 play
-                    val accepted = withContext(mainDispatcher) {
+                    // 装载期间已被后来的播放请求/解绑接管: 本任务不得再改 UI 或起播
+                    val loaded = payload ?: return@launch
+                    withContext(mainDispatcher) {
                         ensureActive()
-                        if (routeKey != null && acceptedContentKey != routeKey) return@withContext false
-                        if (list.isEmpty()) {
-                            catalogLoadFailed = true
-                            postEvent(EventBus.AUDIO_LOADING, false)
-                            Toasters.get().toast(
-                                failure?.message?.let { "获取目录失败: $it" } ?: "获取目录失败"
-                            )
-                            return@withContext false
-                        }
                         catalogLoadFailed = false
-                        AudioPlayShared.acceptContent(requestKey)
-                        AudioPlayShared.bookSource = loadedSource
-                        AudioPlayShared.inBookshelf = !book.isNotShelf
-                        if (replaceContent) {
-                            // 目录与书籍身份一起在 resetData 的 owner 门禁内发布
-                            AudioPlayShared.resetData(book, loadedSource, loadedChapterList = list)
-                            // 新书立即以书籍默认封面占位, 覆盖 sticky 旧书封面残留; 就绪后 musicCover 再覆盖
-                            book.audioCoverFallback()?.let {
-                                postEvent(EventBus.AUDIO_COVER, it)
-                            }
-                        } else {
-                            // 同内容重入: 目录更新走同一 owner 门禁; 计数不提前重算,
-                            // upData 判定时 chapterSize/durChapter 仍是旧事实;
-                            AudioPlayShared.applyLoadedChapterList(list)
-                            // 显式定位先成为有效目标进判定, 无定位/越界保持实时位置, 末尾仍由 pendingLocate 施加
-                            val locateLimit = if (book.readSimulating()) {
-                                book.simulatedTotalChapterNum()
-                            } else {
-                                list.size
-                            }
-                            val locateIndex = pendingLocateIndex?.takeIf { it in 0..<locateLimit }
-                            book.durChapterIndex = locateIndex ?: AudioPlayShared.durChapterIndex
-                            book.durChapterPos = if (locateIndex != null) {
-                                pendingLocatePos
-                            } else {
-                                AudioPlayShared.durChapterPos
-                            }
-                            AudioPlayShared.upData(book, loadedSource)
-                            AudioPlayShared.updateChapterList(list)
-                        }
                         _state.update {
                             it.copy(
-                                title = book.name,
+                                title = loaded.book.name,
                                 inShelf = AudioPlayShared.inBookshelf,
                                 prevEnabled = AudioPlayShared.durChapterIndex > 0,
                                 nextEnabled = AudioPlayShared.durChapterIndex <
                                     AudioPlayShared.simulatedChapterSize - 1,
                             ).withSourceEntries()
                         }
+                        if (event.replaceContent) {
+                            // 新书立即以书籍默认封面占位, 覆盖 sticky 旧书封面残留; 就绪后 musicCover 再覆盖
+                            loaded.book.audioCoverFallback()?.let {
+                                postEvent(EventBus.AUDIO_COVER, it)
+                            }
+                        }
+                        // 目录到货: 施加本目标最新待定位 (章址优先, 其次外部序号)
+                        val toc = pendingTocSelection
+                        val locateIndex = pendingLocateIndex
+                        val locatePos = pendingLocatePos
+                        pendingTocSelection = null
+                        pendingLocateIndex = null
+                        pendingLocatePos = 0
+                        if (toc != null) {
+                            // 选章自己会切章/重开/定位 (异常沿既有提示通道)
+                            selectTocChapterInternal(toc.first, toc.second)
+                        } else if (locateIndex != null) {
+                            applyLocate(locateIndex, locatePos)
+                        }
+                        postEvent(EventBus.AUDIO_LOADING, false)
+                        // 按播放态起播: 选章路径已切章/重开时直链已在装载, 这里按目录守卫去重
+                        // (同章同址重复装载被 ChapterLoadingGuard 拦下), 被拒绝的选章也回到当前章
                         if (AudioPlayShared.status == Status.STOP) {
-                            postEvent(EventBus.AUDIO_LOADING, false)
                             AudioPlayShared.loadOrUpPlayUrl()
                         }
-                        true
                     }
-                    if (!accepted) return@launch
                     // 同步云端进度: 挂本次初始化的子任务, 被新初始化取代时随之取消, 旧云结果不能改新书
                     if (AudioPlayShared.inBookshelf) {
                         launch {
                             AppWebDavShared.syncProgress(
-                                book = book,
+                                book = loaded.book,
                                 manual = false,
                                 onNewProgress = { progress ->
-                                    if (AudioPlayShared.book?.bookUrl == book.bookUrl &&
-                                        progress.durChapterIndex < book.simulatedTotalChapterNum()
+                                    if (AudioPlayShared.book?.bookUrl == loaded.book.bookUrl &&
+                                        progress.durChapterIndex <
+                                        loaded.book.simulatedTotalChapterNum()
                                     ) {
                                         AudioPlayShared.setProgress(progress)
                                         Toasters.get().toast("已同步最新音频播放进度")
                                     }
-                                }
+                                },
                             )
-                        }
-                    }
-                    // 书签/路由定位: 目录已提交且本目标仍是当前内容时, 取最新一次待定位施加
-                    // (初始定位与后到的同书定位走同一字段; 被新初始化取代后不施加)
-                    if (routeKey != null && acceptedContentKey == routeKey) {
-                        val pendingToc = pendingLocateGeneration != null && pendingLocateIndex != null
-                        if (pendingToc) {
-                            // 目录选章: 本 owner 任务内门禁临界段一次性线性化; 重试载荷核验
-                            // pending 所属代次仍是最新 (被更新选择取代则零写退出)
-                            val commitIndex = pendingLocateIndex ?: return@launch
-                            val commitGeneration = pendingLocateGeneration ?: return@launch
-                            when (val committed = AudioPlayShared.commitTocSelection(
-                                book.bookUrl, commitIndex, pendingLocatePos, commitGeneration,
-                            )) {
-                                SelectionCommitResult.Committed -> {}
-                                is SelectionCommitResult.SameChapter, SelectionCommitResult.Superseded -> return@launch
-                                is SelectionCommitResult.Failed -> {
-                                    AppLog.put("提交选章进度失败\n${committed.error.message}", committed.error)
-                                    Toasters.get().toast("提交选章进度失败: ${committed.error.message}")
-                                    return@launch
-                                }
-                            }
-                            if (pendingLocateGeneration == commitGeneration && pendingLocateIndex == commitIndex) {
-                                takePendingLocate()?.let { (index, pos) ->
-                                    applyLocate(index, pos, fromToc = true)
-                                }
-                            }
-                        } else {
-                            takePendingLocate()?.let { (index, pos) ->
-                                applyLocate(index, pos, fromToc = false)
-                            }
                         }
                     }
                 }
@@ -749,7 +547,7 @@ class AudioPlayScreenModel : ScreenModel {
                 it.copy(inShelf = event.inShelf).withSourceEntries()
             }
 
-            // 详情页返回后书名/书源可能已改: 用最新快照刷新展示字段, 不重启动装载
+            // 详情页返回后书名/书源可能已改: 用最新会话快照刷新展示字段, 不重启动装载
             is AudioPlayUiEvent.UpdateBook -> _state.update {
                 it.copy(title = event.book.name).withSourceEntries()
             }
@@ -768,20 +566,23 @@ class AudioPlayScreenModel : ScreenModel {
     }
 
     /**
-     * 确保目录就绪 (打开目录弹窗前调用; 内存 → 本地库 → 回源), 与装载入口的目录顺序一致。
+     * 确保页面目标目录就绪 (打开目录弹窗前调用): 目录装载归内容会话 (内存 → 本地库 → 回源),
+     * 与播放侧同一份数据, 不在页面里另拼装载链。
      */
     suspend fun ensureChapterList(book: Book): List<BookChapter> {
-        val list = withTimeoutOrNull(DIRECTORY_FETCH_TIMEOUT_MS) {
-            runCatching {
-                BookChapterLoader.loadChapterList(
-                    book,
-                    AudioPlayShared.bookSourceOf(book),
-                )
-            }.getOrDefault(emptyList())
-        }.orEmpty()
-        AudioPlayShared.applyLoadedChapterList(list.ifEmpty { null })
-        if (list.isNotEmpty()) AudioPlayShared.updateChapterList(list)
-        return list
+        val key = BookContentKey(book.bookUrl, book.origin)
+        AudioPlayShared.chapterList?.takeIf {
+            AudioPlayShared.acceptedIdentity == key && it.isNotEmpty()
+        }?.let { return it }
+        val session = BookSessionStore.bind(pageOwner, book.toRouteRef())
+        return try {
+            session.ensureChapterList()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("加载目录失败\n${e.message}", e)
+            emptyList()
+        }
     }
 
     override fun onPreRemoved() {
@@ -796,8 +597,11 @@ class AudioPlayScreenModel : ScreenModel {
     override fun onCleared() {
         // 退出前固定实际已生效目标的进度快照
         val snapshot = AudioPlayShared.progressSnapshot()
-        // status != PLAY 即停止 (含 LOADING, 否则后台继续加载可能自动开播)
         val status = AudioPlayShared.status
+        // 先取消本页初始化/加载任务: 取消中的旧请求在 openPlayback 内自行清理绑定,
+        // 不会在下面解绑之后又把内容绑回来
+        scope.cancel()
+        // status != PLAY 即停止 (含 LOADING, 否则后台继续加载可能自动开播)
         if (status != Status.PLAY) {
             AudioPlayShared.stop()
         }
@@ -811,7 +615,10 @@ class AudioPlayScreenModel : ScreenModel {
                 AppLog.put("上传音频进度失败\n${it.message}", it)
             }
         }
-        scope.cancel()
+        // 页面退出只释放本页绑定: 播放侧绑定归音频会话寿命, 后台继续播的 A 书不受影响
+        BookSessionStore.release(pageOwner)
+        // 仅浏览/起播失败/暂停退出 (非在播) 不把播放侧内容绑定永久留给无媒体的页面
+        if (status != Status.PLAY) AudioPlayShared.releasePlayback()
     }
 }
 
@@ -861,12 +668,8 @@ sealed interface AudioPlayUiEvent {
     /** 初始化书籍 (标题与目录装载; 定位经接纳入口的待定位字段施加) */
     data class Init(
         val book: BookRef,
-        /** 完整换内容 (冻结身份含来源变化): 媒体重置; 同内容重入保持现有媒体 */
+        /** 完整换内容 (冻结身份含来源变化): 用书籍默认封面占位, 同内容重入保持现有封面 */
         val replaceContent: Boolean = false,
-        /** 目录选章进度提交载荷: 旧内容保存与退休完成后、装载前提交 */
-        val tocCommit: Pair<Int, Int>? = null,
-        /** 该载荷对应的目录选章请求代次 (链内核权用; 重试载荷为 null 不核权) */
-        val tocGeneration: Long? = null,
     ) : AudioPlayUiEvent
 
     /** 播放/暂停切换 (对照 onTogglePlay) */

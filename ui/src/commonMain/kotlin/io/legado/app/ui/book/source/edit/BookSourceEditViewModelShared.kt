@@ -97,32 +97,13 @@ class BookSourceEditViewModelShared(
     /**
      * 保存书源, 对应 app 端 `save(source, success)`。
      *
-     * # 实现细节保持
-     *
-     * - 校验 `bookSourceUrl` / `bookSourceName` 非空, 失败抛
-     *   `NoStackTraceException(nonNullNameUrlMessage())` (替代
-     *   `context.getString(R.string.non_null_name_url)`, 文案由宿主注入);
-     * - 与 oldSource (bookSource ?: BookSource()) 不相等时:
-     *   - 更新 `lastUpdateTime` (用 [systemCurrentTimeMillis] 替代 `System.currentTimeMillis()`);
-     *   - exploreUrl 变更时 `oldSource.clearExploreKindsCache()` (已下沉 commonMain);
-     *   - jsLib 变更时 `SharedJsScope.remove(oldSource.jsLib)` (已下沉 commonMain);
-     * - 旧 bookSource 存在时:
-     *   - bookSourceUrl 变更: `SourceHelp.deleteBookSource(it.bookSourceUrl)` (已下沉,
-     *     内部含 DAO 删除 + cache 清理 + SourceConfig 等价清理);
-     *   - bookSourceUrl 未变更: `appDb.bookSourceDao.delete(it)` + [sourceConfigRemover]
-     *     (替代 `SourceConfig.removeSource`, 仅删 DAO 记录 + 清理配置, 不删 cache variables,
-     *     与 app 端完全一致);
-     * - `appDb.bookSourceDao.insert(source)` 写入;
-     * - `bookSource = source` 更新当前引用;
-     * - 成功回调 [success] (参数为保存的 source, 与 app 端 `source` 返回值一致);
-     * - 失败 `Toasters.get().toast(it.message)` (替代 `context.toastOnUi(...)`,
-     *   注意原 app 端 save 的 onError 无 `?: "Error"` fallback, 保持一致) + `it.printStackTraceOnDebug()`。
-     *
-     * 业务在 IO 跑 (DAO 写入必须 IO), 回调在 mainDispatcher 跑
-     * (与 BaseViewModel.execute 默认值一致)。
+     * 校验 URL/名称非空 (失败抛 [NoStackTraceException], 文案由宿主注入), 内容有变时更新 `lastUpdateTime`;
+     * 行替换走 [SourceHelp.saveBookSource] (改 URL 时同事务内删旧行/旧源变量再插新行, 失败整体回滚)。
+     * exploreUrl/jsLib/配置/封面缓存的清理只在行已提交成功后执行 —— 原实现先做删除清理再插入, 失败不可逆。
+     * 业务在 IO 跑, 成功回调在 mainDispatcher 跑 (与 BaseViewModel.execute 默认一致), 失败 toast + 打印。
      *
      * @param source 待保存书源 (bookSourceUrl 已存在则更新, 否则插入)
-     * @param success 保存成功回调, 参数为保存的 source (可空, 与 app 端默认 null 一致)
+     * @param success 保存成功回调, 参数为保存的 source
      */
     fun save(source: BookSource, success: ((BookSource) -> Unit)? = null) {
         Coroutine.async(scope = this.scope) {
@@ -130,8 +111,14 @@ class BookSourceEditViewModelShared(
                 throw NoStackTraceException(nonNullNameUrlMessage())
             }
             val oldSource = bookSource ?: BookSource()
-            if (!source.equal(oldSource)) {
+            val oldUrl = bookSource?.bookSourceUrl
+            // 比较必须在写 lastUpdateTime 之前取: 同址改规则也要算变更 (重写行 + 失效缓存)
+            val changed = !source.equal(oldSource)
+            if (changed) {
                 source.lastUpdateTime = systemCurrentTimeMillis()
+            }
+            SourceHelp.saveBookSource(bookSource, source)
+            if (changed) {
                 if (oldSource.exploreUrl != source.exploreUrl) {
                     oldSource.clearExploreKindsCache()
                 }
@@ -139,24 +126,16 @@ class BookSourceEditViewModelShared(
                     SharedJsScope.remove(oldSource.jsLib)
                 }
             }
-            bookSource?.let {
-                if (it.bookSourceUrl != source.bookSourceUrl) {
-                    SourceHelp.deleteBookSource(it.bookSourceUrl)
-                } else {
-                    appDb.bookSourceDao.delete(it)
-                    sourceConfigRemover(it.bookSourceUrl)
-                }
+            if (oldUrl != null && oldUrl == source.bookSourceUrl) {
+                // 仅改内容: 行已提交, 再做既有配置清理 (源变量属该书址, 不删)
+                sourceConfigRemover(oldUrl)
             }
-            appDb.bookSourceDao.insert(source)
-            // 书源行已重写: 封面链路的短时源缓存必须同步失效 (header / coverDecodeJs 可能已变)
-            SourceHelp.evict(source.bookSourceUrl)
             bookSource = source
             source
         }.onSuccess {
             success?.invoke(it)
         }.onError {
-            // 替代 context.toastOnUi(msg), Toasters.get() 已下沉 commonMain
-            // 原 app 端 save 的 onError 直接 toast localizedMessage; toast 需非空, 空时给空串
+            // 原 app 端 onError 直接 toast localizedMessage (无默认 fallback), toast 需非空, 空时给空串
             Toasters.get().toast(it.message ?: "")
             it.printStackTraceOnDebug()
         }

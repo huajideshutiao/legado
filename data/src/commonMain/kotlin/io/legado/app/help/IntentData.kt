@@ -30,13 +30,6 @@ object IntentData {
             put("nowSource", value)
         }
 
-    @Suppress("UNCHECKED_CAST")
-    var chapterList: List<BookChapter>?
-        get() = get("nowChapterList")
-        set(value) {
-            put("nowChapterList", value)
-        }
-
     var chapter: BookChapter?
         get() = get("nowChapter")
         set(value) {

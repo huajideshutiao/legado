@@ -40,8 +40,8 @@ fun VideoChapterGrid(
     chapters: List<BookChapter>,
     displayTitles: List<String>,
     durIndex: Int,
-    onClick: (Int) -> Unit,
-    onLongClick: ((Int) -> Unit)? = null,
+    onClick: (String) -> Unit,
+    onLongClick: ((String) -> Unit)? = null,
     countWords: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -79,9 +79,9 @@ fun VideoChapterGrid(
                 isCurrent = chapter.index == durIndex,
                 onClick = {
                     if (chapter.index != durIndex) tappedIndex = chapter.index
-                    onClick(chapter.index)
+                    onClick(chapter.url)
                 },
-                onLongClick = onLongClick?.let { cb -> { cb(chapter.index) } },
+                onLongClick = onLongClick?.let { cb -> { cb(chapter.url) } },
                 onToggleVolume = if (chapter.isVolume) {
                     {
                         collapsed = if (chapter.index in collapsed) {

@@ -1,7 +1,6 @@
 package io.legado.app.model
 
 import io.legado.app.api.controller.ReadBookStateProvider
-import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.help.media.SystemMediaControl
 import io.legado.app.help.tts.ReadAloudChapterDataHostPort
@@ -58,14 +57,6 @@ object ActiveReadBookRegistry {
 
     fun detachViewModel(value: ReadBookViewModelPort) {
         if (viewModel === value) viewModel = null
-    }
-
-    fun updateIfCurrent(book: Book) {
-        val readBook = current ?: return
-        if (readBook.book.value?.bookUrl == book.bookUrl) {
-            // 对照 app 端 `ReadBook.book = it` (元数据刷新, 不走 initData 的切书重置)
-            readBook.bookValue = book
-        }
     }
 }
 

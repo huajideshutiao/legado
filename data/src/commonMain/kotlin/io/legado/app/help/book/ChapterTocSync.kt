@@ -1,49 +1,22 @@
 package io.legado.app.help.book
 
 import io.legado.app.constant.AppLog
-import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import kotlin.random.Random
-import kotlinx.coroutines.CancellationException
 
 /**
- * 目录提交边界由当前内容所有者给出的活动进度。
+ * 目录事务边界由当前内容所有者给出的活动章。
  *
- * 互斥三态, 不把 URL/位置与"无目标"混在可空字段里:
- * - [Active] 已发布正文/媒体对应的真实章节地址与同目标章内位置;
- * - [Reset] 旧会话已发现该章从新目录删除, 但尚未有本次目录事务提交过重置;
- * - [Preserve] 目标章尚未发布/索引不一致, 或本次已无有效所有者, 目录不得改进度。
- *
- * [Active]/[Reset] 携带创建它的内容会话短票据 (不把章节对象长持有); 调用方可在事务提交后
- * 复核仍是同一会话/地址, 避免旧请求/旧会话把进度发布到已经换代的新内容。
+ * 只有"有活动章"(已发布正文/媒体对应的真实章址与章内位置) 与"没有"(null) 两种:
+ * 目录提交时按章址把进度对齐到新目录, 章址不在新目录里就保持不动 —— 目录列表视为
+ * 单增或整体替换, 不存在"其他章节照旧、只有当前章被换掉"而需要另行重置的情况。
+ * 不带会话票据: 归属由调用方在事务内按章址直接判定。
  */
-sealed interface TocActiveProgress {
-    data class Active(
-        val chapterUrl: String,
-        val chapterPos: Int,
-        val ownerEpoch: Long,
-    ) : TocActiveProgress
-
-    /** @param chapterUrl 被删除的旧章地址; 仅当前目录仍含该 URL 时执行一次首章重置 */
-    data class Reset(val chapterUrl: String, val ownerEpoch: Long) : TocActiveProgress
-
-    data object Preserve : TocActiveProgress
-}
-
-/**
- * 事务提交后复核: 仍是同一内容会话所有者与同一真实章 URL, 才允许发布已提交的
- * index/title; 位置不作为目录事务的发布门禁 (正常翻页只让共享 Book 的新位置胜出)。
- */
-internal fun TocActiveProgress.sameCommitState(other: TocActiveProgress?): Boolean = when (this) {
-    is TocActiveProgress.Active -> other is TocActiveProgress.Active &&
-        ownerEpoch == other.ownerEpoch && chapterUrl == other.chapterUrl
-
-    is TocActiveProgress.Reset -> other is TocActiveProgress.Reset &&
-        ownerEpoch == other.ownerEpoch && chapterUrl == other.chapterUrl
-
-    TocActiveProgress.Preserve -> false
-}
+data class TocActiveProgress(
+    val chapterUrl: String,
+    val chapterPos: Int,
+)
 
 /** 章节缓存文件名形态: `{5 位以上 index}-{16 位 titleMD5}.{后缀}` (见 [BookChapter.getFileName])。 */
 private val chapterCacheName = Regex("^(\\d{5,})-([0-9a-fA-F]{16})\\.([A-Za-z0-9]+)$")
@@ -56,7 +29,7 @@ private val chapterCacheSuffixes: Set<String> = BookHelpShared.chapterCacheSuffi
  *
  * 1. **进度回填**: 当前章按 [BookChapter.url] 在旧目录里找到同一章在新目录里的位置,
  *    回填 [Book.durChapterIndex]/[Book.durChapterTitle], 避免旧 index 指向重排后的另一集;
- *    目标 url 不在新目录时重置到第一可播放章 (跳过卷头) 并把章内位置归零, 不猜相似标题。
+ *    目标 url 不在新目录时保持序号不动 (目录视为单增或整体替换, 不猜相似标题)。
  * 2. **章节缓存迁移**: 仅在线音视频书 (`!isLocal && (isAudio || isVideo)`)。缓存文件按旧/新
  *    章节的 `index + titleMD5` 基名一对一改名, 媒体本体后缀白名单 + `.lrc` 歌词同组处理;
  *    先整书把命中缓存改成随机临时名 (任一失败尽力全回滚并跳过孤儿清理), 再逐组补偿到新名;
@@ -64,8 +37,7 @@ private val chapterCacheSuffixes: Set<String> = BookHelpShared.chapterCacheSuffi
  *    最后清掉目录顶层不再对应任何章节的章节形态媒体/歌词缓存 (不扫封面/子目录/其它后缀)。
  * 3. 本地目录媒体书没有章节媒体/歌词缓存, 不做缓存迁移与清理。
  *
- * 旧目录由 [prepareTocChange] 在缓存迁移/目录事务前读取; [applyTocProgress] 只使用已取得的 plan,
- * 读取失败时只跳过回填, 不影响目录落库。
+ * 旧目录由提交入口在书址锁内读取，缓存迁移和进度映射复用同一份快照。
  */
 object ChapterTocSync {
 
@@ -79,29 +51,11 @@ object ChapterTocSync {
         val canMigrateCache: Boolean,
     )
 
-    /**
-     * 读取旧目录并建立旧新章节对; 必须在缓存目录/文件迁移之前调用。
-     *
-     * @return 旧目录取不到时 canMigrateCache=false, 但仍保留新列表的 URL→新章映射。
-     */
-    internal suspend fun prepareTocChange(
-        oldBook: Book,
+    internal fun prepareTocChange(
         newChapters: List<BookChapter>,
+        oldChapters: List<BookChapter>,
     ): TocChangePlan {
-        if (newChapters.isEmpty()) {
-            return TocChangePlan(emptyMap(), emptyList(), false)
-        }
-        // 新列表本身已知: 即便旧表读不到/为空, 仍保留真实 URL→新章映射供进度重定位;
-        // 旧表只决定缓存迁移, 不决定新目录里有没有该章。
         val newByUrl = newChapters.associateBy { it.url }
-        val oldChapters = try {
-            AppDbProviders.get().bookChapterDao.getChapterList(oldBook.bookUrl)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            AppLog.put("读取旧目录失败, 跳过进度回填\n${e.message}", e)
-            return TocChangePlan(newByUrl, emptyList(), false)
-        }
         if (oldChapters.isEmpty()) {
             return TocChangePlan(newByUrl, emptyList(), false)
         }
@@ -128,66 +82,29 @@ object ChapterTocSync {
     }
 
     /**
-     * 在当前目录事务内把进度定位到已接纳章的新位置。
+     * 在当前目录事务内把进度定位到已接纳章的新位置 (按章址对齐, 找不到就不动)。
      *
-     * 首次缺章才可由 [TocActiveProgress.Reset]/[TocActiveProgress.Active] 重置首章:
-     * 以 writer 内当前数据库进度 index 对应的真实章节 URL 为界; 最新 DB 进度已属其他章则保留,
-     * 同 URL 并发重排仍按 URL 映射到新目录。目录事务提交后当前表已是新目录/进度已推进,
-     * 旧会话后续扫描不会再次重置。
-     *
-     * @return true = 当前章已按 URL 重定位/重置到第一可播放章
+     * @return true = 已按章址重定位到新目录
      */
     internal fun applyTocProgress(
         book: Book,
         plan: TocChangePlan,
-        newChapters: List<BookChapter>,
         activeProgress: TocActiveProgress? = null,
         currentDbChapter: BookChapter? = null,
     ): Boolean {
-        when (activeProgress) {
-            TocActiveProgress.Preserve -> return false
-            is TocActiveProgress.Reset -> {
-                val oldUrl = activeProgress.chapterUrl
-                // 只认 writer 内当前进度 index 指向的真实章节行, 不用并发前的旧表序号。
-                val currentOld = currentDbChapter ?: return false
-                if (currentOld.url != oldUrl) return false
-                val newCurrent = plan.newByUrl[oldUrl]
-                if (newCurrent != null) {
-                    book.durChapterIndex = newCurrent.index
-                    book.durChapterTitle = chapterDisplayTitle(book, newCurrent)
-                    return true
-                }
-                return resetToFirstPlayable(book, newChapters)
-            }
-            is TocActiveProgress.Active -> {
-                val activeChapterUrl = activeProgress.chapterUrl
-                val current = currentDbChapter ?: return false
-                // 最新持久进度已指向别的章: 旧 active owner 不得按自己的 URL 改写。
-                if (current.url != activeChapterUrl) return false
-                val newCurrent = plan.newByUrl[activeChapterUrl]
-                if (newCurrent != null) {
-                    // 命中时按 url 精确定位: 只换序号与章名, 章内位置保留
-                    book.durChapterIndex = newCurrent.index
-                    book.durChapterTitle = chapterDisplayTitle(book, newCurrent)
-                    book.durChapterPos = activeProgress.chapterPos
-                    return false
-                }
-                return resetToFirstPlayable(book, newChapters)
-            }
-            null -> {
-                // 没有活动内容所有者时不能证明 Reset 归属: 只按当前 DB 进度行 URL 做已有回填,
-                // 当前章被删也保持 DB 最新进度, 不退回数字序号猜首章。
-                val current = currentDbChapter ?: return false
-                val newCurrent = plan.newByUrl[current.url] ?: return false
-                book.durChapterIndex = newCurrent.index
-                book.durChapterTitle = chapterDisplayTitle(book, newCurrent)
-                return false
-            }
-        }
+        // 有活动章按它的章址对齐; 没有则按库里最新进度行的章址对齐。
+        // 章址不在新目录 (换源换了另一套章节/当前章被删) 一律保持不动, 不猜首章也不按下标平移。
+        val activeUrl = activeProgress?.chapterUrl ?: currentDbChapter?.url ?: return false
+        if (currentDbChapter != null && currentDbChapter.url != activeUrl) return false
+        val newCurrent = plan.newByUrl[activeUrl] ?: return false
+        book.durChapterIndex = newCurrent.index
+        book.durChapterTitle = chapterDisplayTitle(book, newCurrent)
+        activeProgress?.let { book.durChapterPos = it.chapterPos }
+        return true
     }
 
     /** 重置到第一可播放章 (跳过卷头) 并把章内位置归零; 无有效章时不改。 */
-    private fun resetToFirstPlayable(book: Book, newChapters: List<BookChapter>): Boolean {
+    internal fun resetToFirstPlayable(book: Book, newChapters: List<BookChapter>): Boolean {
         val firstPlayable = newChapters.firstOrNull { !it.isVolume } ?: return false
         book.durChapterIndex = firstPlayable.index
         book.durChapterTitle = chapterDisplayTitle(book, firstPlayable)

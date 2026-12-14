@@ -10,18 +10,14 @@ import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.model.ReadTimeRecorder
+import io.legado.app.model.session.BookSessionStore
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.systemCurrentTimeMillis
-import kotlinx.atomicfu.atomic
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -31,8 +27,12 @@ import kotlinx.coroutines.sync.withLock
  * @param book 交接发生时的书籍实体引用
  * @param chapterUrl 已接纳当前章地址; 保存按该地址定位, 不得回退到数字序号
  * @param durChapterPos 章内位置, 末页/末图停留时由调用方取负编码 (同 [ChapterProgressStore.save])
- * @param stillCurrent 可选写库前校验: 在实际事务内确认当前内容未被目录删除等置为失效
- * @param writeTicket 普通保存的 owner 门禁票据; 交接快照使用 bypassSelection 票据
+ * @param stillCurrent 可选写库前校验: 在实际事务内确认当前内容未被目录删除等置为失效。
+ *   普通保存的该闭包同时负责"这仍是当前章"的判定, 不再另用版本号
+ * @param resolveCurrentChapter 无章节行时按 [chapterUrl] 解析当前目录里的真实章 (返回 null =
+ *   该章已不在当前目录, 本次不写内存进度); 必填。序号与章名都取自这个对象, 不受目录重排影响
+ * @param gate 该模式进度写入门禁; 非空时落库在同一门禁内执行, 与目录事务/选择提交串行。
+ *   owner 外入口 (RSS) 为 null
  */
 data class ChapterProgressSnapshot(
     val book: Book,
@@ -41,82 +41,33 @@ data class ChapterProgressSnapshot(
     val chapter: BookChapter?,
     val chapterUrl: String,
     val stillCurrent: (() -> Boolean)? = null,
-    val writeTicket: ChapterProgressSnapshotTicket,
+    val resolveCurrentChapter: () -> BookChapter?,
+    val gate: ChapterProgressWriteGate? = null,
 )
-
-/** 同章零写时门禁内捕获的真实章位。 */
-data class ChapterPositionAt(val index: Int, val pos: Int)
-
-/** 目录选章提交结果 (四模式共用)。 */
-sealed interface SelectionCommitResult {
-    /** 本请求已不是最新接纳 (页内选择/更新选择已登记): 零写退出, 更新选择经其自己的提交接手 */
-    data object Superseded : SelectionCommitResult
-
-    /** 真实已发布活动章已是所选: 零写保持现状不重定位; [actual] 是同一锁内捕获的章位,
-     *  供调用方对齐路由快照 (gate 释放后 owner 状态可能已被更新选择改变, 不得锁外重读) */
-    data class SameChapter(val actual: ChapterPositionAt) : SelectionCommitResult
-
-    /** 已提交并失效旧活动章身份: 调用方施加定位 */
-    data object Committed : SelectionCommitResult
-
-    /** 提交失败: 旧活动章保持有效, [error] 沿调用方既有错误通道反馈 */
-    data class Failed(val error: Throwable) : SelectionCommitResult
-}
 
 /**
  * 单个活动内容所有者的进度写入门禁。
  *
- * 选择/内容状态变更、普通快照采样与真实 writer 事务共用同一把窄互斥，按 owner 独立。
- * 状态变更在 gate 内完成；普通票据只绑定 gate 内采样的 stateToken，保存持 gate 到事务结束。
+ * 选择/内容状态变更、快照采样与保存事务共用同一把窄互斥，按 owner 独立。
+ * 正确性靠顺序: 采样与落库都在本门禁内, 或落库时按真实状态复核快照仍是当前章,
+ * 不用版本号/票据去反查"快照是否过期"。
  * 不跨书/跨模式共用，不做目录、播放或 UI 动作。
  */
 class ChapterProgressWriteGate {
     private val mutex = Mutex()
-    private val stateToken = atomic(0L)
 
-    /** 在 gate 内完成一次真实选择/内容状态变更。 */
-    suspend fun <T> withState(block: suspend () -> T): T =
-        mutex.withLock {
-            stateToken.incrementAndGet()
-            block()
-        }
-
-    fun <T> withStateBlocking(block: () -> T): T =
-        lockBlocking {
-            stateToken.incrementAndGet()
-            block()
-        }
-
-    /** 目录事务等需要在 gate 内读取/发布状态时不自动换代。 */
+    /** 取门禁执行一段与保存/提交串行的工作 (目录事务、选择提交等)。 */
     suspend fun <T> withLock(block: suspend () -> T): T = mutex.withLock { block() }
 
     fun <T> withLockBlocking(block: () -> T): T = lockBlocking(block)
 
-    /** 已持 gate 的目录事务在提交后使旧普通票据失效。 */
-    fun markStateChangedLocked() {
-        stateToken.incrementAndGet()
-    }
+    /** 同 [withLock], 用于本段会改写 owner 选择/内容状态的入口 (语义别名)。 */
+    suspend fun <T> withState(block: suspend () -> T): T = withLock(block)
 
-    /** 在 gate 内读取普通状态并生成同一时刻的票据; 交接票据 bypass selection。 */
-    fun <T> snapshotBlocking(
-        bypassSelection: Boolean = false,
-        block: (ChapterProgressSnapshotTicket) -> T,
-    ): T = lockBlocking {
-        block(ChapterProgressSnapshotTicket(this, stateToken.value, bypassSelection))
-    }
+    fun <T> withStateBlocking(block: () -> T): T = withLockBlocking(block)
 
-    /** 普通写入持 gate 跨越事务; 票据版本不再是当前 stateToken 时拒绝。 */
-    suspend fun <T> withWrite(
-        ticket: ChapterProgressSnapshotTicket,
-        block: suspend () -> T,
-    ): Boolean = mutex.withLock {
-        if (!ticket.bypassSelection && stateToken.value != ticket.version) {
-            false
-        } else {
-            block()
-            true
-        }
-    }
+    /** 在 gate 内读取状态并固定快照 (之后的落库仍持 [withLock])。 */
+    fun <T> snapshotBlocking(block: () -> T): T = lockBlocking(block)
 
     private fun <T> lockBlocking(block: () -> T): T {
         if (mutex.tryLock()) {
@@ -132,95 +83,55 @@ class ChapterProgressWriteGate {
     }
 }
 
-/** 快照绑定的窄门禁票据。 */
-data class ChapterProgressSnapshotTicket(
-    val gate: ChapterProgressWriteGate,
-    val version: Long,
-    val bypassSelection: Boolean,
-)
-
 /**
  * 阅读进度落库与云端同步 (四模式共用): 快照保存、PATCH 进度并回写固定 book、
  * 章名过标题替换规则、已落库进度的上传与云端三路比对。
  */
 object ChapterProgressStore {
 
-    /**
-     * 目录选章提交原语 (四模式共用): owner 门禁内一次线性化——
-     * 1. [isLatestRequest] 失败: 本请求已不是最新接纳, 零写返回 [SelectionCommitResult.Superseded];
-     * 2. [isRealSameChapter] 命中: 真实已发布活动章与所选相同 (凭同一门禁内的 owner 状态为据,
-     *    并在同一锁内捕获实际章位随 [SelectionCommitResult.SameChapter] 返回),
-     *    零写返回 [SelectionCommitResult.SameChapter] (保持现状, 不重定位);
-     * 3. 否则 await [write] 两列 PATCH, 成功后在同锁内执行 [onCommittedLocked] (失效旧活动
-     *    身份并写目标状态) 再 markStateChangedLocked, 返回 [SelectionCommitResult.Committed];
-     *    [write] 失败则锁内内存状态完全不改, 返回 [SelectionCommitResult.Failed] 携带原异常
-     *    (旧活动章保持有效, 后续同章请求按真实状态零写)。
-     *
-     * 线性化点 = 锁内第 1 步核验: 核验通过后本请求完成提交, 期间到达的更新选择由它自己的
-     * 锁内核验接手, 本请求不因后到代次回滚。整段切 [Dispatchers.Default] 执行: 锁跨 IO,
-     * 避免 Main 段 withStateBlocking 的 runBlocking 与本段互等; 两个回调均为纯内存读写,
-     * 不等待其他锁。
-     */
-    suspend fun commitChapterSelection(
-        gate: ChapterProgressWriteGate,
-        isLatestRequest: () -> Boolean,
-        isRealSameChapter: () -> ChapterPositionAt?,
-        write: suspend () -> Unit,
-        onCommittedLocked: () -> Unit,
-    ): SelectionCommitResult = withContext(Dispatchers.Default) {
-        gate.withLock {
-            if (!isLatestRequest()) return@withLock SelectionCommitResult.Superseded
-            isRealSameChapter()?.let { return@withLock SelectionCommitResult.SameChapter(it) }
-            currentCoroutineContext().ensureActive()
-            // 已开写完成结果才失效: 核验通过后 DAO 与锁内失效回调/mark 用单个
-            // NonCancellable 小段完成 (同各页 handoffSnapshot 收尾口径), 写等待之外的
-            // 挂起点仍可取消; 网络/渲染不进本段
-            try {
-                withContext(NonCancellable) {
-                    write()
-                    onCommittedLocked()
-                    gate.markStateChangedLocked()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                return@withLock SelectionCommitResult.Failed(e)
-            }
-            SelectionCommitResult.Committed
-        }
-    }
-
     /** 快照版 [save]: 交接时固定旧书/章/位置, 不读任何"当前书"状态。 */
     suspend fun save(snapshot: ChapterProgressSnapshot) =
         saveProgress(
             snapshot.book,
+            snapshot.resolveCurrentChapter,
             snapshot.durChapterPos,
             snapshot.chapterUrl,
             snapshot.stillCurrent,
-            snapshot.writeTicket,
+            snapshot.gate,
         )
 
-    /**
-     * owner 外入口 (RSS 等) 的进度写; 四模式普通保存必须走 [save] 的票据。
-     *
-     * @param durChapterPos 章内位置; 末页/末图停留时由调用方取负编码
-     * @param chapter 当前章对象 (只用于取其 URL 定位; 章名/索引以 DB 当前行为准)
-     */
-    suspend fun saveWithoutOwnerGate(
-        book: Book,
-        durChapterPos: Int,
-        chapter: BookChapter?,
-    ) {
-        val chapterUrl = chapter?.url?.takeIf { it.isNotEmpty() } ?: return
-        saveProgress(book, durChapterPos, chapterUrl)
+    /** 选章写入由调用方持有引擎门禁。在架按当前章址和来源事务内定位，临时书只更新会话。 */
+    suspend fun writeSelection(book: Book, chapterUrl: String, pos: Int) {
+        require(chapterUrl.isNotEmpty()) { "章节地址为空" }
+        if (book.isNotShelf) {
+            BookSessionStore.publishProgress(book, chapterUrl, pos)
+            return
+        }
+        val appDb = AppDbProviders.get()
+        appDb.runInTransactionSuspending {
+            val latest = checkNotNull(appDb.bookDao.getBook(book.bookUrl)) {
+                "书籍记录不存在"
+            }
+            check(latest.origin == book.origin) { "书籍来源已变化" }
+            check(!latest.isNotShelf) { "书籍已不在书架" }
+            val chapter = checkNotNull(
+                appDb.bookChapterDao.getChapterByUrl(book.bookUrl, chapterUrl)
+            ) { "章节不在当前目录" }
+            appDb.bookDao.upDurChapter(book.bookUrl, chapter.index, pos)
+        }
     }
 
+    /**
+     * @param resolveCurrentChapter 当前章解析 (无章节行时在写门禁内求值, 与目录重排提交同一把锁;
+     *   null = 该章已不在目录, 不写内存进度)
+     */
     private suspend fun saveProgress(
         book: Book,
+        resolveCurrentChapter: () -> BookChapter?,
         durChapterPos: Int,
         chapterUrl: String,
         stillCurrent: (() -> Boolean)? = null,
-        writeTicket: ChapterProgressSnapshotTicket? = null,
+        gate: ChapterProgressWriteGate? = null,
     ) {
         if (chapterUrl.isEmpty()) return
         val appDb = AppDbProviders.get()
@@ -228,6 +139,7 @@ object ChapterProgressStore {
         var committedTitle: String? = null
         var committedTime: Long? = null
         var committedPos: Int? = null
+        var publishUnshelved = false
         suspend fun write() {
             appDb.runInTransactionSuspending(
                 onCommitted = {
@@ -240,6 +152,9 @@ object ChapterProgressStore {
                             book.durChapterTitle = committedTitle ?: book.durChapterTitle
                             committedTime?.let { book.durChapterTime = it }
                             book.lastCheckCount = 0
+                            if (publishUnshelved) {
+                                BookSessionStore.publishProgress(book, chapterUrl)
+                            }
                         }
                     }
                 },
@@ -247,10 +162,31 @@ object ChapterProgressStore {
                     if (stillCurrent?.invoke() == false) {
                         return@block
                     }
+                    // 未入架书没有可写的正式进度行: 一律不依赖 DB 章节行, 只用内存目录定位,
+                    // 免得以同书址/异源的章节行写回正式记录; 提交成功后只发布内存进度。
+                    if (book.isNotShelf) {
+                        // 序号与章名取自同一份目录快照, 不再混用快照里的旧章序与旧章名
+                        val resolved = resolveCurrentChapter() ?: return@block
+                        committedIndex = resolved.index
+                        committedPos = durChapterPos
+                        committedTime = systemCurrentTimeMillis()
+                        // 目录页/详情页按书实体显示"上次读到", 章名也要跟着当前章走
+                        committedTitle = resolved.getDisplayTitle(
+                            ContentProcessorProviders.get().getTitleReplaceRules(book),
+                            book.getUseReplaceRule(),
+                        )
+                        publishUnshelved = true
+                        return@block
+                    }
                     // 条件写与有效索引读取同处一个 writer 事务: 读到当前 URL 行后才允许更新,
                     // 避免 UPDATE 成功、取不到行号时仍把旧快照回写到内存。
+                    val row = appDb.bookDao.getBook(book.bookUrl) ?: return@block
+                    if (row.isNotShelf || row.origin != book.origin) return@block
                     val currentChapter = appDb.bookChapterDao.getChapterByUrl(book.bookUrl, chapterUrl)
-                        ?: return@block
+                    if (currentChapter == null) {
+                        // 已入架书缺行是目录刷新删了该章, 保持原有零写, 重定位交给目录发布链
+                        return@block
+                    }
                     // 按这一条 URL 的当前章节行取名/序号: 不用快照里可能过期的展示字段
                     val durChapterTitle = currentChapter.getDisplayTitle(
                         ContentProcessorProviders.get().getTitleReplaceRules(book),
@@ -272,11 +208,8 @@ object ChapterProgressStore {
                 }
             )
         }
-        if (writeTicket != null) {
-            writeTicket.gate.withWrite(writeTicket) { write() }
-        } else {
-            write()
-        }
+        // 落库与状态变更共用门禁: 快照携带门禁时在同一临界区内写, 顺序即正确性
+        if (gate != null) gate.withLock { write() } else write()
         if (committedIndex != null) ReadTimeRecorder.flushAll()
     }
 
