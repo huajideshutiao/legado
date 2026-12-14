@@ -334,10 +334,7 @@ class VideoPlayViewModelShared(
     /**
      * 下一次装载的起播位置 ms (对照原版 `VideoViewModel.position`)。
      *
-     * 与 [_videoUrl] 一同下发 (先写位置再写 url)：UI 层在订阅到 url 时取这里读，
-     * 不再在组合期快照 `book.durChapterPos` (那样会快照到上一次重组的旧值，
-     * 与切章位置重置赛跑 → 新章从上一章位置起播)。约定：装载消费后归 0，
-     * 所以切章自然从头播，只有显式传了 seekPositionMs 的入口才恢复位置。
+     * 地址发布前先写入本次起播位置，渲染端收到地址后读取，避免沿用上一章的位置。
      */
     private val _startPositionMs = MutableStateFlow(0L)
     val startPositionMs: StateFlow<Long> = _startPositionMs.asStateFlow()
@@ -353,11 +350,8 @@ class VideoPlayViewModelShared(
     private val _autoPlay = MutableStateFlow(true)
     val autoPlay: StateFlow<Boolean> = _autoPlay.asStateFlow()
 
-    /**
-     * [loadChapter] 入口传入的待用位置，由 [parseVideoContent] 在写 [_videoUrl] 前
-     * 搬到 [_startPositionMs] 并消耗 (保证“位置与 url 同拍到达”，UI 无需比较时间戳)。
-     */
-    private var pendingSeekMs = 0L
+    /** 地址发布后仍可能准备失败。播放器确认就绪前，重试沿用本次待定位位置。 */
+    private var pendingSeekMs: Long? = null
 
     // ---- 加载状态 (UI 订阅) ----
 
@@ -383,9 +377,7 @@ class VideoPlayViewModelShared(
     /**
      * 章节装载守卫 (四模式共用, 见 [ChapterLoadingGuard])。
      *
-     * 视频引擎一次只播一章, 每次装载先 [ChapterLoadingGuard.clear] 作废上一轮 ——
-     * 语义等价于原先的 loadChapterToken 计数, 但作废是真取消 (旧一轮的网络请求不再空跑),
-     * 且与其余三模式共用同一套记账。随 [contentScope] 换代, 旧任务读到的已是新实例。
+     * 视频一次只播一章。登记新任务时摘除旧任务，退出进度锁后再取消和启动。
      */
     private var loadGuard = ChapterLoadingGuard(contentScope)
 
@@ -634,10 +626,11 @@ class VideoPlayViewModelShared(
             curBookSource = null
             directTarget = direct
             publishChapterList(null)
+            lastSessionChapters = null
             activeChapterUrl = null
             // 本代已发布内容 (暂无书/目录): 共享回显只属于当前代才可合入
             publishedEpoch = epoch
-            pendingSeekMs = 0L
+            pendingSeekMs = null
             hasRetriedOnError = false
             playingFromCache = false
             cacheBypassKey = null
@@ -837,7 +830,7 @@ class VideoPlayViewModelShared(
         }
         if (!opened) return
         publishAcceptedBookRef()
-        // 同章重开: 无论是否同一章都重新装载 (对照原版 changeChapter 无条件换章)
+        // 本仓视频目录的同章选择也重新装载。
         loadChapter(
             found,
             persistProgress = false,
@@ -965,80 +958,64 @@ class VideoPlayViewModelShared(
         index: Int,
         persistProgress: Boolean = true,
         seekPositionMs: Long = 0L,
-        /**
-         * route-provider 装载的现行性核验 (闭包捕获 provider 返回定位, null 亦核);
-         * 失败在副作用前零动作, 其余入口不传
-         */
-        requestIsCurrent: (() -> Boolean)? = null,
-        /** provider 装载绑定的内容代次 (仅 provider 传值): 换代后旧 provider 零动作 */
         expectedContentEpoch: Int? = null,
     ) {
         // 直投态没有章节可言: 入口 UI (选集网格 / 上下一条 / 刷新) 已按 isDirect 隐藏,
         // 快捷键等旁路调到这里就直接返回, 不得去读不存在的书源与章节表
         if (isDirect) return
         val book = curBook ?: return
-        // 内容代次入口快照: 注册判据用它拦截"换内容已换代仍写新书"的过期普通请求
-        val epochAtEntry = contentEpoch
-        // 章选择/同章重装: 副作用与错误态发布集中在同一 owner 门禁段, 后继注册判据
-        // (请求代次/现行性/内容代次/书身份) 在任何 mutation 之前, 被取代则零动作退出;
-        // 旧任务清理与 guarded 登记同锁内 (gate→guard 单向, 收尾回调不回调门禁)
-        var accepted = false
-        progressWriteGate.withStateBlocking {
-            if (requestIsCurrent?.invoke() == false ||
-                (requestIsCurrent != null && initJob?.isActive != true)
-            ) return@withStateBlocking
-            // 2) 真实书身份/换代一律核: 捕获 book 后 epoch 已更新、或 curBook 引用已变
-            // (换内容/换源接管) 的旧请求不得向新内容发布; provider 装载额外绑定其内容
-            // 代次, 通过 gate 后才换代被取代的旧装载不得借新 loadGuard 发布
-            if (contentEpoch != epochAtEntry || curBook !== book ||
-                (expectedContentEpoch != null && contentEpoch != expectedContentEpoch)
-            ) return@withStateBlocking
-            // 3) source/list 守卫 (过期请求不发布错误态)
-            val source = curBookSource ?: if (book.isLocal) null else run {
-                _loadState.value = ChapterLoadState.Error("书源不存在")
-                return@withStateBlocking
-            }
+        val epoch = expectedContentEpoch ?: contentEpoch
+        val (cancel, start) = progressWriteGate.withStateBlocking {
+            if (contentEpoch != epoch || curBook !== book) return@withStateBlocking null
+            val source = curBookSource
             val chapters = chapterList ?: run {
                 _loadState.value = ChapterLoadState.Error("章节列表未加载")
-                return@withStateBlocking
+                return@withStateBlocking null
             }
             if (chapters.isEmpty()) {
                 _loadState.value = ChapterLoadState.Error("章节列表为空")
-                return@withStateBlocking
+                return@withStateBlocking null
             }
-            // 旧任务清理: 旧解析的每次状态发布都要过 loadGuard.withCurrentJob, 资格在
-            // 切换起点就没了 —— 若排在清空之后, 旧解析可插在两步之间把上一章的清晰度
-            // 重新发布回来
-            loadGuard.clear()
-        // 标记加载中, 清空旧视频地址与旧章清晰度 (都只是「没有新源」的数据状态, 停旧媒体由
-        // 渲染层观察 null 后调 controller.stop() 完成 —— 不清会让上一章一直响到新章解析完)。
-        // 清晰度三件套必须一并作废: 留着上一章的档位, 装载期间换档会取消本轮装载并把上一章
-        // 的流重新装回播放器; 新章数据到达后由解析结果重新发布
-        _loadState.value = ChapterLoadState.Loading
-        playbackIdentity = null
-        _videoUrl.value = null
-        _videoSource.value = null
-        _resolutions.value = emptyList()
-        _currentResolutionIndex.value = 0
-        pendingSeekMs = seekPositionMs
-        _curChapterIndex.value = index
-        _curChapterTitle.value = chapters.getOrNull(index)?.title.orEmpty()
-        activeChapterUrl = null
-        // 7) 开解当前章前先作废上一轮预解析: 两者共用书源, 并行跑会拖慢用户等的这一章
-        preloader.cancel()
-        // 8) loadGuard.launch 同章替换 + 前述 clear 作废其它章: 视频一次只播一章, 连点切章时
-        // 旧一轮被真取消 (原先用 loadChapterToken 只是让旧一轮不写状态, 网络请求仍空跑完);
-        // provider 绑定其内容代次, gate 释放后才换代的旧任务不得借新守卫发布
-        val epoch = expectedContentEpoch ?: contentEpoch
-        loadGuard.launch(index) {
+            // 先撤销旧任务的发布资格。取消、启动与预解析都在进度锁外执行。
+            val cancel = loadGuard.detachOutside(index, clearAll = true)
+            _loadState.value = ChapterLoadState.Loading
+            playbackIdentity = null
+            _videoUrl.value = null
+            _videoSource.value = null
+            _resolutions.value = emptyList()
+            _currentResolutionIndex.value = 0
+            pendingSeekMs = seekPositionMs
+            _curChapterIndex.value = index
+            _curChapterTitle.value = chapters.getOrNull(index)?.title.orEmpty()
+            activeChapterUrl = null
+            val preload = preloader
+            val launch = loadGuard.register(index) {
+                preload.cancel()
+                loadVideoChapter(index, persistProgress, epoch, book, source, chapters)
+            }
+            cancel to launch
+        } ?: return
+        cancel()
+        start()
+    }
+
+    private suspend fun loadVideoChapter(
+        index: Int,
+        persistProgress: Boolean,
+        epoch: Int,
+        book: Book,
+        source: BookSource?,
+        chapters: List<BookChapter>,
+    ) {
+        with(loadGuard) {
             val currentJob = currentCoroutineContext()[Job]
             // 本轮仍是当前内容且仍是本章当前任务: 预解析/进度/目录等副作用前校验;
             // UI 状态回写一律走下面的 commitIfCurrent
-            fun stillCurrent(): Boolean = isCurrentContent(epoch) && loadGuard.isCurrentJob(index, currentJob)
+            fun stillCurrent(): Boolean = isCurrentContent(epoch) && isCurrentJob(index, currentJob)
             // 旧任务的状态回写统一走原子提交: 身份校验与写入同处守卫锁内, 切章/换内容的
             // 作废写不会插在两者之间 (晚到的标题/序号/错误/加载态不得覆盖新一轮)
             fun commitIfCurrent(block: () -> Unit): Boolean =
-                loadGuard.withCurrentJob(index, currentJob) {
+                withCurrentJob(index, currentJob) {
                     if (!isCurrentContent(epoch)) return@withCurrentJob false
                     block()
                     true
@@ -1078,97 +1055,39 @@ class VideoPlayViewModelShared(
 
                     // 有效缓存副本优先: 离线/断网也能直接起播; 清晰度选择在缓存态下不可用,
                     // 播不出时首次重试改走直链并恢复源配置
-                    cachedMediaUri(book, chapter)?.let { cachedUri ->
+                    val cachedUri = cachedMediaUri(book, chapter)
+                    if (cachedUri != null) {
                         publishCachedVideo(cachedUri, index, currentJob, epoch, chapter.url)
-                        if (source != null && stillCurrent()) {
-                            preloader.preload(
-                                book = book,
-                                chapters = chapters,
-                                centerIndex = chapterIndex,
-                                inBookshelf = !book.isNotShelf,
-                            ) { target ->
-                                WebBook.getContentAwait(
-                                    source,
-                                    book,
-                                    target,
-                                    chapters.nextPlayable(target.index + 1, +1)?.url,
-                                    needSave = false
-                                )
-                            }
-                        }
-                        if (persistProgress && stillCurrent()) {
-                            saveRead(book, _curChapterIndex.value, 0L, chapter)
-                        }
-                        if (stillCurrent()) {
-                            upToc()
-                        }
-                        return@withContext
-                    }
-
-                    // 拉章节内容 (needSave=false: 视频内容是 URL 字符串非文件, 不写本地缓存)
-                    val nextChapterUrl = chapters.nextPlayable(chapterIndex + 1, +1)?.url
-                    val content = runCatching {
-                        if (book.isLocal) {
+                    } else {
+                        val content = if (book.isLocal) {
                             chapter.url
-                        } else if (source != null) {
-                            // 复用已解析的直链 (原版 VideoViewModel.initChapter 同款口径):
-                            // 上次播放与 [preloader] 都把结果写在 resourceUrl 上, 命中就不再跑一遍书源规则
-                            chapter.resourceUrl ?: WebBook.getContentAwait(
-                                source,
-                                book,
-                                chapter,
-                                nextChapterUrl,
-                                needSave = false
-                            )
                         } else {
-                            null
+                            checkNotNull(source) { "书源不存在" }
+                            chapter.resourceUrl ?: WebBook.getContentAwait(
+                                source, book, chapter, chapters.nextPlayable(chapterIndex + 1, +1)?.url,
+                                needSave = false,
+                            )
                         }
-                    }.onFailure {
-                        if (it is CancellationException) throw it
-                        AppLog.put("加载章节内容出错: ${it.message}", it)
-                        commitIfCurrent {
-                            _loadState.value = ChapterLoadState.Error("加载失败: ${it.message}")
+                        check(content.isNotEmpty()) { "未获取到资源链接" }
+                        if (!book.isLocal) {
+                            chapter.updateResourceUrl(content, inBookshelf = !book.isNotShelf)
                         }
-                    }.getOrNull()
-                    if (content == null) {
-                        return@withContext
+                        val playable = if (content.startsWith(BookType.webDavTag)) {
+                            checkNotNull(resolveWebDavPlayable(content)) { "WebDav 地址或凭据不可用" }
+                        } else null
+                        parseVideoContent(
+                            content = playable?.first ?: content,
+                            source = source,
+                            index = index,
+                            currentJob = currentJob,
+                            epoch = epoch,
+                            extraHeaders = playable?.second.orEmpty(),
+                            chapterUrl = chapter.url,
+                        )
                     }
-                    if (content.isEmpty()) {
-                        commitIfCurrent {
-                            _loadState.value = ChapterLoadState.Error("未获取到资源链接")
-                        }
-                        return@withContext
-                    }
-                    // 直链回写 + 在架书 PATCH 落库 (实现已收敛至 updateResourceUrl, 音视频共用)
-                    if (!book.isLocal) {
-                        chapter.updateResourceUrl(content, inBookshelf = !book.isNotShelf)
-                    }
-                    // 视频书的章节地址是 WebDav 引用: 换成播放器能直连的地址与凭据
-                    // (非 WebDav 引用原样使用, 不改其他本地书行为)
-                    val isWebDavRef = content.startsWith(BookType.webDavTag)
-                    val playable = if (isWebDavRef) resolveWebDavPlayable(content) else null
-                    if (isWebDavRef && playable == null) {
-                        commitIfCurrent {
-                            // 归一失败有三种原因 (服务器已删 / 凭据为空 / 地址转不成 http), 不归咎于凭据
-                            _loadState.value =
-                                ChapterLoadState.Error("加载失败: WebDav 地址或凭据不可用")
-                        }
-                        return@withContext
-                    }
-                    // 解析视频源 (复用同包工具函数)。守卫与 finally 同口径:
-                    // 本轮已被切章替换/被加载中切档/被换内容取消时不得再写 _videoUrl/_resolutions,
-                    // 否则晚到的解析结果会把新一轮的选择覆盖回默认档
-                    parseVideoContent(
-                        content = playable?.first ?: content,
-                        source = source,
-                        index = index,
-                        currentJob = currentJob,
-                        epoch = epoch,
-                        extraHeaders = playable?.second.orEmpty(),
-                        chapterUrl = chapter.url,
-                    )
+                    if (!stillCurrent() || activeChapterUrl != chapter.url) return@withContext
                     // 当前章就绪后再预解析前后各一章 (对标小说 contentLoadFinish → preDownload 的时机)
-                    if (source != null && stillCurrent()) {
+                    if (source != null) {
                         preloader.preload(
                             book = book,
                             chapters = chapters,
@@ -1213,9 +1132,6 @@ class VideoPlayViewModelShared(
                 }
             }
         }
-            accepted = true
-        }
-        if (!accepted) return
     }
 
     /** 目录事务提交边界读取真实活动章 (调用方已持 owner 门禁, 不再取锁)。 */
@@ -1389,13 +1305,12 @@ class VideoPlayViewModelShared(
 
     /** 调用方已持 owner 门禁: 媒体输入发布时按真实章址同步展示序号; 目录已换位时
      *  不能沿用请求时的旧序号。 */
-    private fun acceptPublishedChapterLocked(chapterUrl: String, requestJob: Job? = null): Boolean {
+    private fun acceptPublishedChapterLocked(chapterUrl: String) {
         activeChapterUrl = chapterUrl
         chapterList?.firstOrNull { it.url == chapterUrl }?.let {
             _curChapterIndex.value = it.index
             _curChapterTitle.value = it.title
         }
-        return true
     }
 
     /** 缓存副本起播: 清掉上一轮的清晰度入口, 只发布本地媒体引用。 */
@@ -1412,12 +1327,11 @@ class VideoPlayViewModelShared(
             loadGuard.withCurrentJob(index, currentJob) {
                 if (!isCurrentContent(epoch)) return@withCurrentJob
                 // 本代媒体输入已真正发布 (守卫与代次在同一点成立): 旧 Job 不得先写 url 再被拒
-                if (!acceptPublishedChapterLocked(chapterUrl, currentJob)) return@withCurrentJob
+                acceptPublishedChapterLocked(chapterUrl)
                 _videoSource.value = null
                 _resolutions.value = emptyList()
                 _currentResolutionIndex.value = 0
-                _startPositionMs.value = pendingSeekMs
-                pendingSeekMs = 0L
+                _startPositionMs.value = pendingSeekMs ?: 0L
                 playingFromCache = true
                 _autoPlay.value = true
                 publishVideoInput(AnalyzeUrlFactories.create("").apply { url = cachedUri })
@@ -1485,15 +1399,14 @@ class VideoPlayViewModelShared(
                 }
                 val parsedUrl = checkNotNull(parsed.url) { "Successful video parse must provide a URL" }
                 // 旧 Job 的迟到解析不得先写 url/分辨率再被拒; 先按真实章址接纳。
-                if (!acceptPublishedChapterLocked(chapterUrl, currentJob)) return@withCurrentJob
+                acceptPublishedChapterLocked(chapterUrl)
                 // 写序必须先改状态源再发 url: 上一版把 currentResolutionIndex 排在两个 flow
                 // 之后且它根本不是状态源, 收集器抢跑时只能读到刚被 loadChapter 重置的 0
                 // → defaultIndex>0 的源「钮显示第 1 档、实际播第 N 档」。
                 _videoSource.value = parsed.videoSource
                 _resolutions.value = parsed.resolutions
                 _currentResolutionIndex.value = parsed.resolutionIndex
-                _startPositionMs.value = pendingSeekMs
-                pendingSeekMs = 0L
+                _startPositionMs.value = pendingSeekMs ?: 0L
                 playingFromCache = false
                 _autoPlay.value = true
                 publishVideoInput(parsedUrl)
@@ -1518,24 +1431,31 @@ class VideoPlayViewModelShared(
      *   渲染层订阅新 url 时从 [startPositionMs] 取到它就是它。
      */
     fun switchResolution(index: Int, seekPositionMs: Long = 0L) {
-        progressWriteGate.withLockBlocking {
-            val source = _videoSource.value ?: return@withLockBlocking
-            val resolution = source.getResolution(index) ?: return@withLockBlocking
-            val startMs = cancelInFlightLoad(seekPositionMs)
+        val source = _videoSource.value ?: return
+        val resolution = source.getResolution(index) ?: return
+        val input = AnalyzeUrlFactories.create(
+            rawUrl = resolution.url,
+            source = curBookSource,
+            headerMapF = resolution.headers.ifEmpty { source.headers },
+        )
+        val cancel = progressWriteGate.withLockBlocking {
+            if (_videoSource.value !== source) return@withLockBlocking null
+            val expired = if (_loadState.value is ChapterLoadState.Loading) {
+                _loadState.value = ChapterLoadState.Idle
+                loadGuard.detachOutside(0, clearAll = true)
+            } else null
+            val startMs = (pendingSeekMs ?: seekPositionMs).coerceAtLeast(0L)
+            pendingSeekMs = startMs
             // 手选清晰度即明确不走缓存副本 (缓存件只对应下载时的那一档)
             playingFromCache = false
             _currentResolutionIndex.value = index
             // 同一条流换档: 保持用户当前暂停意图, 不强制起播
             _autoPlay.value = false
             _startPositionMs.value = startMs
-            publishVideoInput(AnalyzeUrlFactories.create(
-                rawUrl = resolution.url,
-                // 本地书无书源 (loadChapter 对 null source 已明确容忍), 此处不得提前 return:
-                // 上一版 `curBookSource ?: return` 使本地多分辨率书点清晰度完全无反应
-                source = curBookSource,
-                headerMapF = resolution.headers.ifEmpty { source.headers },
-            ))
+            publishVideoInput(input)
+            expired
         }
+        cancel?.invoke()
     }
 
     /** 下一个可播章节 (跳过卷头: isVolume 是 TVBox 线路分组头, 不可播); 无可播返回 null。 */
@@ -1547,21 +1467,6 @@ class VideoPlayViewModelShared(
             index += step
         }
         return null
-    }
-
-    /** 加载中切档的前置: 取消在途装载并把加载态归 Idle (真取消), 返回续播位置 (毫秒)。 */
-    private fun cancelInFlightLoad(seekPositionMs: Long): Long {
-        // 加载中切档必须在写状态源前取消在途装载, 否则其解析完成时会写 _videoUrl
-        // 把刚选的档覆盖回默认档 (loadGuard.clear 为真取消; 被取消任务的 finally 因
-        // isCurrentJob 不成立不会来改写加载态)
-        val loading = _loadState.value is ChapterLoadState.Loading
-        if (loading) {
-            loadGuard.clear()
-            _loadState.value = ChapterLoadState.Idle
-        }
-        val startMs = if (loading) pendingSeekMs.coerceAtLeast(0L) else seekPositionMs
-        pendingSeekMs = 0L
-        return startMs
     }
 
     /**
@@ -1581,18 +1486,13 @@ class VideoPlayViewModelShared(
     fun refreshChapter(persistProgress: Boolean = true, seekPositionMs: Long = 0L) {
         // 直投地址就是一条固定 URI, 没有“重新拉取章节内容”可做 (刷新钮在直投态不渲染)
         if (isDirect) return
-        val book = curBook
-        if (book != null && chapterList.isNullOrEmpty()) {
-            // 目录还没拉到: 用当前已接纳书目标重做本目标装载 (Session 复用, 不重复拉取)。
-            pendingLocate = ChapterLocate(
-                _curChapterIndex.value.coerceAtLeast(0),
-                seekPositionMs.toInt(),
-            )
+        // 书和目录可以先于初始选章提交发布，只有引擎接纳后才能按当前集重试。
+        if (engineBookKey == null || chapterList.isNullOrEmpty()) {
             retryAcceptedBook()
             return
         }
         chapterList?.getOrNull(_curChapterIndex.value)?.resourceUrl = null
-        loadChapter(_curChapterIndex.value, persistProgress, seekPositionMs)
+        loadChapter(_curChapterIndex.value, persistProgress, pendingSeekMs ?: seekPositionMs)
     }
 
     /**
@@ -1634,7 +1534,12 @@ class VideoPlayViewModelShared(
      * 由平台层播放器监听 STATE_READY 回调驱动, 内容解析成功不重置 (见 [retryOnPlayError])。
      */
     fun resetRetryOnPlayError() {
-        hasRetriedOnError = false
+        progressWriteGate.withStateBlocking {
+            if (_videoUrl.value != null) {
+                pendingSeekMs = null
+                hasRetriedOnError = false
+            }
+        }
     }
 
     /**

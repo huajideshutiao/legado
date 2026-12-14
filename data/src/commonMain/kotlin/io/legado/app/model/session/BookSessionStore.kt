@@ -3,7 +3,6 @@ package io.legado.app.model.session
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
-import io.legado.app.help.book.BookLoadResult
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.removeType
@@ -75,7 +74,7 @@ object BookSessionStore {
      * 对账或身份变更时只移动原书的使用关系。已在目标书上的页面不换实例。
      * 已订阅的页面继续观察原引用，直接转发最终目标，避免连续换源形成转发链。
      */
-    internal fun move(from: BookSession, book: Book, result: BookLoadResult? = null): BookSession {
+    internal fun move(from: BookSession, book: Book, replacement: BookSessionState? = null): BookSession {
         if (from.key == book.sessionKey) return from
         val previous = mutableListOf<BookSession>()
         val destination = synchronized(lock) {
@@ -90,7 +89,7 @@ object BookSessionStore {
             target
         }
         from.stopObserving()
-        if (result != null) destination.replaceWith(result)
+        if (replacement != null) destination.replaceWith(replacement)
         previous.forEach { it.follow(destination) }
         if (from !in previous) from.retire()
         return destination
@@ -115,10 +114,10 @@ object BookSessionStore {
             book.lastCheckTime = saved.lastCheckTime
             val session = find(key) ?: return@withCatalogWrite null
             val current = session.state.value
-            val loaded = if (current.ready) {
-                BookLoadResult(saved.keepSessionFields(current.book), null, current.chapters)
-            } else null
-            move(session, saved, loaded)
+            val replacement = BookSessionState(
+                saved.keepSessionFields(current.book), chapters = current.chapters, ready = current.ready,
+            )
+            move(session, saved, replacement)
         } ?: return
         if (destination.state.value.ready) destination.observe() else destination.startLoading()
     }

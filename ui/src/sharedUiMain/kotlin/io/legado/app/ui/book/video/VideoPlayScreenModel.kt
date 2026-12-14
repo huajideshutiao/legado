@@ -983,10 +983,8 @@ class VideoPlayScreenModel : ScreenModel {
         recreateControllerIfPlaceholder()
         when {
             shared.isDirect -> retryDirectPlay()
-            // 已装载章节: 原路重新解析本章内容 (保持原续播位置)
-            shared.curBook != null && shared.chapters.isNotEmpty() -> onRefreshChapter()
-            // 由书进入但内容未装载: 按已接纳目标重做本目标装载 (Session 复用)
-            acceptedTarget is VideoPlayTarget.FromBook -> shared.retryAcceptedBook()
+            // 由书进入的重试统一交给共享引擎，按首次选择是否已提交决定从哪里继续。
+            acceptedTarget is VideoPlayTarget.FromBook -> onRefreshChapter()
             else -> controller?.play() ?: Unit
         }
     }

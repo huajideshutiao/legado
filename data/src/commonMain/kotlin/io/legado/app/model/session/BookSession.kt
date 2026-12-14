@@ -90,20 +90,23 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
 
     internal fun update(change: (BookSessionState) -> BookSessionState) = mutable.update(change)
 
+    /** 转接后的同步读取直接取目标值，原有订阅仍由 [follow] 转发。 */
+    val current: BookSessionState get() = target.published.value
+
     internal fun accept(result: BookLoadResult) {
-        mutable.value = BookSessionState(
-            result.book.sessionCopy(), result.source?.copy(), result.chapterList, ready = true,
-        )
+        mutable.value = result.sessionState()
     }
 
-    /** 外部转入的完整结果取代目标原有的装载，旧请求不能排队覆盖本次提交。 */
-    internal fun replaceWith(result: BookLoadResult) {
-        val previous = synchronized(tasks) {
+    /** 换源交付完整结果，改址只交付已保存的书。两者都必须撤销目标原有装载。 */
+    internal fun replaceWith(state: BookSessionState) {
+        val (previous, next) = synchronized(tasks) {
             val old = running
-            running = null
-            accept(result)
-            old
+            val pending = if (state.ready) null else newTask(Change.Load) { load(refresh = false) }
+            running = pending
+            mutable.value = state
+            old to pending
         }
+        next?.clearWhenDone()
         previous?.cancel()
     }
 
@@ -175,7 +178,32 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
         job.start()
     }
 
-    /** 唯一登记点。新操作替代旧请求时，取消与等待都在登记锁外，已开始的提交先收尾。 */
+    /** 先登记再启动。改址时由书址锁外的 startLoading 启动，已有等待者也能直接等待它。 */
+    private fun newTask(change: Change, action: suspend () -> Unit) = scope.async(start = CoroutineStart.LAZY) {
+        operation.withLock {
+            currentCoroutineContext().ensureActive()
+            if (target !== this@BookSession) throw CancellationException("书籍已切换")
+            if (change == Change.Load && state.value.ready) return@withLock
+            update { it.copy(loading = true, error = null) }
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                currentCoroutineContext().ensureActive()
+                if (target === this@BookSession) update { it.copy(error = e) }
+                throw e
+            } finally {
+                if (target === this@BookSession) update { it.copy(loading = false) }
+            }
+        }
+    }
+
+    private fun Deferred<Unit>.clearWhenDone() {
+        invokeOnCompletion { synchronized(tasks) { if (running === this) running = null } }
+    }
+
+    /** 新操作替代旧请求时，取消与等待都在登记锁外，已开始的提交先收尾。 */
     private fun request(
         change: Change,
         admit: () -> Boolean = { true },
@@ -192,36 +220,18 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
                 Change.Growth -> if (old != null || !admit()) return null
                 else -> Unit
             }
-            val next = scope.async(start = CoroutineStart.LAZY) {
-                operation.withLock {
-                    currentCoroutineContext().ensureActive()
-                    if (target !== this@BookSession) throw CancellationException("书籍已切换")
-                    if (change == Change.Load && state.value.ready) return@withLock
-                    update { it.copy(loading = true, error = null) }
-                    try {
-                        action()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        currentCoroutineContext().ensureActive()
-                        if (target === this@BookSession) update { it.copy(error = e) }
-                        throw e
-                    } finally {
-                        if (target === this@BookSession) update { it.copy(loading = false) }
-                    }
-                }
-            }
+            val next = newTask(change, action)
             running = next
             old to next
         }
         // 登记后即取消前驱，操作互斥保证连续替换也会等到已开始的提交收尾。
         previous?.cancel()
-        next.invokeOnCompletion { synchronized(tasks) { if (running === next) running = null } }
-        next.start()
+        next.clearWhenDone()
+        if (change != Change.Load) next.start()
         return next
     }
 
-    internal fun startLoading() = request(Change.Load) { load(refresh = false) }
+    internal fun startLoading() = request(Change.Load) { load(refresh = false) }?.also { it.start() }
 
     suspend fun ensureLoaded(): BookLoadResult = awaitLoaded().workingCopy()
 
@@ -329,10 +339,14 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
         target.observe()
     }
 
-    suspend fun refreshToc(runPreUpdateJs: Boolean = true): List<BookChapter> {
-        if (target !== this) return target.refreshToc(runPreUpdateJs)
+    suspend fun refreshToc(runPreUpdateJs: Boolean = true, charset: String? = null): List<BookChapter> {
+        if (target !== this) return target.refreshToc(runPreUpdateJs, charset)
         if (!state.value.ready) return ensureChapterList()
-        request(Change.Refresh) { reload(Change.Refresh, runPreUpdateJs) }?.await()
+        request(Change.Refresh) {
+            reload(Change.Refresh, runPreUpdateJs) { book ->
+                if (charset != null && book.isLocal) book.charset = charset
+            }
+        }?.await()
         return target.state.value.chapters.map { it.copy() }
     }
 
@@ -417,6 +431,7 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
     /** 只提交编辑页负责的字段。改址后旧目录不再属于新书，由目标会话从新地址装载。 */
     suspend fun editBook(edited: Book): Book {
         if (target !== this) return target.editBook(edited)
+        var committed: Book? = null
         request(Change.Refresh) {
             BookSessionStore.withCatalogChange(key.bookUrl, edited.bookUrl) {
                 val db = AppDbProviders.get()
@@ -439,12 +454,16 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
                     } else db.bookDao.update(result)
                     result
                 }
-                if (saved.sessionKey == key) update { it.copy(book = saved.keepSessionFields(it.book)) }
-                else BookSessionStore.move(this, saved)
+                committed = saved
+                if (saved.sessionKey == key) {
+                    update { it.copy(book = saved.sessionCopy().keepSessionFields(it.book)) }
+                } else {
+                    BookSessionStore.move(this, saved, BookSessionState(saved.sessionCopy()))
+                }
             }
             val destination = target
             if (destination !== this) destination.startLoading() else observe()
         }?.await()
-        return target.state.value.book.sessionCopy()
+        return checkNotNull(committed)
     }
 }

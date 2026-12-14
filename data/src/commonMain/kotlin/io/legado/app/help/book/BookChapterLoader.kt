@@ -12,6 +12,7 @@ import io.legado.app.model.session.BookSession
 import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.session.sessionCopy
 import io.legado.app.model.session.sessionKey
+import io.legado.app.model.session.sessionState
 import io.legado.app.model.webBook.PluginSourceDelegates
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.root.toRouteRef
@@ -170,7 +171,7 @@ object BookChapterLoader {
                     BookLoadResult(target, savedSource, full)
                 }
                 if (result != null) {
-                    if (active != null) BookSessionStore.move(active, result.book, result).observe()
+                    if (active != null) BookSessionStore.move(active, result.book, result.sessionState()).observe()
                     return@withCatalogChange result
                 }
             }
@@ -189,9 +190,12 @@ object BookChapterLoader {
                     fun compose(latest: Book, oldChapter: BookChapter?): Book {
                         val candidate = when (change) {
                             Change.Source -> latest.sessionCopy().apply {
-                                if (position != null && oldChapter != null && oldChapter.url == position.chapterUrl) {
-                                    durChapterPos = position.chapterPos
-                                    durChapterTitle = oldChapter.title
+                                if (position != null) {
+                                    previousList.firstOrNull { it.url == position.chapterUrl }?.let { activeChapter ->
+                                        durChapterIndex = activeChapter.index
+                                        durChapterTitle = activeChapter.title
+                                        durChapterPos = position.chapterPos
+                                    }
                                 }
                             }.migrateTo(book.sessionCopy(), list)
                             Change.Reverse -> latest.sessionCopy().apply { config.reverseToc = !config.reverseToc }
@@ -241,7 +245,7 @@ object BookChapterLoader {
                 if (active != null) active.withReader { submit(it) } else submit(null)
                 val result = checkNotNull(accepted)
                 if (active != null && oldKey != newKey) {
-                    val destination = BookSessionStore.move(active, result.book, result)
+                    val destination = BookSessionStore.move(active, result.book, result.sessionState())
                     destination.observe()
                 }
                 result
@@ -255,8 +259,13 @@ object BookChapterLoader {
         check(target == null || target.bookUrl == previous.bookUrl || target.isNotShelf) {
             "目标书籍已在书架"
         }
-        val duplicate = dao.getBook(candidate.name, candidate.author)
-        check(duplicate == null || duplicate.bookUrl == previous.bookUrl || duplicate.isNotShelf) {
+        checkShelfName(previous.bookUrl, candidate)
+    }
+
+    /** 调用方在写事务内核对，避免 REPLACE 级联删除同名正式书的目录。 */
+    suspend fun checkShelfName(previousUrl: String, candidate: Book) {
+        val duplicate = AppDbProviders.get().bookDao.getBook(candidate.name, candidate.author)
+        check(duplicate == null || duplicate.bookUrl == previousUrl || duplicate.isNotShelf) {
             "存在相同书名作者书籍"
         }
     }
@@ -280,6 +289,7 @@ object BookChapterLoader {
         if (latest.durChapterTitle == null && latest.durChapterIndex == incoming.durChapterIndex) {
             result.durChapterTitle = incoming.durChapterTitle
         }
+        if (latest.charset == old.charset && (info || incoming.isLocal)) result.charset = incoming.charset
         if (info) {
             if (latest.name == old.name) result.name = incoming.name
             if (latest.author == old.author) result.author = incoming.author
@@ -287,7 +297,6 @@ object BookChapterLoader {
             result.coverUrl = incoming.coverUrl
             result.intro = incoming.intro
             result.originName = incoming.originName
-            result.charset = incoming.charset
         }
         result.infoHtml = incoming.infoHtml
         result.tocHtml = incoming.tocHtml

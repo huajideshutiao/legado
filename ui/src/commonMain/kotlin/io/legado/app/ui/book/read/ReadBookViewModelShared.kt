@@ -26,6 +26,7 @@ import io.legado.app.help.book.toggleBookshelfCore
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
 import io.legado.app.help.tts.ReadAloudChapterSignal
@@ -101,6 +102,7 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -532,6 +534,7 @@ class ReadBookViewModelShared(
     fun acceptLoadedSession(session: BookSession, loaded: BookLoadResult, isContentSwitch: Boolean) {
         readBook.acceptPreparedBook(loaded.book, loaded.source, loaded.chapterList, isContentSwitch)
         readBook.updateInBookshelf(!loaded.book.isNotShelf)
+        prepareContentForBook()
         acceptedSessionChapters = session.state.value.chapters.takeIf { it == loaded.chapterList }
         acceptedSessionSource = loaded.source
         if (sessionStateJob == null) observeSession(session)
@@ -575,7 +578,8 @@ class ReadBookViewModelShared(
             loadChapter(readBook.durChapterIndexValue, null, false)
             return
         }
-        acceptSessionChapters(state.chapters, refreshWindow = true)
+        val changedEncoding = currentBook.isLocal && currentBook.charset != state.book.charset
+        val sameCatalog = state.chapters == acceptedSessionChapters
         readBook.progressState {
             readBook.bookValue?.let { readBook.bookValue = state.mergeInto(it) }
             readBook.updateInBookshelf(state.inBookshelf)
@@ -584,6 +588,8 @@ class ReadBookViewModelShared(
                 readBook.bookSourceValue = state.source?.copy()
             }
         }
+        acceptSessionChapters(state.chapters, refreshWindow = true)
+        if (changedEncoding && sameCatalog) reloadProcessedContent()
     }
 
     /**
@@ -605,8 +611,17 @@ class ReadBookViewModelShared(
             }
             return
         }
-        // 初始装载尚未发布正文时由装载任务按新目录接手, 不抢跑
-        if (readBook.curTextChapter.value == null) return
+        if (readBook.activeChapterUrl == null) {
+            // 正文在途时，旧目录中正在装载的章址就是待接纳目标。反转后不能继续按旧序号发布。
+            val index = readBook.durChapterIndexValue
+            val url = previous.getOrNull(index)?.url ?: return
+            if (chapters.getOrNull(index)?.url == url) return
+            loadGuard.clear()
+            processedContentCache.clear()
+            readBook.clearTextChapter()
+            openChapterByUrl(url, readBook.durChapterPosValue, chapterSelectionVersion)
+            return
+        }
         processedContentCache.clear()
         readBook.clearTextChapter()
         readBook.upMsg(null)
@@ -1072,204 +1087,77 @@ class ReadBookViewModelShared(
         )
     }
 
-    /** 依照点击时的章址定位，目录重排后不再使用旧序号。 */
-    fun openChapterByUrl(
-        chapterUrl: String,
-        indexHint: Int,
-        durChapterPos: Int,
-        expectedSelectionVersion: Long,
-    ) = loadChapterInternal(
-        index = indexHint,
-        chapterPos = durChapterPos,
-        keepScrollOffset = false,
-        success = null,
-        expectedChapterUrl = chapterUrl,
-        expectedSelectionVersion = expectedSelectionVersion,
-        resetSelection = true,
-        saveOnAccept = true,
-    )
+    /** 按最新会话目录一次落位，装载期间章址随引擎目录保留到正文接纳。 */
+    fun openChapterByUrl(chapterUrl: String, durChapterPos: Int, expectedSelectionVersion: Long) {
+        val (cancel, start) = readBook.progressState {
+            if (expectedSelectionVersion != chapterSelectionVersion) return@progressState null
+            val snapshot = bookSession()?.state?.value ?: return@progressState null
+            val book = readBook.bookValue ?: return@progressState null
+            if (snapshot.key != BookContentKey(book.bookUrl, book.origin)) return@progressState null
+            val index = snapshot.chapters.indexOfFirst { it.url == chapterUrl }
+            if (index < 0) {
+                readBook.upMsg("所选章节已不在当前目录")
+                return@progressState null
+            }
+            if (snapshot.chapters !== acceptedSessionChapters) {
+                acceptedSessionChapters = snapshot.chapters
+                readBook.updateChapterListLocked(snapshot.chapters.map { it.copy() })
+            }
+            readBook.clearActiveChapterLocked()
+            readBook.clearTextChapter()
+            readBook.updateDurChapterIndex(index)
+            readBook.updateDurChapterPos(durChapterPos)
+            val cancel = loadGuard.detachOutside(index)
+            val launch = loadGuard.register(index) {
+                loadContent(
+                    index, keepScrollOffset = false, expectedChapterUrl = chapterUrl,
+                    expectedSelectionVersion = expectedSelectionVersion, saveOnAccept = true,
+                )
+                loadNeighborChapters(index, chapterUrl, expectedSelectionVersion)
+            }
+            cancel to launch
+        } ?: return
+        cancel()
+        readBook.upMsg(null)
+        start()
+    }
 
-    /**
-     * 装载单章并执行本次装载专属的完成动作（[loadChapter] 与 [openChapter] 的同一入口）。
-     *
-     * 完成动作只在本任务真装载完目标章、且仍是该章当前登记任务时执行（对照原版把 success 与
-     * resetPageOffset 绑在本次装载任务上）；任务被替换/取消/失败时动作随之失效，
-     * 不需要任何跨任务簿记。
-     *
-     * @param keepScrollOffset 本次装载是否保留滚动偏移 (对照原版 `resetPageOffset`)
-     * @param success 目标章排版完成回调 (对照原版 `openChapter` 的 success)
-     */
+    /** 无头朗读等本次装载结束，文件失效等没有排版产物的失败也能收尾。 */
+    internal suspend fun loadForReadAloud(index: Int) {
+        loadChapterInternal(index, null, keepScrollOffset = false, success = null).join()
+    }
+
+    /** 普通装载及数字定位。已知章址的目录选择由 [openChapterByUrl] 直接登记。 */
     private fun loadChapterInternal(
         index: Int,
         chapterPos: Int?,
         keepScrollOffset: Boolean,
         success: (() -> Unit)?,
-        expectedChapterUrl: String? = null,
-        expectedSelectionVersion: Long? = null,
-        resetSelection: Boolean = false,
-        /** 本次装载由用户切章发起: 成功后承担进度保存责任 (首次开书/普通重排为 false) */
         saveOnAccept: Boolean = false,
-    ): Boolean {
-        if (expectedSelectionVersion != null &&
-            chapterSelectionVersion != expectedSelectionVersion
-        ) return false
-        // 路由请求的清任务/清缓存准备与任务登记同在门禁内: 过期 URL 请求不得执行。
-        return launchRouteChapter(
-            index = index,
-            expectedChapterUrl = expectedChapterUrl,
-            expectedSelectionVersion = expectedSelectionVersion,
-            prepare = ::prepareContentForBook,
-        ) {
-            if (expectedSelectionVersion != null &&
-                chapterSelectionVersion != expectedSelectionVersion
-            ) return@launchRouteChapter
-            // 1. 同步 shared 状态字段（callback 通知）; URL 目标在目录内重映射后再通知。
-            if (expectedChapterUrl == null) readBook.loadChapter(index)
-
-            // 2. 章节列表：内存优先，内存没有再查库，仍空则单飞回源重解析（ensureChapterListLoaded）。
-            // 目录加载独立于本章任务（单飞任务不参与同章替换取消）：打开初期 relayout 的同章替换
-            // 不会掐断网络目录拉取。未入架书目录不落库，拉取被取消会致 chapterSize 滞留 0、
-            // loadContent 越界静默 return → 永久"加载数据中"；对照原版时序：目录 await 就绪后才 loadContent。
-            val book = readBook.book.value ?: return@launchRouteChapter
-            val chapterList = loadDirectoryForReading() ?: return@launchRouteChapter
-            val targetIndex = if (expectedChapterUrl != null) {
-                chapterList.indexOfFirst { it.bookUrl == book.bookUrl && it.url == expectedChapterUrl }
-            } else {
-                index
+    ): Job {
+        prepareContentForBook()
+        return loadGuard.launch(index) {
+            readBook.loadChapter(index)
+            val chapters = loadDirectoryForReading() ?: return@launch
+            if (index !in chapters.indices) {
+                showMessageChapter("无章节内容", index, chapters.size)
+                return@launch
             }
-            if (targetIndex !in chapterList.indices) {
-                if (expectedChapterUrl == null) {
-                    // 章节序号越界：显示占位页
-                    showMessageChapter("无章节内容", targetIndex, chapterList.size)
-                }
-                return@launchRouteChapter
-            }
-            if (expectedSelectionVersion != null &&
-                chapterSelectionVersion != expectedSelectionVersion
-            ) return@launchRouteChapter
-            // index 已过期但同一 URL 仍在新目录: 换用新 index 重开装载任务, 保持 guard 的
-            // 同章任务身份与 cancelOutside 语义; 旧任务只负责退出。
-            if (expectedChapterUrl != null && targetIndex != index) {
-                loadChapterInternal(
-                    index = targetIndex,
-                    chapterPos = chapterPos,
-                    keepScrollOffset = keepScrollOffset,
-                    success = success,
-                    expectedChapterUrl = expectedChapterUrl,
-                    expectedSelectionVersion = expectedSelectionVersion,
-                    resetSelection = resetSelection,
-                    saveOnAccept = saveOnAccept,
-                )
-                return@launchRouteChapter
-            }
-
-            // 3. 跳章（对照 app 端 openChapter）：清滑窗 + 落位 + 回写内存 book 实体；同章重载保留 durChapterPos
-            var loadIndex = targetIndex
-            if (resetSelection) {
-                val url = expectedChapterUrl ?: return@launchRouteChapter
-                val oldIndex = readBook.durChapterIndex.value
-                var acceptedIndex: Int? = null
-                var relocatedIndex: Int? = null
-                readBook.progressState {
-                    if (expectedSelectionVersion != null &&
-                        chapterSelectionVersion != expectedSelectionVersion
-                    ) return@progressState
-                    val currentList = readBook.chapterList.value
-                    val actual = currentList.indexOfFirst {
-                        it.bookUrl == book.bookUrl && it.url == url
-                    }
-                    if (actual < 0) return@progressState
-                    if (actual != targetIndex) {
-                        relocatedIndex = actual
-                        return@progressState
-                    }
-                    readBook.clearActiveChapterLocked()
-                    if (actual != oldIndex) readBook.clearTextChapter()
-                    readBook.updateDurChapterIndex(actual)
-                    readBook.updateDurChapterPos(chapterPos ?: 0)
-                    loadGuard.cancelOutside(actual)
-                    acceptedIndex = actual
-                }
-                val accepted = acceptedIndex
-                if (accepted == null) {
-                    relocatedIndex?.let { newIndex ->
-                        loadChapterInternal(
-                            index = newIndex,
-                            chapterPos = chapterPos,
-                            keepScrollOffset = keepScrollOffset,
-                            success = success,
-                            expectedChapterUrl = url,
-                            expectedSelectionVersion = expectedSelectionVersion,
-                            resetSelection = true,
-                            saveOnAccept = saveOnAccept,
-                        )
-                    }
-                    return@launchRouteChapter
-                }
-                loadIndex = accepted
-                if (oldIndex != accepted) {
-                    // 对齐原版 ReadBook.openChapter 末尾的 saveRead()
-                    readBook.saveRead()
-                }
-                readBook.loadChapter(accepted)
-            } else if (index != readBook.durChapterIndex.value) {
-                readBook.progressState {
+            val cancel = readBook.progressState {
+                if (index != readBook.durChapterIndexValue) {
                     readBook.clearActiveChapterLocked()
                     readBook.clearTextChapter()
                     readBook.updateDurChapterIndex(index)
                     readBook.updateDurChapterPos(chapterPos ?: 0)
-                    loadGuard.cancelOutside(readBook.durChapterIndex.value)
+                    loadGuard.detachOutside(index)
+                } else {
+                    if (chapterPos != null) readBook.updateDurChapterPos(chapterPos)
+                    null
                 }
-                // 对齐原版 ReadBook.openChapter 末尾的 saveRead(): 目录/详情等消费方读的是内存
-                // book 实体的 durChapterIndex/Pos/Title, 不回写就停在跳转前那一章
-                readBook.saveRead()
-            } else if (chapterPos != null) {
-                readBook.progressState { readBook.updateDurChapterPos(chapterPos) }
             }
-            if (expectedChapterUrl != null && !resetSelection) readBook.loadChapter(loadIndex)
-
-            // 4. 当前章优先装载，前后章异步预载（对照 app 端 loadContent 三章同载）;
-            //    前后章属预下载范畴: preDownloadNum=0 时不预载, 翻章走 moveToNext/PrevChapter
-            //    按需装载 (2026-08-29 用户拍板, 偏离原版三章同载)
-            loadContent(
-                index = loadIndex,
-                keepScrollOffset = keepScrollOffset,
-                success = success,
-                expectedChapterUrl = expectedChapterUrl,
-                expectedSelectionVersion = expectedSelectionVersion,
-                saveOnAccept = saveOnAccept,
-            )
-            loadNeighborChapters(loadIndex, expectedChapterUrl, expectedSelectionVersion)
-        }
-    }
-
-    /**
-     * 路由装载任务的登记入口，选择复核与 [ChapterLoadingGuard.launch] 同处进度门禁。
-     *
-     * 过期的 URL 请求不得取消最新请求已登记的任务, 也不得执行装载前的清任务/清缓存准备;
-     * 普通入口 ([loadChapter] 等) 不经过门禁, 语义不变。
-     *
-     * @return true = 已登记任务; false = 目标已失效或已被接纳, 本次未发起
-     */
-    private fun launchRouteChapter(
-        index: Int,
-        expectedChapterUrl: String?,
-        expectedSelectionVersion: Long?,
-        prepare: () -> Unit,
-        block: suspend CoroutineScope.() -> Unit,
-    ): Boolean {
-        if (expectedChapterUrl == null) {
-            prepare()
-            loadGuard.launch(index, block)
-            return true
-        }
-        return readBook.progressGate().withLockBlocking {
-            if (expectedSelectionVersion != null &&
-                chapterSelectionVersion != expectedSelectionVersion
-            ) return@withLockBlocking false
-            prepare()
-            loadGuard.launch(index, block)
-            true
+            cancel?.invoke()
+            loadContent(index, keepScrollOffset = keepScrollOffset, success = success, saveOnAccept = saveOnAccept)
+            loadNeighborChapters(index)
         }
     }
 
@@ -1363,14 +1251,11 @@ class ReadBookViewModelShared(
         }
         // 路由请求已接纳的预热: 同一最新身份 + 当前已发布章及选择代次在门禁内核准;
         // 只补空位不替换已登记的显式任务 (邻章上可能刚登记了用户的新目标)。
-        readBook.progressGate().withLockBlocking {
-            if (chapterSelectionVersion != expectedSelectionVersion) return@withLockBlocking
-            if (readBook.durChapterIndex.value != center) return@withLockBlocking
-            if (centerUrl != null && readBook.activeChapterUrl != centerUrl) {
-                return@withLockBlocking
-            }
-            launchNeighbors()
+        val current = readBook.progressSnapshot {
+            chapterSelectionVersion == expectedSelectionVersion && readBook.durChapterIndex.value == center &&
+                (centerUrl == null || readBook.activeChapterUrl == centerUrl)
         }
+        if (current) launchNeighbors()
     }
 
     /**
@@ -1425,10 +1310,13 @@ class ReadBookViewModelShared(
         if (!isContentRequestCurrent(ownerScope, book)) return emptyList()
         val session = bookSession() ?: return emptyList()
         try {
-            session.refreshToc(runPreUpdateJs = true)
+            session.refreshToc(charset = book.charset)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            if (book.isLocal && isContentRequestCurrent(ownerScope, book) &&
+                (e.isSecurityException() || e is FileNotFoundException)
+            ) postPermissionDenial(1, book)
             AppLog.put("加载目录失败\n${e.message}", e)
             return emptyList()
         }
@@ -1447,6 +1335,7 @@ class ReadBookViewModelShared(
 
     private suspend fun ensureChapterListLoaded(): List<BookChapter> {
         val session = bookSession() ?: return readBook.chapterList.value
+        if (readBook.chapterList.value.isNotEmpty()) return readBook.chapterList.value
         val snapshot = session.awaitLoaded()
         if (bookSession() !== session || snapshot.key != readBook.bookValue?.let {
                 BookContentKey(it.bookUrl, it.origin)
@@ -1979,16 +1868,16 @@ class ReadBookViewModelShared(
         val curIndex = readBook.durChapterIndex.value
         if (curIndex < readBook.simulatedChapterSize - 1) {
             if (userAction) markUserChapterSelection()
-            val newCur = readBook.progressState {
+            val (newCur, cancel) = readBook.progressState {
                 readBook.updateDurChapterPos(0)
                 readBook.updateDurChapterIndex(curIndex + 1)
-                loadGuard.cancelOutside(readBook.durChapterIndex.value)
                 readBook.slideTextChaptersNext()
                 val nextChapter = readBook.curTextChapter.value
                 if (nextChapter != null) acceptReusedTextChapter(nextChapter)
                 else readBook.clearActiveChapterLocked()
-                nextChapter
+                nextChapter to loadGuard.detachOutside(readBook.durChapterIndexValue)
             }
+            cancel()
             if (newCur != null) {
                 // accept 已在 progressState 内完成, 这里只做入口偏移
                 applyCurChapterPages(newCur, resetOffset = resetOffset)
@@ -2066,16 +1955,16 @@ class ReadBookViewModelShared(
             } else {
                 0
             }
-            val newCur = readBook.progressState {
+            val (newCur, cancel) = readBook.progressState {
                 readBook.updateDurChapterPos(prevPos)
                 readBook.updateDurChapterIndex(curIndex - 1)
-                loadGuard.cancelOutside(readBook.durChapterIndex.value)
                 readBook.slideTextChaptersPrev()
                 val nextChapter = readBook.curTextChapter.value
                 if (nextChapter != null) acceptReusedTextChapter(nextChapter)
                 else readBook.clearActiveChapterLocked()
-                nextChapter
+                nextChapter to loadGuard.detachOutside(readBook.durChapterIndexValue)
             }
+            cancel()
             if (newCur != null) {
                 // accept 已在 progressState 内完成, 这里只做入口偏移
                 applyCurChapterPages(newCur, resetOffset = resetOffset)
@@ -3032,8 +2921,7 @@ class ReadBookViewModelShared(
             if (book.isEpub) {
                 BookStorageProviders.get().clearCache(book)
             }
-            // 重新解析前丢掉已处理正文: 目录若整体变化, 观察者重排滑窗时按新目录重处理
-            processedContentCache.clear()
+            // 目录改变时，观察者一起重建滑窗与处理缓存。
             val list = refreshChapterListFromSession(book, ownerScope)
             if (!isContentRequestCurrent(ownerScope, book)) return@launch
             if (list.isEmpty()) {
@@ -3130,7 +3018,7 @@ class ReadBookViewModelShared(
     }
 
     /**
-     * 设置书籍文本编码 (对照 app 端 `ReadBook.setCharset`): 写 book.charset
+     * 设置书籍文本编码：由会话用指定编码重解析目录，成功后统一更新工作副本。
      * 并发 [ReadBookEvents.postLoadChapterList] 触发目录重载, 按新编码重新解析。
      * 供顶栏"设置编码"菜单动作使用 (必须走本实例, app 端 ReadBook 单例与阅读器非同一实例)。
      */

@@ -102,6 +102,9 @@ internal class TextFileCore(var book: Book) {
                     book.tocUrl = getTocRule(blockContent) ?: ""
                 }
             }
+        } else {
+            // 同一书址可复用解析器，用户指定的编码随本次重分章生效。
+            charset = txtCharsetCodec(book.charset)
         }
         val (toc, wordCount) = analyze(book.tocUrl)
         book.wordCount = StringUtils.wordCountFormat(wordCount)

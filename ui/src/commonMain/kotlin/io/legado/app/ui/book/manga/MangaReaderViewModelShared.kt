@@ -50,6 +50,7 @@ import io.legado.app.ui.root.screenModelScope
 import io.legado.app.utils.mapIndexed
 import io.legado.app.utils.postEvent
 import kotlin.concurrent.Volatile
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -339,6 +340,7 @@ class MangaReaderViewModelShared(
             _book.value = requestedBook
             _bookSource.value = null
             _chapterList.value = emptyList()
+            lastSessionChapters = null
             _durChapterIndex.value = requestedBook.durChapterIndex
             _durChapterPos.value = 0
             _durChapter.value = null
@@ -499,8 +501,6 @@ class MangaReaderViewModelShared(
         val key = acceptedKey ?: return
         val ref = acceptedRef ?: return
         if (engineKey != key || _chapterList.value.isEmpty()) {
-            pendingLocateIndex = _durChapterIndex.value
-            pendingLocatePos = abs(_durChapterPos.value)
             initRequests.value = InitRequest(ref, key)
         } else {
             onPositionRequested?.invoke(_durChapterIndex.value, abs(_durChapterPos.value))

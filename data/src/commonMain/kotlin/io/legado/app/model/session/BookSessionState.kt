@@ -16,6 +16,10 @@ internal fun Book.keepSessionFields(from: Book): Book = apply {
     downloadUrls = from.downloadUrls?.toList()
 }
 
+internal fun BookLoadResult.sessionState() = BookSessionState(
+    book.sessionCopy(), source?.copy(), chapterList, ready = true,
+)
+
 internal val Book.sessionKey: BookContentKey get() = BookContentKey(bookUrl, origin)
 
 /**

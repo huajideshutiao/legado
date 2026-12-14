@@ -315,7 +315,6 @@ open class ReadBookShared : CoroutineScope {
             clearTextChapter()
         }
         if (isDiffBook) {
-            clearTextChapter()
             callback?.upContent()
             ReadBookEvents.postConfig(ReadConfigChange.PAGE_ANIM)
             lastBookProgress = null
@@ -486,10 +485,7 @@ open class ReadBookShared : CoroutineScope {
     }
 
     fun setCharset(charset: String) {
-        bookValue?.let {
-            it.charset = charset
-            ReadBookEvents.postLoadChapterList(it)
-        }
+        bookValue?.let { ReadBookEvents.postLoadChapterList(it.copy(charset = charset)) }
     }
 
     fun saveRead() {

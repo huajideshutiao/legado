@@ -95,6 +95,7 @@ class ReadRssViewModelShared(
 
     /** 当前选篇 (最近一次接受, 引用比较)。 */
     private val requests = MutableStateFlow<RssSelection?>(null)
+    val selectionKey: BookContentKey? get() = requests.value?.bookKey
 
     /** 加载身份计数 (每次明确加载动作一个新值)。 */
     private var loadCounter = 0L
@@ -123,7 +124,7 @@ class ReadRssViewModelShared(
                     if (action == null) return@collectLatest
                     _state.value = ReadRssUiState.Loading
                     val request = RssLoadRequest(
-                        book = selection.book.sessionCopy(),,
+                        book = selection.book.sessionCopy(),
                         chapter = selection.chapter?.copy(),
                         chapters = selection.chapters.map { it.copy() },
                         refresh = action.refresh,

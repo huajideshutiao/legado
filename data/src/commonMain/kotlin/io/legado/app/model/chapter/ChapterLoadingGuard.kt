@@ -125,7 +125,10 @@ class ChapterLoadingGuard(
      *
      * 装载标记的生命周期与任务一致: 登记时清掉上一轮的标记, 任务收尾时清掉自己的。
      */
-    fun launch(index: Int, block: suspend CoroutineScope.() -> Unit): Job {
+    fun launch(index: Int, block: suspend CoroutineScope.() -> Unit): Job = register(index, block)()
+
+    /** 登记时替换旧任务，返回的启动动作须在调用方的进度锁外执行。 */
+    fun register(index: Int, block: suspend CoroutineScope.() -> Unit): () -> Job {
         // 先建 LAZY 任务并登记, 再取消旧任务, 最后启动: 旧任务的 finally 无论何时跑,
         // 看到的 jobs[index] 都已是新任务, [release] 的身份校验就能拦住它 —— 先 cancel
         // 后登记会留一个窗口: 新任务已 tryAdd 而旧任务的 finally 看到空表, 把新标记清掉。
@@ -134,18 +137,10 @@ class ChapterLoadingGuard(
             loadingChapters.remove(index)
             jobs.put(index, job)
         }
-        // cancel 出锁再做, 见类注释的锁纪律
-        expired?.cancel()
-        job.invokeOnCompletion {
-            synchronized(lock) {
-                if (jobs[index] === job) {
-                    jobs.remove(index)
-                    loadingChapters.remove(index)
-                }
-            }
+        return {
+            expired?.cancel()
+            start(index, job)
         }
-        job.start()
-        return job
     }
 
     /**
@@ -162,6 +157,10 @@ class ChapterLoadingGuard(
             job.cancel()
             return null
         }
+        return start(index, job)
+    }
+
+    private fun start(index: Int, job: Job): Job {
         job.invokeOnCompletion {
             synchronized(lock) {
                 if (jobs[index] === job) {
@@ -176,10 +175,14 @@ class ChapterLoadingGuard(
 
     /**
      * 取消 [center] 三章窗口外的在途任务; [clearAll] = true 时全部取消 (切书 / 销毁)。
-     *
      * 一并清掉这些章的装载标记: 任务已死, 标记留着会永久堵住该章的重新装载。
      */
     fun cancelOutside(center: Int, clearAll: Boolean = false) {
+        detachOutside(center, clearAll)()
+    }
+
+    /** 持进度锁时只摘除过期任务，出锁后再取消任务和段评。 */
+    fun detachOutside(center: Int, clearAll: Boolean = false): () -> Unit {
         val expiredJobs = arrayListOf<Job>()
         val expiredIndices = arrayListOf<Int>()
         synchronized(lock) {
@@ -191,14 +194,15 @@ class ChapterLoadingGuard(
                     expiredIndices.add(index)
                     iterator.remove()
                     loadingChapters.remove(index)
-                        }
+                }
             }
-            if (clearAll) {
-                loadingChapters.clear()
-            }
+            if (clearAll) loadingChapters.clear()
         }
-        for (i in expiredJobs.indices) expiredJobs[i].cancel()
-        onExpired?.invoke(expiredIndices, clearAll)
+        return {
+            expiredJobs.forEach { it.cancel() }
+            onExpired?.invoke(expiredIndices, clearAll)
+            Unit
+        }
     }
 
     /**

@@ -1,16 +1,26 @@
 package io.legado.app.ui.book.rss
 
+import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.model.session.BookSession
+import io.legado.app.model.session.BookSessionState
 import io.legado.app.model.session.BookSessionStore
 import io.legado.app.ui.browser.WebViewConfig
 import io.legado.app.ui.root.BookRef
+import io.legado.app.ui.root.ChapterSelection
 import io.legado.app.ui.root.ScreenModel
+import io.legado.app.ui.root.screenModelScope
+import io.legado.app.ui.rss.ReadRssViewModelShared
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 /**
  * RSS 阅读 UI 状态 (immutable)。
@@ -22,7 +32,6 @@ import kotlinx.coroutines.flow.update
  * 其余字段对照 app 端 ReadRssActivity 同名状态。
  */
 data class ReadRssUiState(
-    val isLoading: Boolean = false,
     val currArticle: BookChapter? = null,
     /** 本次成功结果实际用的书源 (webJs 注入/跳转拦截同份使用; 失败保留上次成功值) */
     val source: BookSource? = null,
@@ -39,37 +48,121 @@ data class ReadRssUiState(
 /**
  * RSS 阅读 shared ScreenModel: 托管 [ReadRssUiState]。
  * 实际抓取 (RssHelp/WebBook/AnalyzeUrl) 走 [io.legado.app.ui.rss.ReadRssViewModelShared],
- * 本类只承接 UI 状态与事件。
+ * 选篇、待保存进度和正文状态与页面同寿命，重建组合不重新解析或保存原文章。
  *
  * 同时是本页书籍会话的 owner: 换书/新意图经 [acceptRoute] 同一 owner 重绑目标, 页面被压栈
  * (目录/详情/换源) 期间保持会话, 最后离开导航栈 ([onCleared]) 时才释放。
  */
-class ReadRssScreenModel(initialBook: BookRef) : ScreenModel {
+class ReadRssScreenModel(initialBook: BookRef, initialSelection: ChapterSelection? = null) : ScreenModel {
+
+    private val scope = screenModelScope("订阅阅读", mainDispatcher)
+    val shared = ReadRssViewModelShared(scope)
 
     /** 本页持有的书籍会话 (持有期间引用稳定, 换源后 state 与调用跟随目标)。 */
     var session: BookSession = BookSessionStore.bind(this, initialBook)
         private set
 
-    /** 已完成首次接纳的会话 (组合重建不重放随路由冻结的目录选篇)。 */
-    var acceptedSession: BookSession? = null
-        internal set
+    private val _state = MutableStateFlow(ReadRssUiState())
+    val state: StateFlow<ReadRssUiState> = _state.asStateFlow()
+    private var contentJob: Job? = null
+    private var pendingSelection = initialSelection
 
-    /** 真实新意图: 同一 owner 重绑目标 (同书返回同一会话), 供单例页复用调用。 */
-    fun acceptRoute(ref: BookRef): BookSession =
-        BookSessionStore.bind(this, ref).also { session = it }
+    init {
+        openContent()
+    }
+
+    /** 真实新意图才重绑。页面重建保留原来的目录等待、选篇和正文请求。 */
+    fun acceptRoute(ref: BookRef, selection: ChapterSelection?): BookSession {
+        val next = BookSessionStore.bind(this, ref)
+        if (next === session && selection != null) {
+            selectTocChapter(selection)
+        } else {
+            session = next
+            pendingSelection = selection
+            openContent()
+        }
+        return next
+    }
+
+    fun selectTocChapter(selection: ChapterSelection) {
+        val current = session.state.value
+        if (selection.bookKey != current.key || selection.chapterUrl.isEmpty()) return
+        if (shared.selectionKey == null) {
+            pendingSelection = selection
+            if (contentJob?.isActive != true) openContent()
+            return
+        }
+        val chapter = current.chapters.firstOrNull { it.url == selection.chapterUrl } ?: return
+        shared.loadContent(current.book, chapter, current.chapters, saveProgress = true)
+    }
+
+    fun refresh() {
+        if (!shared.refresh() && contentJob?.isActive != true) openContent()
+    }
+
+    private fun resetPage(current: BookSessionState) {
+        _state.value = ReadRssUiState(
+            pageTitle = current.book.name,
+            starVisible = true,
+            inShelf = current.inBookshelf,
+            hasLogin = current.source?.hasLogin() == true,
+        )
+    }
+
+    private fun openContent() {
+        contentJob?.cancel()
+        shared.cancelLoading()
+        val target = session
+        resetPage(target.state.value)
+        contentJob = scope.launch {
+            val initial = try {
+                target.awaitLoaded()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("装载 RSS 书籍失败\n${e.message}", e)
+                val snapshot = target.state.value
+                // 已有目录仍可选篇，订阅简介不依赖目录。其余失败等显式刷新。
+                if (snapshot.chapters.isEmpty() &&
+                    (snapshot.book.originName != "RSS" || snapshot.book.intro.isNullOrBlank())
+                ) {
+                    dispatch(ReadRssUiEvent.LoadError(e.message ?: "加载失败", null))
+                    return@launch
+                }
+                snapshot
+            }
+            loadArticle(initial, pendingSelection)
+            pendingSelection = null
+            target.state.collect { current ->
+                if (current.key != shared.selectionKey && current.ready) {
+                    shared.cancelLoading()
+                    resetPage(current)
+                    loadArticle(current, null)
+                } else {
+                    shared.updateSelection(current.book, current.chapters)
+                }
+            }
+        }
+    }
+
+    private fun loadArticle(current: BookSessionState, selection: ChapterSelection?) {
+        val selected = selection?.takeIf { it.bookKey == current.key && it.chapterUrl.isNotEmpty() }
+            ?.let { target -> current.chapters.firstOrNull { it.url == target.chapterUrl } }
+        shared.loadContent(
+            current.book,
+            selected ?: current.chapters.getOrNull(current.book.durChapterIndex),
+            current.chapters,
+            saveProgress = selected != null,
+        )
+    }
 
     override fun onCleared() {
+        scope.cancel()
         BookSessionStore.release(this)
     }
 
-    private val _state = MutableStateFlow(ReadRssUiState())
-    val state: StateFlow<ReadRssUiState> = _state.asStateFlow()
-
     fun dispatch(event: ReadRssUiEvent) {
         when (event) {
-            ReadRssUiEvent.Load -> _state.update { it.copy(isLoading = true) }
-            ReadRssUiEvent.LoadFinished -> _state.update { it.copy(isLoading = false) }
-            ReadRssUiEvent.BookSwitched -> _state.value = ReadRssUiState()
             is ReadRssUiEvent.TitleChanged -> _state.update { it.copy(pageTitle = event.title) }
             is ReadRssUiEvent.StarMenuUpdated -> _state.update {
                 it.copy(
@@ -89,7 +182,6 @@ class ReadRssScreenModel(initialBook: BookRef) : ScreenModel {
                     webConfig = event.config,
                     source = event.source,
                     error = null,
-                    isLoading = false,
                     currArticle = event.chapter,
                 )
             }
@@ -98,7 +190,6 @@ class ReadRssScreenModel(initialBook: BookRef) : ScreenModel {
                 it.copy(
                     webConfig = null,
                     error = event.message,
-                    isLoading = false,
                     currArticle = event.chapter,
                 )
             }
@@ -107,11 +198,6 @@ class ReadRssScreenModel(initialBook: BookRef) : ScreenModel {
 }
 
 sealed interface ReadRssUiEvent {
-    data object Load : ReadRssUiEvent
-    data object LoadFinished : ReadRssUiEvent
-
-    /** 换书重置: 清上本书的正文/文章/书源/错误, 回到加载态 */
-    data object BookSwitched : ReadRssUiEvent
     data class TitleChanged(val title: String?) : ReadRssUiEvent
     data class StarMenuUpdated(
         val starVisible: Boolean,

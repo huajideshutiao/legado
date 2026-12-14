@@ -1,7 +1,9 @@
 package io.legado.app.model
 
 import io.legado.app.api.controller.ReadBookStateProvider
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookProgress
+import io.legado.app.model.session.sessionKey
 import io.legado.app.help.media.SystemMediaControl
 import io.legado.app.help.tts.ReadAloudChapterDataHostPort
 import io.legado.app.help.tts.ReadAloudChapterSignal
@@ -209,16 +211,16 @@ object ActiveReadAloudHostPorts : ReadAloudHostPorts {
 object ActiveReadBookStateProvider : ReadBookStateProvider {
     private val readBook: ReadBookShared? get() = ActiveReadBookRegistry.current
 
-    override val currentBookUrl: String? get() = readBook?.book?.value?.bookUrl
-    override val currentBookName: String? get() = readBook?.book?.value?.name
-    override val currentBookAuthor: String? get() = readBook?.book?.value?.author
-
-    override fun clearCurrentBook() {
-        // ReadBookShared 无置空 book 的公开 API, 解除挂接达成"无正在阅读的书"语义
-        ActiveReadBookRegistry.current?.let { ActiveReadBookRegistry.detach(it) }
+    override fun clearCurrentBook(book: Book) {
+        val reader = readBook ?: return
+        if (reader.bookValue?.sessionKey == book.sessionKey) ActiveReadBookRegistry.detach(reader)
     }
 
-    override fun setWebBookProgress(progress: BookProgress) {
-        readBook?.updateWebBookProgress(progress)
+    override fun setWebBookProgress(book: Book, progress: BookProgress) {
+        val reader = readBook ?: return
+        val current = reader.bookValue ?: return
+        if (current.sessionKey == book.sessionKey && current.name == progress.name && current.author == progress.author) {
+            reader.updateWebBookProgress(progress)
+        }
     }
 }

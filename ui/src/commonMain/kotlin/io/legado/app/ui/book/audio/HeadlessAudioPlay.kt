@@ -43,8 +43,8 @@ object HeadlessAudioPlay {
             AppLog.put("无头有声书: ${payload.book.name} 目录为空")
             return false
         }
-        val current = AudioPlayShared.playbackSession()?.state?.value ?: return false
-        if (current.key != AudioPlayShared.acceptedIdentity || current.key != ref.contentKey) return false
+        val current = AudioPlayShared.playbackSession()?.current ?: return false
+        if (current.key != AudioPlayShared.acceptedIdentity || current.key != payload.book.toRouteRef().contentKey) return false
         AudioPlayShared.loadOrUpPlayUrl()
         return true
     }

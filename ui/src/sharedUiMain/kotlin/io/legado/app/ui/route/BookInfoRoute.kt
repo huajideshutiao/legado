@@ -134,7 +134,7 @@ fun BookInfoRoute(
         when (result) {
             null -> navigator.pop(RouteResultPayload.Deleted)
             true -> screenModel.dispatch(BookInfoUiEvent.UpdateBookshelf(true))
-            false -> Toasters.get().toast("书架操作失败")
+            false -> Unit // 平台已按实际失败原因提示，在架状态继续跟随会话。
         }
     }
 

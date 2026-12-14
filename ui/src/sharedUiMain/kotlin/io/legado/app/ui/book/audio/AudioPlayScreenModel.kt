@@ -12,6 +12,7 @@ import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.toast.Toasters
+import io.legado.app.model.AudioPlayCommanders
 import io.legado.app.model.AudioPlayShared
 import io.legado.app.model.Lrc
 import io.legado.app.model.audioCoverFallback
@@ -25,6 +26,7 @@ import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.contentKey
 import io.legado.app.ui.root.screenModelScope
+import io.legado.app.ui.root.toRouteRef
 import io.legado.app.utils.FlowBus
 import io.legado.app.utils.postEvent
 import kotlinx.coroutines.CancellationException
@@ -252,9 +254,9 @@ class AudioPlayScreenModel : ScreenModel {
 
     // region 路由接纳 (AudioPlayRoute 唯一入口)
     private val acceptedContentKey: BookContentKey?
-        get() = BookSessionStore.current(pageOwner)?.state?.value?.key
+        get() = BookSessionStore.current(pageOwner)?.current?.key
 
-    val pageBook: Book? get() = BookSessionStore.current(pageOwner)?.state?.value?.book
+    val pageBook: Book? get() = BookSessionStore.current(pageOwner)?.current?.book
     val hasAcceptedRouteContent: Boolean get() = directUrl != null || acceptedContentKey != null
 
     /** 已接纳的书请求 (目录装载失败时用现有播放钮重装本目标目录)。 */
@@ -291,12 +293,15 @@ class AudioPlayScreenModel : ScreenModel {
         directUrl = null
         val locateIndex = chapterIndex?.takeIf { it >= 0 }
         val toc = tocSelection?.takeIf { it.bookKey == key }
-        if (!replaceTarget && locateIndex == null && toc == null) return
+        val ready = isCatalogReadyFor(key)
+        if (!replaceTarget && locateIndex == null && toc == null &&
+            (initJob?.isActive == true || ready && AudioPlayShared.status != Status.STOP)
+        ) return
         pendingTocSelection = toc
         pendingLocateIndex = locateIndex.takeIf { toc == null }
         pendingLocatePos = chapterPos ?: 0
         BookSessionStore.bind(pageOwner, book)
-        if (replaceTarget || !isCatalogReadyFor(key)) {
+        if (replaceTarget || !ready || locateIndex == null && toc == null) {
             if (!replaceTarget && initJob?.isActive == true) return
             acceptedRequest = book
             catalogLoadFailed = false
@@ -329,8 +334,8 @@ class AudioPlayScreenModel : ScreenModel {
 
     /** 目录已在本目标上提交 (数据归属按冻结内容键 + 当前已接纳身份)。 */
     private fun isCatalogReadyFor(key: BookContentKey): Boolean =
-        AudioPlayShared.acceptedIdentity == key &&
-            !AudioPlayShared.chapterList.isNullOrEmpty()
+        AudioPlayShared.playbackSession()?.current?.key == key &&
+            AudioPlayShared.acceptedIdentity == key && !AudioPlayShared.chapterList.isNullOrEmpty()
 
     /**
      * 目录选章 (宽窄屏面板/弹窗与详情返回同一入口): 章址在点击时冻结, 只按真实章址定位。
@@ -341,6 +346,11 @@ class AudioPlayScreenModel : ScreenModel {
     suspend fun selectTocChapter(selection: ChapterSelection): Boolean {
         if (selection.bookKey != acceptedContentKey) return false
         val accepted = try {
+            if (!isCatalogReadyFor(selection.bookKey)) {
+                val ref = pageBook?.sessionCopy()?.toRouteRef() ?: return false
+                AudioPlayShared.openPlayback(ref) ?: return false
+                if (selection.bookKey != acceptedContentKey) return false
+            }
             AudioPlayShared.selectChapter(selection)
         } catch (e: CancellationException) {
             throw e
@@ -384,7 +394,6 @@ class AudioPlayScreenModel : ScreenModel {
                 AudioPlayShared.beginDirectContent(route.url, route.displayTitle)
                 _state.value = AudioPlayUiState(
                     title = route.displayTitle,
-                    inShelf = false,
                     loading = true,
                     prevEnabled = false,
                     nextEnabled = false,
@@ -441,7 +450,6 @@ class AudioPlayScreenModel : ScreenModel {
                             it.copy(
                                 isDirect = false,
                                 title = loaded.book.name,
-                                inShelf = AudioPlayShared.inBookshelf,
                                 prevEnabled = AudioPlayShared.durChapterIndex > 0,
                                 nextEnabled = AudioPlayShared.durChapterIndex <
                                     AudioPlayShared.simulatedChapterSize - 1,
@@ -453,12 +461,13 @@ class AudioPlayScreenModel : ScreenModel {
                                 postEvent(EventBus.AUDIO_COVER, it)
                             }
                         }
+                        val explicit = pendingTocSelection != null || pendingLocateIndex != null
                         val handled = applyPendingLocate()
                         postEvent(EventBus.AUDIO_LOADING, false)
                         if (!handled && AudioPlayShared.status == Status.STOP) {
                             AudioPlayShared.loadOrUpPlayUrl()
                         }
-                        handled
+                        explicit
                     }
                     // 显式选章已经指定播放目标，云端不能再覆盖这次选择。
                     if (!located && AudioPlayShared.inBookshelf) {
@@ -524,14 +533,9 @@ class AudioPlayScreenModel : ScreenModel {
 
             AudioPlayUiEvent.CoverClick -> _state.update { it.copy(coverVisible = false) }
 
-            // 换源后书源已切换, 登录/评论入口显隐一并刷新
-            is AudioPlayUiEvent.UpdateInShelf -> _state.update {
-                it.copy(inShelf = event.inShelf).withSourceEntries()
-            }
-
             // 详情页返回后书名/书源可能已改: 用最新会话快照刷新展示字段, 不重启动装载
             is AudioPlayUiEvent.UpdateBook -> _state.update {
-                it.copy(title = event.book.name, inShelf = AudioPlayShared.inBookshelf).withSourceEntries()
+                it.copy(title = event.book.name).withSourceEntries()
             }
         }
     }
@@ -596,8 +600,10 @@ class AudioPlayScreenModel : ScreenModel {
         }
         // 页面退出只释放本页绑定: 播放侧绑定归音频会话寿命, 后台继续播的 A 书不受影响
         BookSessionStore.release(pageOwner)
-        // 仅浏览/起播失败/暂停退出 (非在播) 不把播放侧内容绑定永久留给无媒体的页面
-        if (status != Status.PLAY) AudioPlayShared.releasePlayback()
+        // Android 停播由服务异步处理，仍在运行时由会话保存最后位置并解绑。
+        if (status != Status.PLAY && !AudioPlayCommanders.get().isSessionRunning) {
+            AudioPlayShared.releasePlayback()
+        }
     }
 }
 
@@ -632,8 +638,6 @@ data class AudioPlayUiState(
     val prevEnabled: Boolean = true,
     val nextEnabled: Boolean = true,
     val lrc: Lrc? = null,
-    /** 是否在书架中 (退出时若 false 弹加书架确认) */
-    val inShelf: Boolean = true,
     /** 书源是否配置了评论规则 (reviewUrl 判空, 决定右上角评论入口显隐) */
     val hasReview: Boolean = false,
     /** 书源是否配置了登录入口 (loginUrl/loginUi 非空, 决定右上角登录项显隐) */
@@ -677,9 +681,6 @@ sealed interface AudioPlayUiEvent {
 
     /** 封面点击隐藏 (对照 onCoverClick) */
     object CoverClick : AudioPlayUiEvent
-
-    /** 更新书架状态 (对照 Activity 上架/下架后回写 inBookshelf) */
-    data class UpdateInShelf(val inShelf: Boolean) : AudioPlayUiEvent
 
     /** 详情页返回后刷新书名/书源 (不重启动装载) */
     data class UpdateBook(val book: Book) : AudioPlayUiEvent

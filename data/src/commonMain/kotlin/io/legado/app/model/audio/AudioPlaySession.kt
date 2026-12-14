@@ -368,7 +368,7 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         sleepTimer = null
         ReadTimeRecorder.endImmediately(ReadTimeRecorder.Source.AUDIO)
         AudioPlayShared.durChapterPos = manager.positionMs
-        AudioPlayShared.saveRead()
+        AudioPlayShared.saveRead(forHandoff = true)
         // 会话终结: 释放播放侧内容绑定 (页面自己的绑定按页面寿命另行释放)
         AudioPlayShared.releasePlayback()
         manager.cancelProgressJob()

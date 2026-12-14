@@ -841,7 +841,7 @@ class AndroidPlatformCapabilities(
                 runCatching { book.toggleBookshelfCore(false, chapters) }
                     .onSuccess { activity.runOnUiThread { onComplete(it) } }
                     .onFailure {
-                        AppLog.put("书架操作失败\n${it.message}", it)
+                        AppLog.put("书架操作失败\n${it.message}", it, true)
                         activity.runOnUiThread { onComplete(false) }
                     }
             }
@@ -878,7 +878,7 @@ class AndroidPlatformCapabilities(
                 }
             }.onSuccess { activity.runOnUiThread { onComplete(null) } }
                 .onFailure { e ->
-                    AppLog.put("删除书籍失败\n${e.message}", e)
+                    AppLog.put("删除书籍失败\n${e.message}", e, e !is LocalBookSourceFileDeleteException)
                     // 只有源文件没删掉才是"库里已删、文件还在" (见 delBookCore), 与书架删除同一文案
                     if (e is LocalBookSourceFileDeleteException) {
                         reportLocalBookSourceFileDeleteFailure(book, e)

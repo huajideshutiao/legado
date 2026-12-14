@@ -63,6 +63,7 @@ import io.legado.app.ui.root.screenModelScope
 import io.legado.app.ui.root.toRouteRef
 import io.legado.app.utils.formatTimeOfDay
 import io.legado.app.utils.isAbsUrl
+import io.legado.app.utils.isSecurityException
 import io.legado.app.utils.isTrue
 import io.legado.app.utils.mapParallelSafe
 import io.legado.app.utils.stackTraceStr
@@ -81,7 +82,6 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onEmpty
 import kotlinx.coroutines.flow.onStart
@@ -92,6 +92,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
+import okio.FileNotFoundException
 
 /**
  * 阅读页自动翻页活动状态（由各平台自动翻页控制器/Provider 置位，统一聚合入阅读页窗口常亮策略）。
@@ -424,6 +425,7 @@ class ReaderScreenModel(
                 // 空初值 = 尚无请求; 有请求才进入装载链
                 if (request == null) return@collectLatest
                 runContentRequest(request)
+                contentRequests.compareAndSet(request, null)
             }
         }
     }
@@ -830,7 +832,8 @@ class ReaderScreenModel(
         val selection = tocSelection?.takeIf { it.bookKey == key && it.chapterUrl.isNotEmpty() }
         val index = chapterIndex?.takeIf { it >= 0 }
         val replace = acceptedContentKey != key
-        if (!replace && selection == null && index == null) return
+        val ready = isCatalogReadyFor(key)
+        if (!replace && selection == null && index == null && (ready || contentRequests.value != null)) return
         val locate = readBook.progressState {
             acceptedContentKey = key
             viewModel.markUserChapterSelection()
@@ -839,9 +842,9 @@ class ReaderScreenModel(
             } else null
             pendingLocate
         }
-        if (replace) {
+        if (replace || !ready && contentRequests.value == null) {
             contentRequests.value = ContentRequest(ref)
-        } else if (locate != null && isCatalogReadyFor(key)) {
+        } else if (ready && locate != null) {
             applyPendingLocate(locate)
         }
     }
@@ -897,12 +900,26 @@ class ReaderScreenModel(
         }
         viewModel.openChapterByUrl(
             chapterUrl = chapter.url,
-            indexHint = chapter.index,
             durChapterPos = locate.pos,
             expectedSelectionVersion = locate.version,
         )
         readBook.progressState { if (pendingLocate === locate) pendingLocate = null }
         return true
+    }
+
+    /** 仅合并当前对话框改动的阅读配置，临时书保留在本次会话中。 */
+    suspend fun saveReadConfig(book: Book, change: (Book.ReadConfig) -> Unit): Book? {
+        val session = BookSessionStore.current(readBook) ?: return null
+        val key = BookContentKey(book.bookUrl, book.origin)
+        return try {
+            val saved = session.updateMetadata(key) { change(it.config) }
+            saved.takeIf { session === BookSessionStore.current(readBook) && acceptedContentKey == key }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("保存阅读配置失败\n${e.message}", e, true)
+            null
+        }
     }
 
     fun initBook(book: Book, chapterIndex: Int?, chapterPos: Int? = null) {
@@ -952,6 +969,7 @@ class ReaderScreenModel(
                 ensureActive()
                 if (request.fromRoute && acceptedContentKey != requestKey) return@withContext
                 val isSameBook = previousIdentity == requestKey
+                readBook.upMsg(null)
                 viewModel.acceptLoadedSession(session, loaded, isContentSwitch)
                 val locate = readBook.progressState { pendingLocate }
                 if (locate == null || !applyPendingLocate(locate)) {
@@ -965,6 +983,9 @@ class ReaderScreenModel(
                     )
                     viewModel.syncProgressOnBookOpen(loaded.book, isSameBook)
                 }
+                if (!loaded.book.isLocal && loaded.source == null) {
+                    autoChangeSource(loaded.book.name, loaded.book.author)
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -974,9 +995,11 @@ class ReaderScreenModel(
                 ensureActive()
                 if (request.fromRoute && acceptedContentKey != requestKey) return@withContext
                 readBook.upMsg("装载书籍失败: ${e.message}")
+                val book = request.ref.asBook()
                 if (e is BookSession.MissingSource) {
-                    val book = request.ref.asBook()
                     autoChangeSource(book.name, book.author)
+                } else if (book.isLocal && (e.isSecurityException() || e is FileNotFoundException)) {
+                    viewModel.postPermissionDenial(1, book)
                 }
             }
         }
@@ -1064,11 +1087,11 @@ class ReaderScreenModel(
                     }
                 }.onEmpty {
                     throw NoStackTraceException("没有合适书源")
-                }.onCompletion {
-                    readBook.upMsg(null)
                 }.catch {
-                AppLog.put("自动换源失败\n${it.message}", it)
-                Toasters.get().toast("自动换源失败\n${it.message}")
+                    if (session !== BookSessionStore.current(readBook) || session.state.value.key != key) return@catch
+                    val message = "自动换源失败\n${it.message}"
+                    readBook.upMsg(message.takeIf { readBook.curTextChapter.value == null })
+                    AppLog.put(message, it, true)
                 }.collect()
         }
     }
@@ -1093,6 +1116,7 @@ class ReaderScreenModel(
         scope.launch {
             runCatching {
                 val loaded = session.changeSource(source, newBook, toc)
+                if (session === BookSessionStore.current(readBook)) readBook.upMsg(null)
                 onBookSourceChangeCommitted(oldBook, loaded.book)
                 if (viewModel.publishedIdentity == null && session === BookSessionStore.current(readBook)) {
                     val ref = loaded.book.toRouteRef()

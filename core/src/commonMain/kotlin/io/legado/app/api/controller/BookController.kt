@@ -12,7 +12,6 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.getRealBookSort
 import io.legado.app.data.entities.sortedByBookSort
 import io.legado.app.exception.InvalidBooksDirException
-import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.CacheManager
 import io.legado.app.help.JsExtensionsPlatform
 import io.legado.app.help.book.BookChapterLoader
@@ -21,23 +20,30 @@ import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.removeType
+import io.legado.app.help.book.toggleBookshelfCore
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.printStackTraceOnDebug
+import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.fileBook.FileBookProviders
+import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.isSecurityException
 import io.legado.app.utils.stackTraceStr
-import io.legado.app.utils.systemCurrentTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlin.collections.getOrNull
 import kotlin.concurrent.Volatile
 import kotlin.text.getOrNull
@@ -57,7 +63,7 @@ import kotlin.text.getOrNull
  * - `ContentProcessor.get(name, origin).getContent(..., includeTitle = false)`
  *   → `ContentProcessorProviders.get().getContent(book, chapter, content, includeTitle, useReplace)`
  *   (ContentProcessorAccessor 新增 includeTitle 重载, 由各平台 actual 透传)
- * - `AppWebDav.uploadBookProgress` → `AppWebDavShared.uploadBookProgress`
+ * - Web 进度提交后由 [ChapterProgressStore] 读取最新记录并上传。
  * - `FileBook.getChapterList` / `FileBook.importLocalFile` → 直接调用 (object FileBook 已下沉)
  * - `FileBook.saveBookFile(File(fileData).inputStream(), fileName)`
  *   → `FileBookProviders.get().saveBookFileFromPath(fileData, fileName)`
@@ -66,13 +72,9 @@ import kotlin.text.getOrNull
  *   目录拉取与提交统一走 [BookChapterLoader] (fetchCatalog / commitCatalog)
  * - `CacheManager.put/delete/get` → 直接调用 (已下沉)
  * - 书架排序 → 复用 `sortedByBookSort` / `BookGroup.getRealBookSort` (已下沉 commonMain)
- * - `book.save()` / `book.delete()` 扩展 (app 端 BookExtensions.kt, 依赖 appDb/ReadBook)
- *   → 内联展开为 AppDbProviders.get().bookDao 操作 + ReadBookStateProvider (ReadBook 单例未下沉)
- * - `ReadBook.book` / `ReadBook.webBookProgress` → [ReadBookStateProvider] 注入
- *   (ReadBook 单例未下沉 commonMain, 通过 provider 桥接; desktop/iOS/鸿蒙未注册时跳过同步)
- * - `System.currentTimeMillis()` → `systemCurrentTimeMillis()` (expect/actual)
+ * - Web 收藏与清理按书址、来源和在架身份核对，进度由共享阅读实例接收。
  *
- * 行为与原 app 端逐字等价, 仅多一层 provider 间接。消费方 import 不变。
+ * 消费方 import 不变。
  */
 object BookController {
 
@@ -456,101 +458,89 @@ object BookController {
                clean.endsWith(".avif", ignoreCase = true)
     }
 
-    /**
-     * 保存书籍
-     */
+    /** 搜索对象可能只带部分字段，目录、进度及阅读配置沿用已抓取的临时记录。 */
+    private fun Book.mergeSearchInfo(book: Book) = copy(
+        name = book.name.ifBlank { name },
+        author = book.author.ifBlank { author },
+        originName = book.originName.ifBlank { originName },
+        tocUrl = book.tocUrl.ifBlank { tocUrl },
+        kind = book.kind ?: kind,
+        coverUrl = book.coverUrl ?: coverUrl,
+        intro = book.intro ?: intro,
+        wordCount = book.wordCount ?: wordCount,
+        variable = book.variable ?: variable,
+        latestChapterTitle = book.latestChapterTitle ?: latestChapterTitle,
+        originOrder = book.originOrder.takeIf { it != 0 } ?: originOrder,
+    )
+
+    /** 同一本书可能已从其他分组入架，搜索页快照不得覆盖正式记录。 */
     suspend fun saveBook(postData: String?): ReturnData {
-        val returnData = ReturnData()
-        GSON.fromJsonObject<Book>(postData).getOrNull()?.let { book ->
-            val bookDao = AppDbProviders.get().bookDao
-            val existing = bookDao.getBook(book.bookUrl)
-            val existingNotShelf = existing?.takeIf { (it.type and BookType.notShelf) > 0 }
-            val saved = if (existingNotShelf != null) {
-                // Web 搜索对象可能是稀疏 JSON；以已抓取的 notShelf 记录为底，仅合并有效元数据。
-                existingNotShelf.copy(
-                    name = book.name.ifBlank { existingNotShelf.name },
-                    author = book.author.ifBlank { existingNotShelf.author },
-                    origin = book.origin.ifBlank { existingNotShelf.origin },
-                    originName = book.originName.ifBlank { existingNotShelf.originName },
-                    tocUrl = book.tocUrl.ifBlank { existingNotShelf.tocUrl },
-                    kind = book.kind ?: existingNotShelf.kind,
-                    coverUrl = book.coverUrl ?: existingNotShelf.coverUrl,
-                    intro = book.intro ?: existingNotShelf.intro,
-                    wordCount = book.wordCount ?: existingNotShelf.wordCount,
-                    variable = book.variable ?: existingNotShelf.variable,
-                    latestChapterTitle = book.latestChapterTitle
-                        ?: existingNotShelf.latestChapterTitle,
-                    originOrder = if (book.originOrder != 0) book.originOrder else existingNotShelf.originOrder,
-                    type = existingNotShelf.type,
-                ).apply { removeType(BookType.notShelf) }
-            } else {
-                book.apply { removeType(BookType.notShelf) }
-            }
-            AppWebDavShared.uploadBookProgress(saved)
-            AppDbProviders.get().runInTransactionSuspending {
-                bookDao.getBook(book.bookUrl)?.let { saved.pinned = it.pinned }
-                if (existing != null) bookDao.update(saved) else bookDao.insert(saved)
-            }
-            return returnData.setData("")
-        }
-        return returnData.setErrorMsg("格式不对")
-    }
-
-    /**
-     * 删除书籍
-     */
-    suspend fun deleteBook(postData: String?): ReturnData {
-        val returnData = ReturnData()
-        GSON.fromJsonObject<Book>(postData).getOrNull()?.let { book ->
-            // 删除当前阅读书时清空 ReadBook.book (单例经 provider 解耦), 再 delete + addType(notShelf)
-            val readBookProvider = ReadBookStateProviders.getOrNull()
-            if (readBookProvider != null && readBookProvider.currentBookUrl == book.bookUrl) {
-                readBookProvider.clearCurrentBook()
-            }
-            AppDbProviders.get().bookDao.delete(book)
-            book.addType(BookType.notShelf)
-            return returnData.setData("")
-        }
-        return returnData.setErrorMsg("格式不对")
-    }
-
-    /**
-     * 保存进度
-     */
-    suspend fun saveBookProgress(postData: String?): ReturnData {
-        val returnData = ReturnData()
-        val bookDao = AppDbProviders.get().bookDao
-        GSON.fromJsonObject<BookProgress>(postData)
-            .onFailure { it.printStackTraceOnDebug() }
-            .getOrNull()?.let { bookProgress ->
-                bookDao.getBook(bookProgress.name, bookProgress.author)?.let { book ->
-                    // Web 进度只 PATCH 进度与同步时间; 其余列由库内最新行持有,
-                    // 不按本请求旧快照整行覆盖。上传失败时保留原 syncTime。
-                    AppWebDavShared.uploadBookProgress(bookProgress) {
-                        book.syncTime = systemCurrentTimeMillis()
+        val book = GSON.fromJsonObject<Book>(postData).getOrNull()
+            ?: return ReturnData().setErrorMsg("格式不对")
+        val db = AppDbProviders.get()
+        val accepted = try {
+            BookSessionStore.withCatalogWrite(book.bookUrl) {
+                val saved = db.runInTransactionSuspending {
+                    val existing = db.bookDao.getBook(book.bookUrl)
+                    check(existing == null || book.origin.isBlank() || existing.origin == book.origin) {
+                        "同书址已属于另一来源"
                     }
-                    bookDao.patchSyncedProgress(
-                        bookUrl = book.bookUrl,
-                        origin = book.origin,
-                        index = bookProgress.durChapterIndex,
-                        pos = bookProgress.durChapterPos,
-                        title = bookProgress.durChapterTitle,
-                        time = bookProgress.durChapterTime,
-                        syncTime = book.syncTime,
-                    )
-                    // ReadBook 同步 (app 端 ReadBook 单例未下沉, 通过 provider 注入):
-                    // 当前阅读书与进度书同名同作者时, 更新 ReadBook.webBookProgress
-                    val readBookProvider = ReadBookStateProviders.getOrNull()
-                    if (readBookProvider != null &&
-                        readBookProvider.currentBookName == bookProgress.name &&
-                        readBookProvider.currentBookAuthor == bookProgress.author
-                    ) {
-                        readBookProvider.setWebBookProgress(bookProgress)
-                    }
-                    return returnData.setData("")
+                    if (existing != null && !existing.isNotShelf) return@runInTransactionSuspending null
+                    val candidate = existing?.mergeSearchInfo(book) ?: book
+                    BookChapterLoader.checkShelfName(book.bookUrl, candidate)
+                    candidate.removeType(BookType.notShelf)
+                    if (existing == null) db.bookDao.insert(candidate) else db.bookDao.update(candidate)
+                    candidate
                 }
+                if (saved != null) BookSessionStore.shelfChanged(saved, null, true)
+                saved
             }
-        return returnData.setErrorMsg("格式不对")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return ReturnData().setErrorMsg(e.message ?: "放入书架失败")
+        }
+        if (accepted != null) ChapterProgressStore.uploadAwait(accepted.bookUrl)
+        return ReturnData().setData("")
+    }
+
+    /** 取消试读只清临时记录。页面打开后已入架、换源或下架时不清理其他目标。 */
+    suspend fun deleteBook(postData: String?): ReturnData {
+        val input = GSON.fromJsonObject<JsonObject>(postData).getOrNull()
+            ?: return ReturnData().setErrorMsg("格式不对")
+        val book = runCatching { GSON.decodeFromJsonElement<Book>(input) }.getOrNull()
+            ?: return ReturnData().setErrorMsg("格式不对")
+        if ((input["isSeachBook"] as? JsonPrimitive)?.booleanOrNull == true) book.addType(BookType.notShelf)
+        if (book.toggleBookshelfCore(inBookshelf = true) == false) {
+            return ReturnData().setErrorMsg("书籍已移除或归属已改变")
+        }
+        if (!book.isNotShelf) ReadBookStateProviders.getOrNull()?.clearCurrentBook(book)
+        return ReturnData().setData("")
+    }
+
+    /** Web 请求先提交进度。后到的翻页可立即写入，旧上传返回时只更新同步时间。 */
+    suspend fun saveBookProgress(postData: String?): ReturnData {
+        val progress = GSON.fromJsonObject<BookProgress>(postData)
+            .onFailure { it.printStackTraceOnDebug() }
+            .getOrNull() ?: return ReturnData().setErrorMsg("格式不对")
+        val db = AppDbProviders.get()
+        val saved = db.runInTransactionSuspending {
+            val book = db.bookDao.getBook(progress.name, progress.author)
+                ?: return@runInTransactionSuspending null
+            db.bookDao.patchSyncedProgress(
+                bookUrl = book.bookUrl,
+                origin = book.origin,
+                index = progress.durChapterIndex,
+                pos = progress.durChapterPos,
+                title = progress.durChapterTitle,
+                time = progress.durChapterTime,
+                syncTime = book.syncTime,
+            )
+            book
+        } ?: return ReturnData().setErrorMsg("书籍不存在")
+        ReadBookStateProviders.getOrNull()?.setWebBookProgress(saved, progress)
+        ChapterProgressStore.uploadAwait(saved.bookUrl)
+        return ReturnData().setData("")
     }
 
     /**

@@ -15,6 +15,7 @@ import io.legado.app.help.book.BookHelpProviders
 import io.legado.app.help.book.BookHelpShared
 import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.casUpdate
 import io.legado.app.help.config.AppConfigProviders
@@ -210,8 +211,7 @@ object CacheBookShared {
             AppLog.put(msg, toast = true)
             return false
         }
-        cacheBook.addDownload(start, actualEnd)
-        return true
+        return cacheBook.addDownload(start, actualEnd)
     }
 
     /**
@@ -231,6 +231,8 @@ object CacheBookShared {
                 return old
             }
             val model = CacheBookModelShared(bookSource, book)
+            // 临时试读只使用单章下载，不得替换同址异源的后台下载队列。
+            if (old != null && book.isNotShelf) return model
             cacheBookMapRef.casUpdate { it + (book.bookUrl to model) }
             model to old
         }
@@ -510,14 +512,13 @@ object CacheBookShared {
          */
         private fun failToc(): Boolean {
             stop()
-            // 并发窗口内可能已有新模型顶替同名书, 只移除自己这一份
-            cacheBookMapRef.casUpdate { cur ->
-                if (cur[book.bookUrl] === this) cur - book.bookUrl else cur
-            }
             return false
         }
 
         fun stop() = synchronized(lock) {
+            cacheBookMapRef.casUpdate { cur ->
+                if (cur[book.bookUrl] === this) cur - book.bookUrl else cur
+            }
             waitDownloadSet.clear()
             batchDownloadSet.clear()
             tasks.clear()
@@ -535,17 +536,21 @@ object CacheBookShared {
          *           缓存入口的范围收敛由 [CacheBookShared.enqueueDownload] 负责, 阅读页
          *           预下载由调用方自行收敛 (对照原版 CacheBookModel.addDownload)。
          */
-        fun addDownload(start: Int, end: Int) = synchronized(lock) {
-            isStopped = false
+        fun addDownload(start: Int, end: Int): Boolean = synchronized(lock) {
+            if (isStopped) return@synchronized false
+            cacheBookMapRef.casUpdate { cur ->
+                if (book.bookUrl in cur) cur else cur + (book.bookUrl to this)
+            }
+            if (cacheBookMap[book.bookUrl] !== this) return@synchronized false
             for (i in start..end) {
                 batchDownloadSet.add(i)
                 if (!onDownloadSet.contains(i)) {
                     waitDownloadSet.add(i)
                 }
             }
-            cacheBookMapRef.casUpdate { it + (book.bookUrl to this) }
             isLoading = false
             postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
+            true
         }
 
         private fun onSuccess(chapter: BookChapter) = synchronized(lock) {

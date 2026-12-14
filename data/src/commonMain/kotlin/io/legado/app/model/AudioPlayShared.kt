@@ -252,7 +252,7 @@ object AudioPlayShared {
             withBindingLock {
                 // 装载期间已换绑/解绑: 旧结果不得接管镜像、观察或报成功
                 if (!isCurrentPlayback(session)) return@withBindingLock null
-                val result = adoptState(session.state.value) ?: return@withBindingLock null
+                val result = adoptState(session.current) ?: return@withBindingLock null
                 observeContentLocked(session)
                 result
             }
@@ -263,7 +263,7 @@ object AudioPlayShared {
     suspend fun ensurePlaybackBinding(): Boolean {
         val bound = playbackSession() ?: return book?.let { openPlayback(it.toRouteRef()) != null }
             ?: (directUrl != null)
-        val state = bound.state.value
+        val state = bound.current
         if (!state.ready) return false
         if (acceptedBookKey == state.key) return true
         val adopted = withContext(IoDispatcher) {
@@ -288,10 +288,12 @@ object AudioPlayShared {
     fun releasePlaybackIfBoundTo(ref: BookRef?) {
         withBindingLock {
             val session = playbackSession() ?: return@withBindingLock
-            if (ref != null && session.state.value.key != ref.contentKey) return@withBindingLock
+            if (ref != null && session.current.key != ref.contentKey) return@withBindingLock
             contentObserveJob?.cancel()
             contentObserveJob = null
             observedSession = null
+            savePlaybackVariables()
+            progressWriteGate.withStateBlocking { clearReadyLocked() }
             mirroredState = null
             BookSessionStore.release(playbackOwner)
         }
@@ -338,7 +340,7 @@ object AudioPlayShared {
      */
     private suspend fun stopPlaybackFor(state: BookSessionState) {
         withContext(mainDispatcher) {
-            val boundKey = BookSessionStore.current(playbackOwner)?.state?.value?.key
+            val boundKey = playbackSession()?.current?.key
             if (boundKey == state.key) stopPlay()
         }
     }
@@ -350,9 +352,14 @@ object AudioPlayShared {
      * [state] 只作“本次是否仍属当前内容”的核验。
      */
     private fun adoptState(state: BookSessionState): BookLoadResult? {
-        val current = playbackSession()?.state?.value ?: return null
+        val current = playbackSession()?.current ?: return null
         if (current.key != state.key || !current.ready) return null
         val copy = current.workingCopy()
+        val previous = mirroredState
+        if (previous != null && previous.key == current.key && previous.book.variable == current.book.variable) {
+            copy.book.variable = book?.variable
+        }
+        if (previous != null && previous.key != current.key) savePlaybackVariables()
         mirroredState = current
         adopt(copy, current)
         return copy
@@ -388,10 +395,7 @@ object AudioPlayShared {
             val mapped = copy.chapterList.firstOrNull { it.url == activeUrl }
             if (mapped == null) {
                 // 活动章已被新目录删除: 旧 READY 不再代表当前目标
-                activeChapterUrl = null
-                readyBookKey = null
-                readyAttempt = null
-                readyChapterUrl = null
+                clearReadyLocked()
                 durChapter = copy.chapterList.getOrNull(durChapterIndex)
                 return@withStateBlocking
             }
@@ -407,10 +411,7 @@ object AudioPlayShared {
         durChapterIndex = copy.book.durChapterIndex
         durChapterPos = copy.book.durChapterPos
         durChapter = copy.chapterList.getOrNull(durChapterIndex)
-        activeChapterUrl = null
-        readyBookKey = null
-        readyAttempt = null
-        readyChapterUrl = null
+        clearReadyLocked()
         durPlayUrl = ""
         durAudioSize = 0
         durCoverUrl = null
@@ -424,20 +425,27 @@ object AudioPlayShared {
      * 也不借当前已就绪身份改进度。
      */
     fun onSessionReady(request: AudioPlayRequest) {
-        progressWriteGate.withStateBlocking {
-            val key = request.bookKey
-                ?: request.book?.let { BookContentKey(it.bookUrl, it.origin) }
-                ?: return@withStateBlocking
-            if (key != acceptedBookKey) return@withStateBlocking
-            val targetUrl = chapterList?.getOrNull(durChapterIndex)?.url ?: return@withStateBlocking
-            if (request.chapterUrl != targetUrl) return@withStateBlocking
+        val firstReady = progressWriteGate.withStateBlocking {
+            val key = request.bookKey ?: return@withStateBlocking false
+            if (key != acceptedBookKey || request.id == readyAttempt) return@withStateBlocking false
+            val targetUrl = chapterList?.getOrNull(durChapterIndex)?.url ?: return@withStateBlocking false
+            if (request.chapterUrl != targetUrl) return@withStateBlocking false
             readyBookKey = key
             readyAttempt = request.id
             readyChapterUrl = request.chapterUrl
             activeChapterUrl = request.chapterUrl
             durChapter = chapterList?.getOrNull(durChapterIndex)
             book?.durChapterIndex = durChapterIndex
+            true
         }
+        if (firstReady) saveRead()
+    }
+
+    private fun clearReadyLocked() {
+        activeChapterUrl = null
+        readyBookKey = null
+        readyAttempt = null
+        readyChapterUrl = null
     }
 
     /**
@@ -463,7 +471,7 @@ object AudioPlayShared {
                 val bound = playbackSession() ?: return@withLock null
                 val currentBook = book ?: return@withLock null
                 val key = BookContentKey(currentBook.bookUrl, currentBook.origin)
-                if (selection.bookKey != key || bound.state.value.key != key) return@withLock null
+                if (selection.bookKey != key || bound.current.key != key) return@withLock null
                 // 目录与章址都取门内的最新值: 不能拿进函数时的旧序号判断同章或施加定位
                 val target = chapterList?.firstOrNull { it.url == chapterUrl } ?: return@withLock null
                 if (target.bookUrl != currentBook.bookUrl) return@withLock null
@@ -488,7 +496,7 @@ object AudioPlayShared {
                 ReadTimeRecorder.flushAll()
                 withContext(mainDispatcher) {
                     stopPlay()
-                    AudioPlayCommanders.get().loadPlayUrl()
+                    loadOrUpPlayUrl()
                 }
             }
         }
@@ -511,7 +519,6 @@ object AudioPlayShared {
             durChapter = null
             durChapterIndex = 0
             durChapterPos = 0
-            activeChapterUrl = null
             chapterSize = 0
             simulatedChapterSize = 0
             durPlayUrl = url
@@ -523,9 +530,7 @@ object AudioPlayShared {
             acceptedBookKey = null
             mirroredState = null
             currentBook.value = null
-            readyBookKey = null
-            readyAttempt = null
-            readyChapterUrl = null
+            clearReadyLocked()
             directUrl = url
             directTitle = title
         }
@@ -893,10 +898,7 @@ object AudioPlayShared {
 
     /** 所有切章共用的内存提交。旧媒体失去归属，新媒体要等 READY 才能保存进度。 */
     private fun setChapterTarget(index: Int, pos: Int) {
-        activeChapterUrl = null
-        readyBookKey = null
-        readyAttempt = null
-        readyChapterUrl = null
+        clearReadyLocked()
         durChapterIndex = index
         durChapterPos = pos
         durChapter = chapterList?.getOrNull(index)
@@ -909,7 +911,7 @@ object AudioPlayShared {
         ReadTimeRecorder.flushAll()
         stopPlay()
         progressWriteGate.withStateBlocking { setChapterTarget(index, pos) }
-        AudioPlayCommanders.get().loadPlayUrl()
+        loadOrUpPlayUrl()
     }
 
     fun prev() {
@@ -985,7 +987,7 @@ object AudioPlayShared {
                     forHandoff || (readyAttempt == attempt && acceptedBookKey == key && activeChapterUrl == chapterUrl)
                 },
                 resolveCurrentChapter = {
-                    chapterList?.firstOrNull { it.url == chapterUrl }
+                    if (forHandoff) chapter else chapterList?.firstOrNull { it.url == chapterUrl }
                 },
                 gate = progressWriteGate,
             )
@@ -1014,8 +1016,8 @@ object AudioPlayShared {
         }
     }
 
-    fun saveRead() {
-        val snapshot = progressSnapshot() ?: return
+    fun saveRead(forHandoff: Boolean = false) {
+        val snapshot = progressSnapshot(forHandoff) ?: return
         saveReadScope.launch { saveReadSnapshot(snapshot) }
     }
 

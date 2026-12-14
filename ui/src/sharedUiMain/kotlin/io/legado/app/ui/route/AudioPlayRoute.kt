@@ -30,6 +30,7 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.delBookCore
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.isMediaDirBook
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.toggleBookshelfCore
@@ -124,7 +125,7 @@ fun AudioPlayRoute(
     val state by screenModel.state.collectAsState()
     // 播放器现行书 (换源/编辑后由内容会话镜像更新): 本页入口快照只作兜底
     val playingBook by AudioPlayShared.currentBook.collectAsState()
-    val pageBook = playingBook?.takeIf(screenModel::isAcceptedContent) ?: screenModel.pageBook ?: book
+    val pageBook = screenModel.pageBook ?: playingBook?.takeIf(screenModel::isAcceptedContent) ?: book
     val platform = AudioPlayPlatformProviders.getOrNull()
     val scope = rememberCoroutineScope()
 
@@ -263,10 +264,10 @@ fun AudioPlayRoute(
                     val source =
                         (result.payload as? RouteResultPayload.BookSourceEdit)?.source
                             ?: return@collect
-                    AudioPlayShared.bookSource = source
-                    screenModel.dispatch(
-                        AudioPlayUiEvent.UpdateInShelf(AudioPlayShared.inBookshelf)
-                    )
+                    val current = screenModel.pageBook ?: return@collect
+                    if (current.origin != source.bookSourceUrl) return@collect
+                    if (AudioPlayShared.book?.origin == current.origin) AudioPlayShared.bookSource = source
+                    screenModel.dispatch(AudioPlayUiEvent.UpdateBook(current))
                 }
             }
         }
@@ -296,7 +297,7 @@ fun AudioPlayRoute(
     }
     // 未入架临时书清理: 只移出记录, 不碰源文件
     val removeSilentlyAndExit: () -> Unit = {
-        val target = pageBook?.sessionCopy()
+        val target = screenModel.pageBook?.takeIf { it.isNotShelf }?.sessionCopy()
         scope.launch {
             runCatching { withContext(IoDispatcher) { target?.delBookCore() } }
                 .onSuccess { exitAfterRemove(null) }
@@ -305,7 +306,7 @@ fun AudioPlayRoute(
     }
     // 不放入书架: 本地书先按需选是否删源文件再移出; 网文没有源文件可选, 直接移出记录
     val removeFromShelfAndExit: () -> Unit = {
-        val target = pageBook?.sessionCopy()
+        val target = screenModel.pageBook?.takeIf { it.isNotShelf }?.sessionCopy()
         if (target != null && target.isLocal && !target.isMediaDirBook) {
             shelfDeleteRequest = startShelfDelete(target, exitAfterRemove)
         } else {
@@ -341,7 +342,7 @@ fun AudioPlayRoute(
         } else if (directRoute != null) {
             // 直投无书可加架/移出, 直接退出页面 (会话按播放态继续)
             navigator.pop()
-        } else if (state.inShelf) {
+        } else if (screenModel.pageBook?.isNotShelf != true) {
             navigator.pop()
         } else if (!AppConfigProviders.get().showAddToShelfAlert) {
             // 不弹确认, 直接移出并退出
