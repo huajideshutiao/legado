@@ -232,8 +232,10 @@ interface BookDao {
     /**
      * WebDAV 上传进度成功后只落 syncTime
      */
-    @Query("update books set syncTime = :syncTime where bookUrl = :bookUrl")
-    suspend fun upSyncTime(bookUrl: String, syncTime: Long)
+    @Query("""update books set syncTime = :syncTime
+        where bookUrl = :bookUrl and origin = :origin and name = :name and author = :author
+        and syncTime < :syncTime""")
+    suspend fun upSyncTime(bookUrl: String, origin: String, name: String, author: String, syncTime: Long)
 
     /**
      * 仅 PATCH 阅读配置列 (readConfig); 阅读界面菜单改的是整场持有的内存副本 book.config,
@@ -242,12 +244,12 @@ interface BookDao {
     @Query("update books set readConfig = :readConfig where bookUrl = :bookUrl")
     suspend fun updateReadConfig(bookUrl: String, readConfig: Book.ReadConfig?)
 
-    /**
-     * 仅 PATCH 检查记录 (lastCheckTime + totalChapterNum); 缓存/更新流程持有长生命周期
-     * 快照且期间跑网络请求, 整行 update 会冲掉期间别处写入的字段.
-     */
-    @Query("update books set lastCheckTime = :lastCheckTime, totalChapterNum = :totalChapterNum where bookUrl = :bookUrl")
-    suspend fun updateLastCheckTime(bookUrl: String, lastCheckTime: Long, totalChapterNum: Int)
+    /** 缓存补载失败只记原书的空目录，补详情失败时保留最新章节数。 */
+    @Query("""update books set lastCheckTime = :lastCheckTime,
+        totalChapterNum = case when :clearCount and totalChapterNum > 0 then 0 else totalChapterNum end
+        where bookUrl = :bookUrl and origin = :origin
+        and not exists(select 1 from chapters where bookUrl = :bookUrl)""")
+    suspend fun updateLastCheckTime(bookUrl: String, origin: String, lastCheckTime: Long, clearCount: Boolean)
 
     /**
      * 仅 PATCH 目录相关列; 目录刷新 (getChapterListAwait) 改的是内存快照 book,

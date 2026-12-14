@@ -8,6 +8,7 @@ import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.rss.RssContentResult
 import io.legado.app.model.rss.RssHelp.RssLoadRequest
 import io.legado.app.model.rss.RssHelp.loadRssContent
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.root.BookContentKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -110,9 +111,7 @@ class ReadRssViewModelShared(
                         if (selection.progressPending) {
                             withContext(IoDispatcher) {
                                 // 共享选篇提交按章址定位并落库 (未入架只发布内存到会话), 失败抛出
-                                if (chapter.url.isNotEmpty()) {
-                                    ChapterProgressStore.writeSelection(book, chapter.url, 0)
-                                }
+                                ChapterProgressStore.writeSelection(book, chapter.url, 0)
                             }
                             // 只在真正落库/发布成功后清掉事实; 失败/取消保持待保存
                             selection.progressPending = false
@@ -124,11 +123,7 @@ class ReadRssViewModelShared(
                     if (action == null) return@collectLatest
                     _state.value = ReadRssUiState.Loading
                     val request = RssLoadRequest(
-                        book = selection.book.copy().apply {
-                            infoHtml = selection.book.infoHtml
-                            tocHtml = selection.book.tocHtml
-                            readConfig = selection.book.readConfig?.copy()
-                        },
+                        book = selection.book.sessionCopy(),,
                         chapter = selection.chapter?.copy(),
                         chapters = selection.chapters.map { it.copy() },
                         refresh = action.refresh,

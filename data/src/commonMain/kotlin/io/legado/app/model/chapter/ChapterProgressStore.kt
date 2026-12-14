@@ -237,7 +237,7 @@ object ChapterProgressStore {
             AppWebDavShared.uploadBookProgress(fresh)
             currentCoroutineContext().ensureActive()
             if (fresh.syncTime != syncTimeBefore) {
-                bookDao.upSyncTime(fresh.bookUrl, fresh.syncTime)
+                bookDao.upSyncTime(fresh.bookUrl, fresh.origin, fresh.name, fresh.author, fresh.syncTime)
             }
         }.onFailure {
             currentCoroutineContext().ensureActive()

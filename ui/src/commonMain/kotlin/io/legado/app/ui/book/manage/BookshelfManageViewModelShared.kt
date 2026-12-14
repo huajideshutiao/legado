@@ -7,14 +7,15 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.BookHelpShared
-import io.legado.app.help.book.LocalBookLocators
-import io.legado.app.help.book.canDeleteLocalSourceFile
+import io.legado.app.exception.LocalBookSourceFileDeleteException
+import io.legado.app.help.book.delBookCore
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.toast.Toasters
 import io.legado.app.model.session.BookSessionStore
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.book.manage.BookshelfManagePlatformProviders.get
 import io.legado.app.ui.compose.platform.syncGetString
@@ -44,9 +45,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * DAO/AppConfig 走 [AppDbProviders.get]/[AppConfigProviders.get]; `execute{...}` 链式回调
  * 下沉为直接调 [Coroutine.async], 行为等价。
  *
- * 平台专属逻辑经 [BookshelfManagePlatform] 注入: BookHelp.getChapterFiles、
- * FileBook.deleteBook (DocumentFile/ContentResolver) 留 app 端, 本地书删除经
- * deleteLocalBook 委托。
+ * 章节文件列表由 [BookshelfManagePlatform] 提供，删除复用四端下架入口。
  *
  * 状态桥接: batchChangeSourceState/Process → StateFlow, upAdapter → SharedFlow (事件语义);
  * app 端 VM 用 viewModelScope.launch { collect { liveData.postValue(it) } } 桥接。
@@ -55,8 +54,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * exportBookshelf 留 app 端 (依赖 context.filesDir + 文件流)。
  *
  * @param scope 协程作用域 (Android = viewModelScope / 桌面 = 应用主作用域)
- * @param platform 平台专属依赖聚合 (Book.migrateTo + BookHelp.getChapterFiles +
- *   FileBook.deleteBook)
+ * @param platform 书籍迁移与缓存列表入口。
  */
 @Suppress("MemberVisibilityCanBePrivate")
 class BookshelfManageViewModelShared(
@@ -205,12 +203,7 @@ class BookshelfManageViewModelShared(
     /**
      * 删除书籍, 对应 app 端 `deleteBook(books, deleteOriginal)`。
      *
-     * # 实现细节保持
-     *
-     * - `appDb.bookDao.delete(*books.toTypedArray())` 先从数据库删除;
-     * - 本地书 (isLocal) 清掉路径记忆, 并调 [BookshelfManagePlatform.deleteLocalBook] 清应用
-     *   私有的章节缓存与封面; 目录书 (源是整个目录) 与远端引用书 (源在 webDav/http) 绝不动源文件,
-     *   其余本地书才按 deleteOriginal 一并删源文件。
+     * 每本按确认时的来源下架，只有删除成功后，才按勾选清理允许删除的本地原件。
      *
      * 删源文件失败 (典型是目录授权失效) 必须报出来: 库里已删、文件还在磁盘上, 不说的话
      * 用户只能看到书从书架消失而不知道文件没删。单本失败不阻断其余书 (批量删除)。
@@ -222,18 +215,16 @@ class BookshelfManageViewModelShared(
      */
     fun deleteBook(books: List<Book>, deleteOriginal: Boolean = false) {
         Coroutine.async(scope = scope) {
-            appDb.bookDao.delete(*books.toTypedArray())
             books.forEach { book ->
-                if (!book.isLocal) return@forEach
-                // 路径记忆只关缓存, 不碰文件 (删文件唯一走统一入口)
-                LocalBookLocators.get().removeLocalPathCache(book)
-                // 批量勾选是整体意图, 执行时逐本过滤: 源不在本机或整本是一个目录的书
-                // 只清应用缓存/封面, 绝不把 deleteOriginal=true 传给目录源或远端引用
-                val deleteOriginalBook = deleteOriginal && book.canDeleteLocalSourceFile()
-                runCatching {
-                    platform.deleteLocalBook(book, deleteOriginalBook)
-                }.onFailure { e ->
+                try {
+                    book.sessionCopy().delBookCore(deleteOriginal)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: LocalBookSourceFileDeleteException) {
                     reportLocalBookSourceFileDeleteFailure(book, e)
+                } catch (e: Throwable) {
+                    currentCoroutineContext().ensureActive()
+                    AppLog.put("删除书籍《${book.name}》失败\n${e.message}", e, true)
                 }
             }
         }
@@ -425,31 +416,7 @@ fun reportLocalBookSourceFileDeleteFailure(book: Book, e: Throwable) {
     )
 }
 
-/**
- * 书架管理平台专属依赖聚合接口 (KMP 注入点)。
- *
- * 用一个聚合接口封装所有平台专属依赖, 避免在 [BookshelfManageViewModelShared] 构造函数
- * 列出 5+ 个 lambda 参数 (违反"避免超多继承与参数传递"原则)。
- *
- * 各端实现:
- * - **Android**: `AndroidBookshelfManagePlatform` 包装 `Book.migrateTo` /
- *   `BookHelp.getChapterFiles` / `FileBook.deleteBook`;
- * - **桌面**: `DesktopBookshelfManagePlatform` (BookStorageProviders 取章节文件,
- *   删源文件走 `FileBook.deleteBook`);
- * - **iOS / 鸿蒙**: `NativeBookshelfManagePlatform` (与桌面同一口径: BookStorageProviders 取章节文件,
- *   删源文件走 `FileBook.deleteBook`)。
- *
- * # 为何不扩展既有 Provider 接口
- *
- * - [io.legado.app.help.book.BookHelpAccessor] 仅暴露 saveContent, 不含 getChapterFiles
- *   (BookHelp 重 Android 依赖留 app 端);
- * - [io.legado.app.model.fileBook.FileBookAccessor.deleteBook] 带 deleteOriginal 参数但只删字节,
- *   与书架批量删除要的"先删库再删文件"顺序不同;
- * - 用聚合接口注入只改 BookshelfManageViewModel 一处, 不扩散既有 accessor, 符合
- *   "避免超多 Provider 接口" 原则。
- *
- * 模式参考 [io.legado.app.ui.book.changesource.ChangeBookSourcePlatform]。
- */
+/** 书架管理与按网址添加书籍共用的迁移和缓存列表入口。 */
 interface BookshelfManagePlatform {
 
     /**
@@ -475,18 +442,6 @@ interface BookshelfManagePlatform {
      * @return 已缓存的章节文件名集合 (不含路径, 用于 [BookChapter.getFileName] 比对)
      */
     fun getChapterFiles(book: Book): HashSet<String>
-
-    /**
-     * 删除本地书源文件 (对照 `FileBook.deleteBook(book, deleteOriginal)`)。
-     *
-     * 各端统一委托 `FileBook.deleteBook(book, deleteOriginal)` —— 删源文件只有这一个入口
-     * (清章节缓存 + 删封面 + 按 deleteOriginal 删源文件); iOS/鸿蒙的目录授权由该入口外层的
-     * 授权装饰器挂点, 授权失效时抛异常而不是默不作声。
-     *
-     * @param book 待删除的本地书
-     * @param deleteOriginal 是否同时删除源文件 (本地 txt/epub 等场景)
-     */
-    fun deleteLocalBook(book: Book, deleteOriginal: Boolean)
 }
 
 /**

@@ -139,10 +139,12 @@ object BookChapterLoader {
                 persist && sameOrigin -> db.bookChapterDao.getChapterList(oldKey.bookUrl)
                 else -> current?.chapters.orEmpty()
             }
-            val effectiveSource = if (book.isLocal) null else db.bookSourceDao.getBookSource(book.origin)
-            if (source != null && (effectiveSource == null || !effectiveSource.equal(source))) {
-                throw IllegalStateException("书源已变更，请重新加载")
+            suspend fun checkedSource(): BookSource? {
+                val saved = if (book.isLocal) null else db.bookSourceDao.getBookSource(book.origin)
+                check(source == null || saved?.equal(source) == true) { "书源已变更，请重新加载" }
+                return saved
             }
+            val effectiveSource = checkedSource()
             if (onlyIfEmpty && previousList.isNotEmpty() ||
                 change == Change.Growth && chapters.size <= previousList.size) {
                 return@withCatalogChange BookLoadResult(previous, effectiveSource, previousList)
@@ -151,6 +153,27 @@ object BookChapterLoader {
                 previousList.asReversed().mapIndexed { i, c -> c.copy(index = i) }
             } else chapters.map { it.copy(bookUrl = book.bookUrl) }
             check(list.isNotEmpty()) { "目录为空" }
+            // 临时书转到已有在架书时，在架书自己的进度和目录优先。只补空目录，不迁入临时进度。
+            if (!persist && oldKey != newKey) {
+                val result = db.runInTransactionSuspending {
+                    val target = db.bookDao.getBook(newKey.bookUrl)
+                    if (target == null || target.origin != newKey.origin || target.isNotShelf) {
+                        return@runInTransactionSuspending null
+                    }
+                    val savedSource = checkedSource()
+                    val full = db.bookChapterDao.getChapterList(target.bookUrl).ifEmpty {
+                        target.totalChapterNum = list.size
+                        db.bookDao.update(target)
+                        db.bookChapterDao.insert(*list.toTypedArray())
+                        list
+                    }
+                    BookLoadResult(target, savedSource, full)
+                }
+                if (result != null) {
+                    if (active != null) BookSessionStore.move(active, result.book, result).observe()
+                    return@withCatalogChange result
+                }
+            }
             if (persist && oldKey != newKey) checkDestination(previous, book)
             val plan = ChapterTocSync.prepareTocChange(list, previousList)
             currentCoroutineContext().ensureActive()
@@ -165,7 +188,12 @@ object BookChapterLoader {
                 suspend fun submit(position: TocActiveProgress?) {
                     fun compose(latest: Book, oldChapter: BookChapter?): Book {
                         val candidate = when (change) {
-                            Change.Source -> latest.sessionCopy().migrateTo(book.sessionCopy(), list)
+                            Change.Source -> latest.sessionCopy().apply {
+                                if (position != null && oldChapter != null && oldChapter.url == position.chapterUrl) {
+                                    durChapterPos = position.chapterPos
+                                    durChapterTitle = oldChapter.title
+                                }
+                            }.migrateTo(book.sessionCopy(), list)
                             Change.Reverse -> latest.sessionCopy().apply { config.reverseToc = !config.reverseToc }
                             else -> mergeCatalog(latest, oldBook, book, updateInfo, change)
                         }
@@ -188,10 +216,11 @@ object BookChapterLoader {
                             check(latest?.origin == stored?.origin && latest?.isNotShelf == stored?.isNotShelf) {
                                 "书籍归属已改变"
                             }
+                            val savedSource = checkedSource()
                             val base = latest ?: previous
                             val oldChapter = previousList.firstOrNull { it.index == base.durChapterIndex }
                             val candidate = compose(base, oldChapter)
-                            if (oldKey != newKey) {
+                            if (latest == null || oldKey != newKey) {
                                 checkDestination(base, candidate)
                                 if (oldKey.bookUrl != newKey.bookUrl) db.bookDao.delete(base)
                             }
@@ -201,7 +230,7 @@ object BookChapterLoader {
                             }
                             db.bookChapterDao.delByBook(candidate.bookUrl)
                             db.bookChapterDao.insert(*list.toTypedArray())
-                            result = BookLoadResult(candidate, effectiveSource, list)
+                            result = BookLoadResult(candidate, savedSource, list)
                         }
                     } else {
                         val latest = active?.state?.value?.book ?: previous

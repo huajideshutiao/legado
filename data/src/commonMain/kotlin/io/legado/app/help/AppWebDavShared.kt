@@ -16,6 +16,9 @@ import io.legado.app.help.AppWebDavShared.rootWebDavUrl
 import io.legado.app.help.AppWebDavShared.upConfig
 import io.legado.app.help.AppWebDavShared.uploadBookProgress
 import io.legado.app.help.book.LocalBookLocators
+import io.legado.app.help.book.isNotShelf
+import io.legado.app.model.session.BookSessionStore
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.book.requireBookSaveDir
 import io.legado.app.model.fileBook.FileBookProviders
@@ -39,7 +42,7 @@ import io.legado.app.lib.webdav.WebDavException
 import io.legado.app.lib.webdav.WebDavFile
 import io.legado.app.lib.webdav.isRequestUrlInScope
 import io.legado.app.model.analyzeRule.AnalyzeUrlCore
-import io.legado.app.model.analyzeRule.CustomUrl
+import io.legado.app.model.fileBook.FileBookRemoteImportShared
 import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.GSON
 import kotlinx.serialization.json.JsonNull
@@ -554,27 +557,12 @@ object AppWebDavShared {
             // content:// 等无文件系统路径的引用: 走既有平台通道 (Android 自读流后按字节上传)
             webDav.uploadLocalBook(book.bookUrl)
         }
-        val newOrigin = BookType.webDavTag + CustomUrl(putUrl)
-            .putAttribute("serverID", serverID)
-            .toString()
-        val lastCheckTime = systemCurrentTimeMillis()
-        val appDb = AppDbProviders.get()
-        val updated = appDb.runInTransactionSuspending {
-            val latest = appDb.bookDao.getBook(book.bookUrl)
-            if (latest != null && latest.origin == book.origin) {
-                latest.origin = newOrigin
-                latest.lastCheckTime = lastCheckTime
-                appDb.bookDao.update(latest)
-                true
-            } else {
-                false
-            }
-        }
-        // 只有确实命中了上传前那个同来源行才同步内存实体, 不再让旧快照表示已上传
-        if (updated) {
-            book.origin = newOrigin
-            book.lastCheckTime = lastCheckTime
-        }
+        commitUploadedBook(book, putUrl, serverID)
+    }
+
+    /** 各端上传文件后只改同一记录的来源和检查时间，现有目录仍属于这个本地文件。 */
+    internal suspend fun commitUploadedBook(book: Book, putUrl: String, serverID: Long?) {
+        BookSessionStore.updateLocalOrigin(book, FileBookRemoteImportShared.remoteOrigin(putUrl, serverID))
     }
 
     /**
@@ -779,12 +767,17 @@ object AppWebDavShared {
         if (progress == null || progress.durChapterIndex < book.durChapterIndex ||
             (progress.durChapterIndex == book.durChapterIndex && progress.durChapterPos < book.durChapterPos)
         ) {
-            val fresh = AppDbProviders.get().bookDao.getBook(book.bookUrl) ?: book
+            val fresh = AppDbProviders.get().bookDao.getBook(book.bookUrl) ?: book.sessionCopy()
+            if (fresh.origin != book.origin || fresh.name != book.name || fresh.author != book.author) return
             val syncTimeBefore = fresh.syncTime
             uploadBookProgress(fresh, toast = manual, onSuccess = onUploadSuccess)
             if (fresh.syncTime != syncTimeBefore) {
-                book.syncTime = fresh.syncTime
-                AppDbProviders.get().bookDao.upSyncTime(fresh.bookUrl, fresh.syncTime)
+                if (book.origin == fresh.origin && book.name == fresh.name && book.author == fresh.author) {
+                    book.syncTime = fresh.syncTime
+                }
+                AppDbProviders.get().bookDao.upSyncTime(
+                    fresh.bookUrl, fresh.origin, fresh.name, fresh.author, fresh.syncTime,
+                )
             }
         } else if (progress.durChapterIndex > book.durChapterIndex ||
             progress.durChapterPos > book.durChapterPos
@@ -821,7 +814,9 @@ object AppWebDavShared {
                 appDb.runInTransactionSuspending {
                     // 下载期间进度/来源可能又变了: 判断与写入以事务内最新行为准
                     val latest = appDb.bookDao.getBook(book.bookUrl)
-                    if (latest != null && webDavFile.lastModify > latest.syncTime &&
+                    if (latest != null && latest.origin == book.origin && !latest.isNotShelf &&
+                        latest.name == book.name && latest.author == book.author &&
+                        webDavFile.lastModify > latest.syncTime &&
                         (bookProgress.durChapterIndex > latest.durChapterIndex
                             || (bookProgress.durChapterIndex == latest.durChapterIndex
                                 && bookProgress.durChapterPos > latest.durChapterPos))

@@ -211,8 +211,7 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         manager.cancelChapterLoad()
         manager.clearPendingSeek()
         AudioPlayShared.status = Status.STOP
-        // 切章/停止/目录末尾共用本路径: 只保存书籍信息, 未入架的书保持未入架。
-        AudioPlayShared.book?.saveWithoutShelfChange()
+        AudioPlayShared.savePlaybackVariables()
         postEvent(EventBus.AUDIO_STATE, Status.STOP)
         manager.clearLoading()
         // 会话还活着 (切章也走这里), 只更新播放态不撤会话。
@@ -441,7 +440,7 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
      */
     private suspend fun triggerPlay(playNew: Boolean) {
         // 起播前先接通内容会话 (同书复用已装载目标; 解绑后重按播放才重新接)
-        AudioPlayShared.ensurePlaybackBinding()
+        if (!AudioPlayShared.ensurePlaybackBinding()) return
         val playUrl = AudioPlayShared.durPlayUrl
         if (playUrl.isEmpty()) {
             // 刚接通/刚换内容: 直链尚未装载, 先按当前章址拉链接

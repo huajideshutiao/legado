@@ -1,6 +1,8 @@
 package io.legado.app.data
 
+import androidx.room3.deferredTransaction
 import androidx.room3.immediateTransaction
+import androidx.room3.useReaderConnection
 import androidx.room3.useWriterConnection
 import io.legado.app.data.dao.BookChapterDao
 import io.legado.app.data.dao.BookDao
@@ -112,6 +114,12 @@ interface AppDbAccessor {
         block: suspend () -> R,
     ): R
 }
+
+/** 多个关联 DAO 共享同一读快照，避免书籍和目录分属两次提交。 */
+suspend fun <R> AppDbAccessor.readSnapshot(block: suspend AppDbAccessor.() -> R): R =
+    AppDatabaseProviders.get().appDb.useReaderConnection { connection ->
+        connection.deferredTransaction { block(this@readSnapshot) }
+    }
 
 /**
  * 用 Room KMP 真事务执行 [block] (desktop / native 共用的下沉实现)。

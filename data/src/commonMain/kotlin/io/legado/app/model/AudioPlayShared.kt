@@ -1,5 +1,6 @@
 package io.legado.app.model
 
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.constant.Status
@@ -36,6 +37,7 @@ import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.root.BookContentKey
 import io.legado.app.ui.root.BookRef
+import io.legado.app.ui.root.ChapterSelection
 import io.legado.app.ui.root.contentKey
 import io.legado.app.ui.root.screenModelScope
 import io.legado.app.ui.root.toRouteRef
@@ -64,7 +66,7 @@ import kotlinx.coroutines.withContext
  * [BookSessionStore] 会话 ([openPlayback]), 只把会话状态镜像到本对象的展示字段,
  * 可变引擎 (资源直链/章节长度/歌词引用) 写会话给出的工作副本。页面另持自己的绑定,
  * 会话随宿主终结 ([releasePlayback]) 才解绑, 因此 A 书退出界面仍按会话继续播,
- * 打开 B 书页面不会改到 A 的绑定。
+ * 浏览 B 书的详情或目录不会改到 A 的绑定。打开另一播放目标会交接媒体。
  *
  * # 平台差异处理
  * - **Service 派发**: 原 `sendAction(action) { putExtra(...) }` 走
@@ -162,7 +164,7 @@ object AudioPlayShared {
     private var acceptedBookKey: BookContentKey? = null
 
     /** 已接管会话状态的展示签名: 普通进度变化不重排目录/不重发标题。 */
-    private var mirroredMeta: ContentMeta? = null
+    private var mirroredState: BookSessionState? = null
 
     /** 实际媒体已就绪的书身份 (只由 tagged READY 登记)。 */
     private var readyBookKey: BookContentKey? = null
@@ -206,9 +208,8 @@ object AudioPlayShared {
 
     private fun <T> withBindingLock(block: () -> T): T = synchronized(bindingLock, block)
 
-    /** 该会话仍是否当前播放绑定 (对账/换源后原引用转发最终目标, 按内容键比较)。 */
-    private fun isCurrentPlayback(session: BookSession): Boolean =
-        BookSessionStore.current(playbackOwner)?.state?.value?.key == session.state.value.key
+    /** 同一绑定在换源后仍保持引用，释放再重开同一本书则是不同绑定。 */
+    private fun isCurrentPlayback(session: BookSession): Boolean = playbackSession() === session
 
     /**
      * 接上播放内容再起播 (页面/无头同一入口): 换内容先保存旧内容最后进度并停旧媒体,
@@ -231,13 +232,13 @@ object AudioPlayShared {
             withContext(mainDispatcher) { stopPlay() }
         }
         currentCoroutineContext().ensureActive()
-        val session = BookSessionStore.bind(playbackOwner, ref)
-        val result = try {
+        val session = withBindingLock { BookSessionStore.bind(playbackOwner, ref) }
+        try {
             // 绑定后立刻核验协作取消: 被退出/直投取消的旧请求不得留下绑定
             currentCoroutineContext().ensureActive()
             // 活动进度提供者挂在会话上: 目录提交在会话门禁内按真实 READY 目标取进度
             session.attachReader(playbackOwner, progressWriteGate) { tocProgress() }
-            session.ensureLoaded()
+            session.awaitLoaded()
         } catch (e: CancellationException) {
             // 取消/被取代: 不接管观察; 若绑定仍属本书则解除 (退出/直投后不得被旧请求复活)
             releasePlaybackIfBoundTo(ref)
@@ -251,39 +252,29 @@ object AudioPlayShared {
             withBindingLock {
                 // 装载期间已换绑/解绑: 旧结果不得接管镜像、观察或报成功
                 if (!isCurrentPlayback(session)) return@withBindingLock null
-                adoptState(session.state.value)
+                val result = adoptState(session.state.value) ?: return@withBindingLock null
                 observeContentLocked(session)
                 result
             }
         }
     }
 
-    /**
-     * 起播前确认内容已接上会话: 已有绑定且已装载时以绑定内容为准 (换源/对账后镜像可能尚未跟上,
-     * 不能按旧镜像重绑旧书); 无绑定/未装载时按镜像当前书重新接通。
-     */
-    suspend fun ensurePlaybackBinding() {
-        val bound = playbackSession()
-        if (bound != null) {
-            val state = bound.state.value
-            if (state.ready) {
-                // 绑定内容就是当前播放目标: 镜像落后时按绑定状态对齐 (不反向重绑旧书)
-                val mirrorKey = book?.let { BookContentKey(it.bookUrl, it.origin) } ?: return
-                if (mirrorKey != state.key) {
-                    val switched = acceptedBookKey != state.key
-                    // 先接管 (清旧媒体身份) 再同步停播: 停播不得异步晚到杀掉新媒体
-                    val adopted = withContext(IoDispatcher) {
-                        withBindingLock { if (isCurrentPlayback(bound)) adoptState(state) else false }
-                    }
-                    if (adopted && switched) stopPlaybackFor(state)
-                }
-                // 上一起播被取消时可能没来得及挂观察: 这里补齐 (仅一份, 已存活不重挂)
-                withBindingLock { observeContentLocked(bound) }
-                return
+    /** 起播只接纳已装载的当前绑定。会话终结后重按播放，按最后的书重新接通。 */
+    suspend fun ensurePlaybackBinding(): Boolean {
+        val bound = playbackSession() ?: return book?.let { openPlayback(it.toRouteRef()) != null }
+            ?: (directUrl != null)
+        val state = bound.state.value
+        if (!state.ready) return false
+        if (acceptedBookKey == state.key) return true
+        val adopted = withContext(IoDispatcher) {
+            withBindingLock {
+                if (!isCurrentPlayback(bound) || adoptState(state) == null) return@withBindingLock false
+                observeContentLocked(bound)
+                true
             }
         }
-        val currentBook = book ?: return
-        openPlayback(currentBook.toRouteRef())
+        if (adopted) stopPlaybackFor(state)
+        return adopted
     }
 
     /**
@@ -291,76 +282,54 @@ object AudioPlayShared {
      *
      * 先摘活动进度提供者再释放绑定; 会话已不在时无需再摘。页面自己的绑定按页面寿命另行释放。
      */
-    fun releasePlayback() {
-        withBindingLock {
-            contentObserveJob?.cancel()
-            contentObserveJob = null
-            observedSession = null
-            playbackSession()?.detachReader(playbackOwner)
-            BookSessionStore.release(playbackOwner)
-        }
-    }
+    fun releasePlayback() = releasePlaybackIfBoundTo(null)
 
-    /**
-     * 仅当播放侧绑定仍是 [ref] 时解绑 (旧请求不得解掉后来请求/新内容的绑定)。
-     */
-    fun releasePlaybackIfBoundTo(ref: BookRef) {
+    /** 有指定目标时只释放该书的播放绑定。 */
+    fun releasePlaybackIfBoundTo(ref: BookRef?) {
         withBindingLock {
             val session = playbackSession() ?: return@withBindingLock
-            if (session.state.value.key != ref.contentKey) return@withBindingLock
+            if (ref != null && session.state.value.key != ref.contentKey) return@withBindingLock
             contentObserveJob?.cancel()
             contentObserveJob = null
             observedSession = null
-            session.detachReader(playbackOwner)
+            mirroredState = null
             BookSessionStore.release(playbackOwner)
         }
     }
 
-    /**
-     * 挂会话状态观察 (调用方持 [bindingLock]): 只为当前绑定, 不取消后来请求的观察。
-     * 已有一份仍在跟随同一内容键的观察时直接复用 (对账/换源后原引用仍转发目标)。
-     */
+    /** 同一播放会话只保留一份观察，内容转接由会话流传递。 */
     private fun observeContentLocked(session: BookSession) {
         if (!isCurrentPlayback(session)) return
-        val observing = observedSession
-        if (contentObserveJob?.isActive == true &&
-            observing?.state?.value?.key == session.state.value.key
-        ) return
+        if (contentObserveJob?.isActive == true && observedSession === session) return
         contentObserveJob?.cancel()
         observedSession = session
         contentObserveJob = contentObserveScope.launch {
             session.state.collect { state ->
-                // 已解绑/换绑: 旧会话的队列回调不再改播放镜像 (按当前绑定内容键核验)
-                val bound = BookSessionStore.current(playbackOwner) ?: return@collect
-                if (bound.state.value.key != state.key) return@collect
-                onContentState(state)
+                // 已解除的旧订阅不能再更新当前播放。
+                val switched = withBindingLock {
+                    if (isCurrentPlayback(session)) onContentState(state) else false
+                }
+                if (switched) stopPlaybackFor(state)
             }
         }
     }
 
-    /**
-     * 会话状态接管。
-     *
-     * 只在展示内容真的变化时接管 (章表/书址/书名/作者/封面/书源/在架/总章数), 普通进度与位置
-     * 变化不拷目录、不重排、不发标题事件。目录尚未装载的状态只记签名, 不拿空目录覆盖当前媒体;
-     * 已换书/换源 (内容键或书源址变化) 时门禁外实际停旧播放, 不让旧媒体继续出声。
-     */
-    private suspend fun onContentState(state: BookSessionState) {
-        val previous = mirroredMeta
-        val meta = metaOf(state)
-        if (meta.sameAs(previous)) return
-        mirroredMeta = meta
-        val switched = state.key != acceptedBookKey ||
-            (previous != null && meta.source?.bookSourceUrl != previous.source?.bookSourceUrl)
+    /** 进度变化不重建引擎目录。返回是否需在锁外停止旧媒体。 */
+    private fun onContentState(state: BookSessionState): Boolean {
+        val previous = mirroredState
+        if (previous != null && state.key == previous.key && state.chapters === previous.chapters &&
+            state.source === previous.source && state.inBookshelf == previous.inBookshelf &&
+            state.book.name == previous.book.name && state.book.author == previous.book.author &&
+            state.book.coverUrl == previous.book.coverUrl && state.book.customCoverUrl == previous.book.customCoverUrl &&
+            state.book.totalChapterNum == previous.book.totalChapterNum &&
+            state.book.variable == previous.book.variable
+        ) return false
+        val switched = state.key != acceptedBookKey
         if (state.chapters.isEmpty()) {
-            // 目录尚未装载: 当前书先跟随, 换了书/源仍要停旧播放 (同步等停完后才继续)
             currentBook.value = state.book.sessionCopy()
-            if (switched) stopPlaybackFor(state)
-            return
+            return switched
         }
-        // 门禁内接管 (清旧媒体身份), 再按序同步停旧媒体: 不能被后来请求的新媒体压住或被晚停
-        val adopted = adoptState(state)
-        if (adopted && switched) stopPlaybackFor(state)
+        return adoptState(state) != null && switched
     }
 
     /**
@@ -380,12 +349,13 @@ object AudioPlayShared {
      * 总是取 [playbackSession] 的最新状态: 状态观察与起播落定可能并发, 旧值不得写回镜像;
      * [state] 只作“本次是否仍属当前内容”的核验。
      */
-    private fun adoptState(state: BookSessionState): Boolean {
-        val current = playbackSession()?.state?.value ?: return false
-        if (current.key != state.key) return false
-        mirroredMeta = metaOf(current)
-        adopt(current.workingCopy(), current)
-        return true
+    private fun adoptState(state: BookSessionState): BookLoadResult? {
+        val current = playbackSession()?.state?.value ?: return null
+        if (current.key != state.key || !current.ready) return null
+        val copy = current.workingCopy()
+        mirroredState = current
+        adopt(copy, current)
+        return copy
     }
 
     /** 用会话工作副本接管书籍/目录/来源/在架; 换内容停媒体, 同内容只对齐目录。 */
@@ -448,47 +418,6 @@ object AudioPlayShared {
         durLrc.value = null
     }
 
-    /** 已接管展示签名: 不含进度/位置 (那两项每秒都变, 不能据此重排目录)。 */
-    private class ContentMeta(
-        val key: BookContentKey,
-        val chapters: List<BookChapter>,
-        val name: String,
-        val author: String,
-        val coverUrl: String?,
-        val customCoverUrl: String?,
-        val source: BookSource?,
-        val inBookshelf: Boolean,
-        val totalChapterNum: Int,
-    ) {
-        /**
-         * 章表按引用比较: 会话每次进度变化都不该重建章表。
-         * 书源按实例比较: 同址源编辑换的是新实例, 只比 URL 会吞掉新规则。
-         */
-        fun sameAs(previous: ContentMeta?): Boolean =
-            previous != null &&
-                key == previous.key &&
-                chapters === previous.chapters &&
-                name == previous.name &&
-                author == previous.author &&
-                coverUrl == previous.coverUrl &&
-                customCoverUrl == previous.customCoverUrl &&
-                source === previous.source &&
-                inBookshelf == previous.inBookshelf &&
-                totalChapterNum == previous.totalChapterNum
-    }
-
-    private fun metaOf(state: BookSessionState) = ContentMeta(
-        key = state.key,
-        chapters = state.chapters,
-        name = state.book.name,
-        author = state.book.author,
-        coverUrl = state.book.coverUrl,
-        customCoverUrl = state.book.customCoverUrl,
-        source = state.source,
-        inBookshelf = state.inBookshelf,
-        totalChapterNum = state.book.totalChapterNum,
-    )
-
     /**
      * 仅由 tagged attempt READY 调用: 登记的是发起该媒体的冻结请求, 而不是回调时的全局书/章。
      * 只接受当前目标章的 READY: 切章/重开/目录重排后旧 attempt 的迟到 READY 不认领,
@@ -524,7 +453,9 @@ object AudioPlayShared {
      *
      * @return false = 本次选择被拒绝 (内存与库均未变)
      */
-    suspend fun selectChapter(chapterUrl: String, pos: Int): Boolean {
+    suspend fun selectChapter(selection: ChapterSelection): Boolean {
+        val chapterUrl = selection.chapterUrl
+        val pos = selection.position
         // 门禁内的判断+写库在 IO: 库写会挂起, 不能拿主线程充当持锁段
         val decision: SelectionDecision = withContext(IoDispatcher) {
             progressWriteGate.withLock {
@@ -532,7 +463,7 @@ object AudioPlayShared {
                 val bound = playbackSession() ?: return@withLock null
                 val currentBook = book ?: return@withLock null
                 val key = BookContentKey(currentBook.bookUrl, currentBook.origin)
-                if (bound.state.value.key != key) return@withLock null
+                if (selection.bookKey != key || bound.state.value.key != key) return@withLock null
                 // 目录与章址都取门内的最新值: 不能拿进函数时的旧序号判断同章或施加定位
                 val target = chapterList?.firstOrNull { it.url == chapterUrl } ?: return@withLock null
                 if (target.bookUrl != currentBook.bookUrl) return@withLock null
@@ -545,17 +476,7 @@ object AudioPlayShared {
                 }
                 ChapterProgressStore.writeSelection(currentBook, chapterUrl, pos)
                 if (sameChapter && pos > 0) return@withLock SelectionDecision.SEEK_IN_CHAPTER
-                // 目标章登记: 旧媒体 READY/进度不得再认领, 待装载直链与位置同步落定
-                activeChapterUrl = null
-                readyBookKey = null
-                readyAttempt = null
-                readyChapterUrl = null
-                durChapterIndex = index
-                durChapterPos = pos
-                durChapter = target
-                durPlayUrl = ""
-                book?.durChapterIndex = index
-                book?.durChapterPos = pos
+                setChapterTarget(index, pos)
                 SelectionDecision.RELOAD
             }
         } ?: return false
@@ -600,7 +521,7 @@ object AudioPlayShared {
             durLrc.value = null
             inBookshelf = false
             acceptedBookKey = null
-            mirroredMeta = null
+            mirroredState = null
             currentBook.value = null
             readyBookKey = null
             readyAttempt = null
@@ -966,48 +887,35 @@ object AudioPlayShared {
     fun skipTo(index: Int, startPos: Int = 0): Boolean {
         if (index !in 0..<simulatedChapterSize) return false
         val target = playableIndex(index, step = 1) ?: return false
-        ReadTimeRecorder.flushAll()
-        progressWriteGate.withStateBlocking {
-            stopPlay()
-            // 目标章未就绪: 清活动章身份, 旧 attempt 的迟到 READY 不得再认领
-            activeChapterUrl = null
-            readyBookKey = null
-            readyAttempt = null
-            readyChapterUrl = null
-            durChapterIndex = target
-            durChapterPos = startPos
-            durChapter = chapterList?.getOrNull(target)
-            book?.durChapterPos = startPos
-            book?.durChapterIndex = target
-            durPlayUrl = ""
-        }
-        saveRead()
-        AudioPlayCommanders.get().loadPlayUrl()
+        switchChapter(target, startPos)
         return true
+    }
+
+    /** 所有切章共用的内存提交。旧媒体失去归属，新媒体要等 READY 才能保存进度。 */
+    private fun setChapterTarget(index: Int, pos: Int) {
+        activeChapterUrl = null
+        readyBookKey = null
+        readyAttempt = null
+        readyChapterUrl = null
+        durChapterIndex = index
+        durChapterPos = pos
+        durChapter = chapterList?.getOrNull(index)
+        durPlayUrl = ""
+        book?.durChapterIndex = index
+        book?.durChapterPos = pos
+    }
+
+    private fun switchChapter(index: Int, pos: Int = 0) {
+        ReadTimeRecorder.flushAll()
+        stopPlay()
+        progressWriteGate.withStateBlocking { setChapterTarget(index, pos) }
+        AudioPlayCommanders.get().loadPlayUrl()
     }
 
     fun prev() {
         if (durChapterIndex <= 0) return
         val target = playableIndex(durChapterIndex - 1, step = -1) ?: return
-        ReadTimeRecorder.flushAll()
-        progressWriteGate.withStateBlocking {
-            stopPlay()
-            activeChapterUrl = null
-            readyBookKey = null
-            readyAttempt = null
-            readyChapterUrl = null
-            durChapterIndex = target
-            durChapterPos = 0
-            durChapter = chapterList?.getOrNull(target)
-            durPlayUrl = ""
-            // 同步落到 book (saveRead 是 async 落库): doLoadPlayUrl 的章节作废校验
-            // (chapter.index != book.durChapterIndex) 读 book 即时值, 不同步会误判新章
-            // 作废 → LOADING 残留无限转圈 (对齐 skipTo 的同步写法)
-            book?.durChapterIndex = durChapterIndex
-            book?.durChapterPos = durChapterPos
-        }
-        saveRead()
-        AudioPlayCommanders.get().loadPlayUrl()
+        switchChapter(target)
     }
 
     fun next(): Boolean {
@@ -1026,24 +934,7 @@ object AudioPlayShared {
                 (durChapterIndex + 1) % simulatedChapterSize, step = 1, wrap = true
             ) ?: return false
         }
-        ReadTimeRecorder.flushAll()
-        progressWriteGate.withStateBlocking {
-            stopPlay()
-            activeChapterUrl = null
-            readyBookKey = null
-            readyAttempt = null
-            readyChapterUrl = null
-            durChapterIndex = newIndex
-            durChapterPos = 0
-            durChapter = chapterList?.getOrNull(newIndex)
-            durPlayUrl = ""
-            // 同步落到 book (saveRead 是 async 落库): 同 prev(), 防 doLoadPlayUrl 的
-            // 章节作废校验误判 → LOADING 残留无限转圈 (对齐 skipTo 的同步写法)
-            book?.durChapterIndex = durChapterIndex
-            book?.durChapterPos = durChapterPos
-        }
-        saveRead()
-        AudioPlayCommanders.get().loadPlayUrl()
+        switchChapter(newIndex)
         return true
     }
 
@@ -1069,6 +960,7 @@ object AudioPlayShared {
      */
     fun progressSnapshot(forHandoff: Boolean = false): ChapterProgressSnapshot? =
         progressWriteGate.snapshotBlocking {
+            val attempt = readyAttempt ?: return@snapshotBlocking null
             val key = readyBookKey
             if (key == null || key != acceptedBookKey) return@snapshotBlocking null
             val currentBook = book ?: return@snapshotBlocking null
@@ -1090,7 +982,7 @@ object AudioPlayShared {
                 chapterUrl = chapterUrl,
                 // 交接保存允许已让位; 普通保存还要求活动章未换
                 stillCurrent = {
-                    forHandoff || activeChapterUrl == chapterUrl
+                    forHandoff || (readyAttempt == attempt && acceptedBookKey == key && activeChapterUrl == chapterUrl)
                 },
                 resolveCurrentChapter = {
                     chapterList?.firstOrNull { it.url == chapterUrl }
@@ -1098,6 +990,29 @@ object AudioPlayShared {
                 gate = progressWriteGate,
             )
         }
+
+    /** 只交回本轮脚本实际改动的变量。进度、目录和页面编辑不归停播流程写入。 */
+    fun savePlaybackVariables() {
+        val initial = mirroredState ?: return
+        val current = book ?: return
+        val variable = current.variable
+        if (!initial.inBookshelf || initial.key != acceptedBookKey || variable == initial.book.variable) return
+        saveReadScope.launch {
+            try {
+                val db = AppDbProviders.get()
+                db.runInTransactionSuspending {
+                    val latest = db.bookDao.getBook(initial.key.bookUrl) ?: return@runInTransactionSuspending
+                    if (!latest.isNotShelf && latest.origin == initial.key.origin && latest.variable == initial.book.variable) {
+                        latest.variable = variable
+                        db.bookDao.update(latest)
+                    }
+                }
+            } catch (e: Throwable) {
+                currentCoroutineContext().ensureActive()
+                AppLog.put("保存音频书籍变量失败\n${e.message}", e)
+            }
+        }
+    }
 
     fun saveRead() {
         val snapshot = progressSnapshot() ?: return

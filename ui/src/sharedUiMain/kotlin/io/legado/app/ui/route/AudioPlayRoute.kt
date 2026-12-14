@@ -25,7 +25,6 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import io.legado.app.constant.AppLog
-import io.legado.app.constant.BookType
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Bookmark
@@ -33,7 +32,7 @@ import io.legado.app.help.book.delBookCore
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isMediaDirBook
 import io.legado.app.help.book.isAudio
-import io.legado.app.help.book.removeType
+import io.legado.app.help.book.toggleBookshelfCore
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
@@ -79,6 +78,8 @@ import io.legado.app.ui.root.RouteResultPayload
 import io.legado.app.ui.root.RouteResults
 import io.legado.app.ui.root.ScreenModelStore
 import io.legado.app.ui.root.asBook
+import io.legado.app.ui.root.BookContentKey
+import io.legado.app.ui.root.ChapterSelection
 import io.legado.app.ui.root.contentKey
 import io.legado.app.ui.root.rememberSharedCoverDestinationBinding
 import io.legado.app.ui.root.FileFilter
@@ -123,7 +124,7 @@ fun AudioPlayRoute(
     val state by screenModel.state.collectAsState()
     // 播放器现行书 (换源/编辑后由内容会话镜像更新): 本页入口快照只作兜底
     val playingBook by AudioPlayShared.currentBook.collectAsState()
-    val pageBook = playingBook ?: book
+    val pageBook = playingBook?.takeIf(screenModel::isAcceptedContent) ?: screenModel.pageBook ?: book
     val platform = AudioPlayPlatformProviders.getOrNull()
     val scope = rememberCoroutineScope()
 
@@ -209,7 +210,7 @@ fun AudioPlayRoute(
     // 首次按自身参数执行; 之后每次复用导航都执行 (对照 onNewIntent), 参数相同的再次选择
     // 不能因为值相等被丢掉
     LaunchedEffect(Unit) {
-        acceptTarget(route)
+        if (!screenModel.hasAcceptedRouteContent) acceptTarget(route)
         navigator.newIntentsFor(entry.id).collect { intent -> acceptTarget(intent) }
     }
 
@@ -290,21 +291,21 @@ fun AudioPlayRoute(
     // 不放入书架时的移出确认 (可删源本地书带勾选, 与详情页下架共用同一套)
     var shelfDeleteRequest by remember { mutableStateOf<ShelfDeleteRequest?>(null) }
     // 移出完成: 退出音频页 (完成之后才出栈)
-    val exitAfterRemove: (Boolean?) -> Unit = {
-        AudioPlayShared.inBookshelf = false
-        navigator.pop()
+    val exitAfterRemove: (Boolean?) -> Unit = { result ->
+        if (result == null) navigator.pop()
     }
     // 未入架临时书清理: 只移出记录, 不碰源文件
     val removeSilentlyAndExit: () -> Unit = {
-        scope.launch(IoDispatcher) {
-            runCatching { AudioPlayShared.book?.delBookCore() }
+        val target = pageBook?.sessionCopy()
+        scope.launch {
+            runCatching { withContext(IoDispatcher) { target?.delBookCore() } }
+                .onSuccess { exitAfterRemove(null) }
                 .onFailure { AppLog.put("移出书架失败\n${it.message}", it) }
-            exitAfterRemove(null)
         }
     }
     // 不放入书架: 本地书先按需选是否删源文件再移出; 网文没有源文件可选, 直接移出记录
     val removeFromShelfAndExit: () -> Unit = {
-        val target = AudioPlayShared.book
+        val target = pageBook?.sessionCopy()
         if (target != null && target.isLocal && !target.isMediaDirBook) {
             shelfDeleteRequest = startShelfDelete(target, exitAfterRemove)
         } else {
@@ -549,28 +550,13 @@ fun AudioPlayRoute(
             )
         },
         onOpenToc = toc@{
-            val tocBook = (AudioPlayShared.book ?: pageBook) ?: return@toc
-            // 目录数据由内容会话提供 (页面/播放绑定指向同一份内容), 不再经 IntentData 递目录。
-            // 宽屏面板与窄屏弹窗同一数据源，两个分支不再各自拼装载链。
-            val openToc = {
+            scope.launch {
+                if (!screenModel.ensureChapterList()) return@launch
                 if (sidePanelWidth > 0.dp) {
-                    // 宽屏: 右侧面板 (互斥: 直接覆盖评论面板)
                     panelKind = AudioPlaySidePanelKind.TOC
                 } else {
-                    // 窄屏: 全高底部弹窗 (对照阅读页 ReaderDialogEvent.Toc → TocDialogHost;
-                    // 选章由 onOpenChapter 直接处理)
                     showTocDialog = true
                 }
-            }
-            if (AudioPlayShared.chapterList.isNullOrEmpty()) {
-                // 首次点目录可能早于目录装载完成 (对照原版 initData 的 upBook
-                // 挂起语义: 打开目录前目录必已就绪) → 先用本页目标从会话取齐再开面板/弹窗
-                scope.launch {
-                    screenModel.ensureChapterList(tocBook)
-                    openToc()
-                }
-            } else {
-                openToc()
             }
         },
         onOpenBookSourceEdit = { sourceUrl ->
@@ -621,7 +607,7 @@ fun AudioPlayRoute(
         sidePanelSlot = sidePanelSlot@{ kind ->
             when (kind) {
                 AudioPlaySidePanelKind.TOC -> {
-                    val tocBook = (AudioPlayShared.book ?: pageBook) ?: return@sidePanelSlot
+                    val tocBook = pageBook ?: return@sidePanelSlot
                     TocContent(
                     // 播放器现行书籍优先 (同换源弹窗口径): 换源后 route 快照的 bookUrl 已被删行,
                     // 按它查库只会空白; 进度/totalChapterNum 也停在进页时的旧值 (目录会被截断)
@@ -633,8 +619,9 @@ fun AudioPlayRoute(
                         // 章址不在当前目录即拒绝该次选择, 不退回列表里的旧序号
                         val chapterUrl = chapter?.url
                         if (chapterUrl != null) {
+                            val selection = ChapterSelection(BookContentKey(tocBook.bookUrl, tocBook.origin), chapterUrl, pos)
                             scope.launch {
-                                if (screenModel.selectTocChapter(chapterUrl, pos)) {
+                                if (screenModel.selectTocChapter(selection)) {
                                     panelKind = null
                                 }
                             }
@@ -681,28 +668,18 @@ fun AudioPlayRoute(
 
     // 退出加书架确认弹窗 (对照 Activity.finish alert)
     if (showAddToShelfDialog) {
-        val bookName = AudioPlayShared.book?.name ?: ""
+        val bookName = pageBook?.name.orEmpty()
         AppAlertDialog(
             onDismissRequest = { showAddToShelfDialog = false },
             title = stringResource(Res.string.add_to_bookshelf),
             message = stringResource(Res.string.check_add_bookshelf, bookName),
             okButton = AlertButton(text = stringResource(Res.string.yes)) {
-                // 放入书架: save book + insert chapters + set inBookshelf (对照 Activity okButton)
-                scope.launch(IoDispatcher) {
-                    AudioPlayShared.book?.let { b ->
-                        b.removeType(BookType.notShelf)
-                        val bookDao = AppDbProviders.get().bookDao
-                        if (bookDao.has(b.bookUrl)) {
-                            bookDao.update(b)
-                        } else {
-                            bookDao.insert(b)
-                        }
-                        AudioPlayShared.chapterList?.let { chapters ->
-                            AppDbProviders.get().bookChapterDao.insert(*chapters.toTypedArray())
-                        }
-                        AudioPlayShared.inBookshelf = true
-                    }
-                    navigator.pop(RouteResultPayload.Ok)
+                val target = pageBook?.sessionCopy()
+                scope.launch {
+                    if (target == null) return@launch
+                    runCatching { withContext(IoDispatcher) { target.toggleBookshelfCore(false) } }
+                        .onSuccess { navigator.pop(RouteResultPayload.Ok) }
+                        .onFailure { AppLog.put("加入书架失败\n${it.message}", it, true) }
                 }
             },
             cancelButton = AlertButton(text = stringResource(Res.string.no)) {
@@ -727,7 +704,7 @@ fun AudioPlayRoute(
     // 选章三态 (章节变 → skipTo; 同章不同 pos>0 → adjustProgress; pos=0 → skipTo 重开),
     // 关闭由宿主回调处理)
     if (showTocDialog) {
-        val tocBook = AudioPlayShared.book ?: pageBook
+        val tocBook = pageBook
         if (tocBook != null) {
             TocDialogHost(
             // 同上: 播放器现行书籍优先, 不用进页时的 route 快照
@@ -737,8 +714,9 @@ fun AudioPlayRoute(
                 // 同上: 章址在点击时冻结, 由模型在内容会话目录里核对后写入/定位
                 val chapterUrl = chapter?.url
                 if (chapterUrl != null) {
+                    val selection = ChapterSelection(BookContentKey(tocBook.bookUrl, tocBook.origin), chapterUrl, pos)
                     scope.launch {
-                        if (screenModel.selectTocChapter(chapterUrl, pos)) {
+                        if (screenModel.selectTocChapter(selection)) {
                             showTocDialog = false
                         }
                     }

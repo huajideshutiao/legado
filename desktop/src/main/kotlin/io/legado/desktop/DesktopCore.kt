@@ -409,7 +409,7 @@ object DesktopCore {
             // 注: jsoup clientFactory 亦随 HTTP 层提前, 书源 JS 首次 eval 前网络栈必就绪
             // 3. BackstageWebView (内嵌浏览器引擎: Windows 走系统自带 WebView2 Runtime) —
             //    UI 绑定, 由 :desktop Main.kt 的 registerDesktopSecondaryProviders 注册
-            // 4. 本地书定位器 (独立, 供 BookshelfManagePlatform.deleteLocalBook 用)
+            // 4. 本地书定位器，供文件访问与下架清理使用
             LocalBookLocators.register(JvmLocalBookLocator())
             // 5. CbzFile 相关: ZipFileWrapperFactory (纯 zip, 无重依赖) 在此注册;
             //    BitmapProviders (skia 漫画位图) UI 绑定, 同上由 :desktop 注册

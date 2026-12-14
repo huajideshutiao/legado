@@ -107,10 +107,7 @@ fun BookInfoRoute(
     // Session 换址/换源后本 entry 的冷恢复种子也要跟着变键; 等 UI 拿到已接纳书再写回路由。
     LaunchedEffect(entry.id, state.book?.bookUrl, state.book?.origin) {
         val accepted = state.book ?: return@LaunchedEffect
-        val seed = route.book.asBook()
-        if (accepted.bookUrl != seed.bookUrl || accepted.origin != seed.origin) {
-            navigator.updateBookRef(entry.id, accepted.sessionCopy().toRouteRef())
-        }
+        navigator.updateBookRef(entry.id, accepted.sessionCopy().toRouteRef())
     }
     val scope = rememberCoroutineScope()
     // 本页封面端点的共享身份: 页转场 token 来自发起方 (被点的卡片) 经导航带过来的 entry.sharedToken,
@@ -134,8 +131,11 @@ fun BookInfoRoute(
 
     // 书架结果: null=下架成功 (书已删, 返回), true=已上架, false=失败
     val onShelfResult: (Boolean?) -> Unit = { result ->
-        if (result == null) navigator.pop(RouteResultPayload.Deleted)
-        else screenModel.dispatch(BookInfoUiEvent.UpdateBookshelf(result))
+        when (result) {
+            null -> navigator.pop(RouteResultPayload.Deleted)
+            true -> screenModel.dispatch(BookInfoUiEvent.UpdateBookshelf(true))
+            false -> Toasters.get().toast("书架操作失败")
+        }
     }
 
     fun acceptedBook(): Book = screenModel.currentBook() ?: book
@@ -573,22 +573,15 @@ fun BookInfoRoute(
                             val source =
                                 (result.payload as? RouteResultPayload.BookSourceEdit)?.source
                                     ?: return@collect
-                            screenModel.bookSource = source
                             val session = screenModel.session ?: return@collect
                             val accepted = session.state.value.book
+                            if (source.bookSourceUrl != accepted.origin) return@collect
+                            screenModel.bookSource = source
                             scope.launch {
                                 try {
-                                    val updated = session.updateMetadata(
-                                        BookContentKey(accepted.bookUrl, accepted.origin),
-                                    ) { latest ->
-                                        latest.originName = source.bookSourceName
+                                    session.updateMetadata(BookContentKey(accepted.bookUrl, accepted.origin)) {
+                                        it.originName = source.bookSourceName
                                     }
-                                    screenModel.dispatch(
-                                        BookInfoUiEvent.ShowBook(
-                                            updated,
-                                            screenModel.lastedTitleOf(updated),
-                                        )
-                                    )
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Throwable) {
@@ -810,10 +803,7 @@ fun BookInfoRoute(
                         result.onSuccess { loaded ->
                             // 提交成功后才移交换源会话归属; 失败/取消保留旧归属
                             onBookSourceChangeCommitted(oldBook, loaded.book)
-                            // 成功才换绑定/更新本页冷恢复种子并关闭弹窗; 失败保持原态与弹窗
-                            val accepted = loaded.book
-                            screenModel.bookSource = source
-                            navigator.updateBookRef(entry.id, accepted.sessionCopy().toRouteRef())
+                            // 书源和冷恢复种子由会话观察更新，失败时保留当前书与弹窗。
                             showChangeSourceDialog = false
                         }.onFailure {
                             AppLog.put("换源失败\n${it.message}", it, true)

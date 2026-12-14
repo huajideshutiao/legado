@@ -1,10 +1,13 @@
 package io.legado.app.model.session
 
+import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookLoadResult
 import io.legado.app.help.book.addType
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.removeType
+import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.constant.BookType
 import io.legado.app.ui.root.BookContentKey
 import io.legado.app.ui.root.BookRef
@@ -82,14 +85,42 @@ object BookSessionStore {
             books.remove(from.key)
             bindings.values.filterTo(previous) { it.target === from && it !in previous }
             target.takeReaderFrom(from)
+            from.target = target
             previous.forEach { it.target = target }
             target
         }
         from.stopObserving()
-        if (result != null) destination.accept(result)
+        if (result != null) destination.replaceWith(result)
         previous.forEach { it.follow(destination) }
         if (from !in previous) from.retire()
         return destination
+    }
+
+    /** 本地文件上传后保留同一份目录，只修改最新行的来源。转绑后在书址锁外恢复观察或装载。 */
+    internal suspend fun updateLocalOrigin(book: Book, origin: String) {
+        val key = book.sessionKey
+        val destination = withCatalogWrite(key.bookUrl) {
+            val db = AppDbProviders.get()
+            val saved = db.runInTransactionSuspending {
+                val latest = db.bookDao.getBook(key.bookUrl)
+                check(latest != null && latest.origin == key.origin && latest.isNotShelf == book.isNotShelf) {
+                    "文件已上传，书籍已移除或归属已改变，未修改书架"
+                }
+                latest.origin = origin
+                latest.lastCheckTime = systemCurrentTimeMillis()
+                db.bookDao.update(latest)
+                latest
+            }
+            book.origin = saved.origin
+            book.lastCheckTime = saved.lastCheckTime
+            val session = find(key) ?: return@withCatalogWrite null
+            val current = session.state.value
+            val loaded = if (current.ready) {
+                BookLoadResult(saved.keepSessionFields(current.book), null, current.chapters)
+            } else null
+            move(session, saved, loaded)
+        } ?: return
+        if (destination.state.value.ready) destination.observe() else destination.startLoading()
     }
 
     // 同一书址在数据库只有一行。临时来源不同仍须按这个主键协调目录写。

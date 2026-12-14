@@ -2,8 +2,6 @@ package io.legado.app.model.remote
 
 import io.legado.app.constant.AppPattern.archiveFileRegex
 import io.legado.app.constant.AppPattern.bookFileRegex
-import io.legado.app.constant.BookType
-import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDavShared
@@ -11,7 +9,6 @@ import io.legado.app.lib.webdav.Authorization
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavAuthProvider
 import io.legado.app.lib.webdav.WebDavFile
-import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.fileBook.FileBookProviders
 import io.legado.app.utils.isNetworkAvailable
 import kotlinx.coroutines.runBlocking
@@ -20,15 +17,13 @@ import kotlinx.coroutines.runBlocking
  * WebDav 远程书籍管理 (下沉自 app 端 `model/remote/RemoteBookWebDav.kt`)。
  *
  * Android 专属依赖已换成 KMP 抽象, 行为不变:
- * `FileBook.saveBookFile` → [FileBookProviders]; `book.update()` → [AppDbProviders];
+ * `FileBook.saveBookFile` → [FileBookProviders]，上传后由 [AppWebDavShared] 提交来源。
  * `bookUrl.toUri()` + content scheme 分支 → [uploadLocalBook] expect/actual。
  *
  * # 已上移出本类的部分
  * [getRemoteBook] / [downloadRemoteBook] 的实现现置于共享层 [AppWebDavShared] (四端共用),
  * 本类仅保留 [RemoteBookManager] 的实现位并转发。
- * [upload] 暂留本类: 它走 [uploadLocalBook] 的 content scheme 分支 (读不到就报错),
- * 而共享上传件在取不到文件系统路径时回退 [FileBookProviders.getBookInputStream] (会转去
- * “重新解压/重新下载”), 两者在失败路径上不同; 合并会改变 Android 的失败行为, 故不并。
+ * [upload] 使用本实例的根路径和凭据，通过 [uploadLocalBook] 读取 Android 的 content 引用。
  */
 class RemoteBookWebDav(
     val rootBookUrl: String,
@@ -94,10 +89,7 @@ class RemoteBookWebDav(
     override suspend fun upload(book: Book) = withNetworkCheck {
         val putUrl = "$rootBookUrl${book.originName}"
         webDav(putUrl).uploadLocalBook(book.bookUrl)
-        book.origin = BookType.webDavTag + CustomUrl(putUrl)
-            .putAttribute("serverID", serverID)
-            .toString()
-        AppDbProviders.get().bookDao.update(book)
+        AppWebDavShared.commitUploadedBook(book, putUrl, serverID)
     }
 
     override suspend fun delete(remoteBookUrl: String) = withNetworkCheck {

@@ -594,12 +594,6 @@ class MangaReaderViewModelShared(
         key: BookContentKey,
     ) {
         if (session !== s || acceptedKey != key || st.key != key) return
-        val selection = pendingTocSelection?.takeIf { it.bookKey == key }
-        val locateIndex = pendingLocateIndex
-        val locatePos = pendingLocatePos
-        pendingTocSelection = null
-        pendingLocateIndex = null
-        pendingLocatePos = 0
         var tocChanged = false
         var failure: Throwable? = null
         var openedIndex = -1
@@ -618,6 +612,11 @@ class MangaReaderViewModelShared(
             _book.value = book
             _bookSource.value = st.source?.copy()
             _chapterList.value = chapters
+            val selection = pendingTocSelection?.takeIf { it.bookKey == key }
+            val locateIndex = pendingLocateIndex
+            val locatePos = pendingLocatePos
+            pendingTocSelection = null
+            pendingLocateIndex = null
             when {
                 selection != null -> {
                     val index = chapters.indexOfFirst { it.url == selection.chapterUrl }
@@ -659,7 +658,7 @@ class MangaReaderViewModelShared(
                 chapterChanged = tocChanged
                 openedIndex = _durChapterIndex.value
                 openedPage = abs(_durChapterPos.value)
-            } else if (selection != null) {
+            } else if (selection != null && pendingTocSelection == null && pendingLocateIndex == null) {
                 pendingTocSelection = selection
             }
         }
@@ -668,14 +667,19 @@ class MangaReaderViewModelShared(
             syncSessionFailure(error)
             return
         }
-        if (engineKey != key) return
+        if (engineKey != key || acceptedKey != key) return
         startSessionListener(s)
         publishAcceptedBookRef()
-        // 初始化提交期间又到达的目录选章: 直接施加最新一次, 不让本次初始装载把它盖回去。
+        // 写入初始选章进度期间到达的新定位优先，在同一页只装载最后的目标。
         val newerSelection = pendingTocSelection?.takeIf { it.bookKey == key }
         if (newerSelection != null) {
             pendingTocSelection = null
             processTocSelection(newerSelection)
+            return
+        }
+        pendingLocateIndex?.let { index ->
+            pendingLocateIndex = null
+            applyIndexLocate(index.coerceIn(0, _chapterList.value.lastIndex), pendingLocatePos)
             return
         }
         loadContent()
@@ -739,9 +743,9 @@ class MangaReaderViewModelShared(
         }
         if (!opened) return
         publishAcceptedBookRef()
-        onPositionRequested?.invoke(index, abs(selection.position))
-        // 同章重开: 无条件重新装载当前目标章 (不保留旧章节图片)。
+        // 先清空旧批次，再为新一批图片登记定位，同章重开也不会消耗在旧画面上。
         loadContent()
+        onPositionRequested?.invoke(index, abs(selection.position))
     }
 
     private suspend fun applyIndexLocate(index: Int, pos: Int) {
@@ -1714,21 +1718,16 @@ class MangaReaderViewModelShared(
      * @return true = 已切到目标章 (调用方可按新章发定位请求); false = 章号越界被拒绝
      */
     fun openChapter(index: Int, durChapterPos: Int = 0): Boolean {
-        var claimed = false
-        if (index in 0 until chapterSize) {
-            progressWriteGate.withStateBlocking {
-                activeChapterUrl = null
-                _loadState.value = ChapterLoadState.Loading
-                _durChapterIndex.value = index
-                _durChapterPos.value = durChapterPos * (if (durChapterPos < 0) -1 else 1)
-                claimed = true
-            }
-            if (!claimed) return false
-            saveRead()
-            loadContent()
-            return true
+        if (index !in 0 until chapterSize) return false
+        progressWriteGate.withStateBlocking {
+            activeChapterUrl = null
+            _loadState.value = ChapterLoadState.Loading
+            _durChapterIndex.value = index
+            _durChapterPos.value = abs(durChapterPos)
         }
-        return false
+        saveRead()
+        loadContent()
+        return true
     }
 
     /**

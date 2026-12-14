@@ -786,7 +786,8 @@ fun ReaderRoute(
                     val source =
                         (result.payload as? RouteResultPayload.BookSourceEdit)?.source
                             ?: return@collect
-                    // 直接采用回传的已保存对象 (不再按 origin 查库)
+                    // 换源弹窗也能编辑候选书源，只有当前书源的回执可更新阅读器。
+                    if (source.bookSourceUrl != screenModel.currentBook?.origin) return@collect
                     screenModel.viewModel.upBookSource(source)
                     menuController.state.refresh()
                 }

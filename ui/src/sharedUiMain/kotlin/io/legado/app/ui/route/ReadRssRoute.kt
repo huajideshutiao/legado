@@ -123,8 +123,7 @@ fun ReadRssRoute(
     var showShell by remember { mutableStateOf(!desktopDirect) }
     var rssWindowOpened by remember { mutableStateOf(false) }
 
-    // 首装/重装: 目标会话统一装载 (已装载复用同一结果)。失败只记日志并沿既有错误通道提示,
-    // 仍按当前已接纳态尝试加载正文 (对照原版 upBook 失败回退后继续)。
+    // 首装失败后保留错误，下一次显式刷新才重试。订阅简介不依赖目录。
     // ensureLoaded=false = 会话已成功换源 (key 变), 只切换实际内容, 不重新拉取/不再迁移。
     suspend fun acceptContent(
         target: BookSession,
@@ -142,7 +141,13 @@ fun ReadRssRoute(
                 throw e
             } catch (e: Throwable) {
                 AppLog.put("装载 RSS 书籍失败\n${e.message}", e)
-                screenModel.dispatch(ReadRssUiEvent.LoadError(e.message ?: "加载失败", null))
+                val snapshot = target.state.value
+                if (snapshot.chapters.isEmpty() &&
+                    (snapshot.book.originName != "RSS" || snapshot.book.intro.isNullOrBlank())
+                ) {
+                    screenModel.dispatch(ReadRssUiEvent.LoadError(e.message ?: "加载失败", null))
+                    return
+                }
             }
         }
         // 初始化完成后读最新已接纳态 (装载期间的状态变更以它为准); 完整目录只取这一份
@@ -422,7 +427,7 @@ fun ReadRssRoute(
         // 请求身份由共享 VM 持有: 网页加载身份与当前已接受动作不一致 (选篇在途/失败/未就绪)
         // 时提交当前选篇的新刷新动作; 不再用页面状态里的文章拼加载参数。
         if (config == null || config.loadId != shared.acceptedLoadId) {
-            shared.refresh()
+            if (!shared.refresh()) scope.launch { acceptContent(screenModel.session, ensureLoaded = true) }
             return
         }
         val article = state.currArticle

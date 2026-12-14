@@ -563,7 +563,6 @@ class VideoPlayScreenModel : ScreenModel {
                 shared.progressGate().withLockBlocking {
                     acceptedTarget = target
                     acceptedIdentity = identity
-                    acceptedIsSearchBook = false
                 }
             }
         }
@@ -624,10 +623,6 @@ class VideoPlayScreenModel : ScreenModel {
 
     private var acceptedIdentity: ContentIdentity? = null
 
-    /** 接纳目标的书是否来自搜索/发现列表 (重试装载用同一来源对账口径)。 */
-    private var acceptedIsSearchBook = false
-
-
     /**
      * 本模型是否已经接纳过路由目标。
      *
@@ -672,7 +667,6 @@ class VideoPlayScreenModel : ScreenModel {
         target: VideoPlayTarget,
         chapterIndex: Int?,
         chapterPos: Int?,
-        isSearchBook: Boolean,
         tocSelection: ChapterSelection?,
     ) {
         val identity = identityOf(target)
@@ -682,7 +676,7 @@ class VideoPlayScreenModel : ScreenModel {
         }
         val previous = acceptedIdentity
         if (previous == null || !previous.sameContent(identity)) {
-            fullAccept(target, identity, locate, isSearchBook, selection)
+            fullAccept(target, identity, locate, selection)
             return
         }
         // 同一份内容: 标题变化只更新显示
@@ -736,12 +730,10 @@ class VideoPlayScreenModel : ScreenModel {
         target: VideoPlayTarget,
         identity: ContentIdentity,
         locate: ChapterLocate?,
-        isSearchBook: Boolean,
         tocSelection: ChapterSelection?,
     ) {
         shared.progressGate().withLockBlocking {
             acceptedTarget = target
-            acceptedIsSearchBook = isSearchBook
             acceptedIdentity = identity
         }
         // 只作废属于旧目标的待发小窗意图 (SPI 已交入、归新目标的新 token 保留)
@@ -751,7 +743,6 @@ class VideoPlayScreenModel : ScreenModel {
         // 装载编排全部交给共享引擎: 旧内容退休/旧进度落库后才卸媒体并发布新目标加载态。
         shared.acceptTarget(
             target = target,
-            isSearchBook = isSearchBook,
             startChapterIndex = locate?.chapterIndex,
             startChapterPos = locate?.chapterPos ?: 0,
             tocSelection = tocSelection,

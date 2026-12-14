@@ -24,16 +24,7 @@ object HeadlessAudioPlay {
 
     suspend fun start(book: Book): Boolean {
         val ref = book.toRouteRef()
-        // 进程内已有同书已接纳目标: 直接续播/重拉 (服务未运行时 loadPlayUrl 会重启服务)
-        if (AudioPlayShared.acceptedIdentity == ref.contentKey &&
-            !AudioPlayShared.chapterList.isNullOrEmpty()
-        ) {
-            // 绑定可能已随会话/页面释放: 起播前按当前目标确认接通
-            AudioPlayShared.ensurePlaybackBinding()
-            AudioPlayShared.loadOrUpPlayUrl()
-            return true
-        }
-        // 先接: 登记内容会话并装载目录 (失败抛出, 取消必须重抛)
+        // 页面与无头入口共用同一装载和失败处理，不能仅凭上次的内存目录认定仍在播放。
         val payload = try {
             AudioPlayShared.openPlayback(ref)
         } catch (e: CancellationException) {
@@ -52,8 +43,8 @@ object HeadlessAudioPlay {
             AppLog.put("无头有声书: ${payload.book.name} 目录为空")
             return false
         }
-        // 后放: 页面可能并发退出并释放了绑定, 起播前再按当前目标确认接通 (同书复用已装载目标)
-        AudioPlayShared.ensurePlaybackBinding()
+        val current = AudioPlayShared.playbackSession()?.state?.value ?: return false
+        if (current.key != AudioPlayShared.acceptedIdentity || current.key != ref.contentKey) return false
         AudioPlayShared.loadOrUpPlayUrl()
         return true
     }

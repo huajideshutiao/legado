@@ -77,7 +77,7 @@ object RssHelp {
      * 不在此分步写库; 传可写副本, 不改会话只读书籍状态。
      */
     suspend fun removeFromBookshelf(book: Book) {
-        book.toggleBookshelfCore(inBookshelf = true)
+        check(book.toggleBookshelfCore(inBookshelf = true) != false) { "书籍已移除或归属已改变" }
     }
 
     /**

@@ -4,6 +4,7 @@ import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDbProviders
+import io.legado.app.data.readSnapshot
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
@@ -28,6 +29,7 @@ import io.legado.app.model.CacheBookShared.processScope
 import io.legado.app.model.CacheBookShared.startProcessJob
 import io.legado.app.model.analyzeRule.AnalyzeRuleFactories
 import io.legado.app.model.analyzeRule.AnalyzeUrlFactories
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.model.video.VideoMediaParser
 import io.legado.app.model.webBook.WebBook.getContentAwait
 import io.legado.app.model.webBook.WebBook.getBookInfoAwait
@@ -152,18 +154,12 @@ object CacheBookShared {
     /**
      * 按 bookUrl 获取或创建 [CacheBookModelShared] (对照 app 端 CacheBook.getOrCreate(bookUrl))。
      *
-     * 本地书的内容即源文件, 不需要预下载: 已有模型在锁内按模型里的书判定并直接返回 null,
-     * 零额外查库; 模型未命中时才查书, 本地书同样不建模型也不查书源。
+     * 书址不变时来源也可能已切换。按库里的实际来源复用下载模型，本地书无需缓存。
      *
      * @param bookUrl 书籍唯一标识
      * @return 本地书、书籍无书源或不存在时返回 null
      */
     suspend fun getOrCreate(bookUrl: String): CacheBookModelShared? {
-        synchronized(lock) {
-            cacheBookMap[bookUrl]?.let {
-                return if (it.book.isLocal) null else it
-            }
-        }
         val book = AppDbProviders.get().bookDao.getBook(bookUrl) ?: return null
         if (book.isLocal) return null
         val bookSource =
@@ -175,7 +171,7 @@ object CacheBookShared {
      * 入队一段章节的缓存下载 (app 服务 / 桌面与 iOS 鸿蒙启动器的缓存入口共用)。
      *
      * 流程: 取模型 → 目录保障 [CacheBookModelShared.ensureToc] → 章节范围收敛到
-     * [Book.lastChapterIndex] → 内存目录快照兜底 → 入队。
+     * [Book.lastChapterIndex] → 入队。
      *
      * 目录保障失败时 [CacheBookModelShared.ensureToc] 已自行把该书的下载任务移出, 调用方
      * 只需放弃本次入队。
@@ -209,14 +205,10 @@ object CacheBookShared {
             min(end, book.lastChapterIndex)
         }
         if (start > actualEnd) {
+            cacheBook.setLoading(false)
             val msg = "缓存范围无效: 起始章节 ${start + 1} 晚于结束章节 ${actualEnd + 1}"
             AppLog.put(msg, toast = true)
             return false
-        }
-        if (cacheBook.chapterList == null) {
-            // 整本缓存不经过阅读页, 下一章地址要用的内存目录快照在这里从库兜底;
-            // 必须在 ensureToc 之后读 (目录原本为空时那一步刚把章节写进库)
-            cacheBook.chapterList = AppDbProviders.get().bookChapterDao.getChapterList(bookUrl)
         }
         cacheBook.addDownload(start, actualEnd)
         return true
@@ -230,18 +222,20 @@ object CacheBookShared {
      * @param bookSource 书源 (存在时更新, 书源可能会变化, 必须更新)
      * @param book 书籍
      */
-    fun getOrCreate(bookSource: BookSource, book: Book): CacheBookModelShared = synchronized(lock) {
-        updateBookSource(bookSource)
-        var cacheBook = cacheBookMap[book.bookUrl]
-        if (cacheBook != null) {
-            //存在时更新,书源可能会变化,必须更新
-            cacheBook.bookSource = bookSource
-            cacheBook.book = book
-            return cacheBook
+    fun getOrCreate(bookSource: BookSource, book: Book): CacheBookModelShared {
+        val (current, previous) = synchronized(lock) {
+            updateBookSource(bookSource)
+            val old = cacheBookMap[book.bookUrl]
+            if (old != null && old.book.origin == book.origin) {
+                old.book = book
+                return old
+            }
+            val model = CacheBookModelShared(bookSource, book)
+            cacheBookMapRef.casUpdate { it + (book.bookUrl to model) }
+            model to old
         }
-        cacheBook = CacheBookModelShared(bookSource, book)
-        cacheBookMapRef.casUpdate { it + (book.bookUrl to cacheBook) }
-        return cacheBook
+        previous?.stop()
+        return current
     }
 
     /** 同源书源更新 (对照 app 端 CacheBook.updateBookSource) */
@@ -389,8 +383,7 @@ object CacheBookShared {
         /**
          * 内存目录快照, 供下载时取下一章地址 (部分书源依赖 nextChapterUrl)。
          *
-         * 阅读页取到模型后注入已加载的目录; 缓存入口由 [CacheBookShared.enqueueDownload]
-         * 从库兜底加载。
+         * 阅读页注入已加载的目录，整本缓存由 [ensureToc] 同步书籍和目录。
          */
         var chapterList: List<BookChapter>? = null
 
@@ -428,14 +421,14 @@ object CacheBookShared {
                 onDownloadSet.isEmpty() && retryingCount == 0
         }
 
-        fun setLoading() = synchronized(lock) {
-            isLoading = true
+        fun setLoading(loading: Boolean) = synchronized(lock) {
+            isLoading = loading
         }
 
         /**
          * 缓存前的目录保障 (对照 app 端 CacheBookService.addDownloadData 的目录为空分支):
          * 章节为空时先拉详情页补全目录地址, 再经 [BookChapterLoader.fetchCatalog] 取目录;
-         * 只在库目录仍为空时由 [BookChapterLoader.commitCatalog] 统一提交 (onlyIfEmpty),
+         * 只在库目录仍为空时由 [BookChapterLoader.commit] 统一提交 (onlyIfEmpty),
          * 不覆盖等待期间其他流程已写入的目录/元数据。
          *
          * 失败时本方法自行收尾 ([failToc]): 复位加载中标记并把模型移出下载池, 各端调用点
@@ -444,57 +437,53 @@ object CacheBookShared {
          * @return false=拉取失败 (该书的下载任务已在收尾中移除)
          */
         suspend fun ensureToc(): Boolean {
-            val chapterCount = AppDbProviders.get().bookChapterDao.getChapterCount(book.bookUrl)
-            if (chapterCount > 0) return true
-            setLoading()
+            val original = book.sessionCopy()
+            // null 表示请求的归属已失效，不能再用原来源补载。
+            suspend fun useStoredCatalog(): Boolean? = AppDbProviders.get().readSnapshot {
+                val stored = bookDao.getBook(original.bookUrl)
+                if (stored == null || stored.origin != original.origin) return@readSnapshot null
+                val chapters = bookChapterDao.getChapterList(stored.bookUrl)
+                if (chapters.isEmpty()) return@readSnapshot false
+                book = stored.apply { totalChapterNum = chapters.size }
+                chapterList = chapters
+                true
+            }
+            setLoading(true)
             try {
+                if (useStoredCatalog() ?: return failToc()) return true
                 tocEnsureMutex.withLock {
-                    val name = book.name
-                    val oldBook = book.copy()
-                    var updateInfo = false
-                    if (book.tocUrl.isEmpty()) {
-                        try {
-                            getBookInfoAwait(bookSource, book)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            book.lastCheckTime = systemCurrentTimeMillis()
-                            AppDbProviders.get().bookDao.updateLastCheckTime(
-                                book.bookUrl,
-                                book.lastCheckTime,
-                                book.totalChapterNum
-                            )
-                            AppLog.put("《$name》目录为空且加载详情页失败\n${e.message}", e, false)
-                            return failToc()
-                        }
-                        updateInfo = true
-                    }
+                    if (useStoredCatalog() ?: return failToc()) return true
+                    val name = original.name
+                    val source = bookSource
+                    val candidate = original.sessionCopy()
+                    val updateInfo = candidate.tocUrl.isEmpty()
+                    var fetchingToc = false
                     val toc = try {
-                        BookChapterLoader.fetchCatalog(book, bookSource)
+                        if (updateInfo) getBookInfoAwait(source, candidate)
+                        fetchingToc = true
+                        BookChapterLoader.fetchCatalog(candidate, source)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
-                        if (book.totalChapterNum > 0) {
-                            book.totalChapterNum = 0
-                        }
-                        book.lastCheckTime = systemCurrentTimeMillis()
+                        currentCoroutineContext().ensureActive()
                         AppDbProviders.get().bookDao.updateLastCheckTime(
-                            book.bookUrl,
-                            book.lastCheckTime,
-                            book.totalChapterNum
+                            original.bookUrl, original.origin, systemCurrentTimeMillis(), clearCount = fetchingToc,
                         )
-                        AppLog.put("《$name》目录为空且加载目录失败\n${e.message}", e, false)
+                        val stage = if (fetchingToc) "目录" else "详情页"
+                        AppLog.put("《$name》目录为空且加载${stage}失败\n${e.message}", e, false)
                         return failToc()
                     }
                     try {
-                        BookChapterLoader.commitCatalog(
-                            oldBook = oldBook,
-                            book = book,
+                        val committed = BookChapterLoader.commit(
+                            oldBook = original,
+                            book = candidate,
                             chapters = toc,
                             updateInfo = updateInfo,
-                            source = bookSource,
+                            source = source,
                             onlyIfEmpty = true,
                         )
+                        book = committed.book.sessionCopy()
+                        chapterList = committed.chapterList.map { it.copy() }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {

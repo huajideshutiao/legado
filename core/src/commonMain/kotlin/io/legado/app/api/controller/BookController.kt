@@ -5,6 +5,7 @@ import io.legado.app.api.controller.BookController.getImg
 import io.legado.app.api.controller.ReadBookStateProviders.getOrNull
 import io.legado.app.constant.BookType
 import io.legado.app.data.AppDbProviders
+import io.legado.app.data.readSnapshot
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.BookSource
@@ -287,12 +288,10 @@ object BookController {
         }
         val requestedOrigin = parameters["origin"]?.firstOrNull()?.takeIf { it.isNotBlank() }
         val cached = catalogMutationMutex.withLock {
-            val book = AppDbProviders.get().bookDao.getBook(bookUrl)
-            if (book == null || (requestedOrigin != null && book.origin != requestedOrigin)) {
-                null
-            } else {
-                AppDbProviders.get().bookChapterDao.getChapterList(bookUrl)
-                    .takeIf { it.isNotEmpty() }
+            AppDbProviders.get().readSnapshot {
+                val book = bookDao.getBook(bookUrl)
+                if (book == null || (requestedOrigin != null && book.origin != requestedOrigin)) null
+                else bookChapterDao.getChapterList(bookUrl).takeIf { it.isNotEmpty() }
             }
         }
         return if (cached != null) returnData.setData(cached) else refreshToc(parameters)

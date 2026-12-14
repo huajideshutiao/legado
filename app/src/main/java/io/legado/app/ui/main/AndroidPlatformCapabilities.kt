@@ -970,8 +970,6 @@ class AndroidPlatformCapabilities(
                     ?: throw NoStackTraceException("未配置webDav")
                 AndroidDirAuthorizations.ensureBookFileUsage(book)
                 bookWebDav.upload(book)
-                book.lastCheckTime = System.currentTimeMillis()
-                book.save()
                 activity.runOnUiThread {
                     activity.toastOnUi("上传成功")
                     success?.invoke()

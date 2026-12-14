@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.searchContent
 
 import io.legado.app.data.AppDbProviders
+import io.legado.app.data.readSnapshot
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.model.session.BookSessionStore
@@ -180,7 +181,11 @@ class SearchContentViewModelShared(
         val allResults = mutableListOf<SearchResult>()
         val isLocalBook = book.isLocal
         val chapters = session?.chapters?.takeIf { it.isNotEmpty() }?.map { it.copy() }
-            ?: appDb.bookChapterDao.getChapterList(bookUrl)
+            ?: appDb.readSnapshot {
+                if (bookDao.getBook(book.bookUrl)?.origin == book.origin) {
+                    bookChapterDao.getChapterList(book.bookUrl)
+                } else emptyList()
+            }
         chapters.forEach { chapter ->
             currentCoroutineContext().ensureActive()
             val results = if (isLocalBook || cachedChapterNames.contains(chapter.getFileName())) {

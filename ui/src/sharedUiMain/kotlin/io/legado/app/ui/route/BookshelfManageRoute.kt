@@ -285,7 +285,9 @@ fun BookshelfManageRoute(
                     screenModel = screenModel,
                     scope = scope,
                     labels = labels,
-                    onDeleteSelection = { deleteTarget = DeleteTarget.Selection },
+                    onDeleteSelection = {
+                        deleteTarget = DeleteTarget(screenModel.selection().map { it.copy() }, showCheckbox = true)
+                    },
                     onAddToGroup = {
                         selectingGroupId = 0L
                         groupSelectTarget = GroupSelectTarget.AddSelection
@@ -322,7 +324,9 @@ fun BookshelfManageRoute(
             // 缓存进度文案: 读 VM.cacheChapterCount (对照 app 端 cacheInfo)
             onCacheInfo = { book -> cacheInfo(book, manageVm, labels) },
             // 单项删除: 弹确认对话框
-            onDeleteBook = { book -> deleteTarget = DeleteTarget.Single(book) },
+            onDeleteBook = { book ->
+                deleteTarget = DeleteTarget(listOf(book.copy()), book.canDeleteLocalSourceFile())
+            },
             // 单项改分组: 弹分组选择对话框
             onEditGroup = { book ->
                 selectingGroupId = book.group
@@ -457,17 +461,13 @@ fun BookshelfManageRoute(
     deleteTarget?.let { target ->
         // 单项: 只有能删本地源文件的书显示勾选 (远端引用书无本机源文件, 媒体/漫画目录书
         // 绝不删目录); 批量恒显示 (原版语义), 媒体目录书在删除执行时逐本过滤, 不改显示口径
-        val showCheckbox = when (target) {
-            is DeleteTarget.Single -> target.book.canDeleteLocalSourceFile()
-            DeleteTarget.Selection -> true
-        }
         DeleteConfirmDialog(
-            showCheckbox = showCheckbox,
+            showCheckbox = target.showCheckbox,
             initialDeleteOriginal = platform.getDeleteBookOriginal(),
             onConfirm = { deleteOriginal ->
                 // 对照 app alertDelSelection / deleteBook: 持久化 deleteBookOriginal 偏好
                 platform.setDeleteBookOriginal(deleteOriginal)
-                handleDelete(target, deleteOriginal, manageVm, screenModel)
+                manageVm.deleteBook(target.books, deleteOriginal)
                 deleteTarget = null
             },
             onDismiss = { deleteTarget = null },
@@ -750,21 +750,6 @@ private fun handleGroupSelect(
     }
 }
 
-/** 处理删除确认 (对照 app 端 deleteBook / alertDelSelection) */
-private fun handleDelete(
-    target: DeleteTarget,
-    deleteOriginal: Boolean,
-    manageVm: BookshelfManageViewModelShared,
-    screenModel: BookshelfManageScreenModel,
-) {
-    val books = when (target) {
-        is DeleteTarget.Single -> listOf(target.book)
-        DeleteTarget.Selection -> screenModel.selection()
-    }
-    if (books.isEmpty()) return
-    manageVm.deleteBook(books, deleteOriginal)
-}
-
 // ---- 对话框状态类型 ----
 
 /** 分组选择对话框模式 (对照 app 端 selectGroup requestCode 区分) */
@@ -779,8 +764,5 @@ private sealed class GroupSelectTarget {
     data class EditSingle(val book: Book) : GroupSelectTarget()
 }
 
-/** 删除确认对话框目标 */
-private sealed class DeleteTarget {
-    data class Single(val book: Book) : DeleteTarget()
-    object Selection : DeleteTarget()
-}
+/** 打开确认框时固定书籍和来源，避免列表刷新替换待删除的记录。 */
+private data class DeleteTarget(val books: List<Book>, val showCheckbox: Boolean)

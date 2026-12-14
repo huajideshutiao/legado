@@ -276,20 +276,18 @@ suspend fun Book.toggleBookshelfCore(
     val appDb = AppDbProviders.get()
     return BookSessionStore.withCatalogWrite(bookUrl) {
         if (inBookshelf) {
-            appDb.runInTransactionSuspending {
+            val removed = appDb.runInTransactionSuspending {
                 val latest = appDb.bookDao.getBook(bookUrl)
-                // 只删除库中仍是同一书址、同一来源且同一种在架状态的行;
-                // 临时书清理不会命中同书址的正式行或异源行。
-                if (latest != null && latest.origin == origin &&
-                    latest.isNotShelf == isNotShelf
-                ) {
-                    appDb.bookChapterDao.delByBook(bookUrl)
-                    appDb.bookDao.delete(latest)
+                    ?: return@runInTransactionSuspending this@toggleBookshelfCore.takeIf { it.isNotShelf }
+                if (latest.origin != origin || latest.isNotShelf != isNotShelf) {
+                    return@runInTransactionSuspending null
                 }
-            }
-            // 临时书清理不是书架状态变化; 在架书下架成功后才通知会话
-            if (!isNotShelf) {
-                BookSessionStore.shelfChanged(this, null, false)
+                appDb.bookChapterDao.delByBook(bookUrl)
+                appDb.bookDao.delete(latest)
+                latest
+            } ?: return@withCatalogWrite false
+            if (!removed.isNotShelf) {
+                BookSessionStore.shelfChanged(removed, null, false)
             }
             null
         } else {
@@ -355,14 +353,17 @@ suspend fun Book.requireNoConflictingShelfBook() {
  *
  * 正式记录/章节只在库中仍是同书址、同来源的在架行时由 [toggleBookshelfCore] 删除;
  * 临时书清理最多删同书址同来源的临时残留行, 不删正式记录, 也不删异源记录,
- * 其余只做内存 notShelf 标记与既有缓存/原件处理。
+ * 普通临时书可以没有库行。来源或归属已改变时，记录、缓存与原件都不动。
  *
  * 本地书源文件删不掉时抛 [LocalBookSourceFileDeleteException], 供调用方如实提示。
  * 是否删源文件按 [canDeleteLocalSourceFile] 与勾选判定: 远端 bookUrl 只清应用缓存/封面,
  * 不发远端删除; 本地 bookUrl (含已下载的 WebDav 副本) 尊重用户勾选。
  */
 suspend fun Book.delBookCore(deleteOriginal: Boolean = false) {
-    toggleBookshelfCore(inBookshelf = true)
+    if (toggleBookshelfCore(inBookshelf = true) == false) {
+        if (isNotShelf && !deleteOriginal) return
+        error("书籍已移除或归属已改变")
+    }
     // 对照 Book.delete(): 删库后内存对象要标记回临时书
     addType(BookType.notShelf)
     if (!isLocal) return

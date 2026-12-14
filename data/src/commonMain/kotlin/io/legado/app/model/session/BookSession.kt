@@ -1,11 +1,10 @@
 package io.legado.app.model.session
 
-import androidx.room3.deferredTransaction
-import androidx.room3.useReaderConnection
 import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDatabaseProviders
 import io.legado.app.data.AppDbProviders
+import io.legado.app.data.readSnapshot
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
@@ -97,6 +96,17 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
         )
     }
 
+    /** 外部转入的完整结果取代目标原有的装载，旧请求不能排队覆盖本次提交。 */
+    internal fun replaceWith(result: BookLoadResult) {
+        val previous = synchronized(tasks) {
+            val old = running
+            running = null
+            accept(result)
+            old
+        }
+        previous?.cancel()
+    }
+
     internal fun close() = scope.cancel()
 
     /** 连续换源时中间书可能只有转接过来的持有者，不能取消正在返回成功结果的任务。 */
@@ -134,24 +144,21 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
                     BookSessionStore.withCatalogWrite(key.bookUrl) {
                         currentCoroutineContext().ensureActive()
                         val before = state.value
-                        val db = AppDbProviders.get()
-                        val fresh = room.useReaderConnection { connection ->
-                            connection.deferredTransaction {
-                                val row = db.bookDao.getBook(key.bookUrl)
-                                val shelf = row?.takeIf { it.origin == key.origin && !it.isNotShelf }
-                                val book = when {
-                                    shelf != null -> shelf.keepSessionFields(before.book)
-                                    before.inBookshelf -> before.book.sessionCopy().apply { addType(BookType.notShelf) }
-                                    else -> before.book
-                                }
-                                val source = if ("book_sources" in tables && !book.isLocal) {
-                                    db.bookSourceDao.getBookSource(key.origin)
-                                } else before.source
-                                val list = if (shelf != null && ("chapters" in tables || !before.inBookshelf)) {
-                                    db.bookChapterDao.getChapterList(key.bookUrl)
-                                } else before.chapters
-                                before.copy(book = book, source = source, chapters = list)
+                        val fresh = AppDbProviders.get().readSnapshot {
+                            val row = bookDao.getBook(key.bookUrl)
+                            val shelf = row?.takeIf { it.origin == key.origin && !it.isNotShelf }
+                            val book = when {
+                                shelf != null -> shelf.keepSessionFields(before.book)
+                                before.inBookshelf -> before.book.sessionCopy().apply { addType(BookType.notShelf) }
+                                else -> before.book
                             }
+                            val source = if ("book_sources" in tables && !book.isLocal) {
+                                bookSourceDao.getBookSource(key.origin)
+                            } else before.source
+                            val list = if (shelf != null && ("chapters" in tables || !before.inBookshelf)) {
+                                bookChapterDao.getChapterList(key.bookUrl)
+                            } else before.chapters
+                            before.copy(book = book, source = source, chapters = list)
                         }
                         currentCoroutineContext().ensureActive()
                         update { current ->
@@ -214,7 +221,7 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
         return next
     }
 
-    private fun startLoading() = request(Change.Load) { load(refresh = false) }
+    internal fun startLoading() = request(Change.Load) { load(refresh = false) }
 
     suspend fun ensureLoaded(): BookLoadResult = awaitLoaded().workingCopy()
 
@@ -234,7 +241,7 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
                 task = next
             }
         }
-        if (target !== this) return target.awaitLoaded().also { mutable.value = it }
+        if (target !== this) return target.awaitLoaded()
         val snapshot = state.value
         if (!snapshot.ready) throw snapshot.error ?: IllegalStateException("目录未装载")
         return snapshot
@@ -260,17 +267,28 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
         forceMediaDirReload: Boolean = false,
         prepare: suspend (Book) -> Unit = {},
     ) {
-        val initial = state.value.book.sessionCopy()
-        val resolved = BookChapterLoader.resolveShelfBook(initial, search)
+        val seed = state.value.book.sessionCopy()
+        val initial = AppDbProviders.get().readSnapshot {
+            val resolved = BookChapterLoader.resolveShelfBook(seed, search)
+            val source = if (resolved.isLocal) null else bookSourceDao.getBookSource(resolved.origin)
+            val reuse = resolved.sessionKey == key && !resolved.isNotShelf && !resolved.isWebFile && when {
+                resolved.isMediaDirBook -> !forceMediaDirReload
+                resolved.isLocal -> resolved.totalChapterNum > 0
+                source == null -> !refresh
+                else -> !refresh && resolved.tocUrl.isNotEmpty() && resolved.totalChapterNum > 0
+            }
+            BookLoadResult(resolved, source, if (reuse) bookChapterDao.getChapterList(key.bookUrl) else emptyList())
+        }
+        currentCoroutineContext().ensureActive()
+        val resolved = initial.book
         if (resolved.sessionKey != key) {
             BookSessionStore.move(this, resolved).awaitLoaded()
             return
         }
         val book = resolved.sessionCopy()
-        val db = AppDbProviders.get()
-        val source = if (book.isLocal) null else db.bookSourceDao.getBookSource(book.origin)
-            ?: throw MissingSource(book.origin)
-        if (!refresh) update { it.copy(book = resolved, source = source?.copy()) }
+        val source = initial.source
+        if (!book.isLocal && source == null && initial.chapterList.isEmpty()) throw MissingSource(book.origin)
+        if (!refresh) update { if (it.ready) it else it.copy(book = resolved, source = source?.copy()) }
         prepare(book)
         if (book.isRss && book.tocUrl.isEmpty()) book.tocUrl = book.bookUrl
         val oldToc = book.tocUrl
@@ -290,20 +308,18 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
                 }
             }
         }
-        if (book.isWebFile) {
-            accept(BookLoadResult(book, source, emptyList()))
-            observe()
-            return
-        }
-        val cached = if (!book.isNotShelf && book.sessionKey == key && when {
-                book.isMediaDirBook -> !forceMediaDirReload
-                book.isLocal -> oldToc == book.tocUrl && book.totalChapterNum > 0
-                else -> !refresh && !needInfo && book.totalChapterNum > 0
-            }) db.bookChapterDao.getChapterList(book.bookUrl) else emptyList()
-        if (cached.isNotEmpty()) {
-            accept(BookLoadResult(book, source, cached))
+        currentCoroutineContext().ensureActive()
+        val cached = initial.chapterList.takeIf {
+            book.sessionKey == key && (!book.isLocal || book.isMediaDirBook || oldToc == book.tocUrl)
+        }.orEmpty()
+        if (book.isWebFile || cached.isNotEmpty()) {
+            BookSessionStore.withCatalogWrite(key.bookUrl) {
+                currentCoroutineContext().ensureActive()
+                if (target !== this) throw CancellationException("书籍已切换")
+                if (refresh || !state.value.ready) accept(BookLoadResult(book, source, cached))
+            }
         } else {
-            if (!refresh && book.sessionKey == key) update { it.copy(book = book.sessionCopy()) }
+            if (!refresh && book.sessionKey == key) update { if (it.ready) it else it.copy(book = book.sessionCopy()) }
             val chapters = BookChapterLoader.fetchCatalog(book, source, runPreUpdateJs || !needInfo || !book.isNotShelf)
             BookChapterLoader.commit(
                 resolved, book, chapters, source, this,
@@ -361,12 +377,14 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
     suspend fun changeSource(source: BookSource, book: Book, chapters: List<BookChapter>): BookLoadResult {
         if (target !== this) return target.changeSource(source, book, chapters)
         check(chapters.isNotEmpty()) { "目录为空" }
+        var accepted: BookLoadResult? = null
         request(Change.Source) {
             val old = BookChapterLoader.resolveShelfBook(state.value.book, search)
-            BookChapterLoader.commit(old, book.sessionCopy(), chapters, source, this, Change.Source)
+            accepted = BookChapterLoader.commit(old, book.sessionCopy(), chapters, source, this, Change.Source)
             postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
         }?.await()
-        return target.state.value.workingCopy()
+        val result = checkNotNull(accepted)
+        return BookSessionState(result.book, result.source, result.chapterList).workingCopy()
     }
 
     /** 只改指定元数据，避免保存页面旧快照时覆盖进度、目录和其他编辑。 */

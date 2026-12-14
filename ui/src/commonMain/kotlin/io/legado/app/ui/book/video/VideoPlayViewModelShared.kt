@@ -398,7 +398,6 @@ class VideoPlayViewModelShared(
      */
     fun acceptTarget(
         target: VideoPlayTarget,
-        isSearchBook: Boolean,
         startChapterIndex: Int? = null,
         startChapterPos: Int = 0,
         tocSelection: ChapterSelection? = null,
@@ -414,6 +413,14 @@ class VideoPlayViewModelShared(
         oldStateJob?.cancel()
         val retired = retireContentTasks()
         val epoch = contentEpoch
+        // 后续导航可能在旧任务收尾或首装等待期间到达。先登记目标，禁止使用旧目录。
+        val requested = (target as? VideoPlayTarget.FromBook)?.book
+        acceptedBookRefCurrent = requested
+        acceptedBookKey = requested?.contentKey
+        engineBookKey = null
+        pendingTocSelection = tocSelection?.takeIf { it.bookKey == acceptedBookKey }
+        pendingLocate = startChapterIndex?.takeIf { it >= 0 && pendingTocSelection == null }
+            ?.let { ChapterLocate(it, startChapterPos) }
         initJob = scope.launch {
             previousInit?.join()
             retired?.join()
@@ -433,11 +440,6 @@ class VideoPlayViewModelShared(
                     sessionStateJob?.cancel()
                     sessionStateJob = null
                     session = null
-                    acceptedBookKey = null
-                    engineBookKey = null
-                    acceptedBookRefCurrent = null
-                    pendingTocSelection = null
-                    pendingLocate = null
                     BookSessionStore.release(sessionOwner)
                     _acceptedBookRef.value = null
                     withContext(mainDispatcher) {
@@ -452,15 +454,6 @@ class VideoPlayViewModelShared(
 
                 is VideoPlayTarget.FromBook -> {
                     val ref = target.book
-                    acceptedBookRefCurrent = ref
-                    pendingTocSelection = tocSelection?.takeIf { it.bookKey == ref.contentKey }
-                    pendingLocate = if (pendingTocSelection == null) {
-                        startChapterIndex?.takeIf { it >= 0 }?.let {
-                            ChapterLocate(it, startChapterPos)
-                        }
-                    } else {
-                        null
-                    }
                     val s = BookSessionStore.bind(sessionOwner, ref)
                     session = s
                     s.attachReader(sessionOwner, progressWriteGate) { activeTocProgressLocked() }
@@ -500,16 +493,21 @@ class VideoPlayViewModelShared(
                     if (acceptedBookKey != key || session !== s) return@launch
                     startSessionListener(s)
                     publishAcceptedBookRef()
+                    ReadTimeRecorder.setBook(ReadTimeRecorder.Source.VIDEO, st.book.name)
+                    ReadTimeRecorder.start(ReadTimeRecorder.Source.VIDEO, st.book.name)
                     val (index, seekMs) = applied
-                    // 初始化期间到达的更新目录选章优先于本次种子。
+                    // 仅提交首装过程中最后一次到达的定位。
                     val newerSelection = pendingTocSelection?.takeIf { it.bookKey == key }
                     if (newerSelection != null) {
                         pendingTocSelection = null
                         selectTocChapter(newerSelection)
                         return@launch
                     }
-                    ReadTimeRecorder.setBook(ReadTimeRecorder.Source.VIDEO, st.book.name)
-                    ReadTimeRecorder.start(ReadTimeRecorder.Source.VIDEO, st.book.name)
+                    pendingLocate?.let { locate ->
+                        pendingLocate = null
+                        locateChapter(locate.copy(chapterIndex = locate.chapterIndex.coerceIn(0, st.chapters.lastIndex)))
+                        return@launch
+                    }
                     loadChapter(
                         index,
                         persistProgress = false,
@@ -557,7 +555,6 @@ class VideoPlayViewModelShared(
             commitTocListLocked(chapters)
             publishedEpoch = epoch
             acceptedBookKey = key
-            engineBookKey = key
             if (selection != null) {
                 val found = chapters.indexOfFirst { it.url == selection.chapterUrl }
                 if (found >= 0) {
@@ -596,9 +593,10 @@ class VideoPlayViewModelShared(
                 }
             }
             if (failure == null) {
+                engineBookKey = key
                 _curChapterIndex.value = index
                 _curChapterTitle.value = chapters[index].title
-            } else if (selection != null) {
+            } else if (selection != null && pendingTocSelection == null && pendingLocate == null) {
                 pendingTocSelection = selection
             }
         }
@@ -688,14 +686,15 @@ class VideoPlayViewModelShared(
      * 目录/引擎尚未就绪时排队, 由当前初始化在目录提交后按最新一次施加。
      */
     fun locateChapter(locate: ChapterLocate) {
-        if (isDirect) return
+        val key = acceptedBookKey ?: return
         val chapters = chapterList
-        if (engineBookKey == null || chapters.isNullOrEmpty() ||
-            locate.chapterIndex !in chapters.indices
-        ) {
+        if (engineBookKey != key || chapters.isNullOrEmpty()) {
+            pendingTocSelection = null
             pendingLocate = locate
+            if (initJob?.isActive != true) retryAcceptedBook()
             return
         }
+        if (locate.chapterIndex !in chapters.indices) return
         progressWriteGate.withLockBlocking {
             if (engineBookKey == null) return@withLockBlocking
             curBook?.let { book ->
@@ -780,15 +779,7 @@ class VideoPlayViewModelShared(
         }
         pendingTocSelection = selection
         pendingLocate = null
-        if (initJob?.isActive != true) {
-            val ref = acceptedBookRefCurrent ?: return
-            acceptTarget(
-                target = VideoPlayTarget.FromBook(ref),
-                isSearchBook = false,
-                tocSelection = selection,
-                onAccepted = { onSessionContentSwitched?.invoke() },
-            )
-        }
+        if (initJob?.isActive != true) retryAcceptedBook()
     }
 
     private suspend fun processTocSelection(selection: ChapterSelection) {
@@ -862,7 +853,6 @@ class VideoPlayViewModelShared(
         val locate = pendingLocate
         acceptTarget(
             target = VideoPlayTarget.FromBook(ref),
-            isSearchBook = false,
             startChapterIndex = locate?.chapterIndex,
             startChapterPos = locate?.chapterPos ?: 0,
             tocSelection = selection,

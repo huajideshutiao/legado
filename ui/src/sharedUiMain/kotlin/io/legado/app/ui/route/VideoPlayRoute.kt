@@ -43,7 +43,6 @@ import io.legado.app.ui.compose.platform.rememberPainter
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.AppRoute
-import io.legado.app.ui.root.BookRef
 import io.legado.app.ui.root.ImportStageDialog
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.OnRouteLifecycle
@@ -121,7 +120,6 @@ fun VideoPlayRoute(
             target = r.playTarget,
             chapterIndex = r.chapterIndex,
             chapterPos = r.chapterPos,
-            isSearchBook = r.book is BookRef.Search,
             tocSelection = r.tocSelection,
         )
     }

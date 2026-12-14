@@ -530,9 +530,9 @@ internal fun AppRoute.withRestoreBookRef(ref: BookRef): AppRoute = when (this) {
     is AppRoute.Reader -> copy(book = ref, tocSelection = null)
     is AppRoute.AudioPlay -> copy(book = ref, tocSelection = null)
     is AppRoute.VideoPlay -> when (target) {
-        is VideoPlayTarget.FromBook -> copy(target = VideoPlayTarget.FromBook(ref))
+        is VideoPlayTarget.FromBook -> copy(target = VideoPlayTarget.FromBook(ref), tocSelection = null)
         // 旧快照只写 legacyBook: 保持旧形态, 只替换书引用
-        null -> copy(legacyBook = ref)
+        null -> copy(legacyBook = ref, tocSelection = null)
         is VideoPlayTarget.Direct -> this
     }
     is AppRoute.MangaReader -> copy(book = ref, tocSelection = null)
