@@ -172,11 +172,9 @@ object RestoreShared {
             fileToListT<BookSource>(path, "bookSource.json")?.let {
                 appDb.bookSourceDao.insert(*it.toTypedArray())
                 // 恢复备份 REPLACE 整批书源行: 全量失效源缓存
-                SourceHelp.evictAll()
             }
             fileToListT<OldRssSource>(path, "rssSources.json")?.let {
                 appDb.bookSourceDao.insert(*it.map { old -> old.toBookSource() }.toTypedArray())
-                SourceHelp.evictAll()
             }
             fileToListT<ReplaceRule>(path, "replaceRule.json")?.let {
                 appDb.replaceRuleDao.insert(*it.toTypedArray())

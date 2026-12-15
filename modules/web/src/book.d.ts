@@ -84,11 +84,13 @@ export type BookProgress = Pick<
   Book,
   | 'name'
   | 'author'
+  | 'bookUrl'
+  | 'origin'
   | 'durChapterIndex'
   | 'durChapterPos'
   | 'durChapterTime'
   | 'durChapterTitle'
->
+> & { chapterUrl: string }
 
 export type BookChapter = {
   url: string // 章节地址

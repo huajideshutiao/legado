@@ -359,18 +359,21 @@ fun AudioPlayRoute(
     ) {
         {
             scope.launch {
+                // 选择器前在门内固定书身份与章址: 取文件期间自动续章不回写当前播放章
+                val target = AudioPlayShared.freezeChapterVariableTarget() ?: return@launch
                 val ref = withContext(IoDispatcher) {
                     PlatformServiceProviders.get().files.pickFile(
                         FileFilter(extensions = listOf("lrc"))
                     )
                 } ?: return@launch
-                val currentBook = AudioPlayShared.book ?: return@launch
-                val chapter = AudioPlayShared.durChapter ?: return@launch
-                chapter.putVariable(AUDIO_LRC_REF_VARIABLE, ref)
-                AudioPlayShared.saveChapterVariable(chapter)
-                val lrc = LocalAudioLyrics.resolve(currentBook, chapter)
-                AudioPlayShared.durLrc.value = lrc?.takeIf { it.lines.isNotEmpty() }
-                if (lrc == null) Toasters.get().toast("歌词文件读取失败")
+                val (book, chapter) = AudioPlayShared.saveChapterVariable(
+                    target, AUDIO_LRC_REF_VARIABLE, ref
+                ) ?: return@launch
+                // 解析在门外进行, 发布前确认目标仍是当前章
+                val lrc = LocalAudioLyrics.resolve(book, chapter)
+                if (AudioPlayShared.publishChapterLrc(target, lrc) && lrc == null) {
+                    Toasters.get().toast("歌词文件读取失败")
+                }
             }
         }
     } else null

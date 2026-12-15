@@ -341,7 +341,8 @@ class ReadAloudControllerShared(
         }
 
         // 必须先按旧路由停播/注销，再读取配置解析新路由；否则切换系统/HttpTTS 会停错实例。
-        _state.value = ReadAloudState.STOPPED
+        // 内部重启不提前发布 WAITING/STOPPED: WAITING 只在确认目标正文未就绪后发布，
+        // STOPPED 只在用户停止时发布；旧回调由 stopInternal 的轮次作废隔离。
         stopInternal(clearState = false)
         val http = if (playbackPort == null) resolveHttpTtsRoute() else null
         publishHttpTtsRoute(http)
@@ -914,9 +915,8 @@ class ReadAloudControllerShared(
             releaseHttpTtsPlayer(http)
         } else if (playbackPort == null) {
             // 取走整条路由再停/注销: 引擎实例与令牌同源, 不会拿错实例; 停止必须用取走的那份实例,
-            // 只注销不动引擎会让当前段念完才停
-            val preservePausedSystemRoute = !clearState && _state.value == ReadAloudState.PAUSED
-            val route = if (preservePausedSystemRoute) null else takeSystemRoute()
+            // 只注销不动引擎会让当前段念完才停。暂停态重启也走此路, 先停旧路由再建新路由。
+            val route = takeSystemRoute()
             stopEngine(route)
             route?.engine?.unregisterProgressListener(route.token)
         } else {

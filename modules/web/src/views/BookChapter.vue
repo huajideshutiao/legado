@@ -467,8 +467,8 @@ let contentGeneration = 0
 
 const noPoint = ref(true)
 const getContent = (index: number, reloadChapter = true, chapterPos = 0, refresh = false) => {
-  if (catalog.value.length === 0) {
-    console.warn('[BookChapter] 目录尚未就绪，暂不获取正文')
+  if (!catalog.value[index]?.url) {
+    toast.error('章节已变更，请重新加载目录')
     return
   }
   const currentGeneration = ++contentGeneration
@@ -485,7 +485,7 @@ const getContent = (index: number, reloadChapter = true, chapterPos = 0, refresh
   const targetChapterIndex = chapterItem?.index ?? index
 
   loadingWrapper(
-    API.getBookContent(bookUrl, store.readingBook.origin, targetChapterIndex, refresh).then(
+    API.getBookContent(bookUrl, store.readingBook.origin, targetChapterIndex, chapterItem.url, refresh).then(
       res => {
         if (currentGeneration !== contentGeneration || bookUrl !== store.readingBook.bookUrl) {
           return
@@ -803,9 +803,9 @@ onMounted(async () => {
   }
   onResize()
   window.addEventListener('resize', onResize)
+  store.setReadingBook(book)
   loadingWrapper(
     store.loadWebCatalog(book).then(chapters => {
-      store.setReadingBook(book)
       getContent(chapterIndex, true, chapterPos)
       window.addEventListener('keyup', handleKeyPress)
       window.addEventListener('keydown', ignoreKeyPress)
@@ -817,7 +817,7 @@ onMounted(async () => {
         scrollObserver.observe(loading.value)
       }
       document.title = '...'
-      document.title = (name as string) + ' | ' + chapters[chapterIndex].title
+      document.title = chapters[chapterIndex] ? `${name} | ${chapters[chapterIndex].title}` : name!
     }),
   )
 })
@@ -841,7 +841,7 @@ let isConfirming = false
 const addToBookShelfConfirm = async () => {
   if (isConfirming) return
   const book = store.readingBook
-  const isAlreadyInShelf = store.shelf.some(b => b.bookUrl === book.bookUrl)
+  const isAlreadyInShelf = store.shelf.some(b => b.bookUrl === book.bookUrl && (b.origin || '') === book.origin)
   if (isAlreadyInShelf) {
     book.isSeachBook = false
     isSeachBook.value = false
@@ -863,6 +863,7 @@ const addToBookShelfConfirm = async () => {
           toast.error(resp.data.errorMsg || '清理临时书籍失败')
           return
         }
+        store.catalogIdentity = ''
         book.isSeachBook = false
         isSeachBook.value = false
         sessionStorage.removeItem('isSeachBook')

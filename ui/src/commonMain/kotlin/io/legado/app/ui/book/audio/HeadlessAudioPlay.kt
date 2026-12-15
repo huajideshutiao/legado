@@ -37,14 +37,8 @@ object HeadlessAudioPlay {
         }
         // null = 装载期间已被页面/新请求接管: 旧任务不得再起播或改状态
         if (payload == null) return false
-        if (payload.chapterList.isEmpty()) {
-            // 空目录不播: 同上只解自己的绑定
-            AudioPlayShared.releasePlaybackIfBoundTo(ref)
-            AppLog.put("无头有声书: ${payload.book.name} 目录为空")
-            return false
-        }
         val current = AudioPlayShared.playbackSession()?.current ?: return false
-        if (current.key != AudioPlayShared.acceptedIdentity || current.key != payload.book.toRouteRef().contentKey) return false
+        if (current.key != AudioPlayShared.acceptedIdentity || current.key != ref.contentKey) return false
         AudioPlayShared.loadOrUpPlayUrl()
         return true
     }

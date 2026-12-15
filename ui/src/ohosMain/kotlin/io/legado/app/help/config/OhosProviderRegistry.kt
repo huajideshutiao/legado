@@ -40,7 +40,6 @@ import io.legado.app.help.service.registerNativeUpdateBookCallback
 import io.legado.app.help.service.registerOhosCacheBookServiceNotifications
 import io.legado.app.help.service.registerOhosServiceLauncher
 import io.legado.app.help.service.registerOhosWebServiceNotifications
-import io.legado.app.help.source.registerNativeSourceHelpAccessor
 import io.legado.app.help.source.registerNativeSourceProviders
 import io.legado.app.help.source.registerNativeVerificationUiProvider
 import io.legado.app.help.toast.registerOhosToaster
@@ -100,7 +99,6 @@ private var providersRegistered = false
  *    (OhosDatabaseDriver 默认 dbPath 从 AppFilesDirs.filesDir 派生)
  * 4. [registerNativeBookStorage] + [registerNativeBookHelpAccessor] 在文件目录之后
  *    (OhosBookStorage rootPath 从 AppFilesDirs.filesDir 派生)
- * 5. [registerNativeSourceHelpAccessor] 在 AppDb 之后 (SourceHelp.deleteBookSource* 依赖 AppDb)
  * 5.5 [registerNativeSourceCacheProvider] 在 AppFilesDirs 之后、JS 引擎之前 (持久化目录从
  *    AppFilesDirs.filesDir 派生; JS eval 时 bindings["cache"] = SourceCacheProviders.impl?.asBinding(),
  *    未注册时 bindings["cache"] 为 null, JS 调用 cache.get/put 会失败被 runCatching 吞掉,
@@ -239,10 +237,6 @@ fun registerOhosProviders() {
     // 4.5 ContentProcessor provider (复用 commonMain 的 ContentProcessorShared, 依赖 AppDb 已就绪)
     // 与 desktop registerDesktopWebBookProviders / iOS registerNativeContentProcessorAccessor 顺序对齐
     registerNativeContentProcessorAccessor()
-
-    // 5. SourceHelp provider (依赖 AppDb, 顺序紧跟 AppDbAccessor 便于维护)
-    // 与 desktop Main.kt 中 `SourceHelpAccessors.register(DesktopSourceHelpAccessor())` 顺序对齐
-    registerNativeSourceHelpAccessor()
 
     // 5.5 缓存 provider (SourceCacheProvider, 依赖 AppFilesDirs, 必须在 JS 引擎之前)
     // 替代 app 端 CacheManager 的 cacheDao + LruCache 双层缓存 (鸿蒙端用 kotlin.io.File 文件持久化 +

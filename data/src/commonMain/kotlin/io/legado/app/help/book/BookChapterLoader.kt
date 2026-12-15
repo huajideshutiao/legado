@@ -129,7 +129,7 @@ object BookChapterLoader {
             val stored = db.bookDao.getBook(oldKey.bookUrl)
             val sameOrigin = stored?.origin == oldKey.origin
             val shelf = sameOrigin && stored != null && !stored.isNotShelf
-            if (allowTemporary && stored != null && !sameOrigin) {
+            if (allowTemporary && stored != null && (!sameOrigin || shelf && oldKey.origin != newKey.origin)) {
                 error("书籍来源已改变")
             }
             if (session != null && session.target !== session) throw CancellationException("书籍已切换")

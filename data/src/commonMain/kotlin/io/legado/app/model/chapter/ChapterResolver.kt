@@ -40,11 +40,11 @@ suspend fun resolveChapter(
  * @param inBookshelf 在架书才落库 (非在架书目录不落库, 写库无处可留)
  * @return true = 本次发生了变化
  */
-suspend fun BookChapter.updateResourceUrl(content: String, inBookshelf: Boolean): Boolean {
+suspend fun BookChapter.updateResourceUrl(content: String, book: Book, inBookshelf: Boolean): Boolean {
     if (resourceUrl == content) return false
-    resourceUrl = content
     if (inBookshelf) {
-        AppDbProviders.get().bookChapterDao.upResourceUrl(bookUrl, url, content)
+        AppDbProviders.get().bookChapterDao.upResourceUrl(bookUrl, url, content, book.origin)
     }
+    resourceUrl = content
     return true
 }

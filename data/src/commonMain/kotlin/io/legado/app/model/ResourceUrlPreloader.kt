@@ -82,7 +82,7 @@ class ResourceUrlPreloader(private val scope: CoroutineScope) {
                     } else if (inBookshelf) {
                         // 内存目录未就绪时只有在架书值得回查库: 非在架书不落库,
                         // 写在临时对象上的直链无处可留, 白跑一趟书源
-                        AppDbProviders.get().bookChapterDao.getChapter(book.bookUrl, index)
+                        AppDbProviders.get().bookChapterDao.getShelfChapters(book.bookUrl, book.origin, index, index).firstOrNull()
                     } else {
                         null
                     }
@@ -94,7 +94,7 @@ class ResourceUrlPreloader(private val scope: CoroutineScope) {
                     if (content.isEmpty()) return@runCatching
                     currentCoroutineContext().ensureActive()
                     // 直链回写 + 在架书 PATCH 落库 (与音视频播放侧共用 updateResourceUrl)
-                    chapter.updateResourceUrl(content, inBookshelf)
+                    chapter.updateResourceUrl(content, book, inBookshelf)
                 }.onFailure {
                     // evalJS 的 "JS执行出错" RuntimeException 包装会吞掉 CancellationException 身份,
                     // 仅靠类型判断拦不住被换壳的取消: 补查协程状态, 已取消的轮次按取消路径

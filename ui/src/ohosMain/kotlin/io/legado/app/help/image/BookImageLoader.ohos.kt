@@ -90,10 +90,10 @@ class OhosBookImageLoader : BookImageLoader {
         heightPx: Int,
         persistent: Boolean,
     ): ImageBitmap? {
-        // 书源防盗链/解密上下文: 走 SourceHelp.getSource (享会话缓存与单飞去重); book 规则上下文可空
+        // 书源防盗链/解密上下文: 按源址查询书源; book 规则上下文可空
         // (ImageUtils.decode 的 book 参数默认 null, 解密脚本仅依赖 src/result 时不受影响)
         val bookSource = sourceOrigin?.takeIf { it.isNotBlank() }?.let {
-            runCatching { SourceHelp.getSource(it) as? BookSource }.getOrNull()
+            SourceHelp.getSource(it) as? BookSource
         }
         return ImageBitmapLoader().loadCoverBitmap(
             url = url,

@@ -111,9 +111,10 @@ const getBookContent = (
   bookUrl: string,
   origin: string | undefined,
   chapterIndex: number,
+  chapterUrl: string,
   refresh = false,
 ) => {
-  const params = new URLSearchParams({ url: bookUrl, index: String(chapterIndex) })
+  const params = new URLSearchParams({ url: bookUrl, index: String(chapterIndex), chapterUrl })
   if (origin) params.set('origin', origin)
   if (refresh) params.set('refresh', 'true')
   return ajax.get<LeagdoApiResponse<string>>('getBookContent?' + params.toString())

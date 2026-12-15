@@ -1006,6 +1006,26 @@ class ReaderScreenModel(
     }
 
     /**
+     * 更新目录（对照阅读菜单“更新目录”）：
+     * - 已接纳且观察者已接上：交原 [ReadBookViewModelShared.updateToc] 走会话刷新目录；
+     * - 首装失败/尚未接上观察：仅刷新会话不会把目录与正文接回引擎，改用当前
+     *   [BookSession.current] 固定书身份后经 [contentRequests] 完整重试一次，保留 [pendingLocate]。
+     */
+    fun updateToc() {
+        // 未绑定内容会话不处理: 没有可刷新的书, 也不能往当前书写失败消息
+        val session = BookSessionStore.current(readBook) ?: return
+        if (viewModel.isSessionObserved(session)) {
+            viewModel.updateToc()
+            return
+        }
+        // 首装失败尚未接观察: 目录刷新不会触发内容接纳, 必须重走完整内容请求并保留选择。
+        val ref = session.current.book.sessionCopy().toRouteRef()
+        readBook.progressState { acceptedContentKey = ref.contentKey }
+        readBook.upMsg(appString(AppStringKey.toc_updateing))
+        contentRequests.value = ContentRequest(ref)
+    }
+
+    /**
      * 本地书权限失效/文件被移动后, 在用户重新选定的目录里找回文件并重载目录。
      *
      * 对照 app 端 `BaseReadBookActivity` 的 `selectBookFolderResult` 回调:
@@ -1019,19 +1039,31 @@ class ReaderScreenModel(
      * @param dirUri 用户选定的目录 ([PlatformCapabilities.findBookFileInDir] 的入参形态)
      */
     fun relocateLocalBook(book: Book, dirUri: String) {
+        // 选目录前先固定本次会话身份: 查文件期间换书/会话迁移不再落到别的书上。
+        val session = BookSessionStore.current(readBook) ?: return
+        val oldKey = session.current.key
         scope.launch {
             val newUrl = PlatformCapabilityProviders.get().findBookFileInDir(dirUri, book.originName)
+            // 身份校验先于任何当前书消息/编辑: 异步旧结果不污染新书。
+            if (session !== BookSessionStore.current(readBook) || session.current.key != oldKey) {
+                return@launch
+            }
             if (newUrl == null) {
                 readBook.upMsg("找不到文件")
                 return@launch
             }
-            val session = BookSessionStore.current(readBook) ?: return@launch
+            // 编辑前不改 acceptedContentKey; 以当前会话书为底只改本地书址。
+            val edited = session.current.book.sessionCopy().apply { bookUrl = newUrl }
             try {
-                session.editBook(book.sessionCopy().apply { bookUrl = newUrl })
-                // 权限失败时首次装载尚未接上观察，由同一阅读入口等待定位后的装载。
-                if (viewModel.publishedIdentity == null) {
-                    val ref = session.state.value.book.sessionCopy().toRouteRef()
-                    acceptedContentKey = ref.contentKey
+                val saved = session.editBook(edited)
+                if (session !== BookSessionStore.current(readBook)) return@launch
+                // 成功清旧消息 (上次打开失败/找不到文件等)，以编辑保存结果作为实际身份。
+                readBook.upMsg(null)
+                val ref = saved.sessionCopy().toRouteRef()
+                // 已观察且改址: 会话状态观察负责切换实际引擎, 不再重复发起装载;
+                // 同址权限恢复保留重载, 未观察到(首装失败等)重走完整内容请求。
+                if (!viewModel.isSessionObserved(session) || ref.contentKey == oldKey) {
+                    readBook.progressState { acceptedContentKey = ref.contentKey }
                     contentRequests.value = ContentRequest(ref)
                 }
             } catch (e: CancellationException) {
@@ -1062,8 +1094,10 @@ class ReaderScreenModel(
                     }
                 }
             }.onStart {
-                    // 对照原版 onSourceChanging(R.string.source_auto_changing)
-                    readBook.upMsg("自动换源中…")
+                    // 对照原版 onSourceChanging(R.string.source_auto_changing); 只对发起的当前书显示
+                    if (session === BookSessionStore.current(readBook) && session.current.key == key) {
+                        readBook.upMsg("自动换源中…")
+                    }
                 }.mapParallelSafe(AppConfigProviders.get().threadCount, sources.size) { source ->
                     val book = WebBook.preciseSearchAwait(source, name, author).getOrThrow()
                     if (book.tocUrl.isEmpty()) {
@@ -1081,17 +1115,21 @@ class ReaderScreenModel(
                     Triple(book, toc, source)
                 }.take(1).onEach { (book, toc, source) ->
                     // 对照原版 changeTo(curBookSource!!, book, toc): 新书源即搜索命中的 source,
-                    // 落地语义同 [changeTo] (迁移+落库+重装)
-                    if (session === BookSessionStore.current(readBook) && session.state.value.key == key) {
-                        changeTo(source, book, toc)
+                    // 落地语义同手动 changeTo (迁移+落库+重装); 必须等待提交完成，
+                    // 让失败进入下方 catch 统一显示失败/恢复缓存。
+                    if (session === BookSessionStore.current(readBook) && session.current.key == key) {
+                        changeToAndAwait(session, source, book, toc)
                     }
                 }.onEmpty {
                     throw NoStackTraceException("没有合适书源")
-                }.catch {
-                    if (session !== BookSessionStore.current(readBook) || session.state.value.key != key) return@catch
-                    val message = "自动换源失败\n${it.message}"
+                }.catch { e ->
+                    if (e is CancellationException) throw e
+                    if (session !== BookSessionStore.current(readBook) || session.current.key != key) {
+                        return@catch
+                    }
+                    val message = "自动换源失败\n${e.message}"
                     readBook.upMsg(message.takeIf { readBook.curTextChapter.value == null })
-                    AppLog.put(message, it, true)
+                    AppLog.put(message, e, true)
                 }.collect()
         }
     }
@@ -1112,21 +1150,40 @@ class ReaderScreenModel(
      */
     fun changeTo(source: BookSource, newBook: Book, toc: List<BookChapter>) {
         val session = BookSessionStore.current(readBook) ?: return
-        val oldBook = session.state.value.book.sessionCopy()
         scope.launch {
-            runCatching {
-                val loaded = session.changeSource(source, newBook, toc)
-                if (session === BookSessionStore.current(readBook)) readBook.upMsg(null)
-                onBookSourceChangeCommitted(oldBook, loaded.book)
-                if (viewModel.publishedIdentity == null && session === BookSessionStore.current(readBook)) {
-                    val ref = loaded.book.toRouteRef()
-                    acceptedContentKey = ref.contentKey
-                    contentRequests.value = ContentRequest(ref)
-                }
-            }.onFailure {
-                currentCoroutineContext().ensureActive()
-                AppLog.put("换源失败\n$it", it, true)
+            try {
+                changeToAndAwait(session, source, newBook, toc)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("换源失败\n$e", e, true)
             }
+        }
+    }
+
+    /**
+     * 整书换源提交的共同 suspend 实现 (手动 [changeTo] 与自动换源共用)。
+     *
+     * 迁移、事务、转绑和发布均归 [BookSession.changeSource]; 成功后才通知缓存归属
+     * 并允许未生效书身份接入完整内容请求。调用方在需要捕获/等待失败时直接 await。
+     */
+    private suspend fun changeToAndAwait(
+        session: BookSession,
+        source: BookSource,
+        newBook: Book,
+        toc: List<BookChapter>,
+    ) {
+        val oldBook = session.current.book.sessionCopy()
+        val loaded = session.changeSource(source, newBook, toc)
+        val current = session === BookSessionStore.current(readBook)
+        if (current) readBook.upMsg(null)
+        onBookSourceChangeCommitted(oldBook, loaded.book)
+        // 已观察: 会话状态观察按成功换源结果切换实际引擎, 不重复装载;
+        // 未观察到(首装失败等): 按实际结果并入完整内容请求。
+        if (current && !viewModel.isSessionObserved(session)) {
+            val ref = loaded.book.toRouteRef()
+            readBook.progressState { acceptedContentKey = ref.contentKey }
+            contentRequests.value = ContentRequest(ref)
         }
     }
 

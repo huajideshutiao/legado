@@ -159,10 +159,6 @@ data class Book(
     @Transient
     var downloadUrls: List<String>? = null
 
-    @Ignore
-    @Transient
-    private var folderName: String? = null
-
     @get:Ignore
     val lastChapterIndex get() = totalChapterNum - 1
 
@@ -195,14 +191,8 @@ data class Book(
         if (config.readSimulating) return config.startChapter ?: 0
         return this.durChapterIndex
     }
-    fun getFolderName(): String {
-        folderName?.let {
-            return it
-        }
-        //防止书名过长,只取9位
-        folderName = getFolderNameNoCache()
-        return folderName!!
-    }
+    /** 书名、书址、书源可变，磁盘归属按当前实体计算。 */
+    fun getFolderName(): String = getFolderNameNoCache()
 
     fun toSearchBook() = SearchBook(
         name = name,

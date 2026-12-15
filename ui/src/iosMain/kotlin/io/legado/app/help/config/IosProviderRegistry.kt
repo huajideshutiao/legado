@@ -41,7 +41,6 @@ import io.legado.app.help.service.registerIosBackgroundTasks
 import io.legado.app.help.service.registerIosCacheBookServiceNotifications
 import io.legado.app.help.service.registerIosServiceLauncher
 import io.legado.app.help.service.registerNativeUpdateBookCallback
-import io.legado.app.help.source.registerNativeSourceHelpAccessor
 import io.legado.app.help.source.registerNativeSourceProviders
 import io.legado.app.help.source.registerNativeVerificationUiProvider
 import io.legado.app.help.storage.registerNativeBackupRestoreHook
@@ -95,8 +94,8 @@ private var providersRegistered = false
  * 3. registerNativeHttpProvider 在数据库/书籍缓存之前
  * 4. registerIosDatabaseDriver / BookStorage / BookImageStorage / LocalBookLocator 在文件目录之后
  *    (路径从 AppFilesDirs 派生)
- * 5. AppDbAccessor / BookHelpAccessor / SourceHelpAccessor / SourceCacheProvider /
- *    FileCacheProvider 在数据库之后; SourceCache 未注册时 JS cache.get/put 失败被
+ * 5. AppDbAccessor / BookHelpAccessor / SourceCacheProvider / FileCacheProvider 在数据库之后;
+ *    SourceCache 未注册时 JS cache.get/put 失败被
  *    runCatching 吞掉 (书源变量缓存失效), FileCache 未注册时文件层抛 IllegalStateException
  * 6. registerNativeJsEngines 在任何 JS eval / JsBindings 构造之前 (未注册会 checkNotNull 失败)
  * 7. registerIosSystemTtsEngine 在 JsEngines 之后; UpdateBookCallback 须在 Toaster +
@@ -215,13 +214,9 @@ fun registerIosProviders() {
     // BookHelpAccessor: 委托 BookStorageProviders.saveText 落盘章节正文 (供 BookContent 用)
     // ContentProcessorAccessor: 复用 commonMain 的 ContentProcessorShared 提供完整正文处理
     // (替换规则 / 简繁 / 段落重排 / 去重标题, 依赖 AppDbProviders 已就绪)
-    // SourceHelpAccessor: nativeMain NativeSourceHelpAccessor (删源后 SourceConfig.removeSource +
-    // AppCacheManager.clearSourceVariables; ReadBook/AudioPlay 内存缓存快捷路径无对应单例故返回 null,
-    // 由调用方回退 bookSourceDao 查询)
     registerIosAppDbAccessor()
     registerNativeBookHelpAccessor()
     registerNativeContentProcessorAccessor()
-    registerNativeSourceHelpAccessor()
 
     // 6.5 缓存 provider (SourceCacheProvider + FileCacheProvider, 依赖 AppFilesDirs, 必须在 JS 引擎之前)
     // - SourceCacheProvider: 替代 app 端 CacheManager 的 cacheDao + LruCache 双层缓存 (iOS 端用

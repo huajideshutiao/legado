@@ -11,10 +11,12 @@ import io.legado.app.help.book.BookHelpShared
 import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.book.resolveWebDavPlayable
 import io.legado.app.help.casUpdate
-import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.book.BookLoadResult
+import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.SingleJobSlot
 import io.legado.app.model.AudioPlayShared
 import io.legado.app.model.Lrc
@@ -26,14 +28,17 @@ import io.legado.app.model.audio.AudioPlayManager.Companion.NO_SEEK
 import io.legado.app.model.chapter.ChapterLoadingGuard
 import io.legado.app.model.chapter.updateResourceUrl
 import io.legado.app.model.session.BookSession
+import io.legado.app.model.session.sessionKey
 import io.legado.app.model.webBook.WebBook.getContentAwait
 import io.legado.app.utils.postEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.atomicfu.atomic
 import kotlin.coroutines.CoroutineContext
 import kotlin.math.abs
@@ -90,11 +95,9 @@ class AudioPlayManager(
     /** 前后各一章的直链预解析器 (窗口写死 ±1, 不读 preDownloadNum)。 */
     private val preloader = ResourceUrlPreloader(scope)
 
-    /** 本次播放的媒体来自缓存副本 (播放出错时首次重试改走直链)。 */
-    private var playingCacheKey: String? = null
-
-    /** 已确认播不出的缓存章节 (书址+章址): 本章后续装载不再优先缓存。 */
-    private var cacheBypassKey: String? = null
+    private val gate = AudioPlayShared.progressGate()
+    private val coverSlot = SingleJobSlot(scope)
+    private val lrcSlot = SingleJobSlot(scope)
 
     /**
      * 播到目录尾部时检查目录有无新章 (四模式共用 [BookSession.autoUpdateToc])。
@@ -128,29 +131,6 @@ class AudioPlayManager(
     )
 
     private val seek = atomic(SeekState(NO_SEEK, NO_SEEK, null))
-
-    /**
-     * 当前章节装载链: 正文 / 封面 / 歌词 / 装载协程, 同一份不可变快照原子发布。
-     *
-     * 取消旧的与落新的若分处两次写, 并发下会漏: 后写的协程谁都拿不到引用 (无人能取消的活协程),
-     * 而正文协程到手即触发起播。取走方是唯一取消者 (见 [cancelChapterJobs])。
-     */
-    private data class ChapterLoad(
-        val content: Coroutine<*>? = null,
-        val cover: Coroutine<*>? = null,
-        val lrc: Coroutine<*>? = null,
-        val job: Job? = null,
-    )
-
-    private val chapterLoad = atomic(ChapterLoad())
-
-    /**
-     * 正文装载世代: 作废在途正文装载时自增。
-     *
-     * 取消协程挡不住已经在跑的回调, 世代比对让那一轮回调在提交 (改播放状态 / 触发起播) 前
-     * 看到自己已被暂停/停播/换章作废。
-     */
-    private val contentGeneration = atomic(0L)
 
     /**
      * 播放位置真源 (毫秒): 歌词判定与进度上报都读它。
@@ -277,21 +257,14 @@ class AudioPlayManager(
      *
      * 对标 app 端 `AudioPlayService.upPlayProgress`。
      */
-    fun upPlayProgress() {
+    fun upPlayProgress(request: AudioPlayRequest) {
         progressSlot.restart {
             while (currentCoroutineContext().isActive) {
-                // 进度与歌词都用位置真源: seek 未落地时它是 seek 目标
-                AudioPlayShared.durChapterPos = positionMs
+                val position = positionMs
+                // 流式资源 READY 时可能还没有时长，后续心跳与位置一起按实际媒体提交。
+                if (!AudioPlayShared.playPositionChanged(request, position, controller.duration)) break
                 postEvent(EventBus.AUDIO_BUFFER_PROGRESS, controller.bufferedPosition.toInt())
-                postEvent(EventBus.AUDIO_PROGRESS, AudioPlayShared.durChapterPos)
-                // 时长兜底: 流式资源 READY 时 duration 可能未知 (0/-1), 播放中变已知后
-                // 心跳补发 AUDIO_SIZE, 否则 UI 时长恒 0/旧值, 进度会“超过时长”
-                val duration = controller.duration
-                if (duration > 0 && duration.toInt() != AudioPlayShared.durAudioSize) {
-                    AudioPlayShared.durAudioSize = duration.toInt()
-                    postEvent(EventBus.AUDIO_SIZE, AudioPlayShared.durAudioSize)
-                    AudioPlayShared.saveDurChapter(duration)
-                }
+                postEvent(EventBus.AUDIO_PROGRESS, position)
                 delay(1000)
             }
         }
@@ -311,17 +284,7 @@ class AudioPlayManager(
      *
      * 对标 app 端 `AudioPlayService.refreshChapter`。
      */
-    fun refreshChapter() {
-        val chapter = AudioPlayShared.durChapter ?: return
-        // 缓存副本播不出: 本次重新装载改走直链, 不重试同一坏缓存
-        playingCacheKey?.let {
-            cacheBypassKey = it
-            playingCacheKey = null
-        }
-        chapter.resourceUrl = null
-        AudioPlayShared.durPlayUrl = ""
-        loadPlayUrl()
-    }
+    fun refreshChapter(failed: AudioPlayRequest) = loadPlayUrl(failed)
 
     /**
      * 停播 / 会话终结时作废预解析 (由 [AudioPlaySession.endSession] 调)。
@@ -336,8 +299,10 @@ class AudioPlayManager(
      * 取消当前正在执行的章节装载任务 (封面、歌词、正文获取及守卫标记)。
      */
     fun cancelChapterLoad() {
-        cancelChapterJobs()
-        loadGuard.clear()
+        cancelContentLoad()
+        coverSlot.cancel()
+        lrcSlot.cancel()
+        preloader.cancel()
     }
 
     /**
@@ -347,36 +312,8 @@ class AudioPlayManager(
      * 封面与歌词是显示资源, 不跟着作废。
      */
     fun cancelContentLoad() {
-        cancelContentJob()
-    }
-
-    /**
-     * 作废在途的章节装载协程 (正文/封面/歌词/装载链)。
-     *
-     * 取走 (CAS 置空) 与取消在同一份快照上完成: 并发调用的两方里只有一方能拿到旧链去取消,
-     * 不会把别人刚发布的那一轮误取消。
-     */
-    private fun cancelChapterJobs() {
-        cancelContentJob()
-        val previous = chapterLoad.getAndSet(ChapterLoad())
-        // 与 cancelContentJob 之间可能又落进一份正文: 一并取消 (取消幂等)
-        previous.content?.cancel()
-        previous.cover?.cancel()
-        previous.lrc?.cancel()
-        previous.job?.cancel()
-    }
-
-    /** 作废在途正文装载: 世代自增 + 摘掉引用取消 (已在跑的回调由世代比对拦住)。 */
-    private fun cancelContentJob() {
-        contentGeneration.incrementAndGet()
-        while (true) {
-            val current = chapterLoad.value
-            val content = current.content ?: return
-            if (chapterLoad.compareAndSet(current, current.copy(content = null))) {
-                content.cancel()
-                return
-            }
-        }
+        val cancel = gate.withStateBlocking { loadGuard.detachOutside(0, clearAll = true) }
+        cancel()
     }
 
     /**
@@ -426,100 +363,78 @@ class AudioPlayManager(
      *
      * 对标 app 端 `AudioPlayService.loadPlayUrl`。
      */
-    fun loadPlayUrl() {
-        val index = AudioPlayShared.durChapterIndex
-        if (!loadGuard.tryAdd(index)) return
-        val book = AudioPlayShared.book
-        val bookSource = AudioPlayShared.bookSource
-        if (book == null) {
-            loadGuard.releaseNow(index)
-            session.onToast("未找到播放书籍")
+    fun loadPlayUrl(failed: AudioPlayRequest? = null) {
+        val (cancel, start) = gate.withStateBlocking {
+            if (failed != null && !AudioPlayShared.isCurrentMedia(failed)) return@withStateBlocking null
+            val index = AudioPlayShared.durChapterIndex
+            if (failed == null && loadGuard.currentJob(index) != null) return@withStateBlocking null
+            val target = AudioPlayShared.upDurChapter() ?: return@withStateBlocking null
+            val cancel = loadGuard.detachOutside(index, clearAll = true)
+            if (failed != null) {
+                target.chapterList[index].resourceUrl = null
+                AudioPlayShared.durPlayUrl = ""
+            }
+            val start = loadGuard.register(index) { loadChapter(target, index, failed?.url) }
+            cancel to start
+        } ?: return
+        cancel()
+        start()
+    }
+
+    /** 书、来源和目录取自同一次接纳。播放器、JS 和邻章请求均在门外执行。 */
+    private suspend fun loadChapter(target: BookLoadResult, index: Int, failedUrl: String?) {
+        val (book, source, chapters) = target
+        val chapter = chapters[index]
+        val key = book.sessionKey
+        val job = currentCoroutineContext()[Job]
+        fun current() = loadGuard.isCurrentJob(index, job) && AudioPlayShared.isCurrentChapter(key, chapter.url)
+        if (chapter.isVolume) {
+            if (current()) AudioPlayShared.skipTo(index + 1)
             return
         }
-        // 切源重新装载时作废并清理先前的章节任务
-        cancelChapterJobs()
-        // 本次装载的世代: 之后的作废 (暂停/停播/换章) 自增它, 迟到的正文回调据此丢弃
-        val generation = contentGeneration.value
-        val load = scope.launch {
-            // 世代不同 = 本轮已被暂停/停播/换章作废 (上面捕获后被自增): 不再起封面/歌词/正文
-            if (generation != contentGeneration.value) return@launch
-            // 装载权交接给下面的 Coroutine.async 之前 (取目录 / 起封面歌词) 若抛错或被取消,
-            // 没人再释放标记, 该章将永久拉不起来 —— 未交接的路径统一由 finally 释放
-            var handedOff = false
-            // 本环领到的加载态令牌 (未领到时为 0): 交接给正文协程之前就退出时由 finally 收位
-            var loading = 0L
-            try {
-                AudioPlayShared.upDurChapter()
-                val chapter = AudioPlayShared.durChapter ?: return@launch
-                if (chapter.isVolume) {
-                    AudioPlayShared.skipTo(index + 1)
-                    return@launch
-                }
-                // 拉链接窗口置 LOADING, 让 UI 能区分"没在播"和"正在启动"(否则退出界面会被误判为停播)
-                AudioPlayShared.status = Status.LOADING
-                postEvent(EventBus.AUDIO_STATE, Status.LOADING)
-                loading = beginLoading()
-                // 开解当前章前先作废上一轮预解析: 两者共用书源, 并行跑会拖慢用户等的这一章
-                preloader.cancel()
-                AudioPlayShared.durCoverUrl = null
-                session.onResetCoverCache()
-                val cover = loadCoverUrl(bookSource, book, chapter)
-                chapterLoad.casUpdate { it.copy(cover = cover) }
-                val lrc = loadLrcData(bookSource, book, chapter)
-                chapterLoad.casUpdate { it.copy(lrc = lrc) }
-                val content = Coroutine.async(scope = scope) {
-                    resolvePlayContent(bookSource, book, chapter)
-                }.onSuccess { load ->
-                    // 本轮已被暂停/停播/换章作废: 迟到的正文不得再改播放状态或触发起播
-                    if (generation != contentGeneration.value) {
-                        // 作废的一轮自己收位: 不收就再没人收, 转圈会一直挂在暂停/换章的界面上
-                        endLoading(loading)
-                        return@onSuccess
+        val loading = gate.withStateBlocking {
+            if (!current()) return@withStateBlocking null
+            AudioPlayShared.status = Status.LOADING
+            AudioPlayShared.durCoverUrl = null
+            postEvent(EventBus.AUDIO_STATE, Status.LOADING)
+            beginLoading()
+        } ?: return
+        try {
+            preloader.cancel()
+            session.onResetCoverCache()
+            loadCoverUrl(source, book, chapter)
+            loadLrcData(source, book, chapter)
+            val request = withContext(IoDispatcher) {
+                val load = resolvePlayContent(source, book, chapter, failedUrl)
+                check(load.content.isNotEmpty()) { "未获取到资源链接" }
+                gate.withLock {
+                    if (!current()) return@withLock null
+                    if (!book.isLocalMediaBook() && !load.fromCache) {
+                        chapter.updateResourceUrl(load.content, book, !book.isNotShelf)
                     }
-                    if (load.content.isEmpty()) {
-                        // 拿不到链接也要收掉 loading 并回落 STOP, 否则转圈一直挂着
-                        session.onToast("未获取到资源链接")
-                        endLoading(loading)
-                        AudioPlayShared.status = Status.STOP
-                        postEvent(EventBus.AUDIO_STATE, Status.STOP)
-                    } else {
-                        // 直链回写 + 在架书 PATCH 落库 (实现已收敛至 updateResourceUrl, 音视频共用);
-                        // 本地媒体章址/缓存副本不是书源直链, 不写回章节资源字段
-                        if (!book.isLocalMediaBook() && !load.fromCache) {
-                            chapter.updateResourceUrl(load.content, AudioPlayShared.inBookshelf)
-                        }
-                        contentLoadFinish(chapter, load.content, load.fromCache)
-                        // 本环到此结束: 起播环节若已领走加载态, 这一收位自然落空
-                        endLoading(loading)
-                        // 当前章就绪后再预解析前后各一章 (对标小说 contentLoadFinish → preDownload 的时机)
-                        if (bookSource != null) preloadNeighbors(bookSource, book, chapter)
-                        // 播到目录尾部时检查新章 (对标小说 preDownload 里的 upToc)
-                        upToc()
-                    }
-                }.onError {
-                    AppLog.put("获取资源链接出错\n$it", it, true)
-                    endLoading(loading)
-                    AudioPlayShared.status = Status.STOP
-                    postEvent(EventBus.AUDIO_STATE, Status.STOP)
-                }.onCancel {
-                    // 暂停/停播/换章作废了本轮: 加载态随本环一起收
-                    endLoading(loading)
-                    loadGuard.releaseNow(index)
-                }.onFinally {
-                    loadGuard.releaseNow(index)
+                    currentCoroutineContext().ensureActive()
+                    if (!current()) return@withLock null
+                    contentLoadFinish(load.content, book, source, chapter)
                 }
-                chapterLoad.casUpdate { it.copy(content = content) }
-                // 装载权已交给上面的 Coroutine (它的 onCancel/onFinally 负责释放)
-                handedOff = true
-            } finally {
-                if (!handedOff) {
-                    // 正文协程没接手: 本环的加载态与装载标记都得自己收 (回调可能还没挂上)
-                    endLoading(loading)
-                    loadGuard.releaseNow(index)
-                }
+            } ?: return
+            if (!current()) return
+            session.onTriggerPlay(request)
+            if (source != null && current()) preloadNeighbors(source, book, chapters, index)
+            if (current()) upToc()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            val report = gate.withStateBlocking {
+                if (!current()) return@withStateBlocking false
+                AudioPlayShared.status = Status.STOP
+                postEvent(EventBus.AUDIO_STATE, Status.STOP)
+                true
             }
+            if (report) AppLog.put("获取资源链接出错\n$e", e, true)
+        } finally {
+            endLoading(loading)
         }
-        chapterLoad.casUpdate { it.copy(job = load) }
     }
 
     /**
@@ -528,18 +443,14 @@ class AudioPlayManager(
      * 窗口写死 ±1 而不读 `preDownloadNum`: 直链大多带时效签名, 预取多了到播的时候已失效。
      * 不传 nextChapterUrl: 音频正文就是一条直链, 不存在正文翻页 (与 [loadPlayUrl] 一致)。
      *
-     * @param chapter 刚就绪的章节; 已不是当前章就不预解析 —— 同 [contentLoadFinish] 的作废判定,
-     *   否则连点切章时旧一轮的尾巴会跟新一轮抢书源
+     * 换源或目录刷新不得把另一批工作目录交给旧书源解析。
      */
-    private fun preloadNeighbors(bookSource: BookSource, book: Book, chapter: BookChapter) {
-        if (chapter.index != AudioPlayShared.durChapterIndex) return
-        // 本地媒体章址即刻可读, 没有书源直链需要预解析
-        if (book.isLocalMediaBook()) return
+    private fun preloadNeighbors(bookSource: BookSource, book: Book, chapters: List<BookChapter>, index: Int) {
         preloader.preload(
             book = book,
-            chapters = AudioPlayShared.chapterList,
-            centerIndex = AudioPlayShared.durChapterIndex,
-            inBookshelf = AudioPlayShared.inBookshelf,
+            chapters = chapters,
+            centerIndex = index,
+            inBookshelf = !book.isNotShelf,
         ) { target ->
             getContentAwait(bookSource, book, target, needSave = false)
         }
@@ -557,30 +468,37 @@ class AudioPlayManager(
         bookSource: BookSource?,
         book: Book,
         chapter: BookChapter
-    ): Coroutine<String?> {
-        return Coroutine.async(scope = scope) {
-            // 本地媒体书没有书源封面规则: 用书籍封面 (含平台为本地媒体书生成的封面)
-            if (book.isLocalMediaBook()) return@async book.getDisplayCover()
-            val source = bookSource ?: return@async book.getDisplayCover()
+    ) = coverSlot.restart {
+        val coverUrl = withContext(IoDispatcher) {
+            if (book.isLocalMediaBook()) return@withContext book.getDisplayCover()
+            val source = bookSource ?: return@withContext book.getDisplayCover()
             val musicCover = source.contentRule.musicCover
             if (!musicCover.isNullOrBlank()) {
-                runCatching {
+                try {
                     val rule = analyzeRuleFactory.create(
                         book, source, chapter, currentCoroutineContext()
                     )
                     rule.evalJS(musicCover)?.toString()?.takeIf { it.isNotBlank() }
-                }.getOrNull() ?: book.getDisplayCover()
+                        ?: book.getDisplayCover()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    AppLog.put("获取封面出错\n$e", e, true)
+                    book.getDisplayCover()
+                }
             } else {
                 book.getDisplayCover()
             }
-        }.onSuccess { coverUrl ->
-            // 防旧章节封面异步晚到污染当前章节
-            if (chapter.index != AudioPlayShared.durChapterIndex) return@onSuccess
+        }
+        val accepted = gate.withStateBlocking {
+            if (!AudioPlayShared.isCurrentChapter(book.sessionKey, chapter.url)) return@withStateBlocking false
             AudioPlayShared.durCoverUrl = coverUrl
-            if (!coverUrl.isNullOrBlank()) {
-                postEvent(EventBus.AUDIO_COVER, coverUrl)
-                session.onLoadCover(coverUrl)
-            }
+            true
+        }
+        if (accepted && !coverUrl.isNullOrBlank()) {
+            postEvent(EventBus.AUDIO_COVER, coverUrl)
+            session.onLoadCover(coverUrl)
         }
     }
 
@@ -593,31 +511,28 @@ class AudioPlayManager(
         bookSource: BookSource?,
         book: Book,
         chapter: BookChapter
-    ): Coroutine<Lrc?> {
-        return Coroutine.async(scope = scope) {
-            // 章级手选引用 > 精确同名文件 (本地媒体书); 内嵌歌词由标签通道另行提供
-            LocalAudioLyrics.resolve(book, chapter)?.let { return@async it }
-            if (book.isLocalMediaBook()) return@async null
-            val source = bookSource ?: return@async null
-            val subContent = source.contentRule.subContent
-            if (subContent.isNullOrBlank()) return@async null
-            val rule = analyzeRuleFactory.create(
-                book, source, chapter, currentCoroutineContext()
-            )
-            val raw = rule.evalJS(subContent) as? List<*> ?: return@async null
-            LrcParser.parse(raw)
-        }.onSuccess {
-            // 防旧章节歌词异步晚到污染当前章节
-            if (chapter.index != AudioPlayShared.durChapterIndex) return@onSuccess
-            val lrc = it ?: return@onSuccess
-            if (lrc.lines.isEmpty()) return@onSuccess
-            // 同一份歌词被重复装载时不再发布: 歌词数据按引用比较, 重复发布会让界面把
-            // 行表与高亮索引整体重建 (切章 / 缓冲完成时表现为歌词闪一下)
-            if (AudioPlayShared.durLrc.value?.lines == lrc.lines) return@onSuccess
-            // 只发布数据; 当前行由消费方按播放位置求值 (界面按帧, 对外发布按行唤醒)
-            AudioPlayShared.durLrc.value = lrc
-        }.onError {
-            AppLog.put("获取歌词出错\n$it", it, true)
+    ) = lrcSlot.restart {
+        try {
+            val lrc = withContext(IoDispatcher) {
+                LocalAudioLyrics.resolve(book, chapter)?.let { return@withContext it }
+                if (book.isLocalMediaBook()) return@withContext null
+                val source = bookSource ?: return@withContext null
+                val subContent = source.contentRule.subContent
+                if (subContent.isNullOrBlank()) return@withContext null
+                val rule = analyzeRuleFactory.create(book, source, chapter, currentCoroutineContext())
+                val raw = rule.evalJS(subContent) as? List<*> ?: return@withContext null
+                LrcParser.parse(raw)
+            } ?: return@restart
+            gate.withStateBlocking {
+                if (AudioPlayShared.isCurrentChapter(book.sessionKey, chapter.url) &&
+                    lrc.lines.isNotEmpty() && AudioPlayShared.durLrc.value?.lines != lrc.lines
+                ) AudioPlayShared.durLrc.value = lrc
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            AppLog.put("获取歌词出错\n$e", e, true)
         }
     }
 
@@ -626,14 +541,17 @@ class AudioPlayManager(
      *
      * 对标 app 端 `AudioPlayService.contentLoadFinish`。
      */
-    private fun contentLoadFinish(chapter: BookChapter, content: String, fromCache: Boolean = false) {
-        if (chapter.url != AudioPlayShared.durChapter?.url || chapter.bookUrl != AudioPlayShared.book?.bookUrl) return
+    private fun contentLoadFinish(
+        content: String,
+        book: Book,
+        source: BookSource?,
+        chapter: BookChapter,
+    ): AudioPlayRequest {
         AudioPlayShared.durPlayUrl = content
-        playingCacheKey = if (fromCache) mediaCacheKey(AudioPlayShared.book, chapter) else null
         val isPlayToEnd =
             AudioPlayShared.durChapterIndex + 1 == AudioPlayShared.simulatedChapterSize &&
                 AudioPlayShared.durChapterPos == AudioPlayShared.durAudioSize
-        session.onTriggerPlay(isPlayToEnd)
+        return AudioPlayShared.playRequest(isPlayToEnd, book, source, chapter)
     }
 
     // endregion
@@ -643,18 +561,13 @@ class AudioPlayManager(
     /** 本地音频/视频书不走书源直链解析, 章址就是可播引用。 */
     private fun Book.isLocalMediaBook(): Boolean = isLocal && (isAudio || isVideo)
 
-    /** 缓存章节的键: 书址+章址, 跨书同地址不串。 */
-    private fun mediaCacheKey(book: Book?, chapter: BookChapter): String =
-        "${book?.bookUrl}\u0000${book?.origin}\u0000${chapter.url}"
-
     /**
-     * 本章可用的缓存媒体副本 (仅线上音视频书); 已确认播不出的章节不再命中。
+     * 本章可用的缓存媒体副本 (仅线上音视频书)。
      *
      * 文件名规则与缓存下载队列同源: [BookHelpShared.chapterMediaSuffixes] 白名单后缀 +
      * 章节基名; 文件引用由 [BookStorageProviders] 给出本端可播形态。
      */
     private fun cachedMediaUri(book: Book, chapter: BookChapter): String? {
-        if (cacheBypassKey == mediaCacheKey(book, chapter)) return null
         if (!BookHelpShared.isChapterMediaBook(book)) return null
         val storage = BookStorageProviders.get()
         for (suffix in BookHelpShared.chapterMediaSuffixes) {
@@ -676,8 +589,10 @@ class AudioPlayManager(
         bookSource: BookSource?,
         book: Book,
         chapter: BookChapter,
+        failedUrl: String?,
     ): PlayContent {
-        cachedMediaUri(book, chapter)?.let { return PlayContent(it, fromCache = true) }
+        // 首错重试只跳过实际失败的文件；重排改名后的同章副本仍可离线使用。
+        cachedMediaUri(book, chapter)?.takeUnless { it == failedUrl }?.let { return PlayContent(it, fromCache = true) }
         if (book.isLocalMediaBook()) {
             val url = chapter.url
             // 远程目录书的章址是远程引用: 换成可播直链并把认证头随链接带给播放器
@@ -692,7 +607,7 @@ class AudioPlayManager(
             }
             return PlayContent(url, fromCache = false)
         }
-        val content = chapter.resourceUrl
+        val content = chapter.resourceUrl.takeIf { failedUrl == null }
             ?: getContentAwait(requireNotNull(bookSource) { "书源不存在，且本章未下载" }, book, chapter, needSave = false)
         return PlayContent(content, fromCache = false)
     }

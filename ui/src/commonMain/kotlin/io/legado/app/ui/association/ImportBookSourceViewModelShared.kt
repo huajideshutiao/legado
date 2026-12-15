@@ -258,7 +258,6 @@ class ImportBookSourceViewModelShared(
     fun markCacheRetrying(): Long? = submitSession.tryStartCacheRetry()
 
     private fun refreshCaches(): String? = runCatching {
-        SourceHelp.evictAll()
         ContentProcessorProviders.get().upReplaceRules()
     }.exceptionOrNull()?.let { "刷新缓存失败: ${it.message ?: it}" }
 

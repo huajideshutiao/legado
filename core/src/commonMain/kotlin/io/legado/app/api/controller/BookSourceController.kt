@@ -50,7 +50,6 @@ object BookSourceController {
             } else {
                 AppDbProviders.get().bookSourceDao.insert(bookSource)
                 // WebApi 改源后失效封面链路源缓存
-                SourceHelp.evict(bookSource.bookSourceUrl)
                 returnData.setData("")
             }
         } else {
@@ -71,7 +70,6 @@ object BookSourceController {
                 && bookSource.bookSourceUrl.isNotBlank()
             ) {
                 AppDbProviders.get().bookSourceDao.insert(bookSource)
-                SourceHelp.evict(bookSource.bookSourceUrl)
                 okSources.add(bookSource)
             }
         }

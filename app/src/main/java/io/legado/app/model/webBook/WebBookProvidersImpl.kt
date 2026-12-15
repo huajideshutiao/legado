@@ -14,8 +14,6 @@ import io.legado.app.data.AppDatabaseProviders
 import io.legado.app.data.AppDbAccessor
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.appDb
-import io.legado.app.data.entities.BookSource
-import io.legado.app.help.AppCacheManager
 import io.legado.app.help.IntentData
 import io.legado.app.help.IntentDataAccessor
 import io.legado.app.help.IntentDataProviders
@@ -30,7 +28,6 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ThemeConfigStore
 import io.legado.app.help.config.AppConfigAccessor
 import io.legado.app.help.config.AppConfigProviders
-import io.legado.app.help.config.SourceConfig
 import io.legado.app.help.config.ThemeConfig
 import io.legado.app.help.config.ThemeConfigData
 import io.legado.app.help.config.ThemeConfigProvider
@@ -39,14 +36,10 @@ import io.legado.app.help.http.CookieStore
 import io.legado.app.help.http.KmpHttpClient
 import io.legado.app.help.http.OkHttpClientProvider
 import io.legado.app.help.http.OkHttpClientProviders
-import io.legado.app.help.source.SourceHelpAccessor
-import io.legado.app.help.source.SourceHelpAccessors
 import io.legado.app.help.source.registerAndroidVerificationUiProvider
 import io.legado.app.help.storage.AndroidDataStorage
 import io.legado.app.help.storage.DataStorageProviders
-import io.legado.app.model.ActiveReadBookRegistry
 import io.legado.app.model.ActiveReadBookStateProvider
-import io.legado.app.model.AudioPlay
 import io.legado.app.model.Debug
 import io.legado.app.model.anime.VideoSourceDelegateImpl
 import io.legado.app.model.fileBook.BitmapProviderImpl
@@ -89,7 +82,6 @@ object WebBookProvidersImpl :
     IntentDataAccessor,
     RegexReplacer,
     OkHttpClientProvider,
-    SourceHelpAccessor,
     ThemeConfigProvider {
 
     // ---- AppDbAccessor ----
@@ -441,24 +433,6 @@ object WebBookProvidersImpl :
         }
     }
 
-    // ---- SourceHelpAccessor ----
-    // 桥接活动阅读页/AudioPlay/SourceConfig/AppCacheManager, 供 shared SourceHelp 走 provider 间接调用
-    override fun getCachedReadingBookSource(key: String?): BookSource? =
-        ActiveReadBookRegistry.current?.bookSource?.value?.takeIf { it.bookSourceUrl == key }
-
-    override fun getCachedAudioBookSource(key: String?): BookSource? =
-        AudioPlay.bookSource?.takeIf { it.bookSourceUrl == key }
-
-    override fun onBookSourceDeleted(key: String) {
-        SourceConfig.removeSource(key)
-        AppCacheManager.clearSourceVariables()
-    }
-
-    override fun onBookSourcesDeleted(keys: List<String>) {
-        SourceConfig.removeSources(keys)
-        AppCacheManager.clearSourceVariables()
-    }
-
     // ---- ThemeConfigProvider ----
     // 桥接 ThemeConfig 单例, 供 ImportThemeViewModelShared 走 provider 间接调用。
     // ThemeConfig 依赖 SharedPreferences + File + Context, 留 app 端。
@@ -564,8 +538,6 @@ fun registerAndroidWebBookProviders() {
     // CbzFile 下沉新增: 注册 BitmapProvider (封面提取 BitmapFactory) + ZipFileWrapperFactory (zip 工厂)
     BitmapProviders.register(BitmapProviderImpl)
     ZipFileWrapperFactoryProviders.register(ZipFileWrapperFactoryImpl)
-    // SourceHelp 下沉新增: 注册 SourceHelpAccessor (桥接 ReadBook/AudioPlay/SourceConfig/AppCacheManager)
-    SourceHelpAccessors.register(impl)
     // ImportThemeViewModelShared 下沉新增: 注册 ThemeConfigProvider (桥接 ThemeConfig.configList 读 + addConfig 写)
     ThemeConfigProviders.register(impl)
     // 注册 AppDatabase 单例 provider (app 端委托 appDb lazy 单例)

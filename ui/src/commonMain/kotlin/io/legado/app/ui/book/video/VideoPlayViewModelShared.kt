@@ -1070,7 +1070,10 @@ class VideoPlayViewModelShared(
                         }
                         check(content.isNotEmpty()) { "未获取到资源链接" }
                         if (!book.isLocal) {
-                            chapter.updateResourceUrl(content, inBookshelf = !book.isNotShelf)
+                            progressWriteGate.withLock {
+                                if (stillCurrent()) chapter.updateResourceUrl(content, book, !book.isNotShelf)
+                            }
+                            if (!stillCurrent()) return@withContext
                         }
                         val playable = if (content.startsWith(BookType.webDavTag)) {
                             checkNotNull(resolveWebDavPlayable(content)) { "WebDav 地址或凭据不可用" }

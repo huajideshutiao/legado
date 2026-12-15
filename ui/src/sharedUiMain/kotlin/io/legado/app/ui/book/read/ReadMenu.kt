@@ -563,7 +563,7 @@ open class BaseReadMenuState(
                 upTopMenu()
             }
             ReadMenuAction.IMAGE_STYLE -> screenModel.postDialogEvent(ReaderDialogEvent.ImageStyle)
-            ReadMenuAction.UPDATE_TOC -> screenModel.viewModel.updateToc()
+            ReadMenuAction.UPDATE_TOC -> screenModel.updateToc()
             ReadMenuAction.SYNC_PROGRESS -> screenModel.viewModel.syncProgressManual(
                 uploadSuccessAction = { Toasters.get().toast(syncGetString("upload_book_success")) },
                 syncSuccessAction = { Toasters.get().toast(syncGetString("sync_book_progress_success")) },

@@ -12,8 +12,8 @@ import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.toast.Toasters
-import io.legado.app.model.AudioPlayCommanders
 import io.legado.app.model.AudioPlayShared
+import io.legado.app.model.AudioPlayShared.isCatalogReadyFor
 import io.legado.app.model.Lrc
 import io.legado.app.model.audioCoverFallback
 import io.legado.app.model.session.BookSessionStore
@@ -259,8 +259,6 @@ class AudioPlayScreenModel : ScreenModel {
     val pageBook: Book? get() = BookSessionStore.current(pageOwner)?.current?.book
     val hasAcceptedRouteContent: Boolean get() = directUrl != null || acceptedContentKey != null
 
-    private var progressSync: Job? = null
-
     /** 本目标最新待定位: 目录选章按冻结章址, 外部定位/书签按序号 (目录未就绪时暂存最新一次)。 */
     private var pendingTocSelection: ChapterSelection? = null
     private var pendingLocateIndex: Int? = null
@@ -292,7 +290,7 @@ class AudioPlayScreenModel : ScreenModel {
         if (!replaceTarget && locateIndex == null && toc == null &&
             (initJob?.isActive == true || ready && AudioPlayShared.status != Status.STOP)
         ) return
-        progressSync?.cancel()
+        AudioPlayShared.cancelProgressSync()
         pendingTocSelection = toc
         pendingLocateIndex = locateIndex.takeIf { toc == null }
         pendingLocatePos = chapterPos ?: 0
@@ -326,10 +324,15 @@ class AudioPlayScreenModel : ScreenModel {
     fun isAcceptedContent(book: Book): Boolean =
         acceptedContentKey == BookContentKey(book.bookUrl, book.origin)
 
-    /** 目录已在本目标上提交 (数据归属按冻结内容键 + 当前已接纳身份)。 */
-    private fun isCatalogReadyFor(key: BookContentKey): Boolean =
-        AudioPlayShared.playbackSession()?.current?.key == key &&
-            AudioPlayShared.acceptedIdentity == key && !AudioPlayShared.chapterList.isNullOrEmpty()
+    /** 页面目标尚未接纳时，不把调位或切章发给后台旧书。 */
+    private inline fun locate(action: () -> Unit) {
+        AudioPlayShared.cancelProgressSync()
+        val direct = directUrl
+        if (direct != null) {
+            if (AudioPlayShared.directUrl != direct) return
+        } else if (acceptedContentKey?.let(::isCatalogReadyFor) != true) return
+        action()
+    }
 
     /**
      * 目录选章 (宽窄屏面板/弹窗与详情返回同一入口): 章址在点击时冻结, 只按真实章址定位。
@@ -339,7 +342,7 @@ class AudioPlayScreenModel : ScreenModel {
      */
     suspend fun selectTocChapter(selection: ChapterSelection): Boolean {
         if (selection.bookKey != acceptedContentKey) return false
-        progressSync?.cancel()
+        AudioPlayShared.cancelProgressSync()
         val accepted = try {
             if (!isCatalogReadyFor(selection.bookKey)) {
                 val ref = pageBook?.sessionCopy()?.toRouteRef() ?: return false
@@ -371,7 +374,7 @@ class AudioPlayScreenModel : ScreenModel {
         directUrl = route.url
         // 与书籍目标交接同一顺序: 先捕获旧书最后进度 → 旧初始化退休 → 落库 → 接纳直投 → 起播
         val handoffSnapshot = AudioPlayShared.progressSnapshot(forHandoff = true)
-        progressSync?.cancel()
+        AudioPlayShared.cancelProgressSync()
         val previousInit = initJob
         initJob = scope.launch {
             previousInit?.cancel()
@@ -404,6 +407,7 @@ class AudioPlayScreenModel : ScreenModel {
             is AudioPlayUiEvent.Init -> {
                 // 换书/首次装载: 先接通内容会话并拉目录 (旧初始化先退休), 再由会话工作副本接管;
                 // 目录到货后施加本目标最新待定位, 最后按播放态决定起播或保持。
+                AudioPlayShared.cancelProgressSync()
                 val incoming = event.book.asBook()
                 val page = BookSessionStore.current(pageOwner) ?: return
                 val previousInitJob = initJob
@@ -435,7 +439,7 @@ class AudioPlayScreenModel : ScreenModel {
                     }
                     // 装载期间已被后来的播放请求/解绑接管: 本任务不得再改 UI 或起播
                     val loaded = payload ?: return@launch
-                    if (!isAcceptedContent(loaded.book) || AudioPlayShared.acceptedIdentity != acceptedContentKey) {
+                    if (!isAcceptedContent(loaded.book) || acceptedContentKey?.let(::isCatalogReadyFor) != true) {
                         return@launch
                     }
                     withContext(mainDispatcher) {
@@ -461,16 +465,16 @@ class AudioPlayScreenModel : ScreenModel {
                         if (!handled && AudioPlayShared.status == Status.STOP) {
                             AudioPlayShared.loadOrUpPlayUrl()
                         }
-                        // 在主线程登记同步任务，后到的手动定位可立即取消它。
+                        // 在主线程登记同步任务，公共手动定位/切章入口可立即取消它。
                         if (explicit || !AudioPlayShared.inBookshelf) return@withContext
-                        progressSync = scope.launch(mainDispatcher) {
+                        AudioPlayShared.launchProgressSync(scope, mainDispatcher) {
                             AppWebDavShared.syncProgress(
                                 book = loaded.book.sessionCopy(),
                                 manual = false,
                                 onNewProgress = { progress ->
                                     ensureActive()
                                     if (isAcceptedContent(loaded.book) &&
-                                        AudioPlayShared.acceptedIdentity == acceptedContentKey &&
+                                        acceptedContentKey?.let(::isCatalogReadyFor) == true &&
                                         progress.durChapterIndex <
                                         loaded.book.simulatedTotalChapterNum()
                                     ) {
@@ -502,20 +506,20 @@ class AudioPlayScreenModel : ScreenModel {
                 }
             }
 
-            AudioPlayUiEvent.Prev -> AudioPlayShared.prev()
+            AudioPlayUiEvent.Prev -> locate { AudioPlayShared.prev() }
 
-            AudioPlayUiEvent.Next -> AudioPlayShared.next()
+            AudioPlayUiEvent.Next -> locate { AudioPlayShared.next() }
 
             AudioPlayUiEvent.ChangePlayMode -> AudioPlayShared.changePlayMode()
 
-            is AudioPlayUiEvent.Seek -> AudioPlayShared.adjustProgress(event.positionMs)
+            is AudioPlayUiEvent.Seek -> locate { AudioPlayShared.adjustProgress(event.positionMs) }
 
             is AudioPlayUiEvent.SetTimer -> AudioPlayShared.setTimer(event.minute)
 
             is AudioPlayUiEvent.SetSpeed -> AudioPlayShared.adjustSpeed(event.speed)
 
             // adjustProgress + PAUSE 时 resume
-            is AudioPlayUiEvent.LrcClick -> {
+            is AudioPlayUiEvent.LrcClick -> locate {
                 AudioPlayShared.adjustProgress(event.time)
                 if (AudioPlayShared.status == Status.PAUSE) AudioPlayShared.resume()
                 // 跳转目标随跳转信号一并发布, 歌词调度当帧即按目标位置重定位
@@ -591,11 +595,7 @@ class AudioPlayScreenModel : ScreenModel {
         // 页面退出只释放本页绑定: 播放侧绑定归音频会话寿命, 后台继续播的 A 书不受影响
         val page = BookSessionStore.current(pageOwner)
         BookSessionStore.release(pageOwner)
-        if (status != Status.PLAY && page != null &&
-            (!AudioPlayCommanders.get().isSessionRunning || !page.current.ready)
-        ) {
-            AudioPlayShared.releasePlaybackIfBoundTo(page.current.book.toRouteRef())
-        }
+        if (page != null) AudioPlayShared.releasePlaybackIfBoundTo(page.current.book.toRouteRef())
     }
 }
 

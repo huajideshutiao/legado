@@ -24,7 +24,6 @@ import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.toggleBookshelfCore
 import io.legado.app.help.config.AppConfigProviders
-import io.legado.app.help.coroutine.printStackTraceOnDebug
 import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.fileBook.FileBookProviders
@@ -35,11 +34,9 @@ import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.isSecurityException
 import io.legado.app.utils.stackTraceStr
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -189,6 +186,9 @@ object BookController {
                 val oldBook = bookDao.getBook(bookUrl)
                 val requestedOrigin =
                     parameters["origin"]?.firstOrNull()?.takeIf { it.isNotBlank() }
+                if (oldBook != null && !oldBook.isNotShelf && requestedOrigin != null &&
+                    oldBook.origin != requestedOrigin
+                ) return@withLock returnData.setErrorMsg("同书址已属于另一来源，请先换源")
                 val source = when {
                     oldBook?.isLocal == true -> null
                     requestedOrigin != null -> AppDbProviders.get().bookSourceDao.getBookSource(
@@ -315,23 +315,21 @@ object BookController {
         if (index == null) {
             return returnData.setErrorMsg("参数index不能为空, 请指定目录序号")
         }
-        val book = AppDbProviders.get().bookDao.getBook(bookUrl)
+        val db = AppDbProviders.get()
         val requestedOrigin = parameters["origin"]?.firstOrNull()?.takeIf { it.isNotBlank() }
-        if (book != null && requestedOrigin != null && book.origin != requestedOrigin) {
-            return returnData.setErrorMsg("书籍、目录与请求书源不一致，请重新加载目录")
-        }
-        val bookChapterDao = AppDbProviders.get().bookChapterDao
-        val chapter = bookChapterDao.getChapter(bookUrl, index) ?: withTimeoutOrNull(30_000) {
-            bookChapterDao.flowChapter(bookUrl, index).filterNotNull().first()
-        }
-        if (book == null || chapter == null) {
-            return returnData.setErrorMsg("未找到")
-        }
+        val chapterUrl = parameters["chapterUrl"]?.firstOrNull()
+        val (book, chapter) = db.readSnapshot {
+            val current = bookDao.getBook(bookUrl) ?: return@readSnapshot null
+            if (requestedOrigin != null && current.origin != requestedOrigin) return@readSnapshot null
+            val selected = if (chapterUrl != null) bookChapterDao.getChapterByUrl(bookUrl, chapterUrl)
+            else bookChapterDao.getChapter(bookUrl, index)
+            selected?.let { current to it }
+        } ?: return returnData.setErrorMsg("书籍或章节已变更，请重新加载目录")
         val refresh = parameters["refresh"]?.firstOrNull()?.toBoolean() == true ||
             parameters["reParse"]?.firstOrNull()?.toBoolean() == true
         if (refresh) {
             chapter.resourceUrl = null
-            bookChapterDao.upResourceUrl(book.bookUrl, chapter.url, null)
+            db.bookChapterDao.upResourceUrl(book.bookUrl, chapter.url, null, book.origin)
             BookStorageProviders.get().delContent(book, chapter)
         }
         var content: String? = if (refresh) null else BookHelpProviders.get().getContent(book, chapter)
@@ -520,26 +518,38 @@ object BookController {
 
     /** Web 请求先提交进度。后到的翻页可立即写入，旧上传返回时只更新同步时间。 */
     suspend fun saveBookProgress(postData: String?): ReturnData {
-        val progress = GSON.fromJsonObject<BookProgress>(postData)
-            .onFailure { it.printStackTraceOnDebug() }
+        val input = GSON.fromJsonObject<JsonObject>(postData).getOrNull()
+            ?: return ReturnData().setErrorMsg("格式不对")
+        val progress = runCatching { GSON.decodeFromJsonElement<BookProgress>(input) }
             .getOrNull() ?: return ReturnData().setErrorMsg("格式不对")
+        fun field(key: String) = (input[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val bookUrl = field("bookUrl")
+        val origin = field("origin")
+        val chapterUrl = field("chapterUrl")
+        if (bookUrl.isNullOrBlank() || origin.isNullOrBlank() || chapterUrl.isNullOrBlank()) {
+            return ReturnData().setErrorMsg("缺少书址、书源或章址，请刷新网页")
+        }
         val db = AppDbProviders.get()
-        val saved = db.runInTransactionSuspending {
-            val book = db.bookDao.getBook(progress.name, progress.author)
+        val (saved, accepted) = db.runInTransactionSuspending {
+            val book = db.bookDao.getBook(bookUrl) ?: return@runInTransactionSuspending null
+            if (book.origin != origin || book.name != progress.name || book.author != progress.author) {
+                return@runInTransactionSuspending null
+            }
+            val chapter = db.bookChapterDao.getChapterByUrl(bookUrl, chapterUrl)
                 ?: return@runInTransactionSuspending null
             db.bookDao.patchSyncedProgress(
-                bookUrl = book.bookUrl,
-                origin = book.origin,
-                index = progress.durChapterIndex,
+                bookUrl = bookUrl,
+                origin = origin,
+                index = chapter.index,
                 pos = progress.durChapterPos,
-                title = progress.durChapterTitle,
+                title = chapter.title,
                 time = progress.durChapterTime,
                 syncTime = book.syncTime,
             )
-            book
-        } ?: return ReturnData().setErrorMsg("书籍不存在")
-        ReadBookStateProviders.getOrNull()?.setWebBookProgress(saved, progress)
-        ChapterProgressStore.uploadAwait(saved.bookUrl)
+            book to progress.copy(durChapterIndex = chapter.index, durChapterTitle = chapter.title)
+        } ?: return ReturnData().setErrorMsg("书籍或章节已变更，请重新加载目录")
+        ReadBookStateProviders.getOrNull()?.setWebBookProgress(saved, accepted)
+        if (!saved.isNotShelf) ChapterProgressStore.uploadAwait(saved.bookUrl)
         return ReturnData().setData("")
     }
 

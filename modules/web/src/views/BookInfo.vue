@@ -370,7 +370,7 @@ const tagList = computed<BookTagItem[]>(() => {
 const inBookshelf = computed(() => {
   if (!book.value) return false
   return store.shelf.some(
-    b => b.bookUrl === book.value?.bookUrl || (b.name === book.value?.name && b.author === book.value?.author),
+    b => b.bookUrl === book.value?.bookUrl && b.origin === book.value?.origin,
   )
 })
 
@@ -609,7 +609,14 @@ const startReading = async (targetIndex?: number) => {
 onMounted(() => {
   initBook()
   if (book.value) {
-    loadCatalog()
+    // 取消收藏后仅展示刚读过的目录，下一次主动阅读再向后端申请目录。
+    const previous = store.readingBook
+    if (!store.catalogIdentity && store.catalog.length && previous.bookUrl === book.value.bookUrl &&
+      previous.origin === (book.value.origin || '')) {
+      catalog.value = store.catalog
+    } else {
+      loadCatalog()
+    }
   } else {
     toast.error('未找到书籍信息')
     goBack()

@@ -255,11 +255,13 @@ object BookChapterList {
         if (!AppConfigProviders.get().tocCountWords) {
             return
         }
-        val chapterList = AppDbProviders.get().bookChapterDao.getChapterList(book.bookUrl)
+        val chapterList = AppDbProviders.get().bookChapterDao.getShelfChapters(
+            book.bookUrl, book.origin, 0, Int.MAX_VALUE,
+        )
         if (chapterList.isNotEmpty()) {
-            val map = chapterList.associateBy({ it.getFileName() }, { it.wordCount })
+            val map = chapterList.associateBy({ it.url }, { it.wordCount })
             for (bookChapter in list) {
-                val wordCount = map[bookChapter.getFileName()]
+                val wordCount = map[bookChapter.url]
                 if (wordCount != null) {
                     bookChapter.wordCount = wordCount
                 }

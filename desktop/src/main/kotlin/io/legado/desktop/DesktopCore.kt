@@ -33,7 +33,6 @@ import io.legado.app.help.service.DesktopUpdateBookCallback
 import io.legado.app.help.service.UpdateBookCallbacks
 import io.legado.app.help.service.registerDesktopServiceLauncher
 import io.legado.app.help.source.SourceHelp
-import io.legado.app.help.source.SourceHelpAccessors
 import io.legado.app.help.storage.registerJvmDataStorage
 import io.legado.app.help.toast.registerDesktopToaster
 import io.legado.app.help.tts.TtsEngineProvider
@@ -76,7 +75,6 @@ import io.legado.desktop.help.registerDesktopAppUpdate
 import io.legado.desktop.help.registerDesktopDirectLinkUploadProviders
 import io.legado.desktop.help.registerDesktopFileCacheProvider
 import io.legado.desktop.help.registerDesktopRegexErrorHandler
-import io.legado.desktop.help.source.DesktopSourceHelpAccessor
 import io.legado.desktop.help.source.registerDesktopSourceProviders
 import io.legado.desktop.help.storage.registerDesktopBackupRestoreHook
 import io.legado.desktop.extension.registerDesktopExtensionCompat
@@ -415,8 +413,6 @@ object DesktopCore {
             //    BitmapProviders (skia 漫画位图) UI 绑定, 同上由 :desktop 注册
             ZipFileWrapperFactoryProviders.register(DesktopZipFileWrapperFactory)
             // 6. EPUB 本地书访问器及 PDF 渲染后端由 :desktop 注册。
-            // 7. SourceHelp (独立, 供 shared SourceHelp.saveSource/deleteBookSource 调用)
-            SourceHelpAccessors.register(DesktopSourceHelpAccessor())
             // 8. 服务启动器 (依赖 AppDbProviders + BookHelpProviders + BookStorageProviders, 已同步注册)
             registerDesktopServiceLauncher()
             // 8b. Web 服务 provider 已提前到阶段1同步注册 (开关显隐判据须首组合前就绪, 见

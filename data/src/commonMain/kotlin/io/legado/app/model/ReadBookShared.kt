@@ -538,9 +538,8 @@ open class ReadBookShared : CoroutineScope {
     /**
      * 目录整体替换的接纳点。
      *
-     * 目录列表一律视为**单增**或**整体替换** (重扫/追更/换源): 不存在"其他章节照旧、
-     * 只有某一章内容被换掉"的情况。因此按章址映射旧章序是充分的, 不需要为"同一序号指向
-     * 另一章"另设判定。
+     * 活动章仍在目录时按章址映射新序号; 活动章消失时清活动位置与旧正文, 之后旧序号
+     * 不再代表新章, 也不得继续按旧序号保存, 直到用户明确重选。
      */
     fun updateChapterListLocked(list: List<BookChapter>) {
         // 活动章在新目录里的真实序号 (按章址): 邻章是否还有效必须按它比较,
@@ -554,6 +553,7 @@ open class ReadBookShared : CoroutineScope {
             if (prev != null && prev.chapterIndex != newActiveIndex - 1) prevChapter = null
             if (next != null && next.chapterIndex != newActiveIndex + 1) nextChapter = null
         }
+        var activeRemoved = false
         activeChapterUrl?.let { currentUrl ->
             val mapped = list.indexOfFirst { it.url == currentUrl }
             if (mapped >= 0) {
@@ -569,8 +569,11 @@ open class ReadBookShared : CoroutineScope {
                     }
                 }
             } else {
-                // 新目录里没有这一章 (换源换了另一套章节): 保持库里的序号不动, 与上游一致。
-                // 未入架书没有库行, 下次进入无从定位, 直接把进入位置落到首个可读章
+                // 活动章址已在目录中消失: 清活动位置与旧正文, 不再让后续装载沿用旧序号
+                // 把新目录同序号的其他章投成当前章; 未入架书把进入位置落到首个可读章。
+                activeRemoved = true
+                activeChapterUrl = null
+                clearTextChapter()
                 bookValue?.takeIf { it.isNotShelf }?.let { book ->
                     ChapterTocSync.resetToFirstPlayable(book, list)
                 }
@@ -582,6 +585,7 @@ open class ReadBookShared : CoroutineScope {
         simulatedChapterSize = bookValue?.takeIf { it.readSimulating() }
             ?.simulatedTotalChapterNum() ?: list.size
         callback?.onChapterListChanged(list)
+        if (activeRemoved) upMsg("当前章节已移除")
     }
 
     /** 排版完成按滑窗位归位 (对照原版 contentLoadFinish 的 offset -1/0/+1 三分支) */
@@ -603,21 +607,32 @@ open class ReadBookShared : CoroutineScope {
      * 槽位判定与写入同处一个门禁段: 调用方读到的章序可能已被切章改掉, 门外算出的
      * offset 会把旧章发布成新窗口的邻章 (翻页看到上一话的后一话)。index 不在
      * "当前章±1" 时什么也不写。
+     *
+     * @param chapterUrl 非空时校验当前目录该序号仍是同一章址, 防止目录重排/删除后旧任务
+     *   按旧序号把别的章投进新槽; [isCurrent] 供调用方在同一门禁内复核装载任务仍有效。
      */
-    fun publishWindowTextChapter(index: Int, textChapter: TextChapterShared): Boolean =
-        progressWriteGate.withStateBlocking {
-            when (index - durChapterIndexValue) {
-                -1 -> { prevChapter = textChapter; true }
-                0 -> {
-                    curChapter = textChapter
-                    callback?.onBookContentChanged()
-                    true
-                }
-
-                1 -> { nextChapter = textChapter; true }
-                else -> false
+    fun publishWindowTextChapter(
+        index: Int,
+        textChapter: TextChapterShared,
+        chapterUrl: String? = null,
+        isCurrent: (() -> Boolean)? = null,
+    ): Boolean = progressWriteGate.withStateBlocking {
+        if (chapterUrl != null && chapterListValue?.getOrNull(index)?.url != chapterUrl) {
+            false
+        } else if (isCurrent != null && !isCurrent()) {
+            false
+        } else when (index - durChapterIndexValue) {
+            -1 -> { prevChapter = textChapter; true }
+            0 -> {
+                curChapter = textChapter
+                callback?.onBookContentChanged()
+                true
             }
+
+            1 -> { nextChapter = textChapter; true }
+            else -> false
         }
+    }
 
     /** 滑窗前移: prev=cur, cur=next, next=null (对照原版 moveToNextChapter 的窗口平移段) */
     fun slideTextChaptersNext() {

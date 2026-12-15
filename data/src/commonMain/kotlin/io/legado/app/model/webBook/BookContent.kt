@@ -3,14 +3,16 @@ package io.legado.app.model.webBook
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppPattern
 import io.legado.app.data.AppDbProviders
+import io.legado.app.data.readSnapshot
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.rule.ContentRule
 import io.legado.app.exception.ContentEmptyException
 import io.legado.app.exception.NoStackTraceException
-import io.legado.app.help.book.BookHelpProviders
+import io.legado.app.help.book.BookHelpShared
 import io.legado.app.help.book.isAudio
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.isRss
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.config.AppConfigProviders
@@ -31,7 +33,7 @@ import kotlinx.coroutines.flow.flow
  *
  * 从 app 下沉到 shared jvmAndAndroidMain, 现下沉到 commonMain。
  * - appDb → AppDbProviders.get() provider 间接
- * - BookHelp.saveContent → BookHelpProviders.get().saveContent provider 间接
+ * - 标题与正文由 BookHelpShared 在同一书址锁内核验后保存
  * - AppConfig.threadCount → AppConfigProviders.get().threadCount
  * - AnalyzeRule → AnalyzeRuleFactories.create (各端注册工厂返回平台子类补全 JsExtensions 面, 未注册端裸 AnalyzeRuleCore)
  * - AnalyzeUrl → AnalyzeUrlCore (app 端 AnalyzeUrl 继承 AnalyzeUrlCore, 调用方传 AnalyzeUrl 实例向上转型)
@@ -59,8 +61,13 @@ object BookContent {
         )
         SourceDebugLoggers.log(bookSource.bookSourceUrl, "≡获取成功:${baseUrl}")
         SourceDebugLoggers.log(bookSource.bookSourceUrl, body, state = 40, showTime = false)
-        val mNextChapterUrl = if (nextChapterUrl.isNullOrEmpty()) {
-            AppDbProviders.get().bookChapterDao.getChapter(book.bookUrl, bookChapter.index + 1)?.url
+        val originalTitle = bookChapter.title
+        val mNextChapterUrl = if (nextChapterUrl.isNullOrEmpty() && !book.isNotShelf) {
+            AppDbProviders.get().readSnapshot {
+                bookChapterDao.getShelfChapters(
+                    book.bookUrl, book.origin, bookChapter.index + 1, bookChapter.index + 1,
+                ).firstOrNull()?.url
+            }
         } else {
             nextChapterUrl
         }
@@ -84,12 +91,6 @@ object BookContent {
             if (!title.isNullOrBlank()) {
                 bookChapter.title = title
                 bookChapter.titleMD5 = null
-                // 只 PATCH title 列; 整行 update 会冲掉并发写入的章节字段
-                AppDbProviders.get().bookChapterDao.upTitle(
-                    bookChapter.bookUrl,
-                    bookChapter.url,
-                    bookChapter.title
-                )
             }
         }
         var contentData = analyzeContent(
@@ -180,8 +181,9 @@ object BookContent {
         if (!bookChapter.isVolume && contentStr.isBlank()) {
             throw ContentEmptyException("内容为空")
         }
+        currentCoroutineContext().ensureActive()
         if (needSave) {
-            BookHelpProviders.get().saveContent(bookSource, book, bookChapter, contentStr)
+            BookHelpShared.saveContentIfCurrentSource(bookSource, book, bookChapter, contentStr, originalTitle)
         }
         return contentStr
     }

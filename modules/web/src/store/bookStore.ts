@@ -58,17 +58,20 @@ export const useBookStore = defineStore('book', {
   },
   getters: {
     bookProgress: (state): BookProgress | undefined => {
-      if (state.catalog.length == 0) return
-      const { chapterIndex, chapterPos, name, author } = state.readingBook
-      const title = state.catalog[chapterIndex]?.title
-      if (!title) return
+      const { chapterIndex, chapterPos, name, author, bookUrl, origin } = state.readingBook
+      if (state.catalogIdentity !== `${bookUrl}\u0000${origin || ''}`) return
+      const chapter = state.catalog[chapterIndex]
+      if (!chapter?.url) return
       return {
+        bookUrl,
+        origin: origin || 'loc_book',
+        chapterUrl: chapter.url,
         name,
-        author,
+        author: author || '',
         durChapterIndex: chapterIndex,
         durChapterPos: chapterPos,
         durChapterTime: new Date().getTime(),
-        durChapterTitle: title,
+        durChapterTitle: chapter.title,
       }
     },
     theme: state => {
@@ -226,10 +229,12 @@ export const useBookStore = defineStore('book', {
       this.searchBooks = []
     },
     async saveBookProgress() {
-      if (!this.bookProgress) return Promise.resolve()
-      const { bookUrl } = this.readingBook
+      const progress = this.bookProgress
+      if (!progress) return
+      const matches = (book: Book) => book.bookUrl === progress.bookUrl &&
+        (book.origin || 'loc_book') === progress.origin
       const shelfRaw = toRaw(this.shelf)
-      const findIndex = shelfRaw.findIndex(book => book.bookUrl === bookUrl)
+      const findIndex = shelfRaw.findIndex(matches)
       if (findIndex > -1) {
         this.shelf[findIndex] = Object.assign(
           {},
@@ -239,12 +244,12 @@ export const useBookStore = defineStore('book', {
       }
       for (const groupKey of Object.keys(this.shelfGroupCache)) {
         const list = this.shelfGroupCache[groupKey]
-        const idx = list.findIndex(b => b.bookUrl === bookUrl)
+        const idx = list.findIndex(matches)
         if (idx > -1) {
           list[idx] = Object.assign({}, list[idx], this.bookProgress)
         }
       }
-      return API.saveBookProgressWithBeacon(this.bookProgress)
+      return API.saveBookProgressWithBeacon(progress)
     },
   },
 })

@@ -32,7 +32,6 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlin.math.min
 
 /*
  * Book 扩展函数下沉区 (shared jvmAndAndroidMain)。
@@ -44,10 +43,13 @@ import kotlin.math.min
  * 注意: 同包名同签名扩展函数不允许在两个模块同时定义, 需从 app 端删除已下沉的扩展。
  */
 
-fun Book.getFolderNameNoCache(): String {
-    return name.replace(AppPattern.fileNameRegex, "").let {
-        it.substring(0, min(9, it.length)) + MD5Utils.md5Encode16(bookUrl)
-    }
+fun Book.getFolderNameNoCache(): String = bookCacheFolder(name, bookUrl, origin)
+
+/** 在线书同址换源时，正文、图片、媒体和迟到的旧下载必须落在不同目录。 */
+internal fun bookCacheFolder(name: String, bookUrl: String, origin: String): String {
+    val identity = if (origin == BookType.localTag || origin.startsWith(BookType.webDavTag)) bookUrl
+    else "$bookUrl\u0000$origin"
+    return name.replace(AppPattern.fileNameRegex, "").take(9) + MD5Utils.md5Encode16(identity)
 }
 
 /**

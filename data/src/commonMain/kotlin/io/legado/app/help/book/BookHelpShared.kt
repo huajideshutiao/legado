@@ -14,20 +14,21 @@ import io.legado.app.help.coroutine.runBlockingInScope
 import io.legado.app.help.deleteOrphanAtomicWriteTempFiles
 import io.legado.app.model.ActiveReadBookRegistry
 import io.legado.app.model.fileBook.FileBook
+import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.webBook.WebBook
-import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.StringUtils
 import io.legado.app.utils.concurrent.newConcurrentMap
 import io.legado.app.utils.concurrent.newConcurrentSet
 import io.legado.app.utils.onEachParallel
 import io.legado.app.utils.postEvent
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.math.min
 
 /**
  * BookHelp 跨平台编排逻辑 (shared commonMain)。
@@ -45,6 +46,13 @@ import kotlin.math.min
  * 模式参考 [io.legado.app.model.CacheBookShared] / [io.legado.app.help.service.UpdateBookShared]。
  */
 object BookHelpShared {
+    /** 必须在书址锁内调用。临时阅读不能借用刚刚入架或其他来源的章节。 */
+    private suspend fun shelfChapter(book: Book, chapter: BookChapter): BookChapter? {
+        if (book.isNotShelf || chapter.bookUrl != book.bookUrl) return null
+        return AppDbProviders.get().bookChapterDao.getShelfChapters(
+            book.bookUrl, book.origin, chapter.index, chapter.index,
+        ).firstOrNull { it.url == chapter.url }
+    }
 
     /** 章节缓存目录名 (对照 app 端 `BookHelp.cacheFolderName`)。 */
     const val cacheFolderName = "book_cache"
@@ -93,7 +101,7 @@ object BookHelpShared {
     /**
      * 清除指定书籍的章节/图片缓存 (对照原版 `BookInfoViewModel.clearCache`)。
      *
-     * 删缓存目录后, 若其中有书正在阅读则丢弃它的内存章节 —— 只删盘不清内存的话,
+     * 删缓存目录后, 若其中有同书址同来源的书正在阅读则丢弃它的内存章节 —— 只删盘不清内存的话,
      * 阅读页仍拿旧正文渲染 (原版 `if (ReadBook.book?.bookUrl == book.bookUrl)
      * ReadBook.clearTextChapter()`)。调用方负责 toast 与 IO 调度。
      *
@@ -103,8 +111,10 @@ object BookHelpShared {
         val storage = BookStorageProviders.get()
         books.forEach { storage.clearCache(it) }
         val reading = ActiveReadBookRegistry.current ?: return
-        val readingUrl = reading.book.value?.bookUrl ?: return
-        if (books.any { it.bookUrl == readingUrl }) reading.clearTextChapter()
+        val readingBook = reading.book.value ?: return
+        if (books.any { it.bookUrl == readingBook.bookUrl && it.origin == readingBook.origin }) {
+            reading.clearTextChapter()
+        }
     }
 
     /**
@@ -118,8 +128,7 @@ object BookHelpShared {
      * 4. 委托 [BookHelpProviders.get].clearCacheExtra 清理平台专属临时文件
      *    (app: `ArchiveUtils.TEMP_PATH` + `filesDir/share*.json`; 其他端 no-op)
      *
-     * 文件夹名派生: `name前9字符 + md5_16(bookUrl)`, 与 [Book.getFolderName] 一致
-     * (此处对 `BookFolder` 内联派生, 因 `BookFolder` 非 `Book`, 无法直接调 `getFolderNameNoCache`)。
+     * 清理和读写使用同一份缓存目录命名规则。
      */
     suspend fun clearInvalidCache() {
         withContext(IoDispatcher) {
@@ -127,9 +136,7 @@ object BookHelpShared {
             val allBookFolderNames = appDb.bookDao.allBookUrlsWithName()
 
             val bookFolderNames = allBookFolderNames.mapTo(HashSet(allBookFolderNames.size)) {
-                it.name.replace(AppPattern.fileNameRegex, "").let { name ->
-                    name.substring(0, min(9, name.length)) + MD5Utils.md5Encode16(it.bookUrl)
-                }
+                bookCacheFolder(it.name, it.bookUrl, it.origin)
             }
             val bookUrls = allBookFolderNames.mapTo(HashSet(allBookFolderNames.size)) { it.bookUrl }
 
@@ -290,10 +297,31 @@ object BookHelpShared {
         removeSameTitleCacheRegistry[book.name + book.origin]
             ?.contains(chapter.getFileName("nr")) == true
 
+    /** 解析和分页在锁外完成。标题和正文只提交给原来的正式章节。 */
+    suspend fun saveContentIfCurrentSource(
+        bookSource: BookSource,
+        book: Book,
+        chapter: BookChapter,
+        content: String,
+        originalTitle: String,
+    ) {
+        if (book.isNotShelf || bookSource.bookSourceUrl != book.origin) return
+        BookSessionStore.withCatalogWrite(book.bookUrl) {
+            val current = shelfChapter(book, chapter) ?: return@withCatalogWrite
+            currentCoroutineContext().ensureActive()
+            if (current.title == originalTitle && chapter.title != originalTitle) {
+                AppDbProviders.get().bookChapterDao.upTitle(book.bookUrl, current.url, chapter.title)
+                current.title = chapter.title
+            }
+            BookHelpProviders.get().saveContent(bookSource, book, current, content)
+        }
+    }
+
     /** 保存章节正文并通知阅读页 (对照 app 端 `BookHelp.saveContent`)。 */
     fun saveContent(book: Book, chapter: BookChapter, content: String) {
-        BookStorageProviders.get().saveText(book, chapter, content)
-        postEvent(EventBus.SAVE_CONTENT, Pair(book, chapter))
+        val storage = BookStorageProviders.get()
+        storage.saveText(book, chapter, content)
+        if (storage.hasContent(book, chapter)) postEvent(EventBus.SAVE_CONTENT, Pair(book, chapter))
     }
 
     /**
@@ -318,37 +346,43 @@ object BookHelpShared {
         return null
     }
 
-    /**
-     * 读取章节正文的共享数据层 suspend 入口 (普通/刷新共用): IO 由本层切换, 页面/业务层
-     * 不自行读文件。既有同步 [getContent] 与非 RSS 调用方读策略不变。
-     *
-     * - 普通 ([refresh] = false): 先走既有 [getContent] 缓存读取链, 命中直接返回;
-     * - 未命中/刷新: 走既有 [WebBook.getContentAwait] 规则解析与落盘链 (needSave = true);
-     *   分页正文解析需要下一章地址, 由调用方经 [nextUrlProvider] 提供 (当次目录快照取
-     *   当前章 index+1 的原始地址, 末章返回 null 为真业务边界); 本地目录缺失时提供函数
-     *   自行按既有目录链回源, 只在缓存未命中/强刷时才会被调用, 缓存命中不触网。
-     *
-     * 刷新 ([refresh] = true): 调用方传入的 [book] 应为本请求隔离副本; 本入口用既有单章删除
-     * 能力清当前篇正文缓存后重新获取 (目录响应复用的清理由调用方在副本上先行处理)。
-     * 获取失败照常抛出 (调用方既有错误通道)。
-     */
+    /** Web 和 RSS 共用。试读直接解析，正式章刷新只在书址锁内清理已确认的缓存。 */
     suspend fun getContentAwait(
-        bookSource: BookSource,
+        bookSource: BookSource?,
         book: Book,
         chapter: BookChapter,
         refresh: Boolean = false,
         nextUrlProvider: suspend () -> String? = { null },
     ): String {
         return withContext(IoDispatcher) {
-            if (refresh) {
-                // 刷新: 先清当前篇正文缓存 (既有单章删除能力), 重新获取解析
-                BookStorageProviders.get().delContent(book, chapter)
+            if (book.isLocal) return@withContext getContent(book, chapter) ?: error("无法读取本地章节")
+            val cached = if (book.isNotShelf) {
+                null
             } else {
-                val cached = getContent(book, chapter)
-                if (cached != null) return@withContext cached
+                BookSessionStore.withCatalogWrite(book.bookUrl) {
+                    val current = checkNotNull(shelfChapter(book, chapter)) { "书籍来源或章节已变更" }
+                    if (refresh) {
+                        chapter.resourceUrl = null
+                        book.tocHtml = null
+                        if (current.resourceUrl != null) {
+                            AppDbProviders.get().bookChapterDao.upResourceUrl(
+                                book.bookUrl, current.url, null, book.origin,
+                            )
+                        }
+                        BookStorageProviders.get().delContent(book, current)
+                        null
+                    } else {
+                        getContent(book, current)
+                    }
+                }
+            }
+            if (cached != null) return@withContext cached
+            if (refresh) {
+                chapter.resourceUrl = null
+                book.tocHtml = null
             }
             WebBook.getContentAwait(
-                bookSource = bookSource,
+                bookSource = checkNotNull(bookSource) { "书源不存在" },
                 book = book,
                 bookChapter = chapter,
                 nextChapterUrl = nextUrlProvider(),
@@ -367,7 +401,9 @@ object BookHelpShared {
         val wordCount = StringUtils.wordCountFormat(content.length)
         chapter.wordCount = wordCount
         runBlockingInScope(EmptyCoroutineContext) {
-            AppDbProviders.get().bookChapterDao.upWordCount(chapter.bookUrl, chapter.url, wordCount)
+            AppDbProviders.get().bookChapterDao.upWordCount(
+                chapter.bookUrl, chapter.url, wordCount, book.origin,
+            )
         }
     }
 
