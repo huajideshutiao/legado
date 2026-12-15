@@ -9,7 +9,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import io.legado.app.constant.BookType
@@ -95,15 +94,7 @@ fun BookshelfManageRoute(
     screenModelStore: ScreenModelStore,
 ) {
     val route = entry.route as AppRoute.BookshelfManage
-    val scope = rememberCoroutineScope()
     val platform = PlatformCapabilityProviders.get()
-    // 批量换源/缓存扫描 VM (commonMain 下沉, 平台依赖经 BookshelfManagePlatformProviders 注入)
-    val manageVm = remember(entry) {
-        BookshelfManageViewModelShared(
-            scope = scope,
-            platform = BookshelfManagePlatformProviders.get(),
-        )
-    }
     val labels = rememberManageLabels()
     val screenLabel = stringResource(Res.string.screen)
     val noGroupLabel = stringResource(Res.string.no_group)
@@ -120,10 +111,12 @@ fun BookshelfManageRoute(
                 group?.getRealBookSort(AppConfigProviders.get().bookshelfSort)
                     ?: AppConfigProviders.get().bookshelfSort
             },
-            // 缓存文件扫描委托 shared VM (对照 app 端 viewModel.loadCacheFiles)
-            loadCacheFiles = { books -> manageVm.loadCacheFiles(books) },
+            platform = BookshelfManagePlatformProviders.get(),
         )
     }
+    // 扫描、事件合并、计数、批量操作与 UI 拖选滚动都走 ScreenModel 持有的同一实例/scope
+    val manageVm = screenModel.manageVm
+    val scope = screenModel.scope
     val uiState by screenModel.state.collectAsState()
 
     // 平台专属状态: downloadRunning (顶栏下载图标, 值变化才写去重)
@@ -148,7 +141,7 @@ fun BookshelfManageRoute(
             when (payload) {
                 is MediaCachedChapter -> {
                     // 媒体本体刚落盘 (歌词-only/清单不算): 合并成功事件并只刷新对应行
-                    manageVm.mergeCachedChapter(payload.bookUrl, payload.chapterUrl)
+                    manageVm.mergeCachedChapter(payload.bookUrl, payload.origin, payload.chapterUrl)
                     bookTicks[payload.bookUrl] = (bookTicks[payload.bookUrl] ?: 0) + 1
                 }
 
@@ -176,15 +169,15 @@ fun BookshelfManageRoute(
             val pair = payload as? Pair<*, *> ?: return@collect
             val book = pair.first as? Book ?: return@collect
             val chapter = pair.second as? BookChapter ?: return@collect
-            manageVm.mergeCachedChapter(book.bookUrl, chapter.url)
+            manageVm.mergeCachedChapter(book.bookUrl, book.origin, chapter.url)
             bookTicks[book.bookUrl] = (bookTicks[book.bookUrl] ?: 0) + 1
         }
     }
-    // 单本书缓存扫描完成 (对照 app 端 upAdapterLiveData.observe → notifyItemChanged)
+    // 单本书缓存扫描/失效 (对照 app 端 upAdapterLiveData.observe → notifyItemChanged)
     LaunchedEffect(Unit) {
-        manageVm.upAdapter.collect { urls ->
-            urls.forEach { url ->
-                bookTicks[url] = (bookTicks[url] ?: 0) + 1
+        manageVm.upAdapter.collect { keys ->
+            keys.forEach { key ->
+                bookTicks[key.bookUrl] = (bookTicks[key.bookUrl] ?: 0) + 1
             }
         }
     }
@@ -307,11 +300,10 @@ fun BookshelfManageRoute(
                     sharedToken = sharedToken,
                 )
             },
-            // 单项下载图标: 已全部缓存则跳过, 否则运行中停止/未运行开始 (对照 app 端 toggleDownload)
+            // 单项下载图标: 先处理停止, 再按 total>0 且全部已缓存跳过, 否则开始
             onToggleDownload = { book ->
-                val cs = manageVm.cacheChapterCount(book.bookUrl)
-                if (cs != book.totalChapterNum) {
-                    toggleDownload(book)
+                toggleDownload(book) { target ->
+                    manageVm.cacheChapterCount(target.bookUrl, target.origin)
                 }
             },
             // 单项下载状态查询
@@ -334,7 +326,7 @@ fun BookshelfManageRoute(
             },
             // 顶栏下载后续/停止
             onDownloadAfter = {
-                downloadAfter(screenModel) { book -> manageVm.cacheChapterCount(book.bookUrl) }
+                downloadAfter(screenModel) { book -> manageVm.cacheChapterCount(book.bookUrl, book.origin) }
             },
             // 顶栏全部下载/停止
             onDownloadAll = { downloadAll(screenModel) },
@@ -513,51 +505,58 @@ fun BookshelfManageRoute(
 
 // ---- 平台专属操作辅助函数 ----
 
-/** 单项下载图标点击: 运行中则移除下载任务, 否则开始下载 (对照 app 端 toggleDownload) */
-private fun toggleDownload(book: Book) {
+/** 单项下载图标点击: 运行中先停止, 否则仅在非全缓存时开始下载 (对照 app 端 toggleDownload) */
+private fun toggleDownload(
+    book: Book,
+    cacheChapterCount: (Book) -> Int?,
+) {
     val model = CacheBookShared.cacheBookMap[book.bookUrl]
     if (model != null && !model.isStop()) {
         ServiceLaunchers.get().removeCacheBookService(book.bookUrl)
-    } else {
-        ServiceLaunchers.get().startCacheBookService(book.bookUrl, 0, book.lastChapterIndex)
+        return
     }
+    val count = cacheChapterCount(book)
+    if (book.totalChapterNum > 0 && count == book.totalChapterNum) return
+    ServiceLaunchers.get().startCacheBookService(book.bookUrl, 0, book.lastChapterIndex, book.origin)
 }
 
-/** 下载后续: 未运行则从当前进度起下载选中书籍 (跳过已全缓存), 运行中则停止 (对照 app 端 downloadAfter) */
+/** 下载后续: 运行中先停止; 否则从当前进度下载未全缓存选中书籍 (对照 app 端 downloadAfter) */
 private fun downloadAfter(
     screenModel: BookshelfManageScreenModel,
     cacheChapterCount: (Book) -> Int?,
 ) {
+    if (CacheBookShared.isRun) {
+        ServiceLaunchers.get().stopCacheBookService()
+        return
+    }
     val selection = screenModel.selection()
     if (selection.isEmpty()) return
-    if (!CacheBookShared.isRun) {
-        // 本地书内容即源文件, 不进入缓存下载 (与单项图标隐藏同一资格)
-        selection.filterNot { it.isLocal }.forEach { book ->
-            val cs = cacheChapterCount(book)
-            if (cs != book.totalChapterNum) {
-                ServiceLaunchers.get()
-                    .startCacheBookService(
-                        book.bookUrl,
-                        book.durChapterIndex,
-                        book.lastChapterIndex
-                    )
-            }
+    // 本地书内容即源文件, 不进入缓存下载 (与单项图标隐藏同一资格)
+    selection.filterNot { it.isLocal }.forEach { book ->
+        val count = cacheChapterCount(book)
+        val fullyCached = book.totalChapterNum > 0 && count == book.totalChapterNum
+        if (!fullyCached) {
+            ServiceLaunchers.get()
+                .startCacheBookService(
+                    book.bookUrl,
+                    book.durChapterIndex,
+                    book.lastChapterIndex,
+                    book.origin,
+                )
         }
-    } else {
-        ServiceLaunchers.get().stopCacheBookService()
     }
 }
 
-/** 全部下载: 未运行则从头下载选中书籍, 运行中则停止 (对照 app 端 downloadAll) */
+/** 全部下载: 运行中先停止, 否则从头下载选中书籍 (对照 app 端 downloadAll) */
 private fun downloadAll(screenModel: BookshelfManageScreenModel) {
+    if (CacheBookShared.isRun) {
+        ServiceLaunchers.get().stopCacheBookService()
+        return
+    }
     val selection = screenModel.selection()
     if (selection.isEmpty()) return
-    if (!CacheBookShared.isRun) {
-        selection.filterNot { it.isLocal }.forEach { book ->
-            ServiceLaunchers.get().startCacheBookService(book.bookUrl, 0, book.lastChapterIndex)
-        }
-    } else {
-        ServiceLaunchers.get().stopCacheBookService()
+    selection.filterNot { it.isLocal }.forEach { book ->
+        ServiceLaunchers.get().startCacheBookService(book.bookUrl, 0, book.lastChapterIndex, book.origin)
     }
 }
 
@@ -568,7 +567,7 @@ private fun cacheInfo(
     labels: ManageLabels,
 ): String? {
     if (book.isLocal) return null
-    val count = vm.cacheChapterCount(book.bookUrl)
+    val count = vm.cacheChapterCount(book.bookUrl, book.origin)
     return if (count == null) {
         labels.loading
     } else {

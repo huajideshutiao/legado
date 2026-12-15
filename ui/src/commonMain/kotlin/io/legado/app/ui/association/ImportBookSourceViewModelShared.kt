@@ -1,6 +1,5 @@
 package io.legado.app.ui.association
 
-import kotlinx.atomicfu.atomic
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
@@ -176,7 +175,7 @@ class ImportBookSourceViewModelShared(
      * - `appDb.bookSourceDao.insert(*selectSource.toTypedArray())` 批量写入;
      * - 必要的全局排序维护 ([SourceHelp.adjustSortNumber]) 与插入在**同一事务**内完成
      *   (复用 [AppDbAccessor.runInTransactionSuspending]): 排序失败不会留下"已插入但报失败";
-     * - 事务提交后才刷新源缓存与替换规则缓存, 并产生完成结果。
+     * - 事务提交后才刷新替换规则缓存, 并产生完成结果。
      *
      * 业务在 IO 上执行。
      */

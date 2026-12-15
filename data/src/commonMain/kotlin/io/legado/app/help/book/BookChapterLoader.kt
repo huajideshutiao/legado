@@ -44,7 +44,7 @@ object BookChapterLoader {
         }
     }
 
-    /** 搜索结果同名时也必须同源。Web 临时行有书址和目录，但没有正式入架身份。 */
+    /** 搜索结果同名时也必须同源，只有正式书架行提供持久化目录。 */
     suspend fun resolveShelfBook(book: Book, isSearchBook: Boolean): Book {
         val dao = AppDbProviders.get().bookDao
         val row = dao.getBook(book.bookUrl) ?: if (isSearchBook && !book.isNotShelf) {
@@ -97,12 +97,10 @@ object BookChapterLoader {
         book: Book,
         chapters: List<BookChapter>,
         updateInfo: Boolean = false,
-        allowTemporary: Boolean = false,
         onlyIfEmpty: Boolean = false,
         source: BookSource? = null,
     ): List<BookChapter> = commit(
-        oldBook, book, chapters, source = source, updateInfo = updateInfo, allowTemporary = allowTemporary,
-        onlyIfEmpty = onlyIfEmpty,
+        oldBook, book, chapters, source = source, updateInfo = updateInfo, onlyIfEmpty = onlyIfEmpty,
     ).chapterList
 
     internal enum class Change { Load, Refresh, Growth, Reverse, Rule, Source }
@@ -116,32 +114,28 @@ object BookChapterLoader {
         session: BookSession? = null,
         change: Change = Change.Refresh,
         updateInfo: Boolean = false,
-        allowTemporary: Boolean = false,
         onlyIfEmpty: Boolean = false,
     ): BookLoadResult = withContext(IoDispatcher) {
         check(chapters.isNotEmpty()) { "目录为空" }
         val db = AppDbProviders.get()
         val oldKey = oldBook.sessionKey
         val newKey = book.sessionKey
-        BookSessionStore.withCatalogChange(oldKey.bookUrl, newKey.bookUrl) {
+        var movedSession: BookSession? = null
+        val committed = BookSessionStore.withCatalogChange(oldKey.bookUrl, newKey.bookUrl) {
             val active = session ?: BookSessionStore.find(oldKey)
             val current = active?.state?.value
             val stored = db.bookDao.getBook(oldKey.bookUrl)
-            val sameOrigin = stored?.origin == oldKey.origin
-            val shelf = sameOrigin && stored != null && !stored.isNotShelf
-            if (allowTemporary && stored != null && (!sameOrigin || shelf && oldKey.origin != newKey.origin)) {
-                error("书籍来源已改变")
+            val shelf = stored != null && !stored.isNotShelf && stored.origin == oldKey.origin
+            if (oldKey.origin != newKey.origin && change != Change.Source) {
+                error("必须显式换源后才能更改目录来源")
             }
             if (session != null && session.target !== session) throw CancellationException("书籍已切换")
             if (!oldBook.isNotShelf && !shelf) {
                 throw CancellationException("书籍已移除或已换源")
             }
-            val persist = shelf || allowTemporary
-            val previous = if (persist && sameOrigin) checkNotNull(stored) else current?.book ?: oldBook
-            val previousList = when {
-                persist && sameOrigin -> db.bookChapterDao.getChapterList(oldKey.bookUrl)
-                else -> current?.chapters.orEmpty()
-            }
+            val previous = if (shelf) checkNotNull(stored) else current?.book ?: oldBook
+            val previousList = if (shelf) db.bookChapterDao.getChapterList(oldKey.bookUrl)
+            else current?.chapters.orEmpty()
             suspend fun checkedSource(): BookSource? {
                 val saved = if (book.isLocal) null else db.bookSourceDao.getBookSource(book.origin)
                 check(source == null || saved?.equal(source) == true) { "书源已变更，请重新加载" }
@@ -157,7 +151,7 @@ object BookChapterLoader {
             } else chapters.map { it.copy(bookUrl = book.bookUrl) }
             check(list.isNotEmpty()) { "目录为空" }
             // 临时书转到已有在架书时，在架书自己的进度和目录优先。只补空目录，不迁入临时进度。
-            if (!persist && oldKey != newKey) {
+            if (!shelf && oldKey != newKey) {
                 val result = db.runInTransactionSuspending {
                     val target = db.bookDao.getBook(newKey.bookUrl)
                     if (target == null || target.origin != newKey.origin || target.isNotShelf) {
@@ -173,16 +167,16 @@ object BookChapterLoader {
                     BookLoadResult(target, savedSource, full)
                 }
                 if (result != null) {
-                    if (active != null) BookSessionStore.move(active, result.book, result.sessionState()).observe()
+                    if (active != null) movedSession = BookSessionStore.move(active, result.book, result.sessionState())
                     return@withCatalogChange result
                 }
             }
-            if (persist && oldKey != newKey) checkDestination(previous, book)
+            if (shelf && oldKey != newKey) checkDestination(previous, book)
             val plan = ChapterTocSync.prepareTocChange(list, previousList)
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
-                if (change != Change.Source && oldKey.origin == newKey.origin) {
-                    if (persist && oldKey.bookUrl != newKey.bookUrl) {
+                if (change != Change.Source) {
+                    if (shelf && oldKey.bookUrl != newKey.bookUrl) {
                         BookStorageProviders.get().updateCacheFolder(previous, book)
                     }
                     ChapterTocSync.migrateTocCache(book, previous, plan, list)
@@ -215,24 +209,22 @@ object BookChapterLoader {
                         accepted = result
                         if (oldKey == newKey) active?.accept(result)
                     }
-                    if (persist) {
+                    if (shelf) {
                         var result: BookLoadResult? = null
                         db.runInTransactionSuspending(onCommitted = { publish(checkNotNull(result)) }) {
                             val latest = db.bookDao.getBook(oldKey.bookUrl)
-                            check(latest?.origin == stored?.origin && latest?.isNotShelf == stored?.isNotShelf) {
+                            check(latest != null && latest.origin == oldKey.origin && !latest.isNotShelf) {
                                 "书籍归属已改变"
                             }
                             val savedSource = checkedSource()
-                            val base = latest ?: previous
-                            val oldChapter = previousList.firstOrNull { it.index == base.durChapterIndex }
-                            val candidate = compose(base, oldChapter)
-                            if (latest == null || oldKey != newKey) {
-                                checkDestination(base, candidate)
-                                if (oldKey.bookUrl != newKey.bookUrl) db.bookDao.delete(base)
-                            }
-                            when {
-                                latest == null || oldKey.bookUrl != newKey.bookUrl -> db.bookDao.insert(candidate)
-                                else -> db.bookDao.update(candidate)
+                            val oldChapter = previousList.firstOrNull { it.index == latest.durChapterIndex }
+                            val candidate = compose(latest, oldChapter)
+                            if (oldKey != newKey) checkDestination(latest, candidate)
+                            if (oldKey.bookUrl != newKey.bookUrl) {
+                                db.bookDao.delete(latest)
+                                db.bookDao.insert(candidate)
+                            } else {
+                                db.bookDao.update(candidate)
                             }
                             db.bookChapterDao.delByBook(candidate.bookUrl)
                             db.bookChapterDao.insert(*list.toTypedArray())
@@ -248,12 +240,13 @@ object BookChapterLoader {
                 val result = checkNotNull(accepted)
                 if (shelf && oldKey != newKey) CacheBookShared.stopFor(oldKey)
                 if (active != null && oldKey != newKey) {
-                    val destination = BookSessionStore.move(active, result.book, result.sessionState())
-                    destination.observe()
+                    movedSession = BookSessionStore.move(active, result.book, result.sessionState())
                 }
                 result
             }
         }
+        movedSession?.observe()
+        committed
     }
 
     internal suspend fun checkDestination(previous: Book, candidate: Book) {

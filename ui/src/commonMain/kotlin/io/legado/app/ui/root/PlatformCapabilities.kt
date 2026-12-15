@@ -206,10 +206,6 @@ interface PlatformCapabilities {
     // Web 服务: 当前访问地址 ("" = 未运行), 开关态与副标题都由它派生
     val webServiceAddress: StateFlow<String> get() = WebServiceAddressState.flow
 
-    // 换封面源弹窗 (对照 app 端 ChangeCoverDialog)
-    fun showChangeCoverDialog(book: Book, onCoverSelected: (String) -> Unit) =
-        unsupported("更换封面源")
-
     // 评论列表对话框 (对照 app 端 ReviewListDialog BottomSheetDialogFragment)
     // 返回 true 表示平台已弹出对话框; false 时调用方回退共享列表页
     fun showReviewListDialog(

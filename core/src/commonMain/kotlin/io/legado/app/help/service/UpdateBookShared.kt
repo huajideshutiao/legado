@@ -291,28 +291,40 @@ class UpdateBookShared(
                     postEvent(EventBus.UP_BOOKSHELF, bookUrl)
                     return@onEachParallel
                 }
-                try {
-                    val oldBook = book.copy()
-                    WebBook.getBookInfoAwait(source, book)
-                    val toc = BookChapterLoader.fetchCatalog(book, source)
-                    book.removeType(BookType.updateError)
-                    BookChapterLoader.commitCatalog(
-                        oldBook = oldBook,
-                        book = book,
-                        chapters = toc,
-                        source = source,
-                        updateInfo = true,
-                    ).let { accepted ->
-                        addDownload(source, book, accepted)
+                run refresh@{
+                    try {
+                        val oldBook = book.copy()
+                        WebBook.getBookInfoAwait(source, book)
+                        val toc = try {
+                            BookChapterLoader.fetchCatalog(book, source)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            // fetchCatalog 已记录目录失败日志, 中止本书刷新且不重复记录
+                            currentCoroutineContext().ensureActive()
+                            return@refresh
+                        }
+                        book.removeType(BookType.updateError)
+                        BookChapterLoader.commitCatalog(
+                            oldBook = oldBook,
+                            book = book,
+                            chapters = toc,
+                            source = source,
+                            updateInfo = true,
+                        ).let { accepted ->
+                            addDownload(source, book, accepted)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        currentCoroutineContext().ensureActive()
+                        AppLog.put("${book.name} 强制刷新失败\n${e.message}", e)
+                    } finally {
+                        // 无论成功/失败/取消都发收敛事件: 驱动书架转圈消失。用入参 bookUrl
+                        // (与 BookshelfViewModel.refreshingUrls 中登记的一致; bookUrl 变更时
+                        // 也须用旧 url 收敛, 否则该条目转圈永不消失)
+                        postEvent(EventBus.UP_BOOKSHELF, bookUrl)
                     }
-                } catch (e: Throwable) {
-                    currentCoroutineContext().ensureActive()
-                    AppLog.put("${book.name} 强制刷新失败\n${e.message}", e)
-                } finally {
-                    // 无论成功/失败/取消都发收敛事件: 驱动书架转圈消失。用入参 bookUrl
-                    // (与 BookshelfViewModel.refreshingUrls 中登记的一致; bookUrl 变更时
-                    // 也须用旧 url 收敛, 否则该条目转圈永不消失)
-                    postEvent(EventBus.UP_BOOKSHELF, bookUrl)
                 }
                 refreshCount.incrementAndGet()
                 updateProgress()
@@ -498,34 +510,42 @@ class UpdateBookShared(
             val oldBook = book.copy()
             val hadTocUrl = book.tocUrl.isNotBlank()
             var updateInfo = false
-            var tocResult = if (!hadTocUrl) {
+            if (!hadTocUrl) {
                 WebBook.getBookInfoAwait(source, book)
                 updateInfo = true
-                runCatching { BookChapterLoader.fetchCatalog(book, source) }
-            } else {
-                runCatching {
-                    BookChapterLoader.fetchCatalog(book, source, runPreUpdateJs = true)
+            }
+            val toc = if (!hadTocUrl) {
+                try {
+                    BookChapterLoader.fetchCatalog(book, source)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    // fetchCatalog 已记录目录失败日志, 按原失败处理补标记
+                    currentCoroutineContext().ensureActive()
+                    markUpdateError(bookUrl, source.bookSourceUrl, touchLastCheckTime = true)
+                    return
                 }
-            }
-
-            // 失败回退逻辑: 仅初始已带 tocUrl 时补一次详情重试, 避免详情已解析后再次重复
-            val failure = tocResult.exceptionOrNull()
-            if (failure is CancellationException) throw failure
-            if (tocResult.isFailure && hadTocUrl) {
-                WebBook.getBookInfoAwait(source, book)
-                updateInfo = true
-                tocResult = runCatching { BookChapterLoader.fetchCatalog(book, source) }
-            }
-
-            val toc = try {
-                tocResult.getOrThrow()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                // fetchCatalog 已记录目录失败日志, 只补失败标记避免重复日志
-                currentCoroutineContext().ensureActive()
-                markUpdateError(bookUrl, source.bookSourceUrl, touchLastCheckTime = true)
-                return
+            } else {
+                try {
+                    BookChapterLoader.fetchCatalog(book, source, runPreUpdateJs = true)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (firstFailure: Throwable) {
+                    // 仅初始已带 tocUrl 时补一次详情重试
+                    currentCoroutineContext().ensureActive()
+                    WebBook.getBookInfoAwait(source, book)
+                    updateInfo = true
+                    try {
+                        BookChapterLoader.fetchCatalog(book, source)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (retryFailure: Throwable) {
+                        // fetchCatalog 已记录目录失败日志, 按原失败处理补标记
+                        currentCoroutineContext().ensureActive()
+                        markUpdateError(bookUrl, source.bookSourceUrl, touchLastCheckTime = true)
+                        return
+                    }
+                }
             }
             book.removeType(BookType.updateError)
             BookChapterLoader.commitCatalog(
@@ -574,6 +594,7 @@ class UpdateBookShared(
      * min(实际接纳最后一章 index, durChapterIndex + preDownloadNum), 两端包含;
      * 实际接纳目录为空时不入队。app/desktop/iOS/鸿蒙共用此准入。
      *
+     * 纯文本准入由 [CacheBookShared.getOrCreate] 在书址锁内按最新在架行判断。
      * 缓存入口重新读取同源正式书，旧刷新完成后不能把另一来源的目录交给原书源。
      */
     private suspend fun addDownload(
@@ -582,13 +603,20 @@ class UpdateBookShared(
         chapters: List<BookChapter>,
     ) {
         if (appConfig.preDownloadNum == 0) return
-        if ((book.type and BookType.allBookType) != BookType.text) return
         // 实际接纳的空目录没有可预下载章节
         val lastChapterIndex = chapters.lastOrNull()?.index ?: return
-        val cacheBook = CacheBookShared.getOrCreate(book.bookUrl, source.bookSourceUrl) ?: return
+        val cacheBook = CacheBookShared.getOrCreate(
+            book.bookUrl,
+            source.bookSourceUrl,
+            textOnly = true,
+        ) ?: return
         val start = cacheBook.book.durChapterIndex
         val end = min(lastChapterIndex, start + appConfig.preDownloadNum)
-        if (start <= end) cacheBook.addDownload(start, end)
+        if (start <= end) {
+            cacheBook.addDownload(start, end)
+        } else {
+            cacheBook.finishEnqueue()
+        }
     }
 
     /**

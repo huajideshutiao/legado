@@ -42,6 +42,7 @@ import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.contentKey
 import io.legado.app.ui.root.toReadRoute
 import io.legado.app.ui.root.toRouteRef
+import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.utils.FlowBus
@@ -255,10 +256,11 @@ fun TocContent(
             (event as? Pair<*, *>)?.let { (savedBook, chapter) ->
                 val bookTyped = savedBook as? Book ?: return@let
                 val chapterTyped = chapter as? BookChapter ?: return@let
-                val curBookUrl = screenModel.state.value.book?.bookUrl ?: return@let
-                if (bookTyped.bookUrl == curBookUrl) {
-                    screenModel.dispatch(TocUiEvent.AddCacheFile(chapterTyped.getFileName()))
-                }
+                val currentState = BookSessionStore.current(screenModel)?.current ?: return@let
+                if (BookContentKey(bookTyped.bookUrl, bookTyped.origin) != currentState.key) return@let
+                val currentChapter = currentState.chapters.getOrNull(chapterTyped.index)
+                if (currentChapter != null && currentChapter.url != chapterTyped.url) return@let
+                screenModel.dispatch(TocUiEvent.AddCacheFile(chapterTyped.getFileName()))
             }
         }
     }

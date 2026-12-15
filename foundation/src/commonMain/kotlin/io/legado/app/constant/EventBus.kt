@@ -41,4 +41,7 @@ object EventBus {
 
     /** 主题配置增改后通知刷新主题列表 (对照 app 端 ThemeCustomizeDialog.RESULT_CONFIG_CHANGED) */
     const val THEME_CONFIG_CHANGED = "themeConfigChanged"
+
+    /** 书籍缓存实际删除后发布, 载荷为已清除内容的书内容键集合。 */
+    const val BOOK_CACHE_CLEARED = "bookCacheCleared"
 }

@@ -3,18 +3,19 @@ package io.legado.app.model.chapter
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.help.book.isNotShelf
+import io.legado.app.model.session.BookSessionStore
+import io.legado.app.ui.root.BookContentKey
 
 /**
- * 章节序号 → [BookChapter] 的统一解析: **内存目录优先, 库兜底**。
+ * 章节序号 → [BookChapter] 的统一解析: 已接纳内存目录快照优先, 仅正式书允许同源在架库兜底。
  *
- * 原版四模式各写一份 (`ReadBook.loadContent` 的 `chapterList?.get(index) ?: appDb...`、
- * `ReadMangaViewModel.loadContent`、`AudioPlay.upDurChapter`、`VideoViewModel.initData`),
- * KMP 化后一度散成 10 余处；此处收敛为单一实现。
+ * - [chapters] 非 null 即调用方已接纳的完整目录快照，直接按序号取值，越界即无章、不回库。
+ * - [chapters] 为 null 时：正式书只查同 `(bookUrl, origin)` 的在架章节；临时试读书只取同
+ *   [BookContentKey] 的 [BookSessionStore.find] 目录，不查正式表。
+ * - 负数返回 null；数据库读取错误与取消按调用方错误通道传播。
  *
- * 越界与查库失败一律返回 null, 不抛：原版 `chapterList?.get(index)` 越界抛 IndexOutOfBounds
- * 是缺陷 (目录滞后于 chapterSize 时崩), 不复刻。
- *
- * @param chapters 内存目录 (null / 缺章时回查库)
+ * @param chapters 已接纳的完整目录快照；null = 调用方未提供快照，走兜底解析
  */
 suspend fun resolveChapter(
     book: Book,
@@ -22,11 +23,14 @@ suspend fun resolveChapter(
     chapters: List<BookChapter>?,
 ): BookChapter? {
     if (index < 0) return null
-    chapters?.getOrNull(index)?.let { return it }
-    // 查库失败 (库已关闭 / 迁移中) 视作查不到: 章节解析是装载前置, 抛出会让整轮装载失败,
-    // 而 null 分支已有正确处置 (越界 → upToc, 缺章 → upToc(force))
-    return runCatching { AppDbProviders.get().bookChapterDao.getChapter(book.bookUrl, index) }
-        .getOrNull()
+    if (chapters != null) return chapters.getOrNull(index)
+    if (book.isNotShelf) {
+        val session = BookSessionStore.find(BookContentKey(book.bookUrl, book.origin)) ?: return null
+        return session.state.value.chapters.getOrNull(index)
+    }
+    return AppDbProviders.get().bookChapterDao
+        .getShelfChapters(book.bookUrl, book.origin, index, index)
+        .firstOrNull()
 }
 
 /**

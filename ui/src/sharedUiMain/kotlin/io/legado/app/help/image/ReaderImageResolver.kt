@@ -20,6 +20,7 @@ import io.legado.app.model.fileBook.FileBook
 import io.legado.app.ui.book.read.page.provider.ImageResolver
 import io.legado.app.ui.book.read.page.provider.ImageResolverProviders
 import io.legado.app.ui.book.read.page.provider.ImageSize
+import io.legado.app.ui.root.BookContentKey
 import io.legado.app.utils.readAllAndClose
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -38,9 +39,11 @@ import org.jetbrains.compose.resources.decodeToImageBitmap
  * 位图在绘制时按需加载，存放与字节预算归 [BodyImageStore] 所有（Android 与 web 出图共用同一
  * 份位图 LRU，其余三端是进程内字节 LRU）；设置改动由预算订阅即时裁剪。
  *
- * 单本书作用域：store 的 key 带 bookUrl 前缀，换书时只清本书条目，PDF 这类以页码（`0`/`1`…）
- * 作 src 的书不会跨书撞 key。
+ * 单本书作用域：store 的 key 带完整书身份 (书址+来源) 前缀，换书/换源时只清对应身份的条目，
+ * PDF 这类以页码（`0`/`1`…）作 src 的书不会跨书撞 key。
  */
+private fun BookContentKey.imageStorePrefix(): String = "$bookUrl\u0000$origin\u0000"
+
 object ReaderImageCache {
 
     /** 取图失败时的占位尺寸（对照原版返回 `errorBitmap` 宽高，让排版仍产出图片行）。 */
@@ -58,7 +61,7 @@ object ReaderImageCache {
     private val sizes = HashMap<String, ImageSize>()
     private val failed = HashSet<String>()
 
-    private var boundBookUrl: String? = null
+    private var boundKey: BookContentKey? = null
     private var loader: (suspend (String) -> ByteArray?)? = null
 
     /** 会话代号: 换书或清空时递增, 旧会话的请求结果一律作废。 */
@@ -86,11 +89,11 @@ object ReaderImageCache {
      * 取数、解码、单飞、键、发布都受它约束, 换书/清空后的旧任务不能写进新书。
      */
     private class Session(
-        val bookUrl: String,
+        val key: BookContentKey,
         val loader: suspend (String) -> ByteArray?,
         val generation: Int,
     ) {
-        val storePrefix: String get() = "$bookUrl\u0000"
+        val storePrefix: String get() = key.imageStorePrefix()
         fun storeKey(src: String): String = "$storePrefix$src"
 
         /** 单飞键带会话代号: 同书 clear 后的新请求不会 await 旧会话的单飞结果。 */
@@ -99,38 +102,38 @@ object ReaderImageCache {
         /** 渲染持有集合的键: 带书、会话代号与 src, 换书/清空/PDF 页码 0 同 src 不会串图。 */
         fun renderKey(src: String): String = "${generation}\u0000$storePrefix$src"
 
-        fun matches(boundBookUrl: String?, boundGeneration: Int): Boolean =
-            bookUrl == boundBookUrl && generation == boundGeneration
+        fun matches(boundKey: BookContentKey?, boundGeneration: Int): Boolean =
+            key == boundKey && generation == boundGeneration
     }
 
     private fun session(): Session? = synchronized(lock) {
-        val bookUrl = boundBookUrl ?: return null
+        val key = boundKey ?: return null
         val load = loader ?: return null
-        Session(bookUrl, load, boundGeneration)
+        Session(key, load, boundGeneration)
     }
 
     /** 调用方持锁: 该身份是否仍是当前会话。 */
     private fun isCurrentLocked(session: Session): Boolean =
-        session.matches(boundBookUrl, boundGeneration)
+        session.matches(boundKey, boundGeneration)
 
     /**
-     * 绑定当前书的字节加载器；换书时清掉本书的尺寸/失败记录与本书位图。
-     * 同一本书三章滑窗会各建一个 resolver 重复绑定: 同书不换会话代号, 在途请求继续有效。
+     * 绑定当前书的字节加载器；书身份 (书址+来源) 变化时清掉该身份的尺寸/失败记录与位图。
+     * 同一本书三章滑窗会各建一个 resolver 重复绑定: 同身份不换会话代号, 在途请求继续有效。
      *
      * 旧书条目的清理与换代在同一把锁内完成: 新代请求不可能拿到旧代条目,
      * A→B→A 的交错也不会误删新的 A 条目。
      */
-    fun bind(bookUrl: String, loader: suspend (String) -> ByteArray?) {
+    fun bind(key: BookContentKey, loader: suspend (String) -> ByteArray?) {
         synchronized(lock) {
-            if (boundBookUrl != bookUrl) {
-                val previous = boundBookUrl
+            if (boundKey != key) {
+                val previous = boundKey
                 sizes.clear()
                 failed.clear()
                 boundGeneration++
                 sessionToken++
-                boundBookUrl = bookUrl
+                boundKey = key
                 this.loader = loader
-                if (previous != null) bodyImageStore().clearBook("$previous\u0000")
+                if (previous != null) bodyImageStore().clearBook(previous.imageStorePrefix())
                 return
             }
             this.loader = loader
@@ -336,7 +339,7 @@ object ReaderImageCache {
             failed.clear()
             boundGeneration++
             sessionToken++
-            boundBookUrl?.let { bodyImageStore().clearBook("$it\u0000") }
+            boundKey?.let { bodyImageStore().clearBook(it.imageStorePrefix()) }
         }
     }
 }
@@ -484,7 +487,7 @@ class ReaderImageResolver(
 ) : ImageResolver {
 
     init {
-        ReaderImageCache.bind(book.bookUrl) { src -> loadBytes(src) }
+        ReaderImageCache.bind(BookContentKey(book.bookUrl, book.origin)) { src -> loadBytes(src) }
     }
 
     override suspend fun getImageSize(src: String): ImageSize = ReaderImageCache.sizeOf(src)

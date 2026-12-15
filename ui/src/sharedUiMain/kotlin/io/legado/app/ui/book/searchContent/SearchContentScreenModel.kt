@@ -8,6 +8,7 @@ import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.model.session.BookSessionStore
+import io.legado.app.ui.root.BookContentKey
 import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.screenModelScope
 import kotlinx.coroutines.CancellationException
@@ -100,13 +101,13 @@ class SearchContentScreenModel(
         )
     }
 
-    /** SAVE_CONTENT 事件处理: 更新 cacheChapterNames (observeEvent 留 Activity) */
+    /** SAVE_CONTENT 事件处理: 按当前会话身份匹配并更新 cacheChapterNames (observeEvent 留 Activity) */
     fun onSaveContent(book: Book, chapter: BookChapter) {
-        shared.book?.bookUrl?.let { bookUrl ->
-            if (book.bookUrl == bookUrl) {
-                shared.cacheChapterNames.add(chapter.getFileName())
-            }
-        }
+        val currentState = BookSessionStore.current(shared)?.current ?: return
+        if (BookContentKey(book.bookUrl, book.origin) != currentState.key) return
+        val currentChapter = currentState.chapters.getOrNull(chapter.index)
+        if (currentChapter != null && currentChapter.url != chapter.url) return
+        shared.cacheChapterNames.add(chapter.getFileName())
     }
 
     private fun initSearchResultList(list: List<SearchResult>?, position: Int) {

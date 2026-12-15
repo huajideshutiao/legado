@@ -647,13 +647,9 @@ class VideoPlayScreenModel : ScreenModel {
     /** 当前视频的原始进度编码 (provider 同章判定与 Retry 共用)。 */
     private fun livePosEncoded(): Int? {
         val c = controller ?: return null
-        val pos = c.positionMs
-        val dur = c.durationMs.takeIf { it > 0 } ?: 0L
-        return if (pos > 0L || !c.playback.value.idle) {
-            shared.encodedLivePosition(pos, dur)
-        } else {
-            null
-        }
+        val identity = shared.playbackIdentity ?: return null
+        val (pos, dur) = c.playbackPositionFor(identity) ?: return null
+        return shared.encodedLivePosition(pos, dur)
     }
 
     /**
@@ -758,9 +754,9 @@ class VideoPlayScreenModel : ScreenModel {
      */
     private fun captureOutgoingProgress(): ChapterProgressSnapshot? {
         val c = controller ?: return null
-        val pos = c.positionMs
-        val dur = c.durationMs
-        if (pos <= 0L && c.playback.value.idle) return null
+        val identity = shared.playbackIdentity ?: return null
+        // 只保存与当前媒体身份匹配、播放器确实就绪的位置; 拿不到就不写, 避免把零写成进度。
+        val (pos, dur) = c.playbackPositionFor(identity) ?: return null
         val atEnd = dur > 0 && pos > dur - 1000L
         return shared.progressSnapshot {
             val book = shared.curBook ?: return@progressSnapshot null
@@ -1183,13 +1179,15 @@ class VideoPlayScreenModel : ScreenModel {
         if (exited && !force) return
         exited = true
         val c = controller
-        val pos = c?.positionMs ?: 0L
-        val dur = c?.durationMs?.takeIf { it > 0 } ?: 0L
-        // 保存屏障: 媒体已卸载 (切章时 stop() 卸源 / release 后引擎把位置归零) 时读到的 0
-        // 不是真实进度, 拿它写库会把用户看到一半的位置抹成 0。此时不覆盖已存进度。
-        if (c != null && pos <= 0L && c.playback.value.idle) return
-        // 保存进度: Preference 视频位置 + books 表 durChapterPos + WebDav 上传
-        shared.onExit(pos, dur)
+        val identity = shared.playbackIdentity
+        // 仅身份匹配且就绪的位置算有效进度; 取不到就不写进度。
+        // 计时/事件等退出生命周期仍必须收敛, 统一交给 shared.onExit (它接受 null)。
+        val validPosition = if (c != null && identity != null) {
+            c.playbackPositionFor(identity)
+        } else {
+            null
+        }
+        shared.onExit(validPosition)
     }
 
     override fun onPreRemoved() {

@@ -22,7 +22,6 @@ import io.legado.app.help.book.addType
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocal
-import io.legado.app.help.book.isLocalTxt
 import io.legado.app.help.book.isRss
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.book.isWebFile
@@ -33,7 +32,6 @@ import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.showSourceLogin
 import io.legado.app.help.toast.Toasters
 import io.legado.app.ui.book.info.BookInfoCover
-import io.legado.app.ui.book.info.BookInfoMenuState
 import io.legado.app.ui.book.info.BookInfoScreen
 import io.legado.app.ui.book.info.BookInfoScreenModel
 import io.legado.app.ui.book.info.BookInfoUiActions
@@ -45,7 +43,6 @@ import io.legado.app.ui.book.manage.confirmShelfDelete
 import io.legado.app.ui.book.manage.startShelfDelete
 import io.legado.app.ui.book.changesource.onBookSourceChangeCommitted
 import io.legado.app.ui.book.search.SearchScope
-import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.root.AppNavigator
@@ -65,7 +62,6 @@ import io.legado.app.ui.root.RouteResultPayload
 import io.legado.app.ui.root.RouteResults
 import io.legado.app.ui.root.TocSelectionKind
 import io.legado.app.ui.root.ScreenModelStore
-import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.rememberSharedCoverDestinationBinding
 import io.legado.app.ui.root.toRouteRef
 import io.legado.app.ui.root.toReadRoute
@@ -96,17 +92,13 @@ fun BookInfoRoute(
     screenModelStore: ScreenModelStore,
 ) {
     val route = entry.route as AppRoute.BookInfo
-    // BookRef -> Book (toRouteRef/asBook 不再内部拷贝: DB-flow 边界已在书架/搜索书架区块
-    // 显式 copy, 此处直接共享路由快照; 页面字段变更统一由绑定 Session 合并并发布)
-    val book = route.book.asBook()
-
     val screenModel = screenModelStore.getOrCreateTyped(entry) {
-        BookInfoScreenModel(book, route.book)
+        BookInfoScreenModel(route.book)
     }
     val state by screenModel.state.collectAsState()
     // Session 换址/换源后本 entry 的冷恢复种子也要跟着变键; 等 UI 拿到已接纳书再写回路由。
-    LaunchedEffect(entry.id, state.book?.bookUrl, state.book?.origin) {
-        val accepted = state.book ?: return@LaunchedEffect
+    LaunchedEffect(entry.id, state.book.bookUrl, state.book.origin) {
+        val accepted = state.book
         navigator.updateBookRef(entry.id, accepted.sessionCopy().toRouteRef())
     }
     val scope = rememberCoroutineScope()
@@ -125,6 +117,14 @@ fun BookInfoRoute(
     LaunchedEffect(screenModel) {
         screenModel.ensureLoaded()
     }
+    // 单例复用新意图: 再次导航到本详情页时按新 BookInfo 重绑目标书并普通装载
+    LaunchedEffect(screenModel, entry.id) {
+        navigator.newIntentsFor(entry.id).collect { intent ->
+            val target = intent as? AppRoute.BookInfo ?: return@collect
+            screenModel.rebind(target.book)
+            screenModel.ensureLoaded()
+        }
+    }
 
     // 下架确认框待决请求 (共享确认框: 当前四端统一由本页弹, 用户选完清空)
     var shelfDeleteRequest by remember { mutableStateOf<ShelfDeleteRequest?>(null) }
@@ -138,7 +138,7 @@ fun BookInfoRoute(
         }
     }
 
-    fun acceptedBook(): Book = screenModel.currentBook() ?: book
+    fun acceptedBook(): Book = screenModel.currentBook()
 
     val actions = object : BookInfoUiActions {
         // 返回栈由导航器统一管理
@@ -165,12 +165,11 @@ fun BookInfoRoute(
                     onWaitDialog = { show, handle -> screenModel.upWaitDialog(show, handle) },
                     stages = screenModel.importStages,
                     onSuccess = { navBook ->
-                        // 导入后的书是新的已接纳目标: 重绑 Session 并更新本页冷恢复种子。
-                        // 导航仍经待交路由状态, 重建后由当前组合消费。
-                        scope.launch {
+                        // 导入后的书是新的已接纳目标: 在页面模型作用域重绑 Session 并登记导航;
+                        // 冷恢复种子由本页状态观察更新, 导航由当前组合的待交路由消费。
+                        screenModel.pageScope.launch {
                             val importedRef = navBook.sessionCopy().toRouteRef()
                             screenModel.rebind(importedRef)
-                            navigator.updateBookRef(entry.id, importedRef)
                             screenModel.postReaderNav(AppRoute.Reader(importedRef))
                             screenModel.ensureLoaded()
                         }
@@ -293,23 +292,16 @@ fun BookInfoRoute(
         // 切换可更新: 由 Session 合并最新行/临时态, 不就地改公共实体
         override fun onToggleCanUpdate() {
             val accepted = acceptedBook()
-            val displayBook = screenModel.state.value.book
-            val oldValue = displayBook
-                ?.takeIf { it.bookUrl == accepted.bookUrl && it.origin == accepted.origin }
-                ?.canUpdate ?: accepted.canUpdate
-            val newValue = !oldValue
+            val newValue = !accepted.canUpdate
             val session = screenModel.session ?: return
             scope.launch(IoDispatcher) {
                 try {
-                    val updated = session.updateMetadata(
+                    session.updateMetadata(
                         BookContentKey(accepted.bookUrl, accepted.origin),
                     ) { latest ->
                         latest.canUpdate = newValue
                         if (!newValue) latest.removeType(BookType.updateError)
                     }
-                    screenModel.dispatch(
-                        BookInfoUiEvent.ShowBook(updated, screenModel.lastedTitleOf(updated))
-                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -322,7 +314,7 @@ fun BookInfoRoute(
         // 切换拆分长章: 由 Session 一次解析并提交, 不再自行改 config / 重载两次
         override fun onToggleSplitLongChapter() {
             val b = acceptedBook()
-            val newValue = !b.config.splitLongChapter
+            val newValue = !(b.readConfig?.splitLongChapter ?: true)
             screenModel.applyTocRule(b.tocUrl, newValue)
             if (!newValue) Toasters.get().toastLong(needMoreTimeLabel)
         }
@@ -493,11 +485,13 @@ fun BookInfoRoute(
     // 事件订阅作用域: 各 launch 独立收集路由结果与 FlowBus
     LaunchedEffect(Unit) {
         coroutineScope {
-            // 换封面对话框返回：只把新封面交给 Session 合并保存, 不就地改公共书实体
+            // 换封面对话框返回：只把新封面交给 Session 合并保存, 不就地改公共书实体。
+            // overlayResults 是全局广播且被覆盖页面仍在组合中: 只让发起 overlay 的栈顶页消费。
             launch {
                 navigator.overlayResults
                     .filter { it.key == RouteResults.OVERLAY_CHANGE_COVER }
                     .collect { result ->
+                        if (navigator.currentEntry.id != entry.id) return@collect
                         val coverUrl = (result.payload as? RouteResultPayload.ChangeCover)?.coverUrl
                             ?: return@collect
                         // 在架书交 Session 合并；未入架书只把隔离副本发布到当前会话，均不原地改实体
@@ -510,12 +504,14 @@ fun BookInfoRoute(
                 navigator.overlayResults
                     .filter { it.key == RouteResults.OVERLAY_GROUP_SELECT }
                     .collect { result ->
+                        if (navigator.currentEntry.id != entry.id) return@collect
                         val groupId = (result.payload as? RouteResultPayload.GroupSelect)?.groupId
                             ?: return@collect
                         val session = screenModel.session ?: return@collect
-                        val accepted = session.state.value.book
-                        val inShelf = session.state.value.inBookshelf
-                        val chapters = session.state.value.chapters
+                        val current = session.current
+                        val accepted = current.book
+                        val inShelf = current.inBookshelf
+                        val chapters = current.chapters
                         scope.launch {
                             try {
                                 val updated = session.updateMetadata(
@@ -523,17 +519,11 @@ fun BookInfoRoute(
                                 ) { latest ->
                                     latest.group = groupId
                                 }
+                                // 真实上架动作保留; 状态展示由 Session 观察统一派发 ShowBook
                                 if (!inShelf && groupId > 0) {
                                     updated.toggleBookshelfCore(
                                         inBookshelf = false,
                                         chapters = chapters,
-                                    )
-                                } else {
-                                    screenModel.dispatch(
-                                        BookInfoUiEvent.ShowBook(
-                                            updated,
-                                            screenModel.lastedTitleOf(updated),
-                                        )
                                     )
                                 }
                             } catch (e: CancellationException) {
@@ -560,11 +550,8 @@ fun BookInfoRoute(
                         // 书籍信息编辑返回: 编辑页已按 Session 合并保存, 这里只更新本页冷恢复种子
                         // 与封面重载; 不再拿回执覆盖当前 Session 状态。
                         RouteResults.BOOK_INFO_EDIT -> {
-                            val edited = (result.payload as? RouteResultPayload.BookEdited)?.book
-                                ?: return@collect
-                            // 回执实体可能落后于 Session; 冷恢复只取已接纳书, 不把编辑草稿写回当前状态
-                            val seed = screenModel.currentBook() ?: edited
-                            navigator.updateBookRef(entry.id, seed.sessionCopy().toRouteRef())
+                            if (result.payload !is RouteResultPayload.BookEdited) return@collect
+                            navigator.updateBookRef(entry.id, acceptedBook().sessionCopy().toRouteRef())
                             screenModel.dispatch(BookInfoUiEvent.BumpCoverTick)
                         }
 
@@ -591,57 +578,41 @@ fun BookInfoRoute(
                             }
                         }
 
-                        // 目录返回: 先按 Session 当前完整目录解析最终章址; 书签非 RSS 先写选择,
-                        // RSS 只把 tocSelection 交给目标页消费并保存 (本页不重复写)。
+                        // 目录返回: 按会话当前状态核对身份与目录; 带真实章址的选章/书签都冻结
+                        // ChapterSelection 交目标引擎按址定位并保存进度, 详情不写进度、不回退旧序号;
+                        // 无址书签保留数字定位, RSS 维持现有目录解析与专门推送语义。
                         RouteResults.TOC -> {
                             val payload = result.payload as? RouteResultPayload.Toc
                                 ?: return@collect
                             val session = screenModel.session ?: return@collect
-                            val accepted = session.state.value.book
-                            val expectedKey = BookContentKey(accepted.bookUrl, accepted.origin)
+                            val current = session.current
+                            val accepted = current.book
+                            val expectedKey = current.key
                             // 详情页身份校验: 目录点击实际书与当前接纳书不一致时拒绝
                             if (payload.bookKey != null && payload.bookKey != expectedKey) {
                                 return@collect
                             }
-                            val chapterHandoff = payload.selectionKind ==
-                                TocSelectionKind.Chapter && !accepted.isRss
-                            if (chapterHandoff) {
-                                // 已知章址缺失时拒绝本次选择, 不回退旧序号
-                                val chapterUrl = payload.chapterUrl
-                                if (!chapterUrl.isNullOrBlank()) {
-                                    val target = accepted.sessionCopy().toRouteRef().toReadRoute(
-                                        tocSelection = ChapterSelection(
-                                            bookKey = expectedKey,
-                                            chapterUrl = chapterUrl,
-                                            position = payload.chapterPos,
-                                        )
-                                    )
-                                    navigator.push(target, RouteResults.READER)
-                                }
-                                return@collect
-                            }
-
-                            val chapters = session.state.value.chapters
-                            val chapter = when (payload.selectionKind) {
-                                TocSelectionKind.Chapter -> payload.chapterUrl?.let { url ->
-                                    chapters.firstOrNull { it.url == url }
-                                }
-                                TocSelectionKind.Bookmark -> {
-                                    val url = payload.chapterUrl?.takeIf { it.isNotBlank() }
-                                    if (url != null) chapters.firstOrNull { it.url == url }
-                                    else chapters.firstOrNull { it.index == payload.chapterIndex }
-                                }
-                            }
-                            if (payload.selectionKind == TocSelectionKind.Chapter && chapter == null) {
-                                // 点击章址已不在最新目录: 不按旧序号误定位
-                                return@collect
-                            }
-                            if (chapter == null && !payload.chapterUrl.isNullOrBlank()) {
-                                // 书签带了旧章址但已不在最新目录: 该选择失效, 不再按序号猜
-                                return@collect
-                            }
-                            val targetIndex = chapter?.index ?: payload.chapterIndex
+                            val chapterUrl = payload.chapterUrl?.takeIf { it.isNotBlank() }
                             if (accepted.isRss) {
+                                val chapters = current.chapters
+                                val chapter = when (payload.selectionKind) {
+                                    TocSelectionKind.Chapter -> chapterUrl?.let { url ->
+                                        chapters.firstOrNull { it.url == url }
+                                    }
+                                    TocSelectionKind.Bookmark -> {
+                                        if (chapterUrl != null) chapters.firstOrNull { it.url == chapterUrl }
+                                        else chapters.firstOrNull { it.index == payload.chapterIndex }
+                                    }
+                                }
+                                if (payload.selectionKind == TocSelectionKind.Chapter && chapter == null) {
+                                    // 点击章址已不在最新目录: 不按旧序号误定位
+                                    return@collect
+                                }
+                                if (chapter == null && chapterUrl != null) {
+                                    // 书签带了旧章址但已不在最新目录: 该选择失效, 不再按序号猜
+                                    return@collect
+                                }
+                                val targetIndex = chapter?.index ?: payload.chapterIndex
                                 val tocSelection = chapter?.let {
                                     ChapterSelection(
                                         bookKey = expectedKey,
@@ -656,25 +627,28 @@ fun BookInfoRoute(
                                 )
                                 navigator.push(target, RouteResults.READER)
                             } else {
-                                // 书签非 RSS: 先按最新目录+章址写选择, 再导航, 不再 push 后异步写旧序号
-                                if (chapter != null) {
-                                    try {
-                                        ChapterProgressStore.writeSelection(
-                                            accepted,
-                                            chapter.url,
-                                            payload.chapterPos,
-                                        )
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Throwable) {
-                                        currentCoroutineContext().ensureActive()
-                                        AppLog.put("保存目录选择失败\n${e.message}", e)
-                                    }
+                                val tocSelection = chapterUrl?.let {
+                                    ChapterSelection(
+                                        bookKey = expectedKey,
+                                        chapterUrl = it,
+                                        position = payload.chapterPos,
+                                    )
                                 }
-                                val target = accepted.sessionCopy().toRouteRef().toReadRoute(
-                                    chapterIndex = targetIndex,
-                                    chapterPos = payload.chapterPos,
-                                )
+                                if (tocSelection == null && payload.selectionKind != TocSelectionKind.Bookmark) {
+                                    // 选章缺章址: 拒绝该次选择, 不回退旧序号
+                                    return@collect
+                                }
+                                val target = if (tocSelection != null) {
+                                    accepted.sessionCopy().toRouteRef().toReadRoute(
+                                        tocSelection = tocSelection,
+                                    )
+                                } else {
+                                    // 无址书签保留数字定位
+                                    accepted.sessionCopy().toRouteRef().toReadRoute(
+                                        chapterIndex = payload.chapterIndex,
+                                        chapterPos = payload.chapterPos,
+                                    )
+                                }
                                 navigator.push(target, RouteResults.READER)
                             }
                         }
@@ -693,7 +667,7 @@ fun BookInfoRoute(
     }
 
     // 四态注入 (对照 BookInfoActivity.Content: isLandscape/useDevFeat/isDarkTheme/isEInkMode)
-    val currentBook = state.book ?: book
+    val currentBook = state.book
     // isLandscape: 窗口宽度 > 高度 (跨平台, 对照 Android LocalConfiguration.orientation)
     val containerSize = LocalWindowInfo.current.containerSize
     val isLandscape = containerSize.width > containerSize.height
@@ -703,25 +677,7 @@ fun BookInfoRoute(
     val useDevFeat = AppConfigProviders.get().bookInfoHorizontalLayout &&
         !currentBook.isVideo && !isLandscape
 
-    // 计算 menuState (对照 Activity Content 内 menuState 构造)。
-    // isLocal 用 origin 判定而非 Book.isLocal 扩展: 原版菜单的“上传到 WebDav”项就是
-    // `book?.origin == BookType.localTag` (archive BookInfoActivity:229), 而扩展把
-    // origin.startsWith(webDavTag) 也算 local (webDav 书两套结论相反)。
-    val menuState = BookInfoMenuState(
-        isLocal = currentBook.origin == BookType.localTag,
-        isWebDav = currentBook.origin.startsWith(BookType.webDavTag),
-        hasSource = screenModel.bookSource != null,
-        sourceHasLogin = screenModel.bookSource?.hasLogin() == true,
-        sourceHasReviewRule = !screenModel.bookSource?.reviewRule?.reviewUrl.isNullOrBlank(),
-        canUpdate = currentBook.canUpdate,
-        isLocalTxt = currentBook.isLocalTxt,
-        splitLongChapter = currentBook.config.splitLongChapter,
-        bookUrl = currentBook.bookUrl,
-        tocUrl = currentBook.tocUrl,
-    )
     val screenState = state.copy(
-        book = currentBook,
-        menuState = menuState,
         isLandscape = isLandscape,
         useDevFeat = useDevFeat,
         isDarkTheme = isDarkTheme,
@@ -789,7 +745,7 @@ fun BookInfoRoute(
     // 整书换源弹窗 (对照原版长按来源 → ChangeBookSourceDialog 全高底部弹窗, 与阅读页换源同款)
     if (showChangeSourceDialog) {
         ChangeSourceDialogHost(
-            book = screenModel.currentBook() ?: book,
+            book = acceptedBook(),
             onSourceChanged = { source, newBook, toc ->
                 screenModel.session?.let { session ->
                     // 换源会迁移/替换实体, 成功回调需要的是换源前的旧书身份

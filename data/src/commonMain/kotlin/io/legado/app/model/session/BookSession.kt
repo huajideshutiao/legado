@@ -373,6 +373,7 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
 
     suspend fun reverseChapters() {
         if (target !== this) return target.reverseChapters()
+        if (state.value.chapters.isEmpty()) return
         request(Change.Reverse) {
             val current = state.value
             BookChapterLoader.commit(current.book, current.book, current.chapters, current.source, this, Change.Reverse)

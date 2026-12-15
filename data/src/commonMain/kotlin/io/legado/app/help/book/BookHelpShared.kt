@@ -16,6 +16,7 @@ import io.legado.app.model.ActiveReadBookRegistry
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.webBook.WebBook
+import io.legado.app.ui.root.BookContentKey
 import io.legado.app.utils.StringUtils
 import io.legado.app.utils.concurrent.newConcurrentMap
 import io.legado.app.utils.concurrent.newConcurrentSet
@@ -106,10 +107,15 @@ object BookHelpShared {
      * ReadBook.clearTextChapter()`)。调用方负责 toast 与 IO 调度。
      *
      * 清理不取消在途正文装载; 在途装载在清理后完成会重新生成缓存。
+     * 实际删除完成后发布 [EventBus.BOOK_CACHE_CLEARED] (载荷 Set<BookContentKey>), 供书架管理刷新。
      */
     fun clearBookCache(books: List<Book>) {
         val storage = BookStorageProviders.get()
         books.forEach { storage.clearCache(it) }
+        val clearedKeys: Set<BookContentKey> = books.mapTo(linkedSetOf()) {
+            BookContentKey(it.bookUrl, it.origin)
+        }
+        postEvent(EventBus.BOOK_CACHE_CLEARED, clearedKeys)
         val reading = ActiveReadBookRegistry.current ?: return
         val readingBook = reading.book.value ?: return
         if (books.any { it.bookUrl == readingBook.bookUrl && it.origin == readingBook.origin }) {

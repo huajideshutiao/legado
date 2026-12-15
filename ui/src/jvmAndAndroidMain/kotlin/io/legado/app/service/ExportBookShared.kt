@@ -11,7 +11,6 @@ import io.legado.app.lib.epublib.domain.Author
 import io.legado.app.lib.epublib.domain.Date
 import io.legado.app.lib.epublib.domain.EpubBook
 import io.legado.app.lib.epublib.domain.Metadata
-import kotlinx.coroutines.CancellationException
 import java.io.OutputStream
 import java.nio.charset.Charset
 
@@ -108,39 +107,31 @@ class ExportBookShared(private val deps: ExportBookDeps) {
      *
      * 本地书被修改过时重新解析目录, 经 [BookChapterLoader.commitCatalog] 替换旧章节;
      * 列表仍为空且是本地书时再兜底重建一次, 只补空 (onlyIfEmpty), 不覆盖并发已写入的目录。
-     * 解析或提交失败继续按既有兜底读库目录; 取消原样重抛, 不吞掉。
-     * 读入与提交均不再自行拆分成多次整行写或二次通知。
+     * 解析/提交失败与取消直接传播给调用方既有导出错误处理; 成功时只使用提交返回的列表, 不读旧库目录。
+     * 书内容未修改且库目录非空时直接返回库目录。
      */
     suspend fun ensureChapterList(book: Book): List<BookChapter> {
         val appDb = AppDbProviders.get()
         if (book.isLocalModified()) {
             val oldBook = book.copy()
-            runCatching {
-                val chapters = BookChapterLoader.fetchCatalog(book, null)
-                BookChapterLoader.commitCatalog(
-                    oldBook = oldBook,
-                    book = book,
-                    chapters = chapters,
-                )
-            }.onFailure { e ->
-                if (e is CancellationException) throw e
-            }
+            val chapters = BookChapterLoader.fetchCatalog(book, null)
+            return BookChapterLoader.commitCatalog(
+                oldBook = oldBook,
+                book = book,
+                chapters = chapters,
+            )
         }
-        var list = appDb.bookChapterDao.getChapterList(book.bookUrl)
+        val list = appDb.bookChapterDao.getChapterList(book.bookUrl)
         if (list.isEmpty() && book.isLocal) {
             val oldBook = book.copy()
-            runCatching {
-                val fresh = BookChapterLoader.fetchCatalog(book, null)
-                if (fresh.isNotEmpty()) {
-                    list = BookChapterLoader.commitCatalog(
-                        oldBook = oldBook,
-                        book = book,
-                        chapters = fresh,
-                        onlyIfEmpty = true,
-                    )
-                }
-            }.onFailure { e ->
-                if (e is CancellationException) throw e
+            val fresh = BookChapterLoader.fetchCatalog(book, null)
+            if (fresh.isNotEmpty()) {
+                return BookChapterLoader.commitCatalog(
+                    oldBook = oldBook,
+                    book = book,
+                    chapters = fresh,
+                    onlyIfEmpty = true,
+                )
             }
         }
         return list

@@ -160,8 +160,8 @@ class BookInfoEditScreenModel(
         edited.customIntro = if (s.intro == edited.intro) null else s.intro
         edited.bookUrl = s.bookUrl
         saveBook(bound, edited) { saved ->
-            // 提交成功: 换缓存目录 (原 saveData 在落库前调用), 旧状态用未被改写的草稿
-            updateCacheFolder(draft, saved)
+            // 同址改名/作者时迁移缓存目录; 改书址则保留旧目录为孤儿缓存, 不能把旧正文带到新书。
+            if (draft.bookUrl == saved.bookUrl) updateCacheFolder(draft, saved)
             _state.update { it.copy(book = saved) }
             success?.invoke()
         }
@@ -179,11 +179,9 @@ class BookInfoEditScreenModel(
      */
     private fun saveBook(bookSession: BookSession, edited: Book, success: ((Book) -> Unit)?) {
         scope.launch(IoDispatcher) {
-            try {
-                val saved = bookSession.editBook(edited)
-                if (success != null) {
-                    withContext(mainDispatcher) { success(saved) }
-                }
+            // 异常边界只包合并落库: 成功回调 (原版 onSuccess) 在外面, 自身异常不披成“保存失败”
+            val saved = try {
+                bookSession.editBook(edited)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -193,6 +191,10 @@ class BookInfoEditScreenModel(
                 } else {
                     AppLog.put("书籍信息保存失败\n$e", e, true)
                 }
+                return@launch
+            }
+            if (success != null) {
+                withContext(mainDispatcher) { success(saved) }
             }
         }
     }

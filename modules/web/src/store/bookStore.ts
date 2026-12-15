@@ -10,7 +10,8 @@ import type {
 } from '@/book'
 import type { webReadConfig } from '@/web'
 import { toast } from '@/utils/toast'
-import { toRaw } from 'vue'
+
+const catalogKey = (bookUrl: string, origin?: string) => `${bookUrl}\u0000${origin || ''}`
 
 const default_config: webReadConfig = {
   theme: 0,
@@ -39,10 +40,10 @@ export const useBookStore = defineStore('book', {
       shelfGroupCache: {} as Record<string, Book[]>,
       catalog: [] as BookChapter[],
       catalogIdentity: '',
-      catalogGeneration: 0,
       readingBook: { chapterPos: 0, chapterIndex: 0 } as BaseBook & {
         chapterPos: number
         chapterIndex: number
+        chapterUrl?: string
         isSeachBook?: boolean
         type?: number
         coverUrl?: string
@@ -59,16 +60,19 @@ export const useBookStore = defineStore('book', {
   getters: {
     bookProgress: (state): BookProgress | undefined => {
       const { chapterIndex, chapterPos, name, author, bookUrl, origin } = state.readingBook
-      if (state.catalogIdentity !== `${bookUrl}\u0000${origin || ''}`) return
-      const chapter = state.catalog[chapterIndex]
+      if (state.catalogIdentity !== catalogKey(bookUrl, origin)) return
+      const requestedUrl = state.readingBook.chapterUrl
+      const chapter = requestedUrl
+        ? state.catalog.find(item => item.url === requestedUrl)
+        : state.catalog[chapterIndex]
       if (!chapter?.url) return
       return {
         bookUrl,
         origin: origin || 'loc_book',
         chapterUrl: chapter.url,
         name,
-        author: author || '',
-        durChapterIndex: chapterIndex,
+        author,
+        durChapterIndex: chapter.index,
         durChapterPos: chapterPos,
         durChapterTime: new Date().getTime(),
         durChapterTitle: chapter.title,
@@ -154,35 +158,47 @@ export const useBookStore = defineStore('book', {
       book: typeof this.readingBook,
     ): Promise<BookChapter[]> {
       const { bookUrl, name, chapterIndex, origin } = book
-      const identity = `${bookUrl}\u0000${origin || ''}`
+      const identity = catalogKey(bookUrl, origin)
       if (
+        !book.isSeachBook &&
         identity === this.catalogIdentity &&
         this.catalog.length > 0 &&
-        this.catalog.length - 1 >= chapterIndex
+        (book.chapterUrl
+          ? this.catalog.some(chapter => chapter.url === book.chapterUrl)
+          : this.catalog.length - 1 >= chapterIndex)
       ) {
         console.log(`返回书籍《${name}》当前书源的缓存目录`)
         return this.catalog
       }
 
-      const generation = ++this.catalogGeneration
       console.log(`从阅读后端获取书籍《${name}》当前书源的目录数据...`)
       const res = await API.getChapterList(book)
       const { isSuccess, data, errorMsg } = res.data
       if (!isSuccess) {
-        toast.error(errorMsg)
         throw new Error(errorMsg || '获取目录失败')
       }
       if (
-        generation !== this.catalogGeneration ||
         bookUrl !== this.readingBook.bookUrl ||
         (origin || '') !== (this.readingBook.origin || '')
       ) {
         throw new Error('目录请求已失效')
       }
-      this.catalog = data
-      this.catalogIdentity = identity
+      const chapters = this.acceptCatalog(bookUrl, origin, data)
       console.log(`书籍${name}: 当前书源目录已更新`)
-      return data
+      return chapters
+    },
+    acceptCatalog(
+      bookUrl: string,
+      origin: string | undefined,
+      chapters: BookChapter[],
+    ): BookChapter[] {
+      const normalized = chapters.map((chapter, index) => ({
+        ...chapter,
+        index: chapter.index ?? index,
+      }))
+      this.catalog = normalized
+      this.catalogIdentity = catalogKey(bookUrl, origin)
+      return normalized
     },
     setContentLoading(loading: boolean) {
       this.contentLoading = loading
@@ -230,26 +246,42 @@ export const useBookStore = defineStore('book', {
     },
     async saveBookProgress() {
       const progress = this.bookProgress
-      if (!progress) return
+      if (!progress) return false
+      try {
+        const response = await API.saveBookProgress(progress)
+        if (!response.data.isSuccess) {
+          toast.error(response.data.errorMsg || '保存阅读进度失败')
+          return false
+        }
+        this.updateShelfProgress(response.data.data)
+        return true
+      } catch (error) {
+        console.error('[BookStore] 保存阅读进度失败:', error)
+        toast.error('保存阅读进度失败，请检查连接后重试')
+        return false
+      }
+    },
+    saveBookProgressWithBeacon() {
+      const progress = this.bookProgress
+      if (!progress) return false
+      return API.saveBookProgressWithBeacon(progress)
+    },
+    updateShelfProgress(progress: BookProgress) {
       const matches = (book: Book) => book.bookUrl === progress.bookUrl &&
         (book.origin || 'loc_book') === progress.origin
-      const shelfRaw = toRaw(this.shelf)
-      const findIndex = shelfRaw.findIndex(matches)
-      if (findIndex > -1) {
-        this.shelf[findIndex] = Object.assign(
-          {},
-          shelfRaw[findIndex],
-          this.bookProgress,
-        )
-      }
+      const update = (book: Book): Book => matches(book)
+        ? {
+            ...book,
+            durChapterIndex: progress.durChapterIndex,
+            durChapterPos: progress.durChapterPos,
+            durChapterTime: progress.durChapterTime,
+            durChapterTitle: progress.durChapterTitle,
+          }
+        : book
+      this.shelf = this.shelf.map(update)
       for (const groupKey of Object.keys(this.shelfGroupCache)) {
-        const list = this.shelfGroupCache[groupKey]
-        const idx = list.findIndex(matches)
-        if (idx > -1) {
-          list[idx] = Object.assign({}, list[idx], this.bookProgress)
-        }
+        this.shelfGroupCache[groupKey] = this.shelfGroupCache[groupKey].map(update)
       }
-      return API.saveBookProgressWithBeacon(progress)
     },
   },
 })

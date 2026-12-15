@@ -243,7 +243,7 @@ const initImages = () => {
     if ((forceProxy || isLegadoUrl(url)) && props.bookUrl) {
       return {
         rawUrl: url,
-        currentSrc: API.getProxyImageUrl(props.bookUrl, url),
+        currentSrc: API.getProxyImageUrl(props.bookUrl, url, props.origin),
         hasProxied: true,
         shouldLoad: idx < 3,
         isLoaded: false,
@@ -286,7 +286,7 @@ const onImageError = (index: number) => {
   if (!item.hasProxied && props.bookUrl) {
     item.hasProxied = true
     const width = typeof props.readWidth === 'number' ? props.readWidth : 1080
-    item.currentSrc = API.getProxyImageUrl(props.bookUrl, item.rawUrl, width)
+    item.currentSrc = API.getProxyImageUrl(props.bookUrl, item.rawUrl, props.origin, width)
   } else {
     item.loadFailed = true
   }

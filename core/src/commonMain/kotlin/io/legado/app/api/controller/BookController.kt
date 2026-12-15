@@ -7,6 +7,7 @@ import io.legado.app.constant.BookType
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.readSnapshot
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.getRealBookSort
@@ -15,32 +16,34 @@ import io.legado.app.exception.InvalidBooksDirException
 import io.legado.app.help.CacheManager
 import io.legado.app.help.JsExtensionsPlatform
 import io.legado.app.help.book.BookChapterLoader
-import io.legado.app.help.book.BookHelpProviders
-import io.legado.app.help.book.BookStorageProviders
+import io.legado.app.help.book.BookHelpShared
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.addType
-import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.toggleBookshelfCore
 import io.legado.app.help.config.AppConfigProviders
+import io.legado.app.help.source.SourceHelp
 import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.fileBook.FileBookProviders
+import io.legado.app.model.session.BookSessionState
 import io.legado.app.model.session.BookSessionStore
-import io.legado.app.model.webBook.WebBook
+import io.legado.app.model.session.sessionCopy
+import io.legado.app.ui.root.BookContentKey
+import io.legado.app.ui.root.BookRef
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
+import io.legado.app.utils.toJsonElement
 import io.legado.app.utils.isSecurityException
 import io.legado.app.utils.stackTraceStr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
 import kotlin.collections.getOrNull
 import kotlin.concurrent.Volatile
 import kotlin.text.getOrNull
@@ -56,17 +59,15 @@ import kotlin.text.getOrNull
  * - `appDb.bookDao` / `appDb.bookGroupDao` / `appDb.bookChapterDao` / `appDb.bookSourceDao`
  *   → `AppDbProviders.get().bookDao` 等 (DAO 已下沉 commonMain)
  * - `AppConfig.bookshelfSort` → `AppConfigProviders.get().bookshelfSort`
- * - `BookHelp.getContent` → `BookHelpProviders.get().getContent`
+ * - 目录复用书籍会话，正文由 [BookHelpShared] 按书源和章址读取。
  * - `ContentProcessor.get(name, origin).getContent(..., includeTitle = false)`
  *   → `ContentProcessorProviders.get().getContent(book, chapter, content, includeTitle, useReplace)`
  *   (ContentProcessorAccessor 新增 includeTitle 重载, 由各平台 actual 透传)
- * - Web 进度提交后由 [ChapterProgressStore] 读取最新记录并上传。
+ * - 仅正式书的进度需要上传，试读进度跟随会话。
  * - `FileBook.getChapterList` / `FileBook.importLocalFile` → 直接调用 (object FileBook 已下沉)
  * - `FileBook.saveBookFile(File(fileData).inputStream(), fileName)`
  *   → `FileBookProviders.get().saveBookFileFromPath(fileData, fileName)`
  *   (FileBookAccessor 新增 saveBookFileFromPath 重载, commonMain 无法直接 File.inputStream())
- * - `WebBook.getBookInfoAwait` / `getContentAwait` → 直接调用 (已下沉);
- *   目录拉取与提交统一走 [BookChapterLoader] (fetchCatalog / commitCatalog)
  * - `CacheManager.put/delete/get` → 直接调用 (已下沉)
  * - 书架排序 → 复用 `sortedByBookSort` / `BookGroup.getRealBookSort` (已下沉 commonMain)
  * - Web 收藏与清理按书址、来源和在架身份核对，进度由共享阅读实例接收。
@@ -75,8 +76,13 @@ import kotlin.text.getOrNull
  */
 object BookController {
 
-    /** 目录/书源切换串行化，防止同一 bookUrl 的并发请求交叉覆盖 Book 与 chapters。 */
-    private val catalogMutationMutex = Mutex()
+    /** 不同 HTTP 请求复用同一个绑定。收藏或取消时只释放 Web 的持有关系。 */
+    private data class WebPreview(val key: BookContentKey)
+
+    private fun preview(key: BookContentKey): BookSessionState? =
+        BookSessionStore.current(WebPreview(key))?.current?.takeIf {
+            it.key == key && it.ready && !it.inBookshelf
+        }
 
     /*
     * 分组号及名称
@@ -142,27 +148,32 @@ object BookController {
         return returnData
     }
 
-    /**
-     * 获取正文图片
-     *
-     * 依赖 android.graphics.Bitmap + ImageProvider, 通过 [ImageControllerProvider]
-     * 注入由 app 端 actual 实现 (内部缓存 book/bookSource 状态, 与原 app 端 getImg 一致)。
-     */
+    /** 已接纳的快照包括“书源已删除”的 null，只有没有会话时才另查。 */
+    /** 图片使用本次请求对应的书和书源，平台只负责下载和解码。 */
     suspend fun getImg(parameters: Map<String, List<String>>): ReturnData {
         val returnData = ReturnData()
         val bookUrl = parameters["url"]?.firstOrNull()
             ?: return returnData.setErrorMsg("bookUrl为空")
         val src = parameters["path"]?.firstOrNull()
             ?: return returnData.setErrorMsg("图片链接为空")
-        val width = parameters["width"]?.firstOrNull()?.toInt() ?: 640
-        // provider 接口无法区分"查无此书"与"取图失败", 这里按原版口径先校验一次;
-        // 与原版一样只在 bookUrl 变化时查库, 稳态无额外查询。
-        if (lastImgBookUrl != bookUrl) {
-            AppDbProviders.get().bookDao.getBook(bookUrl)
-                ?: return returnData.setErrorMsg("bookUrl不对")
-            lastImgBookUrl = bookUrl
+        val width = parameters["width"]?.firstOrNull()?.toIntOrNull() ?: 640
+        val origin = parameters["origin"]?.firstOrNull()?.takeIf { it.isNotBlank() }
+        val db = AppDbProviders.get()
+        val stored = db.bookDao.getBook(bookUrl)?.takeIf { !it.isNotShelf }
+        if (stored != null && origin != null && stored.origin != origin) {
+            return returnData.setErrorMsg("书籍或来源已变更")
         }
-        val bytes = ImageControllerProviders.get().getImg(bookUrl, src, width)
+        val key = origin?.let { BookContentKey(bookUrl, it) }
+        val state = key?.let(::preview)
+        val book = stored
+            ?: state?.book?.sessionCopy() ?: return returnData.setErrorMsg("书籍或来源已变更")
+        val bytes = try {
+            ImageControllerProviders.get().getImg(book, SourceHelp.sourceFor(book), src, width)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return returnData.setErrorMsg(e.message ?: "获取图片失败")
+        }
         return if (bytes != null) {
             returnData.setData(bytes)
         } else {
@@ -170,104 +181,62 @@ object BookController {
         }
     }
 
-    /** [getImg] 上次校验通过的 bookUrl (对齐原版 BookController 的 bookUrl 缓存, 避免每张图查库)。 */
-    private var lastImgBookUrl: String = ""
-
-    /**
-     * 更新目录
-     */
     suspend fun refreshToc(parameters: Map<String, List<String>>): ReturnData =
-        catalogMutationMutex.withLock {
-            val returnData = ReturnData()
-            try {
-                val bookUrl = parameters["url"]?.firstOrNull()
-                    ?: return@withLock returnData.setErrorMsg("参数url不能为空，请指定书籍地址")
-                val bookDao = AppDbProviders.get().bookDao
-                val oldBook = bookDao.getBook(bookUrl)
-                val requestedOrigin =
-                    parameters["origin"]?.firstOrNull()?.takeIf { it.isNotBlank() }
-                if (oldBook != null && !oldBook.isNotShelf && requestedOrigin != null &&
-                    oldBook.origin != requestedOrigin
-                ) return@withLock returnData.setErrorMsg("同书址已属于另一来源，请先换源")
-                val source = when {
-                    oldBook?.isLocal == true -> null
-                    requestedOrigin != null -> AppDbProviders.get().bookSourceDao.getBookSource(
-                        requestedOrigin
-                    )
+        loadWebCatalog(parameters, refresh = true)
 
-                    oldBook != null -> AppDbProviders.get().bookSourceDao.getBookSource(oldBook.origin)
-                    else -> resolveSourceByUniqueLongestPrefix(bookUrl).getOrElse {
-                        return@withLock returnData.setErrorMsg(it.message ?: "无法唯一确定书源")
-                    }
-                }
-                if (oldBook?.isLocal != true && source == null) {
-                    return@withLock returnData.setErrorMsg("未找到对应书源,请换源")
-                }
+    suspend fun getChapterList(parameters: Map<String, List<String>>): ReturnData =
+        loadWebCatalog(parameters, refresh = false)
 
-                val sourceChanged =
-                    oldBook != null && source != null && oldBook.origin != source.bookSourceUrl
-                val book = if (oldBook == null) {
-                    Book(
-                        bookUrl = bookUrl,
-                        origin = source!!.bookSourceUrl,
-                        originName = parameters["originName"]?.firstOrNull()
-                            ?: source.bookSourceName,
-                        name = parameters["name"]?.firstOrNull().orEmpty(),
-                        author = parameters["author"]?.firstOrNull().orEmpty(),
-                        tocUrl = parameters["tocUrl"]?.firstOrNull().orEmpty(),
-                        type = parameters["type"]?.firstOrNull()?.toIntOrNull() ?: BookType.text,
-                        coverUrl = parameters["coverUrl"]?.firstOrNull(),
-                        intro = parameters["intro"]?.firstOrNull(),
-                        kind = parameters["kind"]?.firstOrNull(),
-                        wordCount = parameters["wordCount"]?.firstOrNull(),
-                        variable = parameters["variable"]?.firstOrNull(),
-                    ).apply { addType(BookType.notShelf) }
-                } else if (sourceChanged) {
-                    val previous = oldBook
-                    previous.copy(
-                        origin = source.bookSourceUrl,
-                        originName = parameters["originName"]?.firstOrNull()
-                            ?: source.bookSourceName,
-                        tocUrl = parameters["tocUrl"]?.firstOrNull().orEmpty(),
-                        coverUrl = parameters["coverUrl"]?.firstOrNull() ?: previous.coverUrl,
-                        intro = parameters["intro"]?.firstOrNull() ?: previous.intro,
-                        kind = parameters["kind"]?.firstOrNull() ?: previous.kind,
-                        wordCount = parameters["wordCount"]?.firstOrNull() ?: previous.wordCount,
-                        variable = parameters["variable"]?.firstOrNull() ?: previous.variable,
-                    )
-                } else {
-                    oldBook
-                }
-
-                val oldBookSnapshot = oldBook?.copy() ?: book.copy()
-                var updateInfo = oldBook == null || sourceChanged
-                if (source != null && book.tocUrl.isBlank()) {
-                    WebBook.getBookInfoAwait(source, book)
-                    // Web API 以请求 url 为稳定主键；书源详情规则不得在本次请求中悄然换主键。
-                    book.bookUrl = bookUrl
-                    updateInfo = true
-                }
-                val toc = BookChapterLoader.fetchCatalog(book, source)
-
-                // Web 目录/临时记录统一交 commitCatalog: 事务内合并旧记录最新字段并按章址
-                // 对齐进度; allowTemporary 支持尚未入架记录新建, 已入架沿用实际归属。
-                val committed = BookChapterLoader.commitCatalog(
-                    oldBook = oldBookSnapshot,
-                    book = book,
-                    chapters = toc,
-                    updateInfo = updateInfo,
-                    source = source,
-                    allowTemporary = true,
-                )
-                // 指定来源变更的旧缓存只在统一提交成功后清理
-                if (sourceChanged) BookStorageProviders.get().delContent(oldBook)
-                return@withLock returnData.setData(committed)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                return@withLock returnData.setErrorMsg(e.message ?: "refresh toc error")
+    private suspend fun loadWebCatalog(parameters: Map<String, List<String>>, refresh: Boolean): ReturnData {
+        val bookUrl = parameters["url"]?.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: return ReturnData().setErrorMsg("参数url不能为空，请指定书籍地址")
+        val origin = parameters["origin"]?.firstOrNull()?.takeIf { it.isNotBlank() }
+        return try {
+            val db = AppDbProviders.get()
+            val stored = db.bookDao.getBook(bookUrl)?.takeIf { !it.isNotShelf }
+            check(stored == null || origin == null || stored.origin == origin) {
+                "同书址已属于另一来源，请显式换源"
             }
+            val book = stored ?: run {
+                val source = if (origin == null) resolveSourceByUniqueLongestPrefix(bookUrl).getOrThrow()
+                else checkNotNull(db.bookSourceDao.getBookSource(origin)) { "未找到对应书源，请换源" }
+                Book(
+                    bookUrl = bookUrl,
+                    origin = source.bookSourceUrl,
+                    originName = parameters["originName"]?.firstOrNull() ?: source.bookSourceName,
+                    name = parameters["name"]?.firstOrNull().orEmpty(),
+                    author = parameters["author"]?.firstOrNull().orEmpty(),
+                    tocUrl = parameters["tocUrl"]?.firstOrNull().orEmpty(),
+                    type = parameters["type"]?.firstOrNull()?.toIntOrNull() ?: BookType.text,
+                    coverUrl = parameters["coverUrl"]?.firstOrNull(),
+                    intro = parameters["intro"]?.firstOrNull(),
+                    kind = parameters["kind"]?.firstOrNull(),
+                    wordCount = parameters["wordCount"]?.firstOrNull(),
+                    variable = parameters["variable"]?.firstOrNull(),
+                ).apply { addType(BookType.notShelf) }
+            }
+            val ref = BookRef.Stored(book)
+            val key = BookContentKey(bookUrl, book.origin)
+            val chapters = BookSessionStore.withBook(ref) { session ->
+                when {
+                    !refresh -> session.awaitLoaded()
+                    session.current.ready -> session.refreshToc(runPreUpdateJs = false)
+                    else -> session.refreshBook(runPreUpdateJs = false, forceMediaDirReload = true)
+                }
+                val state = session.current
+                check(state.key == key && state.ready && state.chapters.isNotEmpty()) {
+                    "书籍或来源已变更，请重新加载目录"
+                }
+                if (!state.inBookshelf) BookSessionStore.bind(WebPreview(key), ref)
+                state.chapters
+            }
+            ReturnData().setData(chapters)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ReturnData().setErrorMsg(e.message ?: "加载目录失败")
         }
+    }
 
     private suspend fun resolveSourceByUniqueLongestPrefix(bookUrl: String): Result<BookSource> {
         val matches = AppDbProviders.get().bookSourceDao.all()
@@ -279,35 +248,20 @@ object BookController {
         else Result.failure(IllegalStateException("书籍地址匹配到多个同长度书源，请明确传 origin"))
     }
 
-    /**
-     * 获取目录
-     */
-    suspend fun getChapterList(parameters: Map<String, List<String>>): ReturnData {
-        val bookUrl = parameters["url"]?.firstOrNull()
-        val returnData = ReturnData()
-        if (bookUrl.isNullOrEmpty()) {
-            return returnData.setErrorMsg("参数url不能为空，请指定书籍地址")
-        }
-        val requestedOrigin = parameters["origin"]?.firstOrNull()?.takeIf { it.isNotBlank() }
-        val cached = catalogMutationMutex.withLock {
-            AppDbProviders.get().readSnapshot {
-                val book = bookDao.getBook(bookUrl)
-                if (book == null || (requestedOrigin != null && book.origin != requestedOrigin)) null
-                else bookChapterDao.getChapterList(bookUrl).takeIf { it.isNotEmpty() }
-            }
-        }
-        return if (cached != null) returnData.setData(cached) else refreshToc(parameters)
+    /** 已知章址时，旧序号只作定位提示。没有章址的请求才按序号读取。 */
+    private fun BookSessionState.chapter(index: Int, url: String?): BookChapter? {
+        val atIndex = chapters.getOrNull(index)
+        return if (url == null || atIndex?.url == url) atIndex else chapters.firstOrNull { it.url == url }
     }
 
-    /**
-     * 获取正文
-     */
-    suspend fun getBookContent(parameters: Map<String, List<String>>): ReturnData =
-        catalogMutationMutex.withLock { getBookContentLocked(parameters) }
+    private fun BookSessionState.nextChapterUrl(url: String): String? {
+        val index = chapters.indexOfFirst { it.url == url }
+        return if (index >= 0) chapters.getOrNull(index + 1)?.url else null
+    }
 
-    private suspend fun getBookContentLocked(parameters: Map<String, List<String>>): ReturnData {
+    suspend fun getBookContent(parameters: Map<String, List<String>>): ReturnData {
         val bookUrl = parameters["url"]?.firstOrNull()
-        val index = parameters["index"]?.firstOrNull()?.toInt()
+        val index = parameters["index"]?.firstOrNull()?.toIntOrNull()
         val returnData = ReturnData()
         if (bookUrl.isNullOrEmpty()) {
             return returnData.setErrorMsg("参数url不能为空，请指定书籍地址")
@@ -318,46 +272,46 @@ object BookController {
         val db = AppDbProviders.get()
         val requestedOrigin = parameters["origin"]?.firstOrNull()?.takeIf { it.isNotBlank() }
         val chapterUrl = parameters["chapterUrl"]?.firstOrNull()
+        val key = requestedOrigin?.let { BookContentKey(bookUrl, it) }
+        val trial = key?.let(::preview)
         val (book, chapter) = db.readSnapshot {
-            val current = bookDao.getBook(bookUrl) ?: return@readSnapshot null
-            if (requestedOrigin != null && current.origin != requestedOrigin) return@readSnapshot null
+            val current = bookDao.getBook(bookUrl)?.takeIf { !it.isNotShelf }
+            if (current == null) {
+                return@readSnapshot trial?.chapter(index, chapterUrl)?.let {
+                    trial.book.sessionCopy() to it.copy()
+                }
+            }
+            if (requestedOrigin != null && current.origin != requestedOrigin) {
+                return@readSnapshot null
+            }
             val selected = if (chapterUrl != null) bookChapterDao.getChapterByUrl(bookUrl, chapterUrl)
             else bookChapterDao.getChapter(bookUrl, index)
             selected?.let { current to it }
         } ?: return returnData.setErrorMsg("书籍或章节已变更，请重新加载目录")
         val refresh = parameters["refresh"]?.firstOrNull()?.toBoolean() == true ||
             parameters["reParse"]?.firstOrNull()?.toBoolean() == true
-        if (refresh) {
-            chapter.resourceUrl = null
-            db.bookChapterDao.upResourceUrl(book.bookUrl, chapter.url, null, book.origin)
-            BookStorageProviders.get().delContent(book, chapter)
-        }
-        var content: String? = if (refresh) null else BookHelpProviders.get().getContent(book, chapter)
-        if (content == null && book.isLocal) {
-            // 本地书 (txt/epub/cbz) 正文不经书源: 经 FileBook 处理器从原文件按章节
-            // start/end 切读 (缓存层 BookStorage 只存网书缓存, 本地书无缓存条目)
-            content = runCatching {
-                FileBookProviders.get().getHandler(book).getContent(book, chapter)
-            }.getOrElse { null }
-        }
-        if (content != null) {
-            content = ContentProcessorProviders.get().getContent(
-                book, chapter, content, includeTitle = false, useReplace = true
-            ).toString()
-            val bookSource = if (!book.isLocal) {
-                AppDbProviders.get().bookSourceDao.getBookSource(book.origin)
-            } else null
-            return returnData.setData(transformProxyImagesIfNeeded(content, book, bookSource))
-        }
-        val bookSource = AppDbProviders.get().bookSourceDao.getBookSource(book.origin)
-            ?: return returnData.setErrorMsg("未找到书源")
+        val bookSource = SourceHelp.sourceFor(book)
         try {
-            content = WebBook.getContentAwait(bookSource, book, chapter).let {
-                ContentProcessorProviders.get().getContent(
-                    book, chapter, it, includeTitle = false, useReplace = true
-                ).toString()
+            val content = BookHelpShared.getContentAwait(bookSource, book, chapter, refresh) {
+                if (book.isNotShelf) key?.let(::preview)?.nextChapterUrl(chapter.url) else null
             }
-            returnData.setData(transformProxyImagesIfNeeded(content, book, bookSource))
+            val processed = ContentProcessorProviders.get().getContent(
+                book, chapter, content, includeTitle = false, useReplace = true,
+            ).toString()
+            val current = if (book.isNotShelf) {
+                key?.let(::preview)?.chapter(chapter.index, chapter.url) != null && db.readSnapshot {
+                    val row = bookDao.getBook(bookUrl)
+                    row == null || row.isNotShelf
+                }
+            } else db.readSnapshot {
+                val row = bookDao.getBook(bookUrl)
+                row != null && !row.isNotShelf && row.origin == book.origin &&
+                    bookChapterDao.getChapterByUrl(bookUrl, chapter.url) != null
+            }
+            if (!current) return returnData.setErrorMsg("书籍或章节已变更，请重新加载目录")
+            returnData.setData(transformProxyImagesIfNeeded(processed, book, bookSource))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             returnData.setErrorMsg(e.stackTraceStr)
         }
@@ -369,7 +323,7 @@ object BookController {
     private val legadoUrlParamRegex = Regex(""",\s*\{""")
 
     /**
-     * 在输出给 Web 前端前，动态转换需要解密或中转的图片为相对代理路径 `/image?path=...&url=...`。
+     * 在输出给 Web 前端前，动态转换需要解密或中转的图片为相对代理路径 `/image?path=...&url=...&origin=...`。
      * 底层数据库和文件缓存仍保持纯净原始文本，不污染持久化缓存。
      */
     private fun transformProxyImagesIfNeeded(
@@ -386,6 +340,7 @@ object BookController {
             return content
         }
 
+        val encodedOrigin = JsExtensionsPlatform.urlEncode(book.origin, "UTF-8")
         fun toProxyUrl(rawUrl: String): String {
             val trimmed = rawUrl.trim()
             if (trimmed.startsWith("/image?") ||
@@ -400,7 +355,7 @@ object BookController {
             }
             val encodedPath = JsExtensionsPlatform.urlEncode(trimmed, "UTF-8")
             val encodedUrl = JsExtensionsPlatform.urlEncode(book.bookUrl, "UTF-8")
-            return "/image?path=$encodedPath&url=$encodedUrl"
+            return "/image?path=$encodedPath&url=$encodedUrl&origin=$encodedOrigin"
         }
 
         // 1. 处理 HTML <img ... src="..."> 标签
@@ -456,67 +411,88 @@ object BookController {
                clean.endsWith(".avif", ignoreCase = true)
     }
 
-    /** 搜索对象可能只带部分字段，目录、进度及阅读配置沿用已抓取的临时记录。 */
-    private fun Book.mergeSearchInfo(book: Book) = copy(
-        name = book.name.ifBlank { name },
-        author = book.author.ifBlank { author },
-        originName = book.originName.ifBlank { originName },
-        tocUrl = book.tocUrl.ifBlank { tocUrl },
-        kind = book.kind ?: kind,
-        coverUrl = book.coverUrl ?: coverUrl,
-        intro = book.intro ?: intro,
-        wordCount = book.wordCount ?: wordCount,
-        variable = book.variable ?: variable,
-        latestChapterTitle = book.latestChapterTitle ?: latestChapterTitle,
-        originOrder = book.originOrder.takeIf { it != 0 } ?: originOrder,
-    )
-
-    /** 同一本书可能已从其他分组入架，搜索页快照不得覆盖正式记录。 */
+    /** 收藏一次性保存已接纳的书、目录和试读位置。其他分组的正式书不受页面快照影响。 */
     suspend fun saveBook(postData: String?): ReturnData {
         val book = GSON.fromJsonObject<Book>(postData).getOrNull()
             ?: return ReturnData().setErrorMsg("格式不对")
+        val key = BookContentKey(book.bookUrl, book.origin)
         val db = AppDbProviders.get()
-        val accepted = try {
+        val outcome = try {
             BookSessionStore.withCatalogWrite(book.bookUrl) {
+                val trial = preview(key)
+                val trialChapters = trial?.chapters
                 val saved = db.runInTransactionSuspending {
                     val existing = db.bookDao.getBook(book.bookUrl)
-                    check(existing == null || book.origin.isBlank() || existing.origin == book.origin) {
+                    check(existing == null || existing.isNotShelf || existing.origin == book.origin) {
                         "同书址已属于另一来源"
                     }
                     if (existing != null && !existing.isNotShelf) return@runInTransactionSuspending null
-                    val candidate = existing?.mergeSearchInfo(book) ?: book
+                    val candidate = trial?.book?.sessionCopy() ?: book
                     BookChapterLoader.checkShelfName(book.bookUrl, candidate)
                     candidate.removeType(BookType.notShelf)
                     if (existing == null) db.bookDao.insert(candidate) else db.bookDao.update(candidate)
+                    if (trialChapters != null) {
+                        if (existing != null) db.bookChapterDao.delByBook(book.bookUrl)
+                        if (trialChapters.isNotEmpty()) {
+                            db.bookChapterDao.insert(*trialChapters.toTypedArray())
+                        }
+                    }
                     candidate
                 }
-                if (saved != null) BookSessionStore.shelfChanged(saved, null, true)
-                saved
+                saved to (if (saved != null) trialChapters else null)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             return ReturnData().setErrorMsg(e.message ?: "放入书架失败")
         }
-        if (accepted != null) ChapterProgressStore.uploadAwait(accepted.bookUrl)
+        val savedBook = outcome.first
+        if (savedBook != null) BookSessionStore.shelfChanged(savedBook, outcome.second, true)
+        BookSessionStore.release(WebPreview(key))
+        if (savedBook != null) ChapterProgressStore.uploadAwait(savedBook.bookUrl)
         return ReturnData().setData("")
     }
 
-    /** 取消试读只清临时记录。页面打开后已入架、换源或下架时不清理其他目标。 */
+    /** 取消试读只放开网页持有的会话，即使此时应用已经收藏了该书。 */
     suspend fun deleteBook(postData: String?): ReturnData {
         val input = GSON.fromJsonObject<JsonObject>(postData).getOrNull()
             ?: return ReturnData().setErrorMsg("格式不对")
         val book = runCatching { GSON.decodeFromJsonElement<Book>(input) }.getOrNull()
             ?: return ReturnData().setErrorMsg("格式不对")
-        if ((input["isSeachBook"] as? JsonPrimitive)?.booleanOrNull == true) book.addType(BookType.notShelf)
+        val owner = WebPreview(BookContentKey(book.bookUrl, book.origin))
+        if ((input["isSeachBook"] as? JsonPrimitive)?.booleanOrNull == true || book.isNotShelf) {
+            BookSessionStore.release(owner)
+            return ReturnData().setData("")
+        }
         if (book.toggleBookshelfCore(inBookshelf = true) == false) {
             return ReturnData().setErrorMsg("书籍已移除或归属已改变")
         }
-        if (!book.isNotShelf) ReadBookStateProviders.getOrNull()?.clearCurrentBook(book)
+        BookSessionStore.release(owner)
+        ReadBookStateProviders.getOrNull()?.clearCurrentBook(book)
         return ReturnData().setData("")
     }
 
-    /** Web 请求先提交进度。后到的翻页可立即写入，旧上传返回时只更新同步时间。 */
+    private data class AcceptedProgress(
+        val book: Book,
+        val progress: BookProgress,
+        val chapterUrl: String,
+        val fresh: Boolean,
+    )
+
+    private fun acceptedProgressData(
+        progress: BookProgress,
+        bookUrl: String,
+        origin: String,
+        chapterUrl: String,
+    ): JsonObject = JsonObject(
+        progress.toJsonElement().jsonObject + mapOf(
+            "bookUrl" to JsonPrimitive(bookUrl),
+            "origin" to JsonPrimitive(origin),
+            "chapterUrl" to JsonPrimitive(chapterUrl),
+        )
+    )
+
+    /** Web 请求先提交进度，较旧 durChapterTime 不覆盖已接纳进度。 */
     suspend fun saveBookProgress(postData: String?): ReturnData {
         val input = GSON.fromJsonObject<JsonObject>(postData).getOrNull()
             ?: return ReturnData().setErrorMsg("格式不对")
@@ -530,27 +506,79 @@ object BookController {
             return ReturnData().setErrorMsg("缺少书址、书源或章址，请刷新网页")
         }
         val db = AppDbProviders.get()
-        val (saved, accepted) = db.runInTransactionSuspending {
-            val book = db.bookDao.getBook(bookUrl) ?: return@runInTransactionSuspending null
-            if (book.origin != origin || book.name != progress.name || book.author != progress.author) {
-                return@runInTransactionSuspending null
+        val key = BookContentKey(bookUrl, origin)
+        val outcome = BookSessionStore.withCatalogWrite(bookUrl) {
+            val trial = preview(key)
+            val formal = db.bookDao.getBook(bookUrl)?.takeIf { !it.isNotShelf }
+            if (trial != null && formal == null) {
+                val chapter = trial.chapter(progress.durChapterIndex, chapterUrl)
+                    ?: return@withCatalogWrite null
+                val current = trial.book
+                if (progress.durChapterTime < current.durChapterTime) {
+                    val currentChapter = trial.chapters.firstOrNull { it.index == current.durChapterIndex }
+                    return@withCatalogWrite AcceptedProgress(
+                        current,
+                        BookProgress(current),
+                        currentChapter?.url ?: chapterUrl,
+                        false,
+                    )
+                }
+                val book = current.sessionCopy().apply {
+                    durChapterIndex = chapter.index
+                    durChapterTitle = chapter.title
+                    durChapterPos = progress.durChapterPos
+                    durChapterTime = progress.durChapterTime
+                }
+                return@withCatalogWrite AcceptedProgress(book, BookProgress(book), chapter.url, true)
             }
-            val chapter = db.bookChapterDao.getChapterByUrl(bookUrl, chapterUrl)
-                ?: return@runInTransactionSuspending null
-            db.bookDao.patchSyncedProgress(
-                bookUrl = bookUrl,
-                origin = origin,
-                index = chapter.index,
-                pos = progress.durChapterPos,
-                title = chapter.title,
-                time = progress.durChapterTime,
-                syncTime = book.syncTime,
-            )
-            book to progress.copy(durChapterIndex = chapter.index, durChapterTitle = chapter.title)
+            db.runInTransactionSuspending {
+                val book = db.bookDao.getBook(bookUrl)?.takeIf { !it.isNotShelf }
+                    ?: return@runInTransactionSuspending null
+                if (book.origin != origin) return@runInTransactionSuspending null
+                val chapter = db.bookChapterDao.getChapterByUrl(bookUrl, chapterUrl)
+                    ?: return@runInTransactionSuspending null
+                if (progress.durChapterTime < book.durChapterTime) {
+                    val currentChapter = db.bookChapterDao.getChapter(bookUrl, book.durChapterIndex)
+                    return@runInTransactionSuspending AcceptedProgress(
+                        book,
+                        BookProgress(book),
+                        currentChapter?.url ?: chapterUrl,
+                        false,
+                    )
+                }
+                db.bookDao.patchSyncedProgress(
+                    bookUrl = bookUrl,
+                    origin = origin,
+                    index = chapter.index,
+                    pos = progress.durChapterPos,
+                    title = chapter.title,
+                    time = progress.durChapterTime,
+                    syncTime = book.syncTime,
+                )
+                AcceptedProgress(
+                    book,
+                    progress.copy(
+                        name = book.name,
+                        author = book.author,
+                        durChapterIndex = chapter.index,
+                        durChapterTitle = chapter.title,
+                    ),
+                    chapterUrl,
+                    true,
+                )
+            }
         } ?: return ReturnData().setErrorMsg("书籍或章节已变更，请重新加载目录")
-        ReadBookStateProviders.getOrNull()?.setWebBookProgress(saved, accepted)
-        if (!saved.isNotShelf) ChapterProgressStore.uploadAwait(saved.bookUrl)
-        return ReturnData().setData("")
+        if (outcome.fresh) {
+            if (outcome.book.isNotShelf) {
+                BookSessionStore.publishProgress(outcome.book, outcome.chapterUrl)
+            } else {
+                ChapterProgressStore.uploadAwait(outcome.book.bookUrl)
+            }
+        }
+        ReadBookStateProviders.getOrNull()?.setWebBookProgress(outcome.book, outcome.progress)
+        return ReturnData().setData(
+            acceptedProgressData(outcome.progress, bookUrl, origin, outcome.chapterUrl)
+        )
     }
 
     /**
@@ -632,9 +660,6 @@ object BookController {
  * 在 App.onCreate 经 [ImageControllerProviders.register] 注册。
  *
  * 模式参考 [io.legado.app.data.AppDbProviders] / [io.legado.app.help.book.BookHelpProviders]。
- *
- * app 端实现内部持有原 BookController 的实例状态 (book/bookSource/bookUrl/defaultCoverBitmap),
- * 行为与原 app 端 getCover/getImg 完全一致。
  */
 interface ImageControllerProvider {
 
@@ -646,18 +671,8 @@ interface ImageControllerProvider {
      */
     fun getCover(coverPath: String?): ByteArray?
 
-    /**
-     * 获取正文图片字节流 (PNG), 对应原 app 端 BookController.getImg。
-     *
-     * 实现内部按 bookUrl 缓存 book/bookSource (与原 app 端 getImg 的 this.book/this.bookSource 一致),
-     * 避免重复查库。
-     *
-     * @param bookUrl 书籍 url (parameters["url"])
-     * @param src 图片链接 (parameters["path"])
-     * @param width 宽度 (parameters["width"], 默认 640)
-     * @return 图片字节流, null 表示获取失败 (调用方 setErrorMsg)
-     */
-    fun getImg(bookUrl: String, src: String, width: Int): ByteArray?
+    /** 书籍与书源由共享层按同一来源解析，平台不得再按书址覆盖。 */
+    suspend fun getImg(book: Book, bookSource: BookSource?, src: String, width: Int): ByteArray?
 
     /**
      * 默认封面位图字节流 (内置兜底封面)。

@@ -16,13 +16,15 @@ import io.legado.app.ui.book.info.edit.BookInfoEditUiEvent
 import io.legado.app.ui.bookshelf.CoverSlotRatio
 import io.legado.app.ui.bookshelf.LocalBookCoverSlot
 import io.legado.app.ui.root.AppNavigator
+import io.legado.app.ui.root.AppOverlay
 import io.legado.app.ui.root.AppRoute
 import io.legado.app.ui.root.FileFilter
-import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.PlatformServiceProviders
 import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.RouteResultPayload
+import io.legado.app.ui.root.RouteResults
 import io.legado.app.ui.root.ScreenModelStore
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -30,8 +32,9 @@ import kotlinx.coroutines.withContext
  * 书籍信息编辑页 shared 路由入口。
  * 通过 [ScreenModelStore] 复用 [BookInfoEditScreenModel], 渲染 [BookInfoEditScreen]。
  *
- * 选图走 [PlatformServiceProviders] 文件选择器; 换封面源弹窗走 [PlatformCapabilityProviders];
- * 封面渲染走 [LocalBookCoverSlot] (默认 SharedBookCover, 各端统一)。
+ * 选图走 [PlatformServiceProviders] 文件选择器; 换封面源弹窗走共享 change_cover overlay,
+ * 本页订阅 [AppNavigator.overlayResults] 接收结果; 封面渲染走 [LocalBookCoverSlot]
+ * (默认 SharedBookCover, 各端统一)。
  */
 @Composable
 fun BookInfoEditRoute(
@@ -57,6 +60,19 @@ fun BookInfoEditRoute(
     }
 
     val state by screenModel.state.collectAsState()
+
+    // 换封面源结果: 本页在栈期间只订阅一次全局 overlayResults, 仅在当前栈顶为本页时
+    // 将键与负载类型匹配的新封面写回本页隔离草稿; 取消关闭不发结果, 离页随组合自然撤销
+    LaunchedEffect(entry.id) {
+        navigator.overlayResults
+            .filter { it.key == RouteResults.OVERLAY_CHANGE_COVER }
+            .collect { result ->
+                if (navigator.currentEntry.id != entry.id) return@collect
+                val coverUrl = (result.payload as? RouteResultPayload.ChangeCover)?.coverUrl
+                    ?: return@collect
+                screenModel.dispatch(BookInfoEditUiEvent.CoverChangeTo(coverUrl))
+            }
+    }
 
     val actions = object : BookInfoEditUiActions {
         override fun onBack() {
@@ -98,9 +114,12 @@ fun BookInfoEditRoute(
         // 换封面源弹窗 (对照 app 端 ChangeCoverDialog)
         override fun onChangeCoverSource() {
             screenModel.book?.let { book ->
-                PlatformCapabilityProviders.get().showChangeCoverDialog(book) { coverUrl ->
-                    screenModel.dispatch(BookInfoEditUiEvent.CoverChangeTo(coverUrl))
-                }
+                navigator.showOverlay(
+                    AppOverlay.Dialog(
+                        key = RouteResults.OVERLAY_CHANGE_COVER,
+                        payload = "${book.name}\n${book.author}",
+                    )
+                )
             }
         }
 

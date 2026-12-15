@@ -54,7 +54,6 @@ import io.legado.app.ui.root.PickedFile
 import io.legado.app.ui.root.SharedPlatformCapabilities
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.PlatformServiceProviders
-import io.legado.app.ui.root.RouteResultPayload
 import io.legado.app.ui.root.RouteTransitionSpec
 import io.legado.app.ui.root.ensureBookSaveDirSelected
 import io.legado.app.ui.root.reselectBookSaveDir
@@ -92,7 +91,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -495,23 +493,6 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
     override fun hasSystemBars(): Boolean = false
 
     override fun hasScreenOrientation(): Boolean = false
-
-    // 换封面源: 对照 app 端同名方法, 走 "change_cover" overlay (payload="name\nauthor"),
-    // 结果经 overlayResults 的 RouteResultPayload.ChangeCover 回传
-    override fun showChangeCoverDialog(book: Book, onCoverSelected: (String) -> Unit) {
-        val navigator = AppNavigatorProviders.get()
-        scope.launch {
-            // 弹层是界面动作, 回主线程; 能力作用域是 IO, 弹层栈是"先读后写"。
-            withContext(mainDispatcher) {
-                navigator.showOverlay(
-                    AppOverlay.Dialog("change_cover", payload = "${book.name}\n${book.author}")
-                )
-            }
-            val result = navigator.overlayResults.first { it.key == "change_cover" }
-            val payload = result.payload as? RouteResultPayload.ChangeCover ?: return@launch
-            withContext(Dispatchers.Main) { onCoverSelected(payload.coverUrl) }
-        }
-    }
 
     // ===== 关于页 =====
     // 检查更新四端统一走 shared: AboutRoute → AboutScreenModel.checkUpdate →

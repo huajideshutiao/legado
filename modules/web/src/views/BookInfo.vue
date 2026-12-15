@@ -176,7 +176,7 @@
     <BookCatalogDialog
       v-model:visible="showCatalogDialog"
       :catalog="catalog"
-      :currentChapterIndex="durChapterIndex"
+      :currentChapterIndex="currentCatalogIndex"
       :isNight="isNight"
       @select="onSelectChapter"
     />
@@ -187,7 +187,7 @@
 defineOptions({ name: 'BookInfo' })
 
 import { ref, computed, onMounted } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import { useRouter, useRoute, onBeforeRouteLeave } from 'vue-router'
 import { useBookStore } from '@/store'
 import API from '@api'
 import { toast } from '@/utils/toast'
@@ -202,8 +202,14 @@ const store = useBookStore()
 const isNight = computed(() => store.isNight)
 
 const book = ref<Book | SeachBook | null>(null)
-const catalog = ref<BookChapter[]>([])
-const loadingCatalog = ref(false)
+const catalogKey = (bookUrl: string, origin?: string) => `${bookUrl}\u0000${origin || ''}`
+const originOf = (value: Book | SeachBook) => ('origin' in value ? value.origin : '') || ''
+const catalog = computed<BookChapter[]>(() => {
+  const current = book.value
+  return current && store.catalogIdentity === catalogKey(current.bookUrl, originOf(current))
+    ? store.catalog
+    : []
+})
 const showCatalogDialog = ref(false)
 const isOperatingShelf = ref(false)
 const isRefreshing = ref(false)
@@ -317,6 +323,16 @@ const durChapterText = computed(() => {
   return ''
 })
 
+const currentCatalogIndex = computed(() => {
+  const target = book.value
+  const reading = store.readingBook
+  if (target && reading.bookUrl === target.bookUrl && (reading.origin || '') === originOf(target)) {
+    const chapterUrl = reading.chapterUrl
+    if (chapterUrl) return catalog.value.findIndex(chapter => chapter.url === chapterUrl)
+  }
+  return durChapterIndex.value
+})
+
 // 简介文本
 const introText = computed(() => {
   if (!book.value?.intro) return ''
@@ -369,8 +385,10 @@ const tagList = computed<BookTagItem[]>(() => {
 // 是否在书架
 const inBookshelf = computed(() => {
   if (!book.value) return false
+  const bookUrl = book.value.bookUrl
+  const origin = originOf(book.value)
   return store.shelf.some(
-    b => b.bookUrl === book.value?.bookUrl && b.origin === book.value?.origin,
+    b => b.bookUrl === bookUrl && (b.origin || '') === origin,
   )
 })
 
@@ -384,80 +402,81 @@ const goBack = () => {
 }
 
 // 加载目录
-const loadCatalog = async (forceRefresh = false) => {
-  if (!book.value?.bookUrl) return
-  loadingCatalog.value = true
-  const origin = ('origin' in book.value ? book.value.origin : '') || ''
-  try {
-    const catalogBook = { ...book.value, origin }
-    const resp = await (forceRefresh
-      ? API.refreshToc(catalogBook)
-      : API.getChapterList(catalogBook))
-    const { isSuccess, data, errorMsg } = resp.data
-    if (isSuccess && Array.isArray(data)) {
-      catalog.value = data
-      const oldIdentity = store.catalogIdentity
-      store.catalog = data
-      store.catalogIdentity = `${book.value.bookUrl}\u0000${origin}`
-      if (oldIdentity !== store.catalogIdentity) store.catalogGeneration++
-    } else {
-      toast.error(errorMsg || '加载目录失败')
-    }
-  } catch (e: unknown) {
-    console.error('[BookInfo] 获取目录异常:', e)
-    const message = e !== null && (typeof e === 'object' || typeof e === 'function') && 'message' in e
-      ? e.message
-      : undefined
-    toast.error(message ? String(message) : '加载目录失败')
-  } finally {
-    loadingCatalog.value = false
+let leaving = false
+let catalogRequest: {
+  key: string
+  refresh: boolean
+  promise: Promise<BookChapter[] | null>
+} | null = null
+const loadCatalog = (refresh = false): Promise<BookChapter[] | null> => {
+  if (leaving) return Promise.resolve(null)
+  const target = book.value
+  if (!target?.bookUrl) return Promise.resolve(null)
+  const bookUrl = target.bookUrl
+  const origin = originOf(target)
+  const key = catalogKey(bookUrl, origin)
+  const active = catalogRequest
+  if (active && active.key === key && (active.refresh || !refresh)) {
+    return active.promise
   }
+  const previous = active && active.key === key ? active.promise : null
+  const catalogBook = { ...target, origin }
+  const run = (async (): Promise<BookChapter[] | null> => {
+    try {
+      if (previous) await previous
+      if (leaving || book.value?.bookUrl !== bookUrl || originOf(book.value) !== origin) return null
+      const resp = await (refresh ? API.refreshToc(catalogBook) : API.getChapterList(catalogBook))
+      const { isSuccess, data, errorMsg } = resp.data
+      if (!isSuccess || !Array.isArray(data)) {
+        toast.error(errorMsg || (refresh ? '刷新失败' : '加载目录失败'))
+        return null
+      }
+      if (leaving || book.value?.bookUrl !== bookUrl || originOf(book.value) !== origin) return null
+      return store.acceptCatalog(bookUrl, origin, data)
+    } catch (e: unknown) {
+      console.error('[BookInfo] 获取目录异常:', e)
+      toast.error(e instanceof Error && e.message ? e.message : (refresh ? '刷新失败' : '加载目录失败'))
+      return null
+    }
+  })()
+  const request = { key, refresh, promise: run }
+  catalogRequest = request
+  void run.finally(() => {
+    if (catalogRequest === request) {
+      catalogRequest = null
+    }
+  })
+  return run
 }
 
 // 刷新书籍详情与目录 (对照 Compose 端书籍详情页下拉刷新)
 const refreshBookInfo = async () => {
-  if (!book.value?.bookUrl || isRefreshing.value) return
+  const target = book.value
+  if (!target?.bookUrl || isRefreshing.value) return
   isRefreshing.value = true
   toast.info('正在刷新书籍与目录...')
+  const bookUrl = target.bookUrl
+  const origin = originOf(target)
   try {
-    const origin = ('origin' in book.value ? book.value.origin : '') || ''
-    // 1. 调用后端 refreshToc 接口: 重新回源抓取目录并落库更新书籍最新章节
-    const resp = await API.refreshToc({ ...book.value, origin })
-    const { isSuccess, data, errorMsg } = resp.data
-    if (isSuccess && Array.isArray(data)) {
-      catalog.value = data
-      const oldIdentity = store.catalogIdentity
-      store.catalog = data
-      store.catalogIdentity = `${book.value.bookUrl}\u0000${origin}`
-      if (oldIdentity !== store.catalogIdentity) store.catalogGeneration++
-
-      // 2. 若在书架，重新同步最新的书架数据 (更新最新章节名称 latestChapterTitle、章节数等)
-      if (inBookshelf.value) {
-        await store.loadBookShelf(store.currentGroupId, true)
-        const updated = store.shelf.find(b => b.bookUrl === book.value?.bookUrl)
-        if (updated) {
-          book.value = { ...book.value, ...updated }
-          store.detailBook = book.value
-        }
-      } else if (data.length > 0) {
-        // 在线临时书籍：根据最新目录末尾更新总章节数与最新章节
-        const lastChap = data[data.length - 1]
-        book.value = {
-          ...book.value,
-          totalChapterNum: data.length,
-          latestChapterTitle: lastChap.title,
-        }
+    const data = await loadCatalog(true)
+    const current = book.value
+    if (leaving || !data || !current) return
+    if (inBookshelf.value) {
+      await store.loadBookShelf(store.currentGroupId, true)
+      const updated = store.shelf.find(b => b.bookUrl === bookUrl && (b.origin || '') === origin)
+      if (updated && book.value?.bookUrl === bookUrl && originOf(book.value) === origin) {
+        book.value = { ...book.value, ...updated }
+        store.detailBook = book.value
       }
-      toast.success('刷新成功')
-    } else {
-      toast.error(errorMsg || '刷新失败')
+    } else if (data.length > 0) {
+      const lastChap = data[data.length - 1]
+      book.value = {
+        ...current,
+        totalChapterNum: data.length,
+        latestChapterTitle: lastChap.title,
+      }
     }
-  } catch (e: unknown) {
-    console.error('[BookInfo] 刷新异常:', e)
-    const message = e !== null && (typeof e === 'object' || typeof e === 'function') && 'message' in e
-      ? e.message
-      : undefined
-    toast.error(message ? String(message) : '刷新失败')
+    toast.success('刷新成功')
   } finally {
     isRefreshing.value = false
   }
@@ -538,13 +557,22 @@ const toggleShelf = async () => {
       store.loadBookShelf(store.currentGroupId, true)
       goBack()
     } else {
+      const chapters = await loadCatalog()
+      if (!chapters || leaving) return
       const resp = await API.saveBook(book.value as BaseBook)
       if (!resp.data.isSuccess) throw new Error(resp.data.errorMsg || '放入书架失败')
       toast.success('已放入书架')
       await store.loadBookShelf(store.currentGroupId, true)
+      const bookUrl = book.value.bookUrl
+      const origin = originOf(book.value)
+      const saved = store.shelf.find(b => b.bookUrl === bookUrl && (b.origin || '') === origin)
+      if (saved && book.value?.bookUrl === bookUrl && originOf(book.value) === origin) {
+        book.value = saved
+        store.setDetailBook(saved)
+      }
     }
-  } catch {
-    toast.error('操作失败')
+  } catch (e: unknown) {
+    toast.error(e instanceof Error && e.message ? e.message : '操作失败')
   } finally {
     isOperatingShelf.value = false
   }
@@ -558,41 +586,77 @@ const onSelectChapter = (idx: number) => {
 
 // 启动阅读器
 const startReading = async (targetIndex?: number) => {
-  if (!book.value) return
-
-  // 自动将在线未入架的书放入书架，对齐 Legado 原生逻辑
-  let nowInShelf = inBookshelf.value
-  if (!nowInShelf) {
-    try {
-      const resp = await API.saveBook(book.value as BaseBook)
-      if (!resp.data.isSuccess) throw new Error(resp.data.errorMsg || '放入书架失败')
-      await store.loadBookShelf(store.currentGroupId, true)
-      nowInShelf = true
-    } catch (e) {
-      nowInShelf = false
-      console.warn('[BookInfo] 自动加入书架失败:', e)
-    }
+  const target = book.value
+  if (!target) return
+  const bookUrl = target.bookUrl
+  const origin = originOf(target)
+  const identity = catalogKey(bookUrl, origin)
+  const clickedChapter = targetIndex !== undefined ? catalog.value[targetIndex] : undefined
+  const selectedUrl = clickedChapter?.url
+  if (targetIndex !== undefined && !selectedUrl) {
+    toast.error('所选章节已不存在，请刷新目录后重试')
+    return
   }
+  const previous = store.readingBook
+  const hasPrevious = previous.bookUrl === bookUrl &&
+    (previous.origin || '') === origin && Boolean(previous.chapterUrl)
+  const knownChapterUrl = selectedUrl || (hasPrevious ? previous.chapterUrl : undefined)
+  const activeRequest = catalogRequest
+  const activeCatalog = activeRequest && activeRequest.key === identity
+    ? activeRequest.promise
+    : null
+  const chapters = activeCatalog
+    ? await activeCatalog
+    : store.catalogIdentity === identity && store.catalog.length > 0
+      ? store.catalog
+      : await loadCatalog()
+  if (!chapters || leaving) return
 
-  const index = targetIndex !== undefined ? targetIndex : durChapterIndex.value
-  const pos = targetIndex !== undefined && targetIndex !== durChapterIndex.value ? 0 : ((book.value as Book).durChapterPos || 0)
+  let index = -1
+  if (knownChapterUrl) {
+    index = chapters.findIndex(chapter => chapter.url === knownChapterUrl)
+  } else if ('durChapterIndex' in target && chapters[target.durChapterIndex]?.url) {
+    index = target.durChapterIndex
+  }
+  const selectedChapter = chapters[index]
+  if (!selectedChapter?.url) {
+    toast.error(knownChapterUrl
+      ? (targetIndex !== undefined
+        ? '所选章节已不存在，请刷新目录后重试'
+        : '当前章节已从目录中移除，请重新选择章节')
+      : '所选章节已不存在，请刷新目录后重试')
+    return
+  }
+  const chapterUrl = selectedChapter.url
+  const previousChapterUrl = hasPrevious
+    ? previous.chapterUrl
+    : ('durChapterIndex' in target ? chapters[target.durChapterIndex]?.url : undefined)
+  const previousPos = hasPrevious
+    ? previous.chapterPos
+    : (('durChapterPos' in target ? target.durChapterPos : 0) || 0)
+  const pos = targetIndex !== undefined && chapterUrl !== previousChapterUrl ? 0 : previousPos
+  const nowInShelf = inBookshelf.value
 
-  const origin = ('origin' in book.value ? book.value.origin : '') || ''
-  const bookType = ('type' in book.value ? book.value.type : 0) || 0
-  const cover = book.value.coverUrl || ''
+  const bookType = ('type' in target ? target.type : 0) || 0
+  const cover = target.coverUrl || ''
+  const rawAuthor = target.author?.trim() ?? ''
+  const author = rawAuthor.toLowerCase() === 'undefined' ? '' : rawAuthor
 
-  sessionStorage.setItem('bookUrl', book.value.bookUrl)
-  sessionStorage.setItem('bookName', book.value.name)
-  sessionStorage.setItem('bookAuthor', book.value.author)
+  sessionStorage.setItem('bookUrl', bookUrl)
+  sessionStorage.setItem('bookName', target.name)
+  sessionStorage.setItem('bookAuthor', author)
   sessionStorage.setItem('chapterIndex', String(index))
   sessionStorage.setItem('chapterPos', String(pos))
+  sessionStorage.setItem('chapterUrl', chapterUrl)
   sessionStorage.setItem('isSeachBook', String(!nowInShelf))
   sessionStorage.setItem('bookOrigin', origin)
   sessionStorage.setItem('bookType', String(bookType))
   sessionStorage.setItem('bookCover', cover)
 
   store.readingBook = {
-    ...book.value,
+    ...target,
+    author,
+    chapterUrl,
     chapterIndex: index,
     chapterPos: pos,
     isSeachBook: !nowInShelf,
@@ -602,20 +666,41 @@ const startReading = async (targetIndex?: number) => {
 
   router.push({
     path: '/chapter',
-    query: { bookUrl: book.value.bookUrl },
+    query: { bookUrl },
   })
 }
 
+onBeforeRouteLeave(async to => {
+  if (to.path === '/chapter') return
+  if (isOperatingShelf.value) return
+  if (leaving) return false
+  leaving = true
+  if (inBookshelf.value) return
+  const pendingCatalog = catalogRequest?.promise
+  if (pendingCatalog) await pendingCatalog
+  const target = book.value
+  if (!target?.bookUrl) return
+  try {
+    const resp = await API.deleteBook({ ...target, isSeachBook: true } as BaseBook)
+    if (!resp.data.isSuccess) {
+      toast.error(resp.data.errorMsg || '释放临时预览失败')
+      leaving = false
+      return false
+    }
+  } catch (e) {
+    console.error('[BookInfo] 释放临时预览失败:', e)
+    toast.error(e instanceof Error && e.message ? e.message : '释放临时预览失败，请重试')
+    leaving = false
+    return false
+  }
+})
 onMounted(() => {
   initBook()
-  if (book.value) {
-    // 取消收藏后仅展示刚读过的目录，下一次主动阅读再向后端申请目录。
-    const previous = store.readingBook
-    if (!store.catalogIdentity && store.catalog.length && previous.bookUrl === book.value.bookUrl &&
-      previous.origin === (book.value.origin || '')) {
-      catalog.value = store.catalog
-    } else {
-      loadCatalog()
+  const target = book.value
+  if (target) {
+    const identity = catalogKey(target.bookUrl, originOf(target))
+    if (store.catalogIdentity !== identity || !store.catalog.length) {
+      void loadCatalog()
     }
   } else {
     toast.error('未找到书籍信息')

@@ -20,8 +20,17 @@ import kotlin.concurrent.Volatile
  */
 interface ServiceLauncher {
 
-    /** 启动缓存书籍服务 (对应 app 端 `CacheBookService`, action=start)。 */
-    fun startCacheBookService(bookUrl: String, start: Int, end: Int)
+    /**
+     * 启动缓存书籍服务 (对应 app 端 `CacheBookService`, action=start)。
+     *
+     * @param expectedOrigin 发起操作时的书籍来源; 必须与最新在架行一致才入队
+     */
+    fun startCacheBookService(
+        bookUrl: String,
+        start: Int,
+        end: Int,
+        expectedOrigin: String,
+    )
 
     /** 停止缓存书籍服务 (对应 app 端 `CacheBookService`, action=stop)。 */
     fun stopCacheBookService()

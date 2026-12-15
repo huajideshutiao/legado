@@ -10,8 +10,11 @@ import io.legado.app.help.book.readSimulating
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.model.session.BookSession
+import io.legado.app.model.session.BookSessionState
 import io.legado.app.model.session.BookSessionStore
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.book.video.buildChapterDisplayList
 import io.legado.app.ui.book.video.defaultCollapsedVolumes
 import io.legado.app.ui.root.BookRef
@@ -32,6 +35,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 目录页 shared ScreenModel：托管 [TocUiState] 与多协程管理，通过 [dispatch] 处理 UI 事件。
@@ -48,8 +52,10 @@ class TocScreenModel(
 
     private val appDb get() = AppDbProviders.get()
 
-    // 自管 scope (app 端无 ScreenModelStore 时由宿主 DisposableEffect 调 onCleared)
-    private val scope = screenModelScope("目录")
+    // 自管 scope 固定在主线程: 会话观察、UI 事件与批量结果在同一线程串行提交,
+    // 避免旧观察/后台结果覆盖搜词与折叠等 UI 状态; 耗时计算在后台完成后回主线程交付。
+    // (app 端无 ScreenModelStore 时由宿主 DisposableEffect 调 onCleared)
+    private val scope = screenModelScope("目录", mainDispatcher)
 
     private val _state = MutableStateFlow(TocUiState.Empty)
     val state: StateFlow<TocUiState> = _state.asStateFlow()
@@ -65,6 +71,7 @@ class TocScreenModel(
     private var sessionJob: Job? = null
     private var displayTitleJob: Job? = null
     private var bookmarkJob: Job? = null
+    private var cacheFileJob: Job? = null
 
     private var session: BookSession? = null
     private var collapseInitialized = false
@@ -92,9 +99,13 @@ class TocScreenModel(
     fun bind(ref: BookRef) {
         sessionJob?.cancel()
         sessionJob = null
+        // 旧标题批次可能在后台算完才回主线程: 重绑时先撤, 不让它把旧书标题写进新目录
+        displayTitleJob?.cancel()
+        displayTitleJob = null
         collapseInitialized = false
         displayTitles.clear()
-        val initialBook = ref.asBook()
+        // 展示使用隔离副本: 展示端读取 config 等惰性字段只写副本, 不写 Session 发布的共享书
+        val initialBook = ref.asBook().sessionCopy()
         _state.update {
             it.copy(
                 book = initialBook,
@@ -139,8 +150,9 @@ class TocScreenModel(
      * 滚动定位与卷折叠只在本次绑定首次拿到目录时初始化; 之后不论进度、搜索、反转还是
      * 目录更新都保持现状, 不重置用户已折叠的卷和已定位的滚动位置。
      */
-    private suspend fun applySessionState(sessionState: io.legado.app.model.session.BookSessionState) {
-        val book = sessionState.book
+    private suspend fun applySessionState(sessionState: BookSessionState) {
+        // 展示使用隔离副本: 后续展示派生/菜单读取 config 等惰性字段只写副本, 不写 Session 的只读书
+        val book = sessionState.book.sessionCopy()
         val full = sessionState.chapters
         val previous = _state.value
         val oldBook = previous.book
@@ -246,23 +258,33 @@ class TocScreenModel(
         }
     }
 
-    /** 净化标题异步计算，从定位处向两侧填充(对照原 upDisplayTitles) */
+    /**
+     * 净化标题计算: 耗时转换留在后台线程, 批量结果回主线程交付;
+     * 任务取消后旧批次不再写入状态, 搜词/折叠等主线程更新不被旧值覆盖。
+     */
     private fun upDisplayTitles(startIndex: Int) {
         displayTitleJob?.cancel()
         val book = _state.value.book ?: return
         val items = _state.value.chapters
         if (items.isEmpty()) return
-        val useReplace = AppConfigProviders.get().tocUiUseReplace && book.getUseReplaceRule()
+        // 后台只访问自用隔离副本, 不写展示/会话共享书的 config; 已有已完成标题在主线程取快照
+        val titleBook = book.sessionCopy()
+        val useReplaceEnabled = AppConfigProviders.get().tocUiUseReplace
+        val computed = displayTitles.keys.toHashSet()
         displayTitleJob = scope.launch(Dispatchers.Default) {
-            val replaceRules = ContentProcessorProviders.get().getTitleReplaceRules(book)
+            val replaceRules = ContentProcessorProviders.get().getTitleReplaceRules(titleBook)
+            val useReplace = useReplaceEnabled && titleBook.getUseReplaceRule()
             val pending = linkedMapOf<String, String>()
-            fun flush() {
+            suspend fun flush() {
                 if (pending.isEmpty()) return
+                currentCoroutineContext().ensureActive()
                 val batch = HashMap(pending)
                 pending.clear()
-                displayTitles.putAll(batch)
-                val snapshot = displayTitles.toMap()
-                _state.update { it.copy(displayTitleMap = snapshot) }
+                withContext(mainDispatcher) {
+                    ensureActive()
+                    displayTitles.putAll(batch)
+                    _state.update { it.copy(displayTitleMap = displayTitles.toMap()) }
+                }
             }
 
             val start = startIndex.coerceIn(0, items.size - 1)
@@ -270,9 +292,7 @@ class TocScreenModel(
             for (i in order) {
                 ensureActive()
                 val item = items[i]
-                if (displayTitles.containsKey(item.title) || pending.containsKey(item.title)) {
-                    continue
-                }
+                if (!computed.add(item.title)) continue
                 pending[item.title] = item.getDisplayTitle(replaceRules, useReplace)
                 if (pending.size >= 50) flush()
             }
@@ -280,10 +300,17 @@ class TocScreenModel(
         }
     }
 
+    /**
+     * 扫描缓存文件名: 取消旧任务避免回填; 同一绑定期间由 SAVE_CONTENT 追加的
+     * 缓存名与本次扫描结果合并, 不覆盖新值; 换书由 [bind] 清空后重扫。
+     */
     private fun initCacheFileNames(book: Book) {
-        scope.launch(IoDispatcher) {
-            val names = getChapterFiles(book)
-            _state.update { it.copy(cacheFileNames = names) }
+        cacheFileJob?.cancel()
+        val scanBook = book.sessionCopy()
+        cacheFileJob = scope.launch {
+            val names = withContext(IoDispatcher) { getChapterFiles(scanBook) }
+            ensureActive()
+            _state.update { it.copy(cacheFileNames = it.cacheFileNames + names) }
         }
     }
 
@@ -353,13 +380,14 @@ class TocScreenModel(
 
     fun toggleSplitLongChapter() {
         val book = _state.value.book ?: return
-        val newValue = !book.config.splitLongChapter
+        val newValue = !(book.readConfig?.splitLongChapter ?: true)
         scope.launch { applyTocRule(book.tocUrl, newValue) }
     }
 
     private fun upBookTocRule(book: Book) {
         // 兼容旧事件: 只按传入规则发起一次 Session 解析, 不写书实体
-        scope.launch { applyTocRule(book.tocUrl, book.config.splitLongChapter) }
+        val splitLongChapter = book.readConfig?.splitLongChapter ?: true
+        scope.launch { applyTocRule(book.tocUrl, splitLongChapter) }
     }
 
     // ===== 书签 =====

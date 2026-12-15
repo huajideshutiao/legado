@@ -666,6 +666,24 @@ class IosVideoPlayerController(
     override val bufferedMs: Long
         get() = item?.maxLoadedTimeRangeEndMs() ?: 0L
 
+    /**
+     * 仅当当前装载仍是 [identity] 对应的媒体且 item 已到 ReadyToPlay 时给位置/时长。
+     * 守卫取本控制器真实的装载事实 ([loadedUrl]/[loadedHeaders]/[ready]), 不按 url 单点猜;
+     * 与本类 [loadUrl] 的装载去重守卫同一口径 (含伪头剔除)。
+     * [ready] 进入点 = AvPlayerItemStatusObserver.onReady, 退出点 = unloadMedia (stop/release/
+     * 换源/出错均经它) 与 onFailed。
+     */
+    override fun playbackPositionFor(identity: VideoPlaybackIdentity): Pair<Long, Long>? {
+        if (!ready || item == null || player == null) return null
+        if (identity.url != loadedUrl ||
+            identity.headers.filterKeys { it != cookieJarHeader } != loadedHeaders
+        ) return null
+        val position = positionMs
+        val duration = durationMs
+        if (position < 0L || duration < 0L) return null
+        return position to duration
+    }
+
     override fun playPause() {
         val pl = player ?: return
         if (playWhenReady) {

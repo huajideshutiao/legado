@@ -8,7 +8,6 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocal
-import io.legado.app.help.book.isLocalTxt
 import io.legado.app.help.book.isMediaDirBook
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.isRemoteVideo
@@ -30,7 +29,6 @@ import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.screenModelScope
-import io.legado.app.ui.root.toRouteRef
 import io.legado.app.ui.widget.dialog.WaitDialogHandle
 import io.legado.app.utils.ConvertUtils
 import kotlin.concurrent.atomics.AtomicInt
@@ -65,10 +63,7 @@ import org.jetbrains.compose.resources.getString
  * book/source/chapters/inBookshelf 映射到展示状态，页面动作仍经 Session 提交。
  */
 @OptIn(ExperimentalAtomicApi::class)
-class BookInfoScreenModel(
-    initialBook: Book? = null,
-    initialRef: BookRef? = null,
-) : ScreenModel {
+class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
 
     private val appDb get() = AppDbProviders.get()
 
@@ -99,37 +94,23 @@ class BookInfoScreenModel(
         _pendingReaderNavs.update { it - id }
     }
 
-    private val seedBook = initialBook ?: initialRef?.asBook()
+    private val seedBook = initialRef.asBook()
     private val _state = MutableStateFlow(
         BookInfoUiState(
             book = seedBook,
             bookTick = 0,
             coverTick = 0,
             refreshing = false,
-            inBookshelf = seedBook?.let { !it.isNotShelf } ?: false,
+            inBookshelf = !seedBook.isNotShelf,
             groupName = "",
             // 目录文案初值 = 已入库的阅读进度 (零查询即知), 不在页面落定前显示假"加载中"
-            tocText = seedBook?.durChapterTitle?.takeIf { it.isNotBlank() },
+            tocText = seedBook.durChapterTitle?.takeIf { it.isNotBlank() },
             // 最新章节需套本地化模板 (getString 是挂起函数), 首帧留空 —— 对照原版该控件首帧无文本
             lastedTitle = "",
             wordCountText = null,
             isLandscape = false,
             useDevFeat = false,
             isDarkTheme = false,
-            menuState = BookInfoMenuState(
-                // 与路由层同一口径 (origin 判定): 路由每次组合都会重算并覆盖本初值,
-                // 两处语义不一就会出现"模型说本地书、菜单按非本地渲染"的错位
-                isLocal = seedBook?.origin == BookType.localTag,
-                isWebDav = seedBook?.origin?.startsWith(BookType.webDavTag) == true,
-                hasSource = false,
-                sourceHasLogin = false,
-                sourceHasReviewRule = false,
-                canUpdate = seedBook?.canUpdate ?: true,
-                isLocalTxt = seedBook?.isLocalTxt == true,
-                splitLongChapter = seedBook?.config?.splitLongChapter ?: false,
-                bookUrl = seedBook?.bookUrl,
-                tocUrl = seedBook?.tocUrl,
-            ),
         )
     )
     val state: StateFlow<BookInfoUiState> = _state.asStateFlow()
@@ -155,18 +136,10 @@ class BookInfoScreenModel(
         }
     }
 
-    /**
-     * 当前书源 (对照 app 端 `BookInfoViewModel.curBookSource`), 供菜单/登录/搜索限定当前书源。
-     *
-     * 随模型跨宿主重建保留: 落地加载只在首次开工时查一次源, 源若只存在组合里"重建后再也拿不回来",
-     * 菜单与登录会误判"无当前书源"。读它即订阅重组 (Compose 状态)。
-     */
-    private val bookSourceState = androidx.compose.runtime.mutableStateOf<BookSource?>(null)
+    /** 菜单和点击动作读取同一份已接纳的书源。 */
     var bookSource: BookSource?
-        get() = bookSourceState.value
-        set(value) {
-            bookSourceState.value = value
-        }
+        get() = _state.value.bookSource
+        set(value) { _state.update { it.copy(bookSource = value) } }
 
     /**
      * 当前书籍展示版本 (每次 [BookInfoUiEvent.ShowBook] 递增)。
@@ -184,7 +157,6 @@ class BookInfoScreenModel(
     fun currentBookVersion(): Int = bookVersion.load()
 
     // 页面绑定。owner 为普通模型实例; Session 只登记目标, 不在此处同步 IO。
-    private var boundRef: BookRef? = initialRef ?: initialBook?.toRouteRef()
     private var acceptedSession: BookSession? = null
     private var sessionObserver: Job? = null
     private var acceptedInitialized = false
@@ -194,36 +166,35 @@ class BookInfoScreenModel(
     val session: BookSession? get() = acceptedSession
 
     /** 当前会话已接纳的书; 首次状态到达前回退到展示初值。 */
-    fun currentBook(): Book? = acceptedSession?.state?.value?.book ?: _state.value.book
+    fun currentBook(): Book = acceptedSession?.current?.book ?: _state.value.book
 
     init {
-        boundRef?.let(::bindSession)
+        bindSession(initialRef)
     }
 
     private fun bindSession(ref: BookRef) {
-        sessionObserver?.cancel()
-        acceptedSession = BookSessionStore.bind(this, ref)
-        sessionObserver = acceptedSession?.let { session ->
-            scope.launch { session.state.collect { state -> onSessionState(state) } }
-        }
+        val session = BookSessionStore.bind(this, ref)
+        acceptedSession = session
+        sessionObserver = scope.launch { session.state.collect { onSessionState(it) } }
     }
 
     /**
-     * 换到另一个已导入目标 (WebFile 导入后的本地书)。
+     * 换到另一个已导入目标 (WebFile 导入后的本地书, 或同页新意图)。
      *
-     * 先撤旧观察者再重绑; 已退役目标的引擎收尾由 BookSessionStore 负责。
+     * 先撤在途刷新与旧观察者再重绑; 已退役目标的引擎收尾由 BookSessionStore 负责。
      */
     suspend fun rebind(ref: BookRef) {
+        // 新意图同页重绑: 先撤在途刷新并复位标志 (被取消的刷新 finally 不发 RefreshDone),
+        // 再等旧观察者退出, 避免旧书刷新/状态把章节文案写回新页
+        refreshingJob?.let {
+            it.cancelAndJoin()
+            dispatch(BookInfoUiEvent.RefreshDone)
+        }
         sessionObserver?.cancelAndJoin()
-        sessionObserver = null
-        boundRef = ref
         acceptedInitialized = false
         metaSignature = null
         bookSource = null
-        acceptedSession = BookSessionStore.bind(this, ref)
-        sessionObserver = acceptedSession?.let { session ->
-            scope.launch { session.state.collect { state -> onSessionState(state) } }
-        }
+        bindSession(ref)
     }
 
     /**
@@ -270,6 +241,8 @@ class BookInfoScreenModel(
             sessionState.chapters.isNotEmpty() -> accepted.durChapterTitle.orEmpty()
             sessionState.error != null -> getString(Res.string.error_load_toc)
             sessionState.ready && !sessionState.loading -> getString(Res.string.error_load_toc)
+            // 新绑定 (含新意图同页重绑) 首帧只认新书进度, 不沿用上一本书的目录文案
+            first -> accepted.durChapterTitle?.takeIf { it.isNotBlank() }
             else -> previous.tocText
         }
         dispatch(
@@ -292,18 +265,23 @@ class BookInfoScreenModel(
     /** 分组名与字数随已接纳书的元数据变化更新; 进度变化不重复查库/读文件。 */
     private suspend fun refreshMeta(book: Book) {
         try {
+            // 查询失败保留原展示, 不把失败伪装成“未分组” (对照原版 loadGroup 仅 onSuccess 回写)
             val groupName = try {
                 appDb.bookGroupDao.getGroupNames(book.group).joinToString(",")
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
-                ""
+            } catch (e: Throwable) {
+                currentCoroutineContext().ensureActive()
+                AppLog.put("查询分组名失败\n${e.message}", e)
+                null
             }
-            dispatch(
-                BookInfoUiEvent.UpdateGroup(
-                    groupName.takeIf { it.isNotEmpty() } ?: getString(Res.string.no_group)
+            if (groupName != null) {
+                dispatch(
+                    BookInfoUiEvent.UpdateGroup(
+                        groupName.takeIf { it.isNotEmpty() } ?: getString(Res.string.no_group)
+                    )
                 )
-            )
+            }
             dispatch(
                 BookInfoUiEvent.UpdateWordCount(
                     wordCountTextOf(book),

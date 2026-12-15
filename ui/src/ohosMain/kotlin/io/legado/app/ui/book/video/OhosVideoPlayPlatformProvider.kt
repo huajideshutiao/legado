@@ -579,6 +579,21 @@ class OhosVideoPlayerController(
             return if (cachedDuration > 0L) end.coerceAtMost(cachedDuration) else end
         }
 
+    /**
+     * 仅当当前装源仍是 [identity] 对应的媒体且 ArkTS 已回推 onReady 时给位置/时长。
+     * 守卫取本控制器真实的装载事实 ([loadedUrl]/[loadedHeaders]/[ready]), 不按 url 单点猜;
+     * 与本类 [loadUrl] 的装载去重守卫同一口径。
+     * [ready] 进入点 = onMediaEvent("onReady"), 退出点 = loadUrl/stop/release/onError。
+     */
+    override fun playbackPositionFor(identity: VideoPlaybackIdentity): Pair<Long, Long>? {
+        val loaded = loadedUrl ?: return null
+        if (!ready || identity.url != loaded || identity.headers != loadedHeaders) return null
+        val position = positionMs
+        val duration = durationMs
+        if (position < 0L || duration < 0L) return null
+        return position to duration
+    }
+
     override fun playPause() {
         if (playing || playWhenReady) {
             // 意图位 / playing 任一为真都算"正在播或在等播": 下发暂停并落下意图

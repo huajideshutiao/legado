@@ -16,7 +16,7 @@ import io.legado.app.constant.IntentAction
  *   类加载器提供
  * - shared androidMain 不依赖 splitties, 通过构造函数接收 [Context]
  * - 启动参数对齐 app 端 Service 的 IntentAction + extras 约定:
- *   - CacheBookService: action=start/stop/remove, start 带 extras bookUrl/start/end (Int)
+ *   - CacheBookService: action=start/stop/remove, start 带 extras bookUrl/start/end (Int)/expectedOrigin
  *   - DownloadService: action=start, extras url/fileName
  *
  * # startUpdateBookService / stopUpdateBookService 已删除 (2026-09)
@@ -30,7 +30,12 @@ class AndroidServiceLauncher(
     private val context: Context,
 ) : ServiceLauncher {
 
-    override fun startCacheBookService(bookUrl: String, start: Int, end: Int) {
+    override fun startCacheBookService(
+        bookUrl: String,
+        start: Int,
+        end: Int,
+        expectedOrigin: String,
+    ) {
         val intent = createServiceIntent(
             "io.legado.app.service.CacheBookService",
             IntentAction.start
@@ -38,6 +43,7 @@ class AndroidServiceLauncher(
             putExtra("bookUrl", bookUrl)
             putExtra("start", start)
             putExtra("end", end)
+            putExtra("expectedOrigin", expectedOrigin)
         }
         context.startService(intent)
     }

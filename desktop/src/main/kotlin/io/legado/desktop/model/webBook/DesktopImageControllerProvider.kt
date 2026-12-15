@@ -1,11 +1,9 @@
 package io.legado.desktop.model.webBook
 
 import io.legado.app.api.controller.ImageControllerProvider
-import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
-import io.legado.app.help.book.isLocal
 import io.legado.app.help.file.desktopResolveStoredRef
 import io.legado.app.help.http.OkHttpClientProviders
 import io.legado.app.help.image.MangaImageBytesLoader
@@ -23,10 +21,6 @@ import legado.ui.generated.resources.Res
  */
 class DesktopImageControllerProvider : ImageControllerProvider {
 
-    // 按 bookUrl 缓存 book 与 bookSource 快照, 避免每张切片重复查库, 并发安全
-    @Volatile
-    private var cache: BookSourceCache? = null
-
     override fun getCover(coverPath: String?): ByteArray? = runCatching {
         if (coverPath.isNullOrBlank()) return@runCatching null
         if (coverPath.startsWith("http://", true) || coverPath.startsWith("https://", true)) {
@@ -36,28 +30,10 @@ class DesktopImageControllerProvider : ImageControllerProvider {
         if (file.exists() && file.isFile) file.readBytes() else null
     }.getOrNull()
 
-    override fun getImg(bookUrl: String, src: String, width: Int): ByteArray? = runCatching {
-        val cached = resolveBookAndSource(bookUrl) ?: return@runCatching null
-        runBlocking {
-            withContext(Dispatchers.IO) {
-                MangaImageBytesLoader.load(src, cached.book, cached.source, coroutineContext)
-            }
+    override suspend fun getImg(book: Book, bookSource: BookSource?, src: String, width: Int): ByteArray? =
+        withContext(Dispatchers.IO) {
+            MangaImageBytesLoader.load(src, book, bookSource, coroutineContext)
         }
-    }.getOrNull()
-
-    private fun resolveBookAndSource(bookUrl: String): BookSourceCache? {
-        val current = cache
-        if (current != null && current.bookUrl == bookUrl) {
-            return current
-        }
-        val book = runBlocking { AppDbProviders.get().bookDao.getBook(bookUrl) } ?: return null
-        val source = if (book.isLocal) null else {
-            runBlocking { AppDbProviders.get().bookSourceDao.getBookSource(book.origin) }
-        }
-        val newCache = BookSourceCache(bookUrl, book, source)
-        cache = newCache
-        return newCache
-    }
 
     private suspend fun downloadBytes(url: String): ByteArray? {
         val client = OkHttpClientProviders.get().okHttpClient
@@ -70,12 +46,6 @@ class DesktopImageControllerProvider : ImageControllerProvider {
             null
         }
     }
-
-    private data class BookSourceCache(
-        val bookUrl: String,
-        val book: Book,
-        val source: BookSource?,
-    )
 
     override fun defaultCoverBytes(): ByteArray? = runCatching {
         runBlocking { Res.readBytes("drawable/image_cover_default.jpg") }

@@ -86,7 +86,6 @@ const handleBookClick = (book: Book) => {
 
 const loadShelf = async () => {
   await store.loadWebConfig()
-  await store.saveBookProgress()
   await store.loadGroups()
   if (groups.value.length > 0) {
     currentGroupId.value = store.currentGroupId ?? groups.value[0].groupId

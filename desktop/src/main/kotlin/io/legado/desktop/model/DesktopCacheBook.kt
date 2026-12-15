@@ -34,7 +34,7 @@ object DesktopCacheBook {
 
     /**
      * 桌面端 [CacheBookCallback] 实现: 章节正文下载完成后用 postEvent 通知阅读页 Composable
-     * (`EventBus.UP_DOWNLOAD` + `EventBus.SAVE_CONTENT`)。
+     * (`EventBus.UP_DOWNLOAD`; 成功保存事件 `SAVE_CONTENT` 由真正保存端发布)。
      */
     private object DesktopCacheBookCallback : CacheBookCallback {
 
@@ -45,11 +45,8 @@ object DesktopCacheBook {
             resetPageOffset: Boolean,
             canceled: Boolean
         ) {
-            // postEvent(UP_DOWNLOAD) + postEvent(SAVE_CONTENT) 通知阅读页重载
-            // (app 端 callback 检查 ReadBook.book?.bookUrl 匹配才调 contentLoadFinish;
-            //  桌面端无 ReadBook 单例, 直接 postEvent 让阅读页 Composable 监听自行重载)
+            // 仅通知下载完成; 正文实际保存成功由存储层发布 SAVE_CONTENT
             postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
-            postEvent(EventBus.SAVE_CONTENT, Pair(book, chapter))
         }
     }
 }

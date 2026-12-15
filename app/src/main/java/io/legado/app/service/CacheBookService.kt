@@ -6,6 +6,7 @@ import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.base.BaseService
 import io.legado.app.constant.AppConst
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.IntentAction
 import io.legado.app.constant.NotificationId
@@ -64,11 +65,20 @@ class CacheBookService : BaseService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         intent?.action?.let { action ->
             when (action) {
-                IntentAction.start -> addDownloadData(
-                    intent.getStringExtra("bookUrl"),
-                    intent.getIntExtra("start", 0),
-                    intent.getIntExtra("end", 0)
-                )
+                IntentAction.start -> {
+                    val bookUrl = intent.getStringExtra("bookUrl")
+                    val expectedOrigin = intent.getStringExtra("expectedOrigin")
+                    when {
+                        bookUrl == null -> Unit
+                        expectedOrigin == null -> AppLog.put("无法开始缓存: 缺少书籍来源", toast = true)
+                        else -> addDownloadData(
+                            bookUrl,
+                            intent.getIntExtra("start", 0),
+                            intent.getIntExtra("end", 0),
+                            expectedOrigin,
+                        )
+                    }
+                }
 
                 IntentAction.remove -> removeDownload(intent.getStringExtra("bookUrl"))
                 IntentAction.stop -> stopSelf()
@@ -97,12 +107,11 @@ class CacheBookService : BaseService() {
         notificationManager.notify(NotificationId.CacheBookService, notification)
     }
 
-    private fun addDownloadData(bookUrl: String?, start: Int, end: Int) {
-        bookUrl ?: return
+    private fun addDownloadData(bookUrl: String, start: Int, end: Int, expectedOrigin: String) {
         execute {
             // 目录保障、章节范围收敛、内存目录快照兜底都在共享入队编排内; 目录保障失败时
             // 共享层已把该书的下载任务移出, 这里不再单独移除
-            if (!CacheBookShared.enqueueDownload(bookUrl, start, end)) return@execute
+            if (!CacheBookShared.enqueueDownload(bookUrl, start, end, expectedOrigin)) return@execute
             notificationContent = CacheBook.downloadSummary
             upCacheBookNotification()
         }.onFinally {
@@ -113,7 +122,7 @@ class CacheBookService : BaseService() {
     }
 
     private fun removeDownload(bookUrl: String?) {
-        CacheBook.cacheBookMap[bookUrl]?.stop()
+        bookUrl?.let { CacheBook.cacheBookMap[it]?.stop() }
         postEvent(EventBus.UP_DOWNLOAD, "")
         if (downloadJob == null && CacheBook.isRun) {
             download()

@@ -277,22 +277,21 @@ suspend fun Book.toggleBookshelfCore(
     chapters: List<BookChapter>? = null,
 ): Boolean? {
     val appDb = AppDbProviders.get()
-    return BookSessionStore.withCatalogWrite(bookUrl) {
+    var removed: Book? = null
+    var added: Pair<Book, List<BookChapter>?>? = null
+    val result = BookSessionStore.withCatalogWrite(bookUrl) {
         if (inBookshelf) {
-            val removed = appDb.runInTransactionSuspending {
-                val latest = appDb.bookDao.getBook(bookUrl)
+            val latest = appDb.runInTransactionSuspending {
+                val current = appDb.bookDao.getBook(bookUrl)
                     ?: return@runInTransactionSuspending this@toggleBookshelfCore.takeIf { it.isNotShelf }
-                if (latest.origin != origin || latest.isNotShelf != isNotShelf) {
+                if (current.origin != origin || current.isNotShelf != isNotShelf) {
                     return@runInTransactionSuspending null
                 }
                 appDb.bookChapterDao.delByBook(bookUrl)
-                appDb.bookDao.delete(latest)
-                latest
+                appDb.bookDao.delete(current)
+                current
             } ?: return@withCatalogWrite false
-            if (!removed.isNotShelf) {
-                CacheBookShared.stopFor(removed.sessionKey)
-                BookSessionStore.shelfChanged(removed, null, false)
-            }
+            removed = latest
             null
         } else {
             val merged = appDb.runInTransactionSuspending {
@@ -318,13 +317,22 @@ suspend fun Book.toggleBookshelfCore(
                 }
                 candidate to full
             }
-            val (saved, full) = merged
-            copyProgressFrom(saved)
-            removeType(BookType.notShelf)
-            BookSessionStore.shelfChanged(saved, full, true)
+            added = merged
             true
         }
     }
+    if (inBookshelf) {
+        removed?.takeIf { !it.isNotShelf }?.let { book ->
+            CacheBookShared.stopFor(book.sessionKey)
+            BookSessionStore.shelfChanged(book, null, false)
+        }
+    } else if (result == true) {
+        val (saved, full) = checkNotNull(added)
+        copyProgressFrom(saved)
+        removeType(BookType.notShelf)
+        BookSessionStore.shelfChanged(saved, full, true)
+    }
+    return result
 }
 
 /**

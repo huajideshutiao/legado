@@ -1310,7 +1310,7 @@ fun ReaderRoute(
                         // 对话框给出的是章节号, 下标从 0 起 (start-1/end-1); 结束章节的 clamp
                         // 由缓存服务负责 (CacheBookService.addDownloadData / 各端启动器)
                         ServiceLaunchers.get()
-                            .startCacheBookService(book.bookUrl, start - 1, end - 1)
+                            .startCacheBookService(book.bookUrl, start - 1, end - 1, book.origin)
                     },
                     onDismiss = { closeDialog() },
                 )

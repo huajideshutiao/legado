@@ -19,6 +19,7 @@ import io.legado.app.model.session.sessionCopy
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.book.manage.BookshelfManagePlatformProviders.get
 import io.legado.app.ui.compose.platform.syncGetString
+import io.legado.app.ui.root.BookContentKey
 import io.legado.app.ui.root.toRouteRef
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -103,16 +104,16 @@ class BookshelfManageViewModelShared(
     /**
      * 章节缓存列表更新通知流 (对照原 `upAdapterLiveData: MutableLiveData<String>`)。
      *
-     * [loadCacheFiles] 完成扫描后按批推送本批已扫描完成的 bookUrl 列表 (任务2: 批量发射,
-     * 每批 20 本合并一次, 避免海量书籍逐本发射事件), 对应原版 notifyItemChanged。
-     * 用 SharedFlow: 同一批重复推送相同 bookUrl, StateFlow 会去重导致该行不再刷新。
+     * 载荷使用完整 [BookContentKey] 列表: 实际删除缓存后发布失效 key, 批量扫描完成后
+     * 按批发布已扫描完成的 key (每批 20 本合并一次, 对应原版 notifyItemChanged)。
+     * 用 SharedFlow: 同一批重复推送相同 key, StateFlow 会去重导致该行不再刷新。
      */
-    private val _upAdapter = MutableSharedFlow<List<String>>(
+    private val _upAdapter = MutableSharedFlow<List<BookContentKey>>(
         replay = 1,
         extraBufferCapacity = 8,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
-    val upAdapter: SharedFlow<List<String>> = _upAdapter.asSharedFlow()
+    val upAdapter: SharedFlow<List<BookContentKey>> = _upAdapter.asSharedFlow()
 
     /**
      * 当前缓存加载协程 (对照原 `private var loadChapterCoroutine: Coroutine<Unit>?`)。
@@ -129,12 +130,10 @@ class BookshelfManageViewModelShared(
      * 扫描在 IO 协程执行, 路由成功事件在 UI 线程到达, 所有读写统一走 [cacheLock];
      * 初次扫描尚未发布时, 成功事件先落 [pendingCachedChapters], 扫描完成再合并。
      */
-    private val cacheChapters = hashMapOf<String, HashSet<String>>()
-    private val pendingCachedChapters = hashMapOf<String, HashSet<String>>()
-    /** 当前一次 loadCacheFiles 请求实际扫描的非本地书 URL 范围。 */
-    private var scanningBookUrls: Set<String> = emptySet()
-    /** 每次 loadCacheFiles 递增; 旧 Job 即便阻塞读返回后也不能发布结果。 */
-    private var scanGeneration: Long = 0
+    private val cacheChapters = hashMapOf<BookContentKey, HashSet<String>>()
+    private val pendingCachedChapters = hashMapOf<BookContentKey, HashSet<String>>()
+    /** 当前一次 loadCacheFiles 请求实际扫描的书籍身份。 */
+    private var scanningBooks: Set<BookContentKey> = emptySet()
     private val cacheLock = SynchronizedObject()
 
     /**
@@ -143,22 +142,26 @@ class BookshelfManageViewModelShared(
      * 该书初次扫描还没发布结果时先暂存, 由 [loadCacheFiles] 在扫描完成时一并合并;
      * 扫描已完成则直接加入现有集合。该方法可在 UI 线程调用, 内部短锁保护普通 HashSet。
      */
-    fun mergeCachedChapter(bookUrl: String, chapterUrl: String) {
+    fun mergeCachedChapter(bookUrl: String, origin: String, chapterUrl: String) {
+        val key = BookContentKey(bookUrl, origin)
         synchronized(cacheLock) {
-            val cached = cacheChapters[bookUrl]
+            val cached = cacheChapters[key]
             when {
                 cached != null -> cached.add(chapterUrl)
-                // 只暂存当前扫描请求范围内、尚未 publish 的书的成功事件;
+                // 只暂存当前扫描范围内、尚未 publish 的书的成功事件;
                 // 范围外不建 pending, 下次打开该书分组由磁盘扫描发现, 避免无消费累积。
-                bookUrl in scanningBookUrls ->
-                    pendingCachedChapters.getOrPut(bookUrl) { hashSetOf() }.add(chapterUrl)
+                key in scanningBooks ->
+                    pendingCachedChapters.getOrPut(key) { hashSetOf() }.add(chapterUrl)
             }
         }
     }
 
     /** 当前缓存章节数; 初次扫描完成前用已到达的成功事件数先行展示。 */
-    fun cacheChapterCount(bookUrl: String): Int? = synchronized(cacheLock) {
-        cacheChapters[bookUrl]?.size ?: pendingCachedChapters[bookUrl]?.size
+    fun cacheChapterCount(bookUrl: String, origin: String): Int? {
+        val key = BookContentKey(bookUrl, origin)
+        return synchronized(cacheLock) {
+            cacheChapters[key]?.size ?: pendingCachedChapters[key]?.size
+        }
     }
 
     /**
@@ -301,8 +304,7 @@ class BookshelfManageViewModelShared(
      *      变化时发射, 已扫描过的书不会重复推送事件);
      *    - 否则取 [BookshelfManagePlatform.getChapterFiles] (替代原
      *      `BookHelp.getChapterFiles(book)`, 返回已缓存的章节文件名集合);
-     *    - 若缓存文件名非空, 取 `appDb.bookChapterDao.getChapterList(bookUrl)` 同步
-     *      `book.totalChapterNum`, 遍历章节判断:
+     *    - 若缓存文件名非空, 读取同书址同来源的正式目录，遍历章节判断:
      *      * `cacheNames.contains(chapter.getFileName())` 文件存在 → 加入 chapterCaches;
      *      * 线上音视频书媒体本体命中缓存白名单后缀 (歌词单独不算) → 加入 chapterCaches;
      *      * `chapter.isVolume` 卷章节 (无正文) → 也视为已缓存 (与原一致);
@@ -317,37 +319,57 @@ class BookshelfManageViewModelShared(
      * @param books 待扫描缓存的书籍列表
      */
     fun loadCacheFiles(books: List<Book>) {
-        // 先在锁内发布本次请求的范围和代次, 再取消旧 Job:
-        // 旧 Job 即使阻塞读返回, 也会在发布前看到代次已变而停止。
-        val scanToken = synchronized(cacheLock) {
-            scanGeneration++
-            scanningBookUrls = books.asSequence()
-                .filterNot { it.isLocal }
-                .map { it.bookUrl }
-                .toSet()
-            val stalePending = pendingCachedChapters.keys.filter { it !in scanningBookUrls }
-            stalePending.forEach { pendingCachedChapters.remove(it) }
-            scanGeneration
-        }
+        startCacheScan(books, emptySet())
+    }
+
+    /**
+     * 实际删除缓存后按完整 [BookContentKey] 发布失效, 清除已发布与 pending 计数,
+     * 并重扫磁盘真实文件 (确保清后可重新下载)。
+     */
+    fun reloadCacheFilesAfterClear(books: List<Book>, invalidatedKeys: Set<BookContentKey>) {
+        startCacheScan(books, invalidatedKeys)
+    }
+
+    private fun startCacheScan(books: List<Book>, invalidatedKeys: Set<BookContentKey>) {
+        // 先取消旧 Job 再更新范围/清理状态: 旧 Job 阻塞读返回后根据自身 Job 活跃态
+        // 在发布锁内复核, 不依赖代次令牌。
         loadChapterCoroutine?.cancel()
+        val scanning = books.asSequence()
+            .filterNot { it.isLocal }
+            .map { BookContentKey(it.bookUrl, it.origin) }
+            .toSet()
+        synchronized(cacheLock) {
+            scanningBooks = scanning
+            val urls = scanningBooks.mapTo(hashSetOf()) { it.bookUrl }
+            cacheChapters.keys.removeAll { it.bookUrl in urls && it !in scanningBooks }
+            pendingCachedChapters.keys.retainAll(scanningBooks)
+            invalidatedKeys.forEach { key ->
+                cacheChapters.remove(key)
+                pendingCachedChapters.remove(key)
+            }
+        }
+        if (invalidatedKeys.isNotEmpty()) {
+            _upAdapter.tryEmit(invalidatedKeys.toList())
+        }
         loadChapterCoroutine = Coroutine.async(scope = scope) {
-            ensureScanRequest(scanToken)
+            currentCoroutineContext().ensureActive()
             // 批量发射窗口: 每批 20 本合并 emit 一次, 降低事件量 (任务2)
-            val batch = ArrayList<String>(20)
+            val batch = ArrayList<BookContentKey>(20)
             books.forEach { book ->
-                ensureScanRequest(scanToken)
+                currentCoroutineContext().ensureActive()
+                val key = BookContentKey(book.bookUrl, book.origin)
                 val shouldScan = synchronized(cacheLock) {
-                    !book.isLocal && !cacheChapters.containsKey(book.bookUrl)
+                    !book.isLocal && !cacheChapters.containsKey(key)
                 }
                 if (shouldScan) {
                     val chapterCaches = hashSetOf<String>()
                     val cacheNames = platform.getChapterFiles(book)
-                    // getChapterFiles 是非挂起阻塞读, 返回后 Job 可能已被取消/替换
-                    ensureScanRequest(scanToken)
+                    // getChapterFiles 是非挂起阻塞读, 返回后 Job 可能已被取消
+                    currentCoroutineContext().ensureActive()
                     if (cacheNames.isNotEmpty()) {
-                        appDb.bookChapterDao.getChapterList(book.bookUrl).also {
-                            book.totalChapterNum = it.size
-                        }.forEach { chapter ->
+                        val chapters = appDb.bookChapterDao.getShelfChapters(book.bookUrl, book.origin, 0, Int.MAX_VALUE)
+                        currentCoroutineContext().ensureActive()
+                        chapters.forEach { chapter ->
                             if (cacheNames.contains(chapter.getFileName()) ||
                                 chapter.isVolume ||
                                 BookHelpShared.hasChapterMediaCache(book, chapter)
@@ -356,46 +378,37 @@ class BookshelfManageViewModelShared(
                             }
                         }
                     }
-                    ensureScanRequest(scanToken)
-                    // 范围/代次检查与 cacheChapters 发布在同一短锁内可建立顺序:
-                    // 新请求先拿到锁则旧 Job 的 token 必不匹配, 不得写 published marker。
+                    currentCoroutineContext().ensureActive()
+                    // 范围清理与发布在同一短锁内: 旧 Job 已取消时不得写回结果。
                     val job = currentCoroutineContext()[Job]
                     val published = synchronized(cacheLock) {
-                        if (scanToken != scanGeneration || job?.isActive != true) {
+                        if (job?.isActive != true) {
                             false
                         } else {
                             // 扫描期间到达的成功事件 (以及并发的旧扫描结果) 不能被本次空/旧结果覆盖
-                            cacheChapters[book.bookUrl]?.let { chapterCaches.addAll(it) }
-                            pendingCachedChapters.remove(book.bookUrl)?.let { chapterCaches.addAll(it) }
-                            cacheChapters[book.bookUrl] = chapterCaches
+                            cacheChapters[key]?.let { chapterCaches.addAll(it) }
+                            pendingCachedChapters.remove(key)?.let { chapterCaches.addAll(it) }
+                            cacheChapters[key] = chapterCaches
                             true
                         }
                     }
                     if (!published) {
-                        throw CancellationException("缓存扫描请求已被替换")
+                        currentCoroutineContext().ensureActive()
+                        return@async
                     }
-                    batch.add(book.bookUrl)
+                    batch.add(key)
                     if (batch.size >= 20) {
-                        ensureScanRequest(scanToken)
+                        currentCoroutineContext().ensureActive()
                         _upAdapter.tryEmit(batch.toList())
                         batch.clear()
                     }
                 }
-                ensureScanRequest(scanToken)
+                currentCoroutineContext().ensureActive()
             }
             if (batch.isNotEmpty()) {
-                ensureScanRequest(scanToken)
+                currentCoroutineContext().ensureActive()
                 _upAdapter.tryEmit(batch.toList())
             }
-        }
-    }
-
-    /** 每次阻塞/异步工作返回及发布前复核: 当前 Job 仍活跃且 scan 代次未被新请求替换。 */
-    private suspend fun ensureScanRequest(token: Long) {
-        currentCoroutineContext().ensureActive()
-        val current = synchronized(cacheLock) { token == scanGeneration }
-        if (!current) {
-            throw CancellationException("缓存扫描请求已被替换")
         }
     }
 

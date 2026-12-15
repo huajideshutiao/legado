@@ -13,7 +13,6 @@ import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.config.registerOhosProviders
 import io.legado.app.help.crash.NativeCrashLogWriter
-import io.legado.app.help.source.SourceHelp
 import io.legado.app.ui.association.LegadoDeepLinkHandler
 import io.legado.app.ui.root.AppNavigatorProviders
 import io.legado.app.ui.root.AppRoute
@@ -357,7 +356,6 @@ object LegadoNativeExports {
             runBlocking {
                 valid.forEach {
                     AppDbProviders.get().bookSourceDao.insert(it)
-                    SourceHelp.evict(it.bookSourceUrl)
                 }
             }
             valid.size

@@ -48,14 +48,14 @@
       <div class="dialog-list" ref="listRef">
         <div
           v-for="chap in displayCatalog"
-          :key="chap.displayIndex"
+          :key="chap.index"
           class="dialog-chapter-item"
-          :class="{ active: chap.displayIndex === currentChapterIndex }"
-          @click="handleSelect(chap.displayIndex)"
+          :class="{ active: chap.index === currentChapterIndex }"
+          @click="handleSelect(chap.index)"
         >
-          <span class="chap-idx">{{ chap.displayIndex + 1 }}.</span>
+          <span class="chap-idx">{{ chap.index + 1 }}.</span>
           <span class="chap-title">{{ chap.title }}</span>
-          <span class="chap-badge" v-if="chap.displayIndex === currentChapterIndex">当前阅读</span>
+          <span class="chap-badge" v-if="chap.index === currentChapterIndex">当前阅读</span>
         </div>
         <div class="dialog-empty" v-if="displayCatalog.length === 0">
           无匹配章节
@@ -95,17 +95,7 @@ const catalogReverse = ref(false)
 const listRef = ref<HTMLElement>()
 const searchInputRef = ref<HTMLInputElement>()
 
-interface NormalizedChapter extends BookChapter {
-  displayIndex: number
-}
-
-const catalogList = computed<NormalizedChapter[]>(() => {
-  const raw = props.catalog || []
-  return raw.map((chap, i) => ({
-    ...chap,
-    displayIndex: typeof chap.index === 'number' ? chap.index : i,
-  }))
-})
+const catalogList = computed<BookChapter[]>(() => props.catalog || [])
 
 const displayCatalog = computed(() => {
   let list = catalogList.value

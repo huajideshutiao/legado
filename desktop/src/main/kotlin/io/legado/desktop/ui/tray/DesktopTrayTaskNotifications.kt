@@ -182,10 +182,15 @@ private class CacheBookTrayLauncher(
     private val onServiceStopped: () -> Unit,
 ) : ServiceLauncher {
 
-    override fun startCacheBookService(bookUrl: String, start: Int, end: Int) {
+    override fun startCacheBookService(
+        bookUrl: String,
+        start: Int,
+        end: Int,
+        expectedOrigin: String,
+    ) {
         // 先置服务态再入队: 入队是委托内部的协程, 其事件可能早于本次调用返回
         onServiceStarted()
-        delegate.startCacheBookService(bookUrl, start, end)
+        delegate.startCacheBookService(bookUrl, start, end, expectedOrigin)
     }
 
     override fun stopCacheBookService() {

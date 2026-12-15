@@ -32,22 +32,14 @@ import io.legado.app.utils.FlowBus
 import io.legado.app.web.WebServerManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
-
-/**
- * 等 Overlay 结果的超时上限: 取消关闭对话框不回传结果, 无超时则协程永久挂起。
- * 10 分钟对"挑封面/选文件"这类用户操作足够宽裕, 又能保证泄漏有界。
- */
-private const val OVERLAY_RESULT_TIMEOUT_MS = 10 * 60 * 1000L
 
 /**
  * 内核已下沉、非 Android 三端 (iOS / 鸿蒙 / 桌面) 实现逐字相同的那部分 [PlatformCapabilities]。
@@ -329,26 +321,6 @@ interface SharedPlatformCapabilities : PlatformCapabilities {
     override fun showDirectLinkUploadConfigDialog() {
         AppNavigatorProviders.get()
             .showOverlay(AppOverlay.Dialog("direct_link_upload_config"))
-    }
-
-    // ===== 换封面源 =====
-
-    /**
-     * 用户取消关闭对话框时 payload 为 None 不 emit (见 [AppNavigator.pop]), 只等结果会永久挂起并把
-     * 闭包留到宿主销毁, 故加超时兜底, 超时按"用户取消"处理。
-     */
-    override fun showChangeCoverDialog(book: Book, onCoverSelected: (String) -> Unit) {
-        val navigator = AppNavigatorProviders.get()
-        navigator.showOverlay(
-            AppOverlay.Dialog("change_cover", payload = "${book.name}\n${book.author}")
-        )
-        capabilityScope.launch {
-            val result = withTimeoutOrNull(OVERLAY_RESULT_TIMEOUT_MS) {
-                navigator.overlayResults.first { it.key == "change_cover" }
-            }
-            val payload = result?.payload as? RouteResultPayload.ChangeCover ?: return@launch
-            withContext(mainDispatcher) { onCoverSelected(payload.coverUrl) }
-        }
     }
 
     // ===== 阅读样式: 字体列表 =====

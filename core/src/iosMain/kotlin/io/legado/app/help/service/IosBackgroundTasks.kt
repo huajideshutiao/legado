@@ -3,6 +3,7 @@
 package io.legado.app.help.service
 
 import io.legado.app.constant.AppLog
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.storage.BackupShared
 import io.legado.app.model.CacheBookShared
@@ -64,6 +65,7 @@ object IosBackgroundTasks {
     private const val PENDING_KEY = "iosBackgroundCacheBookPending"
 
     private const val PENDING_SEP = "\n"
+    private const val PENDING_FIELD_SEP = "\t"
 
     /** 收尾窗口剩余不足这么多秒就主动收手, 留出 endBackgroundTask 的余量。 */
     private const val MIN_REMAINING_SECONDS = 5.0
@@ -237,10 +239,12 @@ object IosBackgroundTasks {
         if (CacheBookShared.cacheBookMap.isEmpty()) {
             // 直接 await 入队 (ServiceLauncher.startCacheBookService 是 fire-and-forget, 拿不到结果);
             // 冷启动的开库 + 载书都在这一步里完成, 返回即代表队列已经有东西
-            val enqueued = pending.count { enqueueCacheBook(it, 0, -1) }
+            val enqueued = pending.count { (bookUrl, origin) ->
+                enqueueCacheBook(bookUrl, 0, -1, origin)
+            }
             if (enqueued == 0) {
                 AppLog.put(
-                    "后台缓存待续列表里的书都已取不到: ${pending.joinToString()}",
+                    "后台缓存待续列表里的书都已取不到: ${pending.joinToString { it.first }}",
                     tag = "IosBackgroundTasks",
                 )
                 clearPending()
@@ -259,16 +263,24 @@ object IosBackgroundTasks {
     // region 待续任务快照
 
     private fun savePending() {
-        val urls = CacheBookShared.cacheBookMap.keys.toList()
+        val pending = CacheBookShared.cacheBookMap.values
+            .filter { it.isRun() && !it.book.isNotShelf }
+            .map { "${it.book.bookUrl}$PENDING_FIELD_SEP${it.book.origin}" }
         // 空列表不落盘: BGTask 到期时可能还没入队完 (冷启动), 写空串会把真正的待续列表擦掉
-        if (urls.isEmpty()) return
-        PreferenceProviders.get().putString(PENDING_KEY, urls.joinToString(PENDING_SEP))
+        if (pending.isEmpty()) return
+        PreferenceProviders.get().putString(PENDING_KEY, pending.joinToString(PENDING_SEP))
     }
 
-    private fun loadPending(): List<String> =
+    private fun loadPending(): List<Pair<String, String>> =
         PreferenceProviders.get().getString(PENDING_KEY)
             .split(PENDING_SEP)
-            .filter { it.isNotBlank() }
+            .mapNotNull { line ->
+                val separator = line.indexOf(PENDING_FIELD_SEP)
+                if (separator <= 0) return@mapNotNull null
+                val bookUrl = line.substring(0, separator)
+                val origin = line.substring(separator + 1)
+                if (bookUrl.isBlank() || origin.isBlank()) null else bookUrl to origin
+            }
 
     private fun clearPending() {
         PreferenceProviders.get().remove(PENDING_KEY)

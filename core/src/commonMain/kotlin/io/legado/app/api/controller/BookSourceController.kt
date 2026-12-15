@@ -49,7 +49,6 @@ object BookSourceController {
                 returnData.setErrorMsg("源名称和URL不能为空")
             } else {
                 AppDbProviders.get().bookSourceDao.insert(bookSource)
-                // WebApi 改源后失效封面链路源缓存
                 returnData.setData("")
             }
         } else {

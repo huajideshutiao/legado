@@ -543,7 +543,13 @@ open class BaseReadMenuState(
             }
 
             ReadMenuAction.REFRESH_ALL -> screenModel.viewModel.refreshContentAll()
-            ReadMenuAction.DOWNLOAD -> screenModel.postDialogEvent(ReaderDialogEvent.Download)
+            ReadMenuAction.DOWNLOAD -> {
+                if (screenModel.currentBook?.isNotShelf == true) {
+                    Toasters.get().toast("请先把书籍加入书架")
+                } else {
+                    screenModel.postDialogEvent(ReaderDialogEvent.Download)
+                }
+            }
             ReadMenuAction.TOC_REGEX -> navigator.push(AppRoute.TxtTocRule)
             ReadMenuAction.SET_CHARSET -> screenModel.postDialogEvent(ReaderDialogEvent.SetCharset)
             ReadMenuAction.SIMULATED_READING -> {

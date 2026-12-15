@@ -47,11 +47,10 @@ const saveReadConfig = (config: webReadConfig) =>
   ajax.post<LeagdoApiResponse<unknown>>('saveReadConfig', config)
 
 const saveBookProgress = (bookProgress: BookProgress) =>
-  ajax.post<LeagdoApiResponse<unknown>>('saveBookProgress', bookProgress)
+  ajax.post<LeagdoApiResponse<BookProgress>>('saveBookProgress', bookProgress)
 
 const saveBookProgressWithBeacon = (bookProgress: BookProgress) => {
-  if (!bookProgress) return
-  navigator.sendBeacon(
+  return navigator.sendBeacon(
     new URL('saveBookProgress', legado_http_entry_point),
     JSON.stringify(bookProgress),
   )
@@ -308,6 +307,7 @@ const getProxyCoverUrl = (coverUrl: string) => {
 const getProxyImageUrl = (
   bookUrl: string,
   src: string,
+  origin?: string,
   _width?: number | `${number}`,
 ) => {
   void _width
@@ -315,11 +315,13 @@ const getProxyImageUrl = (
   if (src.startsWith('/image?') || src.startsWith('image?')) {
     return toAbsoluteUrl(src)
   }
+  const originParam = origin ? '&origin=' + encodeURIComponent(origin) : ''
   return new URL(
     'image?path=' +
       encodeURIComponent(src) +
       '&url=' +
-      encodeURIComponent(bookUrl),
+      encodeURIComponent(bookUrl) +
+      originParam,
     legado_http_entry_point,
   ).toString()
 }

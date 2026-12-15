@@ -50,11 +50,16 @@ class DesktopServiceLauncher(
     private val scope: CoroutineScope,
 ) : ServiceLauncher {
 
-    override fun startCacheBookService(bookUrl: String, start: Int, end: Int) {
+    override fun startCacheBookService(
+        bookUrl: String,
+        start: Int,
+        end: Int,
+        expectedOrigin: String,
+    ) {
         // 接入已下沉的 CacheBookShared: 创建模型 + 入队 + 把处理 job 跑到结束
         // (对照 app 端 CacheBookService.addDownloadData + download)
         scope.launch {
-            CacheBookShared.enqueueDownload(bookUrl, start, end)
+            CacheBookShared.enqueueDownload(bookUrl, start, end, expectedOrigin)
             // 取不到书 (不在书架/已删/无书源) 或目录保障失败时池为空, 本行让 job 立即结束: 与原版
             // addDownloadData 的 onFinally 无条件 download() (内部 startProcessJob 返回后 stopSelf)
             // 一致 —— "服务起来了但没有可入队的书" 同样以调度 job 结束收尾, 不留悬空会话

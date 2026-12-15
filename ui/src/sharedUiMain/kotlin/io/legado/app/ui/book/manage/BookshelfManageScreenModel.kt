@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.manage
 
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookGroup
@@ -12,8 +13,11 @@ import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.help.coroutine.mainDispatcher
+import io.legado.app.ui.root.BookContentKey
 import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.screenModelScope
+import io.legado.app.utils.FlowBus
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +29,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 
 /**
@@ -35,19 +40,23 @@ import kotlin.concurrent.Volatile
  * @param screenLabel 搜索框 hint 前缀 (app 端 R.string.screen "界面")
  * @param noGroupLabel 无分组名兜底 (app 端 R.string.no_group)
  * @param resolveBookSort 按 groupId 取排序方式 (原版 AppConfig.getBookSortByGroupId, suspend 因 DAO 查询)
- * @param loadCacheFiles 书籍加载后扫描缓存文件 (app 端 viewModel.loadCacheFiles)
+ * @param platform 书架迁移与缓存文件扫描入口
  */
 class BookshelfManageScreenModel(
     private val screenLabel: String,
     private val noGroupLabel: String,
     private val resolveBookSort: suspend (Long) -> Int,
-    private val loadCacheFiles: (List<Book>) -> Unit,
+    platform: BookshelfManagePlatform,
 ) : ScreenModel {
 
     private val appDb get() = AppDbProviders.get()
 
-    // 自管 scope (app 端无 ScreenModelStore 时由宿主 DisposableEffect 调 onCleared)
-    private val scope = screenModelScope("书架管理")
+    // 自管 scope (app 端无 ScreenModelStore 时由宿主 DisposableEffect 调 onCleared);
+    // 路由的 UI 状态/拖选滚动与业务写操作统一复用本 scope, IO 由各业务显式切换。
+    val scope = screenModelScope("书架管理", mainDispatcher)
+
+    /** 路由与页面共享的唯一正式下载/缓存扫描 VM 实例。 */
+    val manageVm = BookshelfManageViewModelShared(scope, platform)
 
     /**
      * 分组流 / 书籍流 / UI 事件三路并发写同一个 state, 一律走 MutableStateFlow.update 原子改:
@@ -75,6 +84,7 @@ class BookshelfManageScreenModel(
 
     init {
         observeGroups()
+        observeCacheCleared()
     }
 
     // ===== 分组 =====
@@ -129,7 +139,7 @@ class BookshelfManageScreenModel(
     private fun upBookDataByGroupId(groupId: Long) {
         booksFlowJob?.cancel()
         booksFlowJob = scope.launch {
-            val bookSort = resolveBookSort(groupId)
+            val bookSort = withContext(IoDispatcher) { resolveBookSort(groupId) }
             appDb.bookDao.flowByGroup(groupId).map { list ->
                 list.sortedByBookSort(bookSort)
             }.catch {
@@ -141,7 +151,7 @@ class BookshelfManageScreenModel(
                 if (allBooks != list) {
                     allBooks = list
                     upBookData()
-                    loadCacheFiles(list)
+                    manageVm.loadCacheFiles(list)
                 }
             }
         }
@@ -187,6 +197,19 @@ class BookshelfManageScreenModel(
 
     fun selection(): List<Book> =
         _state.value.books.filter { _selected.value.contains(it.bookUrl) }
+
+    /** 实际删除缓存事件到达后, 按最新书架列表与失效书键重扫真实文件。 */
+    private fun observeCacheCleared() {
+        scope.launch {
+            FlowBus.with(EventBus.BOOK_CACHE_CLEARED).collect { payload ->
+                val invalidatedKeys = (payload as? Set<*>)
+                    ?.filterIsInstance<BookContentKey>()
+                    ?.toSet()
+                    ?: return@collect
+                manageVm.reloadCacheFilesAfterClear(allBooks ?: emptyList(), invalidatedKeys)
+            }
+        }
+    }
 
     // ===== dispatch =====
 
