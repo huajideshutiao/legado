@@ -31,6 +31,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
@@ -676,6 +677,9 @@ open class ReadBookShared : CoroutineScope {
     fun updateWebBookProgress(progress: BookProgress?) {
         webBookProgressValue = progress
     }
+
+    /** 一次取清待接收的 web 进度，避免先应用后清空抹掉新到达的进度。 */
+    fun takeWebBookProgress(): BookProgress? = _webBookProgress.getAndUpdate { null }
 
     /**
      * 加载指定章节内容 (当前/前后一章)。

@@ -129,7 +129,7 @@ object BookSessionStore {
     }
     private val writers = mutableMapOf<String, Writer>()
 
-    suspend fun <T> withCatalogWrite(bookUrl: String, block: suspend () -> T): T {
+    internal suspend fun <T> withBookUrlLock(bookUrl: String, block: suspend () -> T): T {
         val writer = synchronized(lock) {
             writers.getOrPut(bookUrl) { Writer() }.also { it.users++ }
         }
@@ -141,6 +141,9 @@ object BookSessionStore {
             }
         }
     }
+
+    suspend fun <T> withCatalogWrite(bookUrl: String, block: suspend () -> T): T =
+        withBookUrlLock(bookUrl, block)
 
     internal suspend fun <T> withCatalogChange(oldUrl: String, newUrl: String, block: suspend () -> T): T =
         if (oldUrl == newUrl) withCatalogWrite(oldUrl, block)

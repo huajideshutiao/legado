@@ -184,7 +184,7 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
 /**
  * 大列表 JSON 逐元素写入 [Writer], 避免整串驻留内存 (对齐原版 GSON.toJson(returnData, writer) 的流式语义)。
  *
- * 外层 {isSuccess,errorMsg,data} 结构与 [ReturnData.toJsonString] 保持一致, 仅 data 数组逐项序列化后写出。
+ * 外层 {isSuccess,errorMsg,data[,shelfBook]} 结构与 [ReturnData.toJsonString] 保持一致, 仅 data 数组逐项序列化后写出。
  */
 private fun ReturnData.writeJsonTo(writer: Writer, data: List<*>) {
     writer.write("{\"isSuccess\":$isSuccess,\"errorMsg\":")
@@ -194,5 +194,10 @@ private fun ReturnData.writeJsonTo(writer: Writer, data: List<*>) {
         if (index > 0) writer.write(",")
         writer.write(item.toJsonElement().toString())
     }
-    writer.write("]}")
+    writer.write("]")
+    shelfBook?.let {
+        writer.write(",\"shelfBook\":")
+        writer.write(it.toJsonElement().toString())
+    }
+    writer.write("}")
 }

@@ -1,5 +1,6 @@
 package io.legado.app.model.chapter
 
+import io.legado.app.api.controller.ReadBookStateProviders
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDbProviders
@@ -10,7 +11,10 @@ import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.model.ReadTimeRecorder
+import io.legado.app.model.session.BookSession
 import io.legado.app.model.session.BookSessionStore
+import io.legado.app.model.session.sessionCopy
+import io.legado.app.ui.root.BookContentKey
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.systemCurrentTimeMillis
 import kotlinx.coroutines.runBlocking
@@ -83,6 +87,14 @@ class ChapterProgressWriteGate {
     }
 }
 
+/** Web 端一次进度提交实际接纳的结果，响应与后续上传都以此为准。 */
+data class AcceptedProgress(
+    val book: Book,
+    val progress: BookProgress,
+    val chapterUrl: String,
+    val fresh: Boolean,
+)
+
 /**
  * 阅读进度落库与云端同步 (四模式共用): 快照保存、PATCH 进度并回写固定 book、
  * 章名过标题替换规则、已落库进度的上传与云端三路比对。
@@ -119,6 +131,95 @@ object ChapterProgressStore {
             ) { "章节不在当前目录" }
             appDb.bookDao.upDurChapter(book.bookUrl, chapter.index, pos)
         }
+    }
+
+    /**
+     * Web 端进度提交与同书址目录写共用互斥：事务内完成正式书读取/比较/PATCH，或无正式行时
+     * 在提交后对试读会话做一次原子进度接纳；校验、按章址定位和时间比较均在原子变更内完成。
+     * 仅新接纳结果在释放锁前写给活动阅读状态，正式书上传由调用方在锁外处理。
+     */
+    suspend fun saveWebProgress(
+        key: BookContentKey,
+        chapterUrl: String,
+        progress: BookProgress,
+        preview: BookSession?,
+    ): AcceptedProgress? = BookSessionStore.withBookUrlLock(key.bookUrl) {
+        val appDb = AppDbProviders.get()
+        var trial = false
+        var outcome: AcceptedProgress? = null
+        appDb.runInTransactionSuspending(
+            onCommitted = {
+                if (trial) {
+                    outcome = null
+                    preview?.target?.update { current ->
+                        outcome = null
+                        if (current.key != key || !current.ready || current.inBookshelf) {
+                            return@update current
+                        }
+                        val chapter = current.chapters.firstOrNull { it.url == chapterUrl }
+                            ?: return@update current
+                        val stale = progress.durChapterTime < current.book.durChapterTime
+                        val book = if (stale) current.book else current.book.sessionCopy().apply {
+                            durChapterIndex = chapter.index
+                            durChapterTitle = chapter.title
+                            durChapterPos = progress.durChapterPos
+                            durChapterTime = progress.durChapterTime
+                        }
+                        val actualChapter = current.chapters.getOrNull(book.durChapterIndex)
+                            ?: return@update current
+                        outcome = AcceptedProgress(
+                            book,
+                            BookProgress(book),
+                            actualChapter.url,
+                            !stale,
+                        )
+                        if (stale) current else current.copy(book = book)
+                    }
+                }
+                outcome?.takeIf { it.fresh }?.let {
+                    ReadBookStateProviders.getOrNull()?.setWebBookProgress(it.book, it.progress)
+                }
+            },
+            block = block@{
+                val book = appDb.bookDao.getBook(key.bookUrl)
+                if (book == null || book.isNotShelf) {
+                    trial = true
+                    return@block
+                }
+                if (book.origin != key.origin) return@block
+                val chapter = appDb.bookChapterDao.getChapterByUrl(key.bookUrl, chapterUrl)
+                    ?: return@block
+                if (progress.durChapterTime < book.durChapterTime) {
+                    val currentChapter = appDb.bookChapterDao.getChapter(
+                        key.bookUrl,
+                        book.durChapterIndex,
+                    ) ?: return@block
+                    outcome = AcceptedProgress(book, BookProgress(book), currentChapter.url, false)
+                    return@block
+                }
+                appDb.bookDao.patchSyncedProgress(
+                    bookUrl = key.bookUrl,
+                    origin = key.origin,
+                    index = chapter.index,
+                    pos = progress.durChapterPos,
+                    title = chapter.title,
+                    time = progress.durChapterTime,
+                    syncTime = book.syncTime,
+                )
+                outcome = AcceptedProgress(
+                    book,
+                    progress.copy(
+                        name = book.name,
+                        author = book.author,
+                        durChapterIndex = chapter.index,
+                        durChapterTitle = chapter.title,
+                    ),
+                    chapter.url,
+                    true,
+                )
+            },
+        )
+        outcome
     }
 
     /**

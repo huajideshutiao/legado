@@ -186,18 +186,19 @@ object AudioPlayShared {
     private val progressSyncJob = atomic<Job?>(null)
 
     /**
-     * 页面装载完成后拉取云端进度。任务登记供公共手动入口取消, 页面销毁随其 scope 取消。
-     * 回调应用自身进度前先由 [setProgress] 摘掉引用, 不当成手动定位而自取消。
+     * 取消旧任务并登记本次云端进度同步的 LAZY 任务, 返回给调用方在发出装载命令后启动。
+     * 任务登记供装载失败/手动入口取消, 页面销毁随其 scope 取消。
+     * 回调应用自身进度前先由 [setProgress] 认领并摘掉引用, 不当成手动定位而自取消。
      */
     fun launchProgressSync(
         scope: CoroutineScope,
         context: CoroutineContext,
         block: suspend CoroutineScope.() -> Unit,
-    ) {
+    ): Job {
         val job = scope.launch(context, start = CoroutineStart.LAZY) { block() }
         progressSyncJob.getAndSet(job)?.cancel()
         job.invokeOnCompletion { progressSyncJob.compareAndSet(job, null) }
-        job.start()
+        return job
     }
 
     /** 取消尚未应用的云端进度同步 (手动定位/切章/换目标入口)。 */
@@ -779,16 +780,17 @@ object AudioPlayShared {
     fun adjustSpeed(adjust: Float) =
         AudioPlayCommanders.get().adjustSpeed(adjust)
 
-    fun adjustProgress(position: Int) {
+    fun adjustProgress(position: Int): Boolean {
         cancelProgressSync()
         val accepted = progressWriteGate.withStateBlocking {
             if (directUrl == null && acceptedBookKey?.let(::isCatalogReadyFor) != true) return@withStateBlocking false
             durChapterPos = position
             true
         }
-        if (!accepted) return
+        if (!accepted) return false
         seekSignal.update { SeekSignal(it.epoch + 1, position) }
         AudioPlayCommanders.get().adjustProgress(position)
+        return true
     }
 
     fun setTimer(minute: Int) {
@@ -998,22 +1000,22 @@ object AudioPlayShared {
     }
 
     /**
-     * 应用云端进度: 章节变化则 skipTo 并保留新的 pos, 同章节仅调 adjustProgress
+     * 应用云端进度: 章节变化则 skipTo 并保留新的 pos, 同章节仅调 adjustProgress。
+     * @return true = 本次同步任务认领成功并接受进度; false = 越界/相同进度/任务已被取消或替换。
      */
-    fun setProgress(progress: BookProgress) {
-        if (progress.durChapterIndex >= simulatedChapterSize) return
+    fun setProgress(progress: BookProgress, job: Job): Boolean {
+        if (progress.durChapterIndex !in 0..<simulatedChapterSize) return false
         if (durChapterIndex == progress.durChapterIndex
             && durChapterPos == progress.durChapterPos
-        ) return
-        // 云回调应用自身进度: 先摘掉任务引用, 后续定位/切章不再取消它自己
-        progressSyncJob.getAndSet(null)
+        ) return false
+        // 云回调认领本次任务: 已被取消或替换时不得改动进度, 也不得摘走新任务
+        if (!progressSyncJob.compareAndSet(job, null)) return false
         if (durChapterIndex != progress.durChapterIndex) {
             // 切章 + 起始位置一次到位: 分两步会把章头位置先落库/落书 (saveRead 与后续赋值竞态),
             // 云端进度下来后从章头起播
-            skipTo(progress.durChapterIndex, progress.durChapterPos)
-        } else {
-            adjustProgress(progress.durChapterPos)
+            return skipTo(progress.durChapterIndex, progress.durChapterPos)
         }
+        return adjustProgress(progress.durChapterPos)
     }
 
     /** @return false = 越界/无可播章, 未做任何状态变更与装载。 */

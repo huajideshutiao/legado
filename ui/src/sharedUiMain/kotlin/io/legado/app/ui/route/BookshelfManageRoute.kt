@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import io.legado.app.constant.BookType
@@ -114,7 +115,7 @@ fun BookshelfManageRoute(
             platform = BookshelfManagePlatformProviders.get(),
         )
     }
-    // 扫描、事件合并、计数、批量操作与 UI 拖选滚动都走 ScreenModel 持有的同一实例/scope
+    // 扫描、事件合并、计数与批量操作走 ScreenModel 同一实例/scope; 拖选自动滚动走组合层 rememberCoroutineScope
     val manageVm = screenModel.manageVm
     val scope = screenModel.scope
     val uiState by screenModel.state.collectAsState()
@@ -141,8 +142,9 @@ fun BookshelfManageRoute(
             when (payload) {
                 is MediaCachedChapter -> {
                     // 媒体本体刚落盘 (歌词-only/清单不算): 合并成功事件并只刷新对应行
-                    manageVm.mergeCachedChapter(payload.bookUrl, payload.origin, payload.chapterUrl)
-                    bookTicks[payload.bookUrl] = (bookTicks[payload.bookUrl] ?: 0) + 1
+                    val book = payload.book
+                    manageVm.mergeCachedChapter(book, payload.chapterUrl)
+                    bookTicks[book.bookUrl] = (bookTicks[book.bookUrl] ?: 0) + 1
                 }
 
                 else -> {
@@ -169,7 +171,7 @@ fun BookshelfManageRoute(
             val pair = payload as? Pair<*, *> ?: return@collect
             val book = pair.first as? Book ?: return@collect
             val chapter = pair.second as? BookChapter ?: return@collect
-            manageVm.mergeCachedChapter(book.bookUrl, book.origin, chapter.url)
+            manageVm.mergeCachedChapter(book, chapter.url)
             bookTicks[book.bookUrl] = (bookTicks[book.bookUrl] ?: 0) + 1
         }
     }
@@ -372,7 +374,7 @@ fun BookshelfManageRoute(
         // 与长按拖拽排序按起手位置区分, 二者互不抢占
         listModifier = Modifier.dragSelectable(
             listState = listState,
-            autoScrollScope = scope,
+            autoScrollScope = rememberCoroutineScope(),
             isSelected = { index ->
                 uiState.books.getOrNull(index)?.let { checkedMap[it.bookUrl] == true } ?: false
             },

@@ -24,6 +24,7 @@ import io.legado.app.help.book.removeType
 import io.legado.app.help.book.toggleBookshelfCore
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.source.SourceHelp
+import io.legado.app.model.chapter.AcceptedProgress
 import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.fileBook.FileBookProviders
@@ -217,20 +218,22 @@ object BookController {
             }
             val ref = BookRef.Stored(book)
             val key = BookContentKey(bookUrl, book.origin)
-            val chapters = BookSessionStore.withBook(ref) { session ->
+            val state = BookSessionStore.withBook(ref) { session ->
                 when {
                     !refresh -> session.awaitLoaded()
                     session.current.ready -> session.refreshToc(runPreUpdateJs = false)
                     else -> session.refreshBook(runPreUpdateJs = false, forceMediaDirReload = true)
                 }
-                val state = session.current
-                check(state.key == key && state.ready && state.chapters.isNotEmpty()) {
+                val current = session.current
+                check(current.key == key && current.ready && current.chapters.isNotEmpty()) {
                     "书籍或来源已变更，请重新加载目录"
                 }
-                if (!state.inBookshelf) BookSessionStore.bind(WebPreview(key), ref)
-                state.chapters
+                if (!current.inBookshelf) BookSessionStore.bind(WebPreview(key), ref)
+                current
             }
-            ReturnData().setData(chapters)
+            val result = ReturnData().setData(state.chapters)
+            if (state.inBookshelf) result.shelfBook = state.book
+            result
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -411,22 +414,36 @@ object BookController {
                clean.endsWith(".avif", ignoreCase = true)
     }
 
+    private fun parseBookRequest(postData: String?): Pair<Book, Boolean>? {
+        val input = GSON.fromJsonObject<JsonObject>(postData).getOrNull() ?: return null
+        val book = runCatching { GSON.decodeFromJsonElement<Book>(input) }.getOrNull() ?: return null
+        val isSeachBook = (input["isSeachBook"] as? JsonPrimitive)?.booleanOrNull == true
+        return book to isSeachBook
+    }
+
     /** 收藏一次性保存已接纳的书、目录和试读位置。其他分组的正式书不受页面快照影响。 */
     suspend fun saveBook(postData: String?): ReturnData {
-        val book = GSON.fromJsonObject<Book>(postData).getOrNull()
+        val (book, isSeachBook) = parseBookRequest(postData)
             ?: return ReturnData().setErrorMsg("格式不对")
         val key = BookContentKey(book.bookUrl, book.origin)
         val db = AppDbProviders.get()
-        val outcome = try {
+        val outcome: Triple<Book, List<BookChapter>?, Boolean> = try {
             BookSessionStore.withCatalogWrite(book.bookUrl) {
                 val trial = preview(key)
                 val trialChapters = trial?.chapters
-                val saved = db.runInTransactionSuspending {
+                db.runInTransactionSuspending<Triple<Book, List<BookChapter>?, Boolean>> {
                     val existing = db.bookDao.getBook(book.bookUrl)
                     check(existing == null || existing.isNotShelf || existing.origin == book.origin) {
                         "同书址已属于另一来源"
                     }
-                    if (existing != null && !existing.isNotShelf) return@runInTransactionSuspending null
+                    if (existing != null && !existing.isNotShelf) {
+                        return@runInTransactionSuspending Triple(existing, null, false)
+                    }
+                    if (isSeachBook) {
+                        check(trial != null && !trialChapters.isNullOrEmpty()) {
+                            "试读目录未就绪，请重新加载目录后重试"
+                        }
+                    }
                     val candidate = trial?.book?.sessionCopy() ?: book
                     BookChapterLoader.checkShelfName(book.bookUrl, candidate)
                     candidate.removeType(BookType.notShelf)
@@ -437,9 +454,8 @@ object BookController {
                             db.bookChapterDao.insert(*trialChapters.toTypedArray())
                         }
                     }
-                    candidate
+                    Triple(candidate, trialChapters, true)
                 }
-                saved to (if (saved != null) trialChapters else null)
             }
         } catch (e: CancellationException) {
             throw e
@@ -447,20 +463,20 @@ object BookController {
             return ReturnData().setErrorMsg(e.message ?: "放入书架失败")
         }
         val savedBook = outcome.first
-        if (savedBook != null) BookSessionStore.shelfChanged(savedBook, outcome.second, true)
+        val savedChapters = outcome.second
+        val isNewShelf = outcome.third
+        if (isNewShelf) BookSessionStore.shelfChanged(savedBook, savedChapters, true)
         BookSessionStore.release(WebPreview(key))
-        if (savedBook != null) ChapterProgressStore.uploadAwait(savedBook.bookUrl)
-        return ReturnData().setData("")
+        if (isNewShelf) ChapterProgressStore.uploadAwait(savedBook.bookUrl)
+        return ReturnData().setData("").also { it.shelfBook = savedBook }
     }
 
     /** 取消试读只放开网页持有的会话，即使此时应用已经收藏了该书。 */
     suspend fun deleteBook(postData: String?): ReturnData {
-        val input = GSON.fromJsonObject<JsonObject>(postData).getOrNull()
-            ?: return ReturnData().setErrorMsg("格式不对")
-        val book = runCatching { GSON.decodeFromJsonElement<Book>(input) }.getOrNull()
+        val (book, isSeachBook) = parseBookRequest(postData)
             ?: return ReturnData().setErrorMsg("格式不对")
         val owner = WebPreview(BookContentKey(book.bookUrl, book.origin))
-        if ((input["isSeachBook"] as? JsonPrimitive)?.booleanOrNull == true || book.isNotShelf) {
+        if (isSeachBook || book.isNotShelf) {
             BookSessionStore.release(owner)
             return ReturnData().setData("")
         }
@@ -472,25 +488,14 @@ object BookController {
         return ReturnData().setData("")
     }
 
-    private data class AcceptedProgress(
-        val book: Book,
-        val progress: BookProgress,
-        val chapterUrl: String,
-        val fresh: Boolean,
-    )
-
-    private fun acceptedProgressData(
-        progress: BookProgress,
-        bookUrl: String,
-        origin: String,
-        chapterUrl: String,
-    ): JsonObject = JsonObject(
-        progress.toJsonElement().jsonObject + mapOf(
-            "bookUrl" to JsonPrimitive(bookUrl),
-            "origin" to JsonPrimitive(origin),
-            "chapterUrl" to JsonPrimitive(chapterUrl),
+    private fun acceptedProgressData(outcome: AcceptedProgress): JsonObject =
+        JsonObject(
+            outcome.progress.toJsonElement().jsonObject + mapOf(
+                "bookUrl" to JsonPrimitive(outcome.book.bookUrl),
+                "origin" to JsonPrimitive(outcome.book.origin),
+                "chapterUrl" to JsonPrimitive(outcome.chapterUrl),
+            )
         )
-    )
 
     /** Web 请求先提交进度，较旧 durChapterTime 不覆盖已接纳进度。 */
     suspend fun saveBookProgress(postData: String?): ReturnData {
@@ -505,80 +510,17 @@ object BookController {
         if (bookUrl.isNullOrBlank() || origin.isNullOrBlank() || chapterUrl.isNullOrBlank()) {
             return ReturnData().setErrorMsg("缺少书址、书源或章址，请刷新网页")
         }
-        val db = AppDbProviders.get()
         val key = BookContentKey(bookUrl, origin)
-        val outcome = BookSessionStore.withCatalogWrite(bookUrl) {
-            val trial = preview(key)
-            val formal = db.bookDao.getBook(bookUrl)?.takeIf { !it.isNotShelf }
-            if (trial != null && formal == null) {
-                val chapter = trial.chapter(progress.durChapterIndex, chapterUrl)
-                    ?: return@withCatalogWrite null
-                val current = trial.book
-                if (progress.durChapterTime < current.durChapterTime) {
-                    val currentChapter = trial.chapters.firstOrNull { it.index == current.durChapterIndex }
-                    return@withCatalogWrite AcceptedProgress(
-                        current,
-                        BookProgress(current),
-                        currentChapter?.url ?: chapterUrl,
-                        false,
-                    )
-                }
-                val book = current.sessionCopy().apply {
-                    durChapterIndex = chapter.index
-                    durChapterTitle = chapter.title
-                    durChapterPos = progress.durChapterPos
-                    durChapterTime = progress.durChapterTime
-                }
-                return@withCatalogWrite AcceptedProgress(book, BookProgress(book), chapter.url, true)
-            }
-            db.runInTransactionSuspending {
-                val book = db.bookDao.getBook(bookUrl)?.takeIf { !it.isNotShelf }
-                    ?: return@runInTransactionSuspending null
-                if (book.origin != origin) return@runInTransactionSuspending null
-                val chapter = db.bookChapterDao.getChapterByUrl(bookUrl, chapterUrl)
-                    ?: return@runInTransactionSuspending null
-                if (progress.durChapterTime < book.durChapterTime) {
-                    val currentChapter = db.bookChapterDao.getChapter(bookUrl, book.durChapterIndex)
-                    return@runInTransactionSuspending AcceptedProgress(
-                        book,
-                        BookProgress(book),
-                        currentChapter?.url ?: chapterUrl,
-                        false,
-                    )
-                }
-                db.bookDao.patchSyncedProgress(
-                    bookUrl = bookUrl,
-                    origin = origin,
-                    index = chapter.index,
-                    pos = progress.durChapterPos,
-                    title = chapter.title,
-                    time = progress.durChapterTime,
-                    syncTime = book.syncTime,
-                )
-                AcceptedProgress(
-                    book,
-                    progress.copy(
-                        name = book.name,
-                        author = book.author,
-                        durChapterIndex = chapter.index,
-                        durChapterTitle = chapter.title,
-                    ),
-                    chapterUrl,
-                    true,
-                )
-            }
-        } ?: return ReturnData().setErrorMsg("书籍或章节已变更，请重新加载目录")
-        if (outcome.fresh) {
-            if (outcome.book.isNotShelf) {
-                BookSessionStore.publishProgress(outcome.book, outcome.chapterUrl)
-            } else {
-                ChapterProgressStore.uploadAwait(outcome.book.bookUrl)
-            }
+        val outcome = ChapterProgressStore.saveWebProgress(
+            key,
+            chapterUrl,
+            progress,
+            BookSessionStore.current(WebPreview(key)),
+        ) ?: return ReturnData().setErrorMsg("书籍或章节已变更，请重新加载目录")
+        if (outcome.fresh && !outcome.book.isNotShelf) {
+            ChapterProgressStore.uploadAwait(outcome.book.bookUrl)
         }
-        ReadBookStateProviders.getOrNull()?.setWebBookProgress(outcome.book, outcome.progress)
-        return ReturnData().setData(
-            acceptedProgressData(outcome.progress, bookUrl, origin, outcome.chapterUrl)
-        )
+        return ReturnData().setData(acceptedProgressData(outcome))
     }
 
     /**

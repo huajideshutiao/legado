@@ -3,6 +3,7 @@ package io.legado.app.ui.book.info.edit
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
+import io.legado.app.help.book.BookHelpShared
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isImage
@@ -160,8 +161,14 @@ class BookInfoEditScreenModel(
         edited.customIntro = if (s.intro == edited.intro) null else s.intro
         edited.bookUrl = s.bookUrl
         saveBook(bound, edited) { saved ->
-            // 同址改名/作者时迁移缓存目录; 改书址则保留旧目录为孤儿缓存, 不能把旧正文带到新书。
-            if (draft.bookUrl == saved.bookUrl) updateCacheFolder(draft, saved)
+            // 同址且实际缓存目录变化才迁移, 迁移返回后通知管理页失效旧计数并重扫新目录;
+            // 改书址则保留旧目录为孤儿缓存, 不能把旧正文带到新书。
+            if (draft.bookUrl == saved.bookUrl &&
+                BookHelpShared.shouldUpdateCacheFolder(draft, saved)
+            ) {
+                updateCacheFolder(draft, saved)
+                BookHelpShared.notifyCacheInvalidated(listOf(saved))
+            }
             _state.update { it.copy(book = saved) }
             success?.invoke()
         }

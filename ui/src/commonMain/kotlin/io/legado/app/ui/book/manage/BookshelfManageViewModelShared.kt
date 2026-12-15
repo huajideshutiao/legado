@@ -132,26 +132,31 @@ class BookshelfManageViewModelShared(
      */
     private val cacheChapters = hashMapOf<BookContentKey, HashSet<String>>()
     private val pendingCachedChapters = hashMapOf<BookContentKey, HashSet<String>>()
-    /** 当前一次 loadCacheFiles 请求实际扫描的书籍身份。 */
-    private var scanningBooks: Set<BookContentKey> = emptySet()
+    /** 当前一次 loadCacheFiles 请求实际扫描的书籍身份及对应书快照 (用于比较实际缓存目录)。 */
+    private var scanningBooks: Map<BookContentKey, Book> = emptyMap()
     private val cacheLock = SynchronizedObject()
 
     /**
      * 将已落盘章节合并进缓存集合。
      *
-     * 该书初次扫描还没发布结果时先暂存, 由 [loadCacheFiles] 在扫描完成时一并合并;
-     * 扫描已完成则直接加入现有集合。该方法可在 UI 线程调用, 内部短锁保护普通 HashSet。
+     * 只接受当前扫描范围内且与同键扫描对象实际缓存目录一致的书写入结果:
+     * 初次扫描未发布时暂存 pending, 已发布则直接加入; 改名后旧目录迟到的
+     * 保存事件因目录不同被拒绝。该方法可在 UI 线程调用, 内部短锁保护普通 HashSet。
      */
-    fun mergeCachedChapter(bookUrl: String, origin: String, chapterUrl: String) {
-        val key = BookContentKey(bookUrl, origin)
+    fun mergeCachedChapter(book: Book, chapterUrl: String) {
+        val key = BookContentKey(book.bookUrl, book.origin)
         synchronized(cacheLock) {
+            val scanningBook = scanningBooks[key] ?: return@synchronized
+            if (book.name != scanningBook.name &&
+                BookHelpShared.shouldUpdateCacheFolder(scanningBook, book)
+            ) return@synchronized
             val cached = cacheChapters[key]
-            when {
-                cached != null -> cached.add(chapterUrl)
+            if (cached != null) {
+                cached.add(chapterUrl)
+            } else {
                 // 只暂存当前扫描范围内、尚未 publish 的书的成功事件;
                 // 范围外不建 pending, 下次打开该书分组由磁盘扫描发现, 避免无消费累积。
-                key in scanningBooks ->
-                    pendingCachedChapters.getOrPut(key) { hashSetOf() }.add(chapterUrl)
+                pendingCachedChapters.getOrPut(key) { hashSetOf() }.add(chapterUrl)
             }
         }
     }
@@ -323,10 +328,10 @@ class BookshelfManageViewModelShared(
     }
 
     /**
-     * 实际删除缓存后按完整 [BookContentKey] 发布失效, 清除已发布与 pending 计数,
-     * 并重扫磁盘真实文件 (确保清后可重新下载)。
+     * 缓存计数失效 (实际删除或缓存目录迁移完成) 后按完整 [BookContentKey] 发布失效,
+     * 清除已发布与 pending 计数, 并重扫磁盘真实文件 (确保计数准确且可重新下载)。
      */
-    fun reloadCacheFilesAfterClear(books: List<Book>, invalidatedKeys: Set<BookContentKey>) {
+    fun reloadCacheFilesAfterInvalidation(books: List<Book>, invalidatedKeys: Set<BookContentKey>) {
         startCacheScan(books, invalidatedKeys)
     }
 
@@ -336,20 +341,28 @@ class BookshelfManageViewModelShared(
         loadChapterCoroutine?.cancel()
         val scanning = books.asSequence()
             .filterNot { it.isLocal }
-            .map { BookContentKey(it.bookUrl, it.origin) }
-            .toSet()
+            .associate { BookContentKey(it.bookUrl, it.origin) to it }
+        val invalidated = invalidatedKeys.toMutableSet()
         synchronized(cacheLock) {
+            val previous = scanningBooks
             scanningBooks = scanning
-            val urls = scanningBooks.mapTo(hashSetOf()) { it.bookUrl }
-            cacheChapters.keys.removeAll { it.bookUrl in urls && it !in scanningBooks }
-            pendingCachedChapters.keys.retainAll(scanningBooks)
-            invalidatedKeys.forEach { key ->
+            val scanningKeys = scanning.keys
+            // 只保留本次扫描范围的缓存与 pending, 切组回来后不复用无归属旧计数。
+            cacheChapters.keys.retainAll(scanningKeys)
+            pendingCachedChapters.keys.retainAll(scanningKeys)
+            previous.forEach { (key, oldBook) ->
+                val newBook = scanning[key] ?: return@forEach
+                if (oldBook.name != newBook.name &&
+                    BookHelpShared.shouldUpdateCacheFolder(oldBook, newBook)
+                ) invalidated.add(key)
+            }
+            invalidated.forEach { key ->
                 cacheChapters.remove(key)
                 pendingCachedChapters.remove(key)
             }
         }
-        if (invalidatedKeys.isNotEmpty()) {
-            _upAdapter.tryEmit(invalidatedKeys.toList())
+        if (invalidated.isNotEmpty()) {
+            _upAdapter.tryEmit(invalidated.toList())
         }
         loadChapterCoroutine = Coroutine.async(scope = scope) {
             currentCoroutineContext().ensureActive()

@@ -4,6 +4,7 @@ import androidx.compose.runtime.mutableStateListOf
 import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.help.book.BookHelpShared
 import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
@@ -104,7 +105,11 @@ class SearchContentScreenModel(
     /** SAVE_CONTENT 事件处理: 按当前会话身份匹配并更新 cacheChapterNames (observeEvent 留 Activity) */
     fun onSaveContent(book: Book, chapter: BookChapter) {
         val currentState = BookSessionStore.current(shared)?.current ?: return
+        if (!currentState.inBookshelf) return
         if (BookContentKey(book.bookUrl, book.origin) != currentState.key) return
+        if (book.name != currentState.book.name &&
+            BookHelpShared.shouldUpdateCacheFolder(currentState.book, book)
+        ) return
         val currentChapter = currentState.chapters.getOrNull(chapter.index)
         if (currentChapter != null && currentChapter.url != chapter.url) return
         shared.cacheChapterNames.add(chapter.getFileName())

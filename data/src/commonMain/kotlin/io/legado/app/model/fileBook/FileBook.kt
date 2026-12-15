@@ -92,6 +92,9 @@ object FileBook : BaseFileBook {
         }
         // 去重按 url 判身份 (BookChapter 已改结构相等, LinkedHashSet 会漏折叠同 url 的重复章节)
         val list = ArrayList(chapters.distinctBy { it.url })
+        if (book.readConfig?.reverseToc == true) {
+            list.reverse()
+        }
         val replaceRules = ContentProcessorProviders.get().getTitleReplaceRules(book)
         val useReplaceRule = book.getUseReplaceRule()
         list.forEachIndexed { index, bookChapter ->

@@ -16,6 +16,7 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.Bookmark
+import io.legado.app.help.book.BookHelpShared
 import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.isRss
 import io.legado.app.ui.about.AppLogDialog
@@ -260,6 +261,9 @@ fun TocContent(
                 val currentState = BookSessionStore.current(screenModel)?.current ?: return@let
                 if (!currentState.inBookshelf) return@let
                 if (BookContentKey(bookTyped.bookUrl, bookTyped.origin) != currentState.key) return@let
+                if (bookTyped.name != currentState.book.name &&
+                    BookHelpShared.shouldUpdateCacheFolder(currentState.book, bookTyped)
+                ) return@let
                 val currentChapter = currentState.chapters.getOrNull(chapterTyped.index) ?: return@let
                 if (currentChapter.url != chapterTyped.url) return@let
                 screenModel.dispatch(TocUiEvent.AddCacheFile(chapterTyped.getFileName()))

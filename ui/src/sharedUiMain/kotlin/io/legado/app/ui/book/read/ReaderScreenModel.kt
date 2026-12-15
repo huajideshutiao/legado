@@ -1375,7 +1375,7 @@ class ReaderScreenModel(
      *
      * - 开始阅读计时 (原版 onResume 首行 ReadTimeRecorder.start(READ_BOOK))
      * - web 端阅读时, app 处于阅读界面, 本地记录会覆盖 web 保存的进度, 在此处恢复
-     *   (原版 onResume else 分支: webBookProgress?.let { setProgress; 置 null })
+     *   (先一次取清待接收进度再应用, 避免应用期间新到达的进度被事后清掉)
      *
      * 网络监听/广播注册/时间刷新等由平台 actual 接入。
      */
@@ -1385,11 +1385,10 @@ class ReaderScreenModel(
             ReadTimeRecorder.Source.READ_BOOK,
             readBook.book.value?.name ?: ""
         )
-        readBook.webBookProgressValue?.let {
+        readBook.takeWebBookProgress()?.let {
             // 排版路径落位, 见 restoreLastBookProgress
             viewModel.markUserChapterSelection()
             viewModel.setProgress(it)
-            readBook.updateWebBookProgress(null)
         }
     }
 

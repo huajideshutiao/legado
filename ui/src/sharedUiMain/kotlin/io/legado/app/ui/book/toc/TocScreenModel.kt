@@ -189,8 +189,8 @@ class TocScreenModel(
             displayTitles.clear()
             displayTitleMap = emptyMap()
         }
-        // 缓存名归属只随接纳书变: 完整目录到达后, 首次/换书源/改名/本地类型或在架资格变化才重扫。
-        // 普通进度与搜索不改这些字段, 不重扫也不按进度算缓存目录; 目录未到前只清结果不扫。
+        // 缓存名归属只随接纳书变: 完整目录到达后, 首次/换书源/改名/本地类型或在架资格变化才清结果并重扫。
+        // 普通进度与搜索不改这些字段, 不重扫也不按进度算缓存目录; 目录未到前不改结果也不扫。
         val cacheRebound = full.isNotEmpty() && (
             firstFull ||
                 oldBook?.name != book.name ||

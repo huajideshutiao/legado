@@ -109,9 +109,10 @@ class PdfBookFile(internal var book: Book) {
     internal fun getContent(chapter: BookChapter): String? {
         if (!ensureOpen()) return null
         val count = port.pageCount()
+        val segment = chapter.url.removePrefix("pdf_").toInt()
         return buildString {
-            val start = chapter.index * PdfFileShared.PAGE_SIZE
-            val end = ((chapter.index + 1) * PdfFileShared.PAGE_SIZE).coerceAtMost(count)
+            val start = segment * PdfFileShared.PAGE_SIZE
+            val end = ((segment + 1) * PdfFileShared.PAGE_SIZE).coerceAtMost(count)
             (start until end).forEach {
                 append("<img src=").append('"').append(it).append('"').append(" >")
                     .append('\n')

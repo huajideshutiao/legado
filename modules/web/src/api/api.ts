@@ -12,6 +12,10 @@ export type LeagdoApiResponse<T> = {
   data: T
 }
 
+export type LeagdoShelfBookResponse<T> = LeagdoApiResponse<T> & {
+  shelfBook?: Book
+}
+
 export let legado_http_entry_point = ''
 export let legado_webSocket_entry_point = ''
 
@@ -63,7 +67,8 @@ const getBookShelf = (groupId?: number | string) => {
   return ajax.get<LeagdoApiResponse<Book[]>>(url)
 }
 
-export type CatalogBookMetadata = Pick<BaseBook, 'bookUrl' | 'name' | 'author'> & {
+export type CatalogBookMetadata = Pick<BaseBook, 'bookUrl' | 'name'> & {
+  author?: string
   origin?: string
   originName?: string
   tocUrl?: string
@@ -79,7 +84,7 @@ const catalogQuery = (book: CatalogBookMetadata) => {
   const params = new URLSearchParams({
     url: book.bookUrl,
     name: book.name,
-    author: book.author,
+    author: book.author ?? '',
   })
   const optional: Array<[string, unknown]> = [
     ['origin', book.origin],
@@ -101,10 +106,10 @@ const catalogQuery = (book: CatalogBookMetadata) => {
 }
 
 const getChapterList = (book: CatalogBookMetadata) =>
-  ajax.get<LeagdoApiResponse<BookChapter[]>>('getChapterList?' + catalogQuery(book))
+  ajax.get<LeagdoShelfBookResponse<BookChapter[]>>('getChapterList?' + catalogQuery(book))
 
 const refreshToc = (book: CatalogBookMetadata) =>
-  ajax.get<LeagdoApiResponse<BookChapter[]>>('refreshToc?' + catalogQuery(book))
+  ajax.get<LeagdoShelfBookResponse<BookChapter[]>>('refreshToc?' + catalogQuery(book))
 
 const getBookContent = (
   bookUrl: string,
@@ -172,7 +177,8 @@ export interface WebExploreKind {
   }
 }
 
-const saveBook = (book: BaseBook) => ajax.post<LeagdoApiResponse<unknown>>('saveBook', book)
+const saveBook = (book: BaseBook) =>
+  ajax.post<LeagdoShelfBookResponse<unknown>>('saveBook', book)
 const deleteBook = (book: BaseBook) => ajax.post<LeagdoApiResponse<unknown>>('deleteBook', book)
 
 export interface WebBookSourcePart {

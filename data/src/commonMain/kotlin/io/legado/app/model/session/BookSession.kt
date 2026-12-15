@@ -284,7 +284,7 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
             val source = if (resolved.isLocal) null else bookSourceDao.getBookSource(resolved.origin)
             val reuse = resolved.sessionKey == key && !resolved.isNotShelf && !resolved.isWebFile && when {
                 resolved.isMediaDirBook -> !forceMediaDirReload
-                resolved.isLocal -> resolved.totalChapterNum > 0
+                resolved.isLocal -> !refresh && resolved.totalChapterNum > 0
                 source == null -> !refresh
                 else -> !refresh && resolved.tocUrl.isNotEmpty() && resolved.totalChapterNum > 0
             }
@@ -304,7 +304,13 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
         if (book.isRss && book.tocUrl.isEmpty()) book.tocUrl = book.bookUrl
         val oldToc = book.tocUrl
         val needInfo = source != null && (refresh || oldToc.isEmpty())
-        if (book.isLocal) FileBook.upBookInfo(book)
+        if (book.isLocal) {
+            FileBook.upBookInfo(book)
+            if (!resolved.isNotShelf && !resolved.isMediaDirBook && resolved.totalChapterNum > 0) {
+                book.name = resolved.name
+                book.author = resolved.author
+            }
+        }
         if (needInfo && source != null) {
             WebBook.getBookInfoAwait(source, book, canReName)
             if (search) {

@@ -110,20 +110,28 @@ object BookHelpShared {
      * ReadBook.clearTextChapter()`)。调用方负责 toast 与 IO 调度。
      *
      * 清理不取消在途正文装载; 在途装载在清理后完成会重新生成缓存。
-     * 实际删除完成后发布 [EventBus.BOOK_CACHE_CLEARED] (载荷 Set<BookContentKey>), 供书架管理刷新。
+     * 实际删除完成后经 [notifyCacheInvalidated] 发布事件, 供书架管理刷新。
      */
     fun clearBookCache(books: List<Book>) {
         val storage = BookStorageProviders.get()
         books.forEach { storage.clearCache(it) }
-        val clearedKeys: Set<BookContentKey> = books.mapTo(linkedSetOf()) {
-            BookContentKey(it.bookUrl, it.origin)
-        }
-        postEvent(EventBus.BOOK_CACHE_CLEARED, clearedKeys)
+        notifyCacheInvalidated(books)
         val reading = ActiveReadBookRegistry.current ?: return
         val readingBook = reading.book.value ?: return
         if (books.any { it.bookUrl == readingBook.bookUrl && it.origin == readingBook.origin }) {
             reading.clearTextChapter()
         }
+    }
+
+    /**
+     * 缓存计数失效通知 (单一事件通道): 实际删除缓存或缓存目录迁移完成后发布,
+     * 载荷为 [books] 对应的完整 [BookContentKey] 集合, 供书架管理取消旧扫描并重扫。
+     */
+    fun notifyCacheInvalidated(books: List<Book>) {
+        val keys: Set<BookContentKey> = books.mapTo(linkedSetOf()) {
+            BookContentKey(it.bookUrl, it.origin)
+        }
+        postEvent(EventBus.BOOK_CACHE_INVALIDATED, keys)
     }
 
     /**

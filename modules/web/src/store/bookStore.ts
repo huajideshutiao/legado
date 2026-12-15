@@ -12,6 +12,11 @@ import type { webReadConfig } from '@/web'
 import { toast } from '@/utils/toast'
 
 const catalogKey = (bookUrl: string, origin?: string) => `${bookUrl}\u0000${origin || ''}`
+const matchesShelfBook = (
+  book: { bookUrl?: string; origin?: string },
+  bookUrl: string,
+  origin?: string,
+) => book.bookUrl === bookUrl && (book.origin || 'loc_book') === (origin || 'loc_book')
 type ReadingBook = BaseBook & {
   chapterPos: number
   chapterIndex: number
@@ -302,8 +307,8 @@ export const useBookStore = defineStore('book', {
       return API.saveBookProgressWithBeacon(progress)
     },
     updateShelfProgress(progress: BookProgress) {
-      const matches = (book: Book) => book.bookUrl === progress.bookUrl &&
-        (book.origin || 'loc_book') === progress.origin
+      const matches = (book: { bookUrl?: string; origin?: string }) =>
+        matchesShelfBook(book, progress.bookUrl, progress.origin)
       const update = (book: Book): Book => matches(book)
         ? {
             ...book,
@@ -316,6 +321,10 @@ export const useBookStore = defineStore('book', {
       this.shelf = this.shelf.map(update)
       for (const groupKey of Object.keys(this.shelfGroupCache)) {
         this.shelfGroupCache[groupKey] = this.shelfGroupCache[groupKey].map(update)
+      }
+      const detail = this.detailBook
+      if (detail && 'durChapterTime' in detail && matches(detail)) {
+        this.setDetailBook(update(detail))
       }
     },
   },

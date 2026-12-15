@@ -71,10 +71,9 @@ import kotlin.concurrent.Volatile
 import kotlin.coroutines.CoroutineContext
 import kotlin.math.min
 
-/** 线上音视频单章媒体本体已落盘 (UP_DOWNLOAD 载荷): 书架管理把该章并入该书的已缓存章节集合。 */
+/** 线上音视频单章媒体本体已落盘 (UP_DOWNLOAD 载荷): 携带落盘时书籍副本与章址, 供书架管理按实际缓存目录合并。 */
 data class MediaCachedChapter(
-    val bookUrl: String,
-    val origin: String,
+    val book: Book,
     val chapterUrl: String,
 )
 
@@ -218,6 +217,7 @@ object CacheBookShared {
             AppLog.put(msg, toast = true)
             return false
         }
+        postEvent(EventBus.UP_DOWNLOAD, bookUrl)
         if (!cacheBook.ensureToc()) return false
         val book = cacheBook.book
         val actualEnd = if (end < 0) {
@@ -454,10 +454,13 @@ object CacheBookShared {
          * 调用方必须仅在尚未进入 [addDownload] 的分支调用；[addDownload] 自己释放占用，
          * 不得与本方法重复调用。
          */
-        fun finishEnqueue() = synchronized(lock) {
-            releaseQueueClaimLocked()
-            isLoading = false
-            if (canEvictLocked()) removeFromPoolLocked()
+        fun finishEnqueue() {
+            synchronized(lock) {
+                releaseQueueClaimLocked()
+                isLoading = false
+                if (canEvictLocked()) removeFromPoolLocked()
+            }
+            postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
         }
 
         fun isRun(): Boolean = synchronized(lock) {
@@ -599,33 +602,37 @@ object CacheBookShared {
          *           缓存入口的范围收敛由 [CacheBookShared.enqueueDownload] 负责, 阅读页
          *           预下载由调用方自行收敛 (对照原版 CacheBookModel.addDownload)。
          */
-        fun addDownload(start: Int, end: Int): Boolean = synchronized(lock) {
-            releaseQueueClaimLocked()
-            if (start > end || isStopped) {
-                isLoading = false
-                if (canEvictLocked()) removeFromPoolLocked()
-                return@synchronized false
-            }
-            if (cacheBookMap[book.bookUrl] !== this) {
-                isLoading = false
-                if (canEvictLocked()) removeFromPoolLocked()
-                return@synchronized false
-            }
-            for (i in start..end) {
-                batchDownloadSet.add(i)
-                if (!onDownloadSet.contains(i)) {
-                    waitDownloadSet.add(i)
+        fun addDownload(start: Int, end: Int): Boolean {
+            val added = synchronized(lock) {
+                releaseQueueClaimLocked()
+                if (start > end || isStopped) {
+                    isLoading = false
+                    if (canEvictLocked()) removeFromPoolLocked()
+                    return@synchronized false
                 }
+                if (cacheBookMap[book.bookUrl] !== this) {
+                    isLoading = false
+                    if (canEvictLocked()) removeFromPoolLocked()
+                    return@synchronized false
+                }
+                for (i in start..end) {
+                    batchDownloadSet.add(i)
+                    if (!onDownloadSet.contains(i)) {
+                        waitDownloadSet.add(i)
+                    }
+                }
+                isLoading = false
+                true
             }
-            isLoading = false
-            postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
-            true
+            if (added) postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
+            return added
         }
 
+        /** 结算成功统计并释放单章占用与批量归属；完成回调据此只做空闲模型清理。 */
         private fun onSuccessLocked(chapter: BookChapter) {
             onDownloadSet.remove(chapter.index)
             batchDownloadSet.remove(chapter.index)
-            if (trackFormalStats) {
+            if (trackFormalStats && !isStopped) {
                 val key = book.sessionKey to chapter.url
                 successDownloadSet.add(key)
                 errorDownloadMap.remove(key)
@@ -646,15 +653,17 @@ object CacheBookShared {
         }
 
         private fun onPreError(chapter: BookChapter, error: Throwable) = synchronized(lock) {
+            if (isStopped) return@synchronized
             retryingCount++
             recordFailure(chapter, error)
-            onDownloadSet.remove(chapter.index)
         }
 
         private fun onPostError(chapter: BookChapter, error: Throwable) = synchronized(lock) {
+            if (isStopped) return@synchronized
+            onDownloadSet.remove(chapter.index)
             //重试3次
-            if ((failureCount(book, chapter) ?: 0) < 3 && !isStopped) {
-                waitDownloadSet.add(chapter.index)
+            if ((failureCount(book, chapter) ?: 0) < 3) {
+                if (chapter.index in batchDownloadSet) waitDownloadSet.add(chapter.index)
             } else {
                 batchDownloadSet.remove(chapter.index)
                 AppLog.put(
@@ -669,9 +678,10 @@ object CacheBookShared {
         }
 
         private fun onError(chapter: BookChapter, error: Throwable) = synchronized(lock) {
+            if (isStopped) return@synchronized
             val failures = recordFailure(chapter, error)
             onDownloadSet.remove(chapter.index)
-            if (trackFormalStats && chapter.index in batchDownloadSet && !isStopped) {
+            if (trackFormalStats && chapter.index in batchDownloadSet) {
                 if (failures < 3) {
                     waitDownloadSet.add(chapter.index)
                 } else {
@@ -686,9 +696,28 @@ object CacheBookShared {
             }
         }
 
-        private fun onCancel(index: Int) = synchronized(lock) {
+        private fun releasePreclaimedChapter(index: Int) = synchronized(lock) {
             onDownloadSet.remove(index)
-            if (!isStopped) waitDownloadSet.add(index)
+            batchDownloadSet.remove(index)
+            if (canEvictLocked()) removeFromPoolLocked()
+        }
+
+        /**
+         * 任务真实完成收尾：已结算任务已在结算时释放占用，这里只清理空闲模型；
+         * 未结算（取消）时释放单章占用、按批量归属回队并在同一锁内清理空闲模型。
+         *
+         * @return 收尾时模型是否已停止; stop() 已自行发出最终事件, 调用方据此避免重复发送。
+         */
+        private fun onTaskFinished(index: Int, settled: Boolean): Boolean = synchronized(lock) {
+            val stopped = isStopped
+            if (!settled) {
+                onDownloadSet.remove(index)
+                if (index in batchDownloadSet && !stopped) {
+                    waitDownloadSet.add(index)
+                }
+            }
+            if (canEvictLocked()) removeFromPoolLocked()
+            stopped
         }
 
         private fun onDirectCancel(index: Int) = synchronized(lock) {
@@ -696,24 +725,19 @@ object CacheBookShared {
             if (index in batchDownloadSet && !isStopped) waitDownloadSet.add(index)
         }
 
-        private fun onFinally() = synchronized(lock) {
-            if (canEvictLocked()) removeFromPoolLocked()
-            postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
-        }
-
         /**
          * 从待下载列表内取第一条下载 (对照 app 端 CacheBookModel.download)。
          *
          * 流程:
          * 1. 锁内取 waitDownloadSet 第一条并直接预占进 onDownloadSet, 保证任意时刻 index
-         *    至少在一个集合中 (等价原版单 @Synchronized 块语义, isRun/isStop/onFinally 不会误判)
+         *    至少在一个集合中 (等价原版单 @Synchronized 块语义, isRun/isStop/完成收尾不会误判)
          * 2. 锁外查 DB chapter (suspend 不能进锁); 查不到/被 stop/isVolume 则加锁回滚预占
          * 3. 已缓存 (BookStorage.hasContent): 重新加载内容并 saveImages 刷新图片缓存
          *    (四端均走 [BookHelpProviders] 的同一份编排)
          * 4. 未缓存: getContentAwait + saveImages, 成功后通过
          *    [CacheBookCallback.onContentLoadFinish] 通知阅读流
-         * 5. 任务一律 LAZY 构造 (锁内构造不执行), start() 在锁外: atomicfu 锁非重入,
-         *    持锁 start 时快速完成的任务会同步回调 onSuccess/onFinally 重入自死锁
+         * 5. 任务一律 LAZY 构造 (锁内构造不执行), 完成处理绑定与 start() 在锁外:
+         *    atomicfu 锁非重入, 避免快速完成的任务同步回调完成处理重入自死锁
          *
          * @param scope 协程作用域 (Coroutine.async 用)
          * @param context 协程上下文 (Coroutine.async 用, 与 app 端一致)
@@ -735,21 +759,23 @@ object CacheBookShared {
                 idx
             }
             // 批量队列只读同源在架目录，当前章和下一章来自同一份快照。
-            val key = book.sessionKey
-            val chapters = AppDbProviders.get().bookChapterDao.getShelfChapters(
-                key.bookUrl, key.origin, chapterIndex, chapterIndex + 1,
-            )
+            val chapters = try {
+                val key = book.sessionKey
+                AppDbProviders.get().bookChapterDao.getShelfChapters(
+                    key.bookUrl, key.origin, chapterIndex, chapterIndex + 1,
+                )
+            } catch (e: Throwable) {
+                releasePreclaimedChapter(chapterIndex)
+                throw e
+            }
             val chapter = chapters.firstOrNull { it.index == chapterIndex }
             if (chapter == null) {
-                synchronized(lock) {
-                    onDownloadSet.remove(chapterIndex)
-                    batchDownloadSet.remove(chapterIndex)
-                    if (canEvictLocked()) removeFromPoolLocked()
-                }
+                releasePreclaimedChapter(chapterIndex)
                 return
             }
-            // 锁内: 状态检查 + LAZY 任务构造; start() 必须在锁外 (见 KDoc 第 5 条)
-            val task: Coroutine<*> = synchronized(lock) {
+            var settled = false
+            // 锁内: 状态检查 + LAZY 任务构造; 完成处理和 start() 必须在锁外 (见 KDoc 第 5 条)
+            val pair: Pair<Coroutine<*>?, Book> = synchronized(lock) {
                 if (isStopped) {
                     // DB 查询窗口内被 stop(): 回滚预占, 不启动任务 (等价原版 stop 先于 download)
                     onDownloadSet.remove(chapterIndex)
@@ -760,12 +786,10 @@ object CacheBookShared {
                 if (chapter.isVolume) {
                     /** 卷章节无正文，直接清理计数并计入成功统计 */
                     onSuccessLocked(chapter)
-                    postEvent(EventBus.SAVE_CONTENT, Pair(taskBook, chapter))
-                    postEvent(EventBus.UP_DOWNLOAD, taskBook.bookUrl)
-                    return
+                    return@synchronized Pair<Coroutine<*>?, Book>(null, taskBook)
                 }
                 val bookHelp = BookHelpProviders.get()
-                if (BookHelpShared.isChapterMediaBook(taskBook)) {
+                val task: Coroutine<*> = if (BookHelpShared.isChapterMediaBook(taskBook)) {
                     // 线上音视频书: 手动缓存的正文就是要播的媒体本体, 不走正文缓存链
                     Coroutine.async(
                         scope,
@@ -776,11 +800,12 @@ object CacheBookShared {
                         cacheMediaChapter(taskBook, taskSource, chapter)
                     }.onSuccess {
                         onSuccess(chapter)
+                        settled = true
                         // 媒体本体已落盘才计入书架缓存计数 (无本体/仅歌词/M3U8 清单不加)
                         if (BookHelpShared.hasChapterMediaCache(taskBook, chapter)) {
                             postEvent(
                                 EventBus.UP_DOWNLOAD,
-                                MediaCachedChapter(taskBook.bookUrl, taskBook.origin, chapter.url),
+                                MediaCachedChapter(taskBook, chapter.url),
                             )
                         }
                     }.onError {
@@ -789,13 +814,10 @@ object CacheBookShared {
                         try {
                             delay(1000)
                             onPostError(chapter, it)
+                            settled = true
                         } finally {
                             onRetryFinished()
                         }
-                    }.onCancel {
-                        onCancel(chapterIndex)
-                    }.onFinally {
-                        onFinally()
                     }.also {
                         tasks.add(it)
                     }
@@ -811,19 +833,17 @@ object CacheBookShared {
                         }
                     }.onSuccess {
                         onSuccess(chapter)
+                        settled = true
                     }.onError {
                         onPreError(chapter, it)
                         //出现错误等待一秒后重新加入待下载列表
                         try {
                             delay(1000)
                             onPostError(chapter, it)
+                            settled = true
                         } finally {
                             onRetryFinished()
                         }
-                    }.onCancel {
-                        onCancel(chapterIndex)
-                    }.onFinally {
-                        onFinally()
                     }.also {
                         tasks.add(it)
                     }
@@ -845,6 +865,7 @@ object CacheBookShared {
                         content
                     }.onSuccess { content ->
                         onSuccess(chapter)
+                        settled = true
                         downloadFinish(taskBook, chapter, content)
                     }.onError {
                         onPreError(chapter, it)
@@ -852,21 +873,31 @@ object CacheBookShared {
                         try {
                             delay(1000)
                             onPostError(chapter, it)
+                            settled = true
                         } finally {
                             onRetryFinished()
                         }
                         downloadFinish(taskBook, chapter, "获取正文失败\n${it.message}")
-                    }.onCancel {
-                        onCancel(chapterIndex)
-                    }.onFinally {
-                        onFinally()
                     }.also {
                         tasks.add(it)
                     }
                 }
+                Pair<Coroutine<*>?, Book>(task, taskBook)
             }
-            // 锁外启动; 若 stop() 在窗口内 tasks.clear() 已取消该 LAZY 任务, start() 为 no-op
-            task.start()
+            val activeTask = pair.first
+            val taskBook = pair.second
+            if (activeTask == null) {
+                postEvent(EventBus.SAVE_CONTENT, Pair(taskBook, chapter))
+                postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
+                return
+            }
+            activeTask.invokeOnCompletion { cause ->
+                tasks.delete(activeTask)
+                val stopped = onTaskFinished(chapterIndex, settled)
+                if (!stopped) postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
+            }
+            // 锁外绑定完成处理并启动; 若 stop() 在窗口内 tasks.clear() 已取消该 LAZY 任务, start() 为 no-op
+            activeTask.start()
         }
 
         /**
@@ -1008,9 +1039,10 @@ object CacheBookShared {
             semaphore: Semaphore?,
             resetPageOffset: Boolean = false
         ) {
-            // 锁内只做集合状态变更 + LAZY 任务构造; start() 在锁外, 避免任务快速完成时
-            // 同步回调 onSuccess/onError 重入非重入锁自死锁 (atomicfu Native 端非重入)
-            val task = synchronized(lock) {
+            var settled = false
+            // 锁内只做集合状态变更 + LAZY 任务构造并交给 tasks; 完成处理与 start() 在锁外,
+            // 避免任务快速完成时同步回调重入非重入锁自死锁 (atomicfu Native 端非重入)
+            val (task, bookCopy) = synchronized(lock) {
                 releaseQueueClaimLocked()
                 if (isStopped || onDownloadSet.contains(chapter.index)) {
                     if (canEvictLocked()) removeFromPoolLocked()
@@ -1021,7 +1053,7 @@ object CacheBookShared {
                 val taskBook = book.sessionCopy()
                 val taskSource = bookSource.copy()
                 val nextChapterUrl = chapterList?.getOrNull(chapter.index + 1)?.url
-                Coroutine.async(
+                (Coroutine.async(
                     scope,
                     start = CoroutineStart.LAZY,
                     semaphore = semaphore
@@ -1033,19 +1065,23 @@ object CacheBookShared {
                     } else {
                         onDirectCancel(chapter.index)
                     }
+                    settled = true
                     downloadFinish(taskBook, chapter, content, resetPageOffset)
                 }.onError {
                     onError(chapter, it)
+                    settled = true
                     downloadFinish(taskBook, chapter, "获取正文失败\n${it.message}", resetPageOffset)
-                }.onCancel {
-                    onDirectCancel(chapter.index)
-                    downloadFinish(taskBook, chapter, "download canceled", resetPageOffset, true)
-                }.onFinally {
-                    if (trackFormalStats) postEvent(EventBus.UP_DOWNLOAD, taskBook.bookUrl)
-                    synchronized(lock) {
-                        if (canEvictLocked()) removeFromPoolLocked()
-                    }
+                }.also {
+                    tasks.add(it)
+                }) to taskBook
+            }
+            task.invokeOnCompletion { cause ->
+                tasks.delete(task)
+                val stopped = onTaskFinished(chapter.index, settled)
+                if (!settled && cause is CancellationException) {
+                    downloadFinish(bookCopy, chapter, "download canceled", resetPageOffset, true)
                 }
+                if (trackFormalStats && !stopped) postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
             }
             task.start()
         }

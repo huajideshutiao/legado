@@ -338,6 +338,8 @@ class UpdateBookShared(
                 // 自动更新 upToc 完成不 toast 避免打扰用户
                 if (it == null) {
                     callback.toastForceRefreshDone()
+                    // 正常完成且没有接续的普通目录更新时启动预下载; 已接续则交由其正常完成启动
+                    if (upTocJob == null) cacheBook()
                 }
             }.catch {
                 AppLog.put("强制刷新书籍出错\n${it.message}", it)
@@ -436,8 +438,8 @@ class UpdateBookShared(
      *
      * 目录与书籍字段统一交 [BookChapterLoader.commitCatalog] 提交, 不再由本类分步整行写。
      *
-     * 完成后在 onCompletion 中触发 [cacheBook] 预下载 (对照 app 端 startUpTocJob.onCompletion
-     * 内 `if (it == null && cacheBookJob == null && !CacheBookService.isRun) cacheBook()`)。
+     * 完成后在 onCompletion 中触发 [cacheBook] 预下载 (对照 app 端 startUpTocJob.onCompletion);
+     * 已有预下载任务在跑时由 [cacheBook] 自身跳过。
      */
     private fun startUpTocJob() {
         if (refreshJob?.isActive == true) return
@@ -472,12 +474,10 @@ class UpdateBookShared(
                 if (upTocJob !== self) return@onCompletion
                 upTocCount.value = 0
                 upTocTotal.value = 0
-                // onUpTocJobCompleted 内会判断是否启动下一批 + updateProgress 同步进度状态
+                // onUpTocJobCompleted 内会判断是否启动下一批并同步进度
                 onUpTocJobCompleted()
-                updateProgress()
-                // 所有目录更新完成 (非 cancel/异常) 且无预下载任务在跑时, 启动预下载
-                // (对照 app 端 startUpTocJob.onCompletion 内 `if (it == null && cacheBookJob == null && !CacheBookService.isRun) cacheBook()`)
-                if (it == null && cacheBookJob?.isActive != true) {
+                // 所有目录更新完成 (非 cancel/异常) 时启动预下载; 已有任务在跑时由 cacheBook 自身跳过
+                if (it == null) {
                     cacheBook()
                 }
             }.catch {
@@ -622,10 +622,8 @@ class UpdateBookShared(
     /**
      * 启动章节预下载 job (对照 app 端 `MainViewModel.cacheBook`, 不简化)。
      *
-     * 流程与 app 端完全一致:
-     * 1. preDownloadNum == 0 时直接返回
-     * 2. cancel 已有的 cacheBookJob (避免重复启动)
-     * 3. 在 upTocPool 上启动新 job:
+     * 1. preDownloadNum == 0 或已有 cacheBookJob 在跑时直接返回 (不取消运行中的预下载)
+     * 2. 在 upTocPool 上启动新 job:
      *    - 订阅 [_tocBusy]: 有目录更新时暂停预下载 (setWorkingState(false)),
      *      优先让网络资源服务目录更新 (与 app 端注释"现在更多网站限制并发"一致)
      *    - 调用 CacheBookShared.startProcessJob 持续处理 cacheBookMap
@@ -639,8 +637,7 @@ class UpdateBookShared(
      *   桌面端 `DesktopCacheBook.setWorkingState`
      */
     private fun cacheBook() {
-        if (appConfig.preDownloadNum == 0) return
-        cacheBookJob?.cancel()
+        if (appConfig.preDownloadNum == 0 || cacheBookJob?.isActive == true) return
         cacheBookJob = scope.launch(upTocPool) {
             val busyJob = launch {
                 // 有目录更新时不缓存；集合增删会立即发布忙闲状态，无需定时轮询。

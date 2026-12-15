@@ -52,7 +52,7 @@ class BookshelfManageScreenModel(
     private val appDb get() = AppDbProviders.get()
 
     // 自管 scope (app 端无 ScreenModelStore 时由宿主 DisposableEffect 调 onCleared);
-    // 路由的 UI 状态/拖选滚动与业务写操作统一复用本 scope, IO 由各业务显式切换。
+    // 路由的 UI 状态与业务写操作统一复用本 scope, IO 由各业务显式切换; 拖选自动滚动用组合层 rememberCoroutineScope。
     val scope = screenModelScope("书架管理", mainDispatcher)
 
     /** 路由与页面共享的唯一正式下载/缓存扫描 VM 实例。 */
@@ -84,7 +84,7 @@ class BookshelfManageScreenModel(
 
     init {
         observeGroups()
-        observeCacheCleared()
+        observeCacheInvalidated()
     }
 
     // ===== 分组 =====
@@ -198,15 +198,15 @@ class BookshelfManageScreenModel(
     fun selection(): List<Book> =
         _state.value.books.filter { _selected.value.contains(it.bookUrl) }
 
-    /** 实际删除缓存事件到达后, 按最新书架列表与失效书键重扫真实文件。 */
-    private fun observeCacheCleared() {
+    /** 缓存计数失效事件 (删除或目录迁移完成) 到达后, 按最新书架列表与失效书键重扫真实文件。 */
+    private fun observeCacheInvalidated() {
         scope.launch {
-            FlowBus.with(EventBus.BOOK_CACHE_CLEARED).collect { payload ->
+            FlowBus.with(EventBus.BOOK_CACHE_INVALIDATED).collect { payload ->
                 val invalidatedKeys = (payload as? Set<*>)
                     ?.filterIsInstance<BookContentKey>()
                     ?.toSet()
                     ?: return@collect
-                manageVm.reloadCacheFilesAfterClear(allBooks ?: emptyList(), invalidatedKeys)
+                manageVm.reloadCacheFilesAfterInvalidation(allBooks ?: emptyList(), invalidatedKeys)
             }
         }
     }

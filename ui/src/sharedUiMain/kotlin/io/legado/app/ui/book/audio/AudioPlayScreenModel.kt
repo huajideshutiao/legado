@@ -8,7 +8,6 @@ import io.legado.app.constant.EventBus
 import io.legado.app.constant.Status
 import io.legado.app.data.entities.Book
 import io.legado.app.help.AppWebDavShared
-import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.toast.Toasters
@@ -38,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
@@ -333,9 +333,9 @@ class AudioPlayScreenModel : ScreenModel {
         action()
     }
 
-    /** 无宿主且已停止时拒绝调位; 不误拦直投与正在装载/播放的目标。 */
+    /** 书籍调位仅依据实际接管宿主; 直投仍由 directUrl 与 locate 校验。 */
     private fun canSeekFromUi(): Boolean =
-        directUrl != null || AudioPlayShared.hasPlaybackHost() || AudioPlayShared.status != Status.STOP
+        directUrl != null || AudioPlayShared.hasPlaybackHost()
 
     /**
      * 目录选章 (宽窄屏面板/弹窗与详情返回同一入口): 章址在点击时冻结, 只按真实章址定位。
@@ -465,28 +465,29 @@ class AudioPlayScreenModel : ScreenModel {
                         val explicit = pendingTocSelection != null || pendingLocateIndex != null
                         val handled = applyPendingLocate()
                         postEvent(EventBus.AUDIO_LOADING, false)
+                        // 发出本次装载前先取消旧任务并登记未启动的 LAZY 同步; 显式定位/试读不拉云。
+                        val syncJob = if (!explicit && AudioPlayShared.inBookshelf) {
+                            AudioPlayShared.launchProgressSync(scope, mainDispatcher) {
+                                val syncContextJob = coroutineContext.job
+                                AppWebDavShared.syncProgress(
+                                    book = loaded.book.sessionCopy(),
+                                    manual = false,
+                                    onNewProgress = { progress ->
+                                        ensureActive()
+                                        if (isAcceptedContent(loaded.book) &&
+                                            acceptedContentKey?.let(::isCatalogReadyFor) == true &&
+                                            AudioPlayShared.setProgress(progress, syncContextJob)
+                                        ) {
+                                            Toasters.get().toast("已同步最新音频播放进度")
+                                        }
+                                    },
+                                )
+                            }
+                        } else null
                         if (!handled && AudioPlayShared.status == Status.STOP) {
                             AudioPlayShared.loadOrUpPlayUrl()
                         }
-                        // 在主线程登记同步任务，公共手动定位/切章入口可立即取消它。
-                        if (explicit || !AudioPlayShared.inBookshelf) return@withContext
-                        AudioPlayShared.launchProgressSync(scope, mainDispatcher) {
-                            AppWebDavShared.syncProgress(
-                                book = loaded.book.sessionCopy(),
-                                manual = false,
-                                onNewProgress = { progress ->
-                                    ensureActive()
-                                    if (isAcceptedContent(loaded.book) &&
-                                        acceptedContentKey?.let(::isCatalogReadyFor) == true &&
-                                        progress.durChapterIndex <
-                                        loaded.book.simulatedTotalChapterNum()
-                                    ) {
-                                        AudioPlayShared.setProgress(progress)
-                                        Toasters.get().toast("已同步最新音频播放进度")
-                                    }
-                                },
-                            )
-                        }
+                        syncJob?.start()
                     }
                 }
             }
