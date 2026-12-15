@@ -659,12 +659,13 @@ object AudioPlayShared {
     val durLrc = MutableStateFlow<Lrc?>(null)
 
     /**
-     * 界面当前歌词所属的书与章。
+     * 界面当前歌词所属的书与章 (内容身份 + 真实章址)。
      *
-     * 同一章被重复装载 (播放出错重试等) 时据此免去重复清空: 清空再发布同一份歌词会让界面
-     * 把歌词行表与高亮索引整体重建 (表现为歌词闪一下)。
+     * 按章址而非序号区分: 目录反转/重排后同一序号会指向另一章, 不能沿用上一章歌词；
+     * 同一章被重复装载 (播放出错重试、手选歌词等) 时键相同, 据此免去重复清空: 清空再发布
+     * 同一份歌词会让界面把歌词行表与高亮索引整体重建 (表现为歌词闪一下)。
      */
-    private var publishedLrcKey: Pair<String, Int>? = null
+    private var publishedLrcKey: Pair<BookContentKey, String>? = null
 
     /**
      * 跳转信号: [epoch] 每次跳转自增 (驱动歌词调度与车载发布循环重算),
@@ -950,7 +951,7 @@ object AudioPlayShared {
         val chapter = chapters.getOrNull(durChapterIndex) ?: return null
         durChapter = chapter
         durAudioSize = chapter.end?.toInt() ?: 0
-        val lrcKey = book.bookUrl to durChapterIndex
+        val lrcKey = book.sessionKey to chapter.url
         if (publishedLrcKey != lrcKey) {
             publishedLrcKey = lrcKey
             durLrc.value = null

@@ -2,6 +2,7 @@ package io.legado.app.help.book
 
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.model.fileBook.FileBook
 import kotlin.concurrent.Volatile
 
 /**
@@ -98,11 +99,27 @@ interface BookStorage {
     fun saveText(book: Book, chapter: BookChapter, text: String)
 
     /**
-     * 读取章节正文; 文件不存在或为空返回 null。
+     * 读取章节正文 (对应 Android 端 [io.legado.app.help.book.BookHelp.getContent])。
      *
-     * 对应 Android 端 [io.legado.app.help.book.BookHelp.getContent]。
+     * 在线试读直接返回 null；其余优先读取非空缓存，无有效缓存且为本地书时解析原文件，
+     * EPUB 排除错误文本后回写缓存，其余无缓存情况返回 null。
      */
-    fun getContent(book: Book, chapter: BookChapter): String?
+    fun getContent(book: Book, chapter: BookChapter): String? {
+        if (book.isOnlineTrial) return null
+        val cached = this.readCacheFile(book, chapter.getFileName())
+        if (!cached.isNullOrEmpty()) {
+            return cached
+        }
+        if (book.isLocal) {
+            val string = FileBook.getContent(book, chapter)
+            // 错误文本是 getContent 的兜底返回而非正文, 缓存会把失败固化 (须清缓存才能恢复)
+            if (string != null && book.isEpub && !string.startsWith(FileBook.CONTENT_ERROR_PREFIX)) {
+                this.saveText(book, chapter, string)
+            }
+            return string
+        }
+        return null
+    }
 
     /**
      * 删除该书所有章节缓存文件 (整本书缓存目录)。
@@ -122,9 +139,26 @@ interface BookStorage {
      * 检测指定章节是否已缓存。
      *
      * 对应 Android 端 [io.legado.app.help.book.BookHelp.hasContent]。
-     * 线上音视频书命中白名单媒体本体即已缓存, 仅 `.lrc` 歌词不算。
+     * 在线试读直接返回 false；其余保留本地 txt / 卷头直接视为已缓存，再按本实例缓存文件
+     * 与在架线上音视频媒体本体判定 (仅 `.lrc` 歌词不算)。
      */
-    fun hasContent(book: Book, chapter: BookChapter): Boolean
+    fun hasContent(book: Book, chapter: BookChapter): Boolean {
+        if (book.isOnlineTrial) return false
+        if (BookHelpShared.shouldSkipHasContent(book, chapter)) return true
+        if (this.hasCacheFile(book, chapter.getFileName())) return true
+        return this.hasChapterMediaCache(book, chapter)
+    }
+
+    /**
+     * 章节媒体本体已缓存 (白名单后缀 + 同章节 base name); 歌词单独不算已缓存。
+     *
+     * 只对在架线上音视频书生效, 其他书恒为 false。
+     */
+    fun hasChapterMediaCache(book: Book, chapter: BookChapter): Boolean =
+        BookHelpShared.isChapterMediaBook(book) &&
+            BookHelpShared.chapterMediaSuffixes.any {
+                this.hasCacheFile(book, chapter.getFileName(it))
+            }
 
     /**
      * 清空所有书的章节缓存 (整个 book_cache 目录)。

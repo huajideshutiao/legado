@@ -326,7 +326,6 @@ class AudioPlayScreenModel : ScreenModel {
 
     /** 页面目标尚未接纳时，不把调位或切章发给后台旧书。 */
     private inline fun locate(action: () -> Unit) {
-        AudioPlayShared.cancelProgressSync()
         val direct = directUrl
         if (direct != null) {
             if (AudioPlayShared.directUrl != direct) return

@@ -334,7 +334,8 @@ object WebBook {
         book: Book,
         bookChapter: BookChapter,
         nextChapterUrl: String? = null,
-        needSave: Boolean = true
+        needSave: Boolean = true,
+        saveTitleOnly: Boolean = false,
     ): String {
         PluginSourceDelegates.resolve(bookSource)?.let {
             return it.getContentAwait(bookSource, book, bookChapter)
@@ -357,7 +358,8 @@ object WebBook {
                 redirectUrl = chapterUrl,
                 body = book.tocHtml,
                 nextChapterUrl = nextChapterUrl,
-                needSave = needSave
+                needSave = needSave,
+                saveTitleOnly = saveTitleOnly,
             )
         } else {
             val analyzeUrl = AnalyzeUrlFactories.create(
@@ -378,7 +380,8 @@ object WebBook {
                 redirectUrl = res.url,
                 body = res.body,
                 nextChapterUrl = nextChapterUrl,
-                needSave = needSave
+                needSave = needSave,
+                saveTitleOnly = saveTitleOnly,
             )
         }
     }

@@ -67,10 +67,6 @@ object AndroidBookStorage : BookStorage {
         BookHelp.saveText(book, chapter, text)
     }
 
-    /** 读取章节正文, 委托 [BookHelp.getContent]。 */
-    override fun getContent(book: Book, chapter: BookChapter): String? =
-        BookHelp.getContent(book, chapter)
-
     /**
      * 删除该书所有章节缓存文件 (整本书缓存目录)。
      *
@@ -87,10 +83,6 @@ object AndroidBookStorage : BookStorage {
     override fun delContent(book: Book, chapter: BookChapter) {
         BookHelp.delContent(book, chapter)
     }
-
-    /** 检测指定章节是否已缓存, 委托 [BookHelp.hasContent]。 */
-    override fun hasContent(book: Book, chapter: BookChapter): Boolean =
-        BookHelp.hasContent(book, chapter)
 
     /** 清空所有书的章节缓存 (整个 book_cache 目录), 委托 [BookHelp.clearCache]。 */
     override fun clearCache() {

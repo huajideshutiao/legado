@@ -3,7 +3,6 @@ package io.legado.app.model.webBook
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppPattern
 import io.legado.app.data.AppDbProviders
-import io.legado.app.data.readSnapshot
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
@@ -24,6 +23,7 @@ import io.legado.app.model.analyzeRule.AnalyzeUrlFactories
 import io.legado.app.utils.HtmlFormatter
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.mapAsync
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.flow
@@ -54,7 +54,8 @@ object BookContent {
         redirectUrl: String,
         body: String?,
         nextChapterUrl: String?,
-        needSave: Boolean = true
+        needSave: Boolean = true,
+        saveTitleOnly: Boolean = false,
     ): String {
         body ?: throw NoStackTraceException(
             appString(AppStringKey.error_get_web_content, baseUrl)
@@ -63,11 +64,9 @@ object BookContent {
         SourceDebugLoggers.log(bookSource.bookSourceUrl, body, state = 40, showTime = false)
         val originalTitle = bookChapter.title
         val mNextChapterUrl = if (nextChapterUrl.isNullOrEmpty() && !book.isNotShelf) {
-            AppDbProviders.get().readSnapshot {
-                bookChapterDao.getShelfChapters(
-                    book.bookUrl, book.origin, bookChapter.index + 1, bookChapter.index + 1,
-                ).firstOrNull()?.url
-            }
+            AppDbProviders.get().bookChapterDao.getShelfChapters(
+                book.bookUrl, book.origin, bookChapter.index + 1, bookChapter.index + 1,
+            ).firstOrNull()?.url
         } else {
             nextChapterUrl
         }
@@ -82,22 +81,25 @@ object BookContent {
         analyzeRule.nextChapterUrl = mNextChapterUrl
         currentCoroutineContext().ensureActive()
         val titleRule = contentRule.title
-        if (!titleRule.isNullOrBlank()) {
-            val title = analyzeRule.runCatching {
-                getString(titleRule)
-            }.onFailure {
-                SourceDebugLoggers.log(bookSource.bookSourceUrl, "获取标题出错, ${it.message}")
-            }.getOrNull()
-            if (!title.isNullOrBlank()) {
-                bookChapter.title = title
-                bookChapter.titleMD5 = null
-            }
+        val parsedTitle = if (titleRule.isNullOrBlank()) {
+            null
+        } else try {
+            analyzeRule.getString(titleRule)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SourceDebugLoggers.log(bookSource.bookSourceUrl, "获取标题出错, ${e.message}")
+            null
         }
+        val workingChapter = parsedTitle?.takeIf { it.isNotBlank() && it != originalTitle }
+            ?.let { bookChapter.copy(title = it) }
+            ?: bookChapter
+        if (workingChapter !== bookChapter) analyzeRule.chapter = workingChapter
         var contentData = analyzeContent(
-            book, baseUrl, body, contentRule, bookChapter, bookSource, mNextChapterUrl
+            book, baseUrl, body, contentRule, workingChapter, bookSource, mNextChapterUrl
         )
         contentList.add(contentData.first)
-        if (contentData.second.isNotEmpty() && mNextChapterUrl == null && bookChapter.index < book.totalChapterNum - 1) throw Exception(
+        if (contentData.second.isNotEmpty() && mNextChapterUrl == null && workingChapter.index < book.totalChapterNum - 1) throw Exception(
             "未传入下一章节URL"
         )
 
@@ -123,7 +125,7 @@ object BookContent {
                         nextUrl,
                         nextBody,
                         contentRule,
-                        bookChapter,
+                        workingChapter,
                         bookSource,
                         mNextChapterUrl,
                         printLog = false
@@ -153,7 +155,7 @@ object BookContent {
                     urlStr,
                     res.body!!,
                     contentRule,
-                    bookChapter,
+                    workingChapter,
                     bookSource,
                     mNextChapterUrl,
                     getNextPageUrl = false,
@@ -175,15 +177,26 @@ object BookContent {
             contentStr = contentStr.split(AppPattern.LFRegex).joinToString("\n") { "　　$it" }
         }
         SourceDebugLoggers.log(bookSource.bookSourceUrl, "┌获取章节名称")
-        SourceDebugLoggers.log(bookSource.bookSourceUrl, "└${bookChapter.title}")
+        SourceDebugLoggers.log(bookSource.bookSourceUrl, "└${workingChapter.title}")
         SourceDebugLoggers.log(bookSource.bookSourceUrl, "┌获取正文内容")
         SourceDebugLoggers.log(bookSource.bookSourceUrl, "└\n$contentStr")
-        if (!bookChapter.isVolume && contentStr.isBlank()) {
+        if (!workingChapter.isVolume && contentStr.isBlank()) {
             throw ContentEmptyException("内容为空")
         }
         currentCoroutineContext().ensureActive()
-        if (needSave) {
-            BookHelpShared.saveContentIfCurrentSource(bookSource, book, bookChapter, contentStr, originalTitle)
+        if (needSave || saveTitleOnly) {
+            BookHelpShared.saveContentIfCurrentSource(
+                bookSource, book, workingChapter, contentStr, originalTitle, needSave,
+            )
+        }
+        if (workingChapter !== bookChapter) {
+            bookChapter.title = workingChapter.title
+            bookChapter.titleMD5 = null
+            if (bookChapter.variable != workingChapter.variable) {
+                bookChapter.variableMap.clear()
+                bookChapter.variableMap.putAll(workingChapter.variableMap)
+                bookChapter.variable = workingChapter.variable
+            }
         }
         return contentStr
     }

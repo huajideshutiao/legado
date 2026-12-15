@@ -571,16 +571,31 @@ class IosVideoPlayerController(
                 return
             }
         }
-        val nsUrl = NSURL.URLWithString(url.canonicalizeUri()) ?: run {
+        loadMedia(url, realHeaders, keepPlaying)
+    }
+
+    /**
+     * 用实际交给 AVPlayer 的地址与已剔除伪头的有效请求头创建 item、挂观察器并起播。
+     *
+     * 沙盒外文件副本只把副本地址传到这里供 AVPlayer 读取；[loadedUrl]/[loadedHeaders]
+     * 始终保留共享层发布的原地址与有效请求头，[playbackPositionFor] 按原址核对归属。
+     * 起播恢复点必须在注册观察器之前写入：缓存命中时 KVO 初始回调会同步 onReady。
+     */
+    private fun loadMedia(
+        address: String,
+        headers: Map<String, String>,
+        keepPlaying: Boolean,
+    ) {
+        val nsUrl = NSURL.URLWithString(address.canonicalizeUri()) ?: run {
             handlePlayError("视频地址不可用")
             return
         }
         // 请求头经 AVURLAsset options 注入 (与 HttpTtsPlayer.ios.kt / IosMediaService 同一写法);
         // 无头时传 null → 与修复前的 `AVURLAsset(nsUrl, null)` 逐字一致, 零行为变化
-        val options: Map<Any?, Any?>? = if (realHeaders.isEmpty()) {
+        val options: Map<Any?, Any?>? = if (headers.isEmpty()) {
             null
         } else {
-            mapOf<Any?, Any?>(AV_URL_ASSET_HTTP_HEADER_FIELDS_KEY to realHeaders)
+            mapOf<Any?, Any?>(AV_URL_ASSET_HTTP_HEADER_FIELDS_KEY to headers)
         }
         val newItem = AVPlayerItem(asset = AVURLAsset(nsUrl, options))
         item = newItem
@@ -629,7 +644,11 @@ class IosVideoPlayerController(
                 val previous = stableCopyPath
                 stableCopyPath = localPath
                 previous?.let { runCatching { FileSystem.SYSTEM.delete(it.toPath()) } }
-                loadUrl("file://$localPath", headers)
+                // 暂停意图按副本就绪时用户当前意图重算 (copy 期间用户可暂停/恢复)
+                val keepPlaying = screenModel.shared.autoPlay.value ||
+                    loadedUrl == null || playWhenReady
+                // 副本地址只交给 AVPlayer 读取; loadedUrl/loadedHeaders 仍是共享层原址与有效请求头
+                loadMedia("file://$localPath", headers, keepPlaying)
             } catch (e: CancellationException) {
                 copiedPath?.takeIf { it != stableCopyPath }?.let {
                     runCatching { FileSystem.SYSTEM.delete(it.toPath()) }

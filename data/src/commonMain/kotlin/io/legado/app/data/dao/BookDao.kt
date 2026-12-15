@@ -125,7 +125,7 @@ interface BookDao {
     @Query("SELECT * FROM books where type & ${BookType.text} > 0 ORDER BY durChapterTime DESC limit 1")
     suspend fun lastReadBook(): Book?
 
-    @Query("SELECT name, bookUrl, origin FROM books")
+    @Query("SELECT name, bookUrl, origin, type FROM books")
     suspend fun allBookUrlsWithName(): List<BookFolder>
 
     @Query("SELECT COUNT(*) FROM books")
@@ -289,6 +289,7 @@ data class BookFolder(
     val name: String,
     val bookUrl: String,
     val origin: String,
+    val type: Int,
 )
 
 data class ShelfBookKey(

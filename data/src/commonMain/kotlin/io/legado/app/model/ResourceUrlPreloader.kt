@@ -4,6 +4,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.help.book.BookHelpShared
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.SingleJobSlot
@@ -52,7 +53,8 @@ class ResourceUrlPreloader(private val scope: CoroutineScope) {
     /**
      * 预解析 [centerIndex] 前后各一章的资源直链。
      *
-     * 跳过条件: 本地书 (无书源可解析)、越界 (首/末章)、卷名章、已有 [BookChapter.resourceUrl] 的章。
+     * 跳过条件: 本地书 (无书源可解析)、越界 (首/末章)、卷名章、已有 [BookChapter.resourceUrl] 的章、
+     * 已缓存媒体本体的章 (歌词独存不算)。
      * 先后章再前章 (后章更可能被用到), 顺序跑不并发, 免得为两条预取额外压书源。
      *
      * 单章失败只记日志不中断本轮: 预解析是提前量, 真正播到那一章时调用方还会自己解析一次,
@@ -90,6 +92,7 @@ class ResourceUrlPreloader(private val scope: CoroutineScope) {
                 if (chapter.isVolume) continue
                 if (chapter.resourceUrl != null) continue
                 runCatching {
+                    if (BookHelpShared.hasChapterMediaCache(book, chapter)) return@runCatching
                     val content = fetch(chapter)
                     if (content.isEmpty()) return@runCatching
                     currentCoroutineContext().ensureActive()

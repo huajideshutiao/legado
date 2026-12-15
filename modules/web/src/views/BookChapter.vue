@@ -229,6 +229,7 @@ const isSeachBook = computed({
 watch(
   () => store.readingBook,
   book => {
+    if (!book.bookUrl) return
     localStorage.setItem('readingRecent', JSON.stringify(book))
     sessionStorage.setItem('chapterIndex', book.chapterIndex.toString())
     sessionStorage.setItem('chapterPos', book.chapterPos.toString())
@@ -954,6 +955,7 @@ const addToBookShelfConfirm = async (): Promise<boolean> => {
         toast.error(resp.data.errorMsg || '清理临时书籍失败')
         return false
       }
+      store.discardPreview(book.bookUrl, bookOrigin)
       return true
     }
     await settleCatalog()

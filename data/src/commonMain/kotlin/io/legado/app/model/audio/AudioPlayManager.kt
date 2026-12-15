@@ -452,7 +452,7 @@ class AudioPlayManager(
             centerIndex = index,
             inBookshelf = !book.isNotShelf,
         ) { target ->
-            getContentAwait(bookSource, book, target, needSave = false)
+            getContentAwait(bookSource, book, target, needSave = false, saveTitleOnly = true)
         }
     }
 
@@ -608,7 +608,10 @@ class AudioPlayManager(
             return PlayContent(url, fromCache = false)
         }
         val content = chapter.resourceUrl.takeIf { failedUrl == null }
-            ?: getContentAwait(requireNotNull(bookSource) { "书源不存在，且本章未下载" }, book, chapter, needSave = false)
+            ?: getContentAwait(
+                requireNotNull(bookSource) { "书源不存在，且本章未下载" },
+                book, chapter, needSave = false, saveTitleOnly = true,
+            )
         return PlayContent(content, fromCache = false)
     }
 

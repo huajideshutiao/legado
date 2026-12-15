@@ -178,7 +178,7 @@ class MediampVideoPlayPlatformProvider(
  * - 播放态: 常驻收集 [MediampPlayer.state] + [PlaybackSpeed]/[AudioLevelController] 折叠成
  *   [PlaybackSnapshot] 单一快照流供共享层回显 (共享层不再缓存播放态, 平台也不再"记得回灌")
  * - playPause → togglePlayWhenReady; seekTo/skip 直调; setSpeed → features[PlaybackSpeed]
- * - 装载守卫 [startedUrl] 在错误/停止/release 时清除 (对齐 app/iOS/鸿蒙, 修复"重新加载"死锁)
+ * - 装载守卫 [startedInput] 在错误/停止/release 时清除 (对齐 app/iOS/鸿蒙, 修复"重新加载"死锁)
  * - 播完 (MediaStatus.Ended) → onPlaybackEnded; 播放错误 → 先自动重试一次再报错
  * - 亮度/音量手势: 非阻塞缓存 + 后台串行落盘 (见 [gestureIo])
  */
@@ -204,14 +204,14 @@ class MediampVideoPlayerController(
     val player: MediampPlayer = MediampPlayer(Unit, EmptyCoroutineContext)
 
     /**
-     * 已起播的 url: 渲染槽重建时 LaunchedEffect(url) 会重跑, 守卫避免重复 setMediaData。
+     * 已起播 (含装载中) 的共享媒体输入: 渲染槽重建时渲染层 effect 会重跑, 守卫避免同一
+     * AnalyzeUrlCore 重复 setMediaData (同一输入/单纯改标题保留 input 不重启)。
+     * 新输入/新请求头即使 URL 相同也是新的 AnalyzeUrlCore, 必须重新装载。
      *
-     * 只在"同一 url 确实已经在播"时才有拦截意义: 装载失败 / 报错 / 停止 / 释放都必须清掉它,
-     * 否则同一章重试永远走不通 (app/iOS/鸿蒙 都清, 上一版桌面漏清 → 错误遮罩的"重新加载"
-     * 是死按钮, 只能退出页面重进)。
+     * 装载失败 / 报错 / 停止 / 释放都必须清掉它, 否则重试永远走不通。
      */
     @Volatile
-    private var startedUrl: String? = null
+    private var startedInput: AnalyzeUrlCore? = null
 
     /** 当前装载所提交的媒体对象与输入身份。 */
     private var playbackBinding: Pair<VideoPlaybackIdentity, UriMediaData>? = null
@@ -219,7 +219,7 @@ class MediampVideoPlayerController(
     /**
      * 装载归属代次 (只在主线程读写): 每次装载/停止/重载都 +1, 装载失败处理前比一次。
      *
-     * 旧装载被取代或停止取消后, 它的异常不得再把 [startedUrl] 清掉或触发一轮重拉
+     * 旧装载被取代或停止取消后, 它的异常不得再把 [startedInput] 清掉或触发一轮重拉
      * (那会把新章的装载守卫抹成空、多跑一次全量装载, 甚至弹出“加载失败”遮罩)。
      */
     private var mediaSeq = 0
@@ -279,14 +279,14 @@ class MediampVideoPlayerController(
                 publishPlayback(state.mediaStatus, state.playWhenReady, state.isBuffering)
                 when (state.mediaStatus) {
                     MediaStatus.Ended -> {
-                        startedUrl = null
+                        startedInput = null
                         onPlaybackEnded()
                     }
 
                     is MediaStatus.Error -> {
                         playbackBinding = null
                         // 先清守卫: refreshChapter 会重新 emit 同一条 url, 不清的话重试必被吃掉
-                        startedUrl = null
+                        startedInput = null
                         val retried =
                             screenModel.shared.retryOnPlayError(positionMs)
                         if (!retried) {
@@ -346,20 +346,20 @@ class MediampVideoPlayerController(
         startMs: Long,
         source: AnalyzeUrlCore,
     ) {
-        if (startedUrl == url) return
+        if (startedInput === source) return
         playbackBinding = null
         val submittedHeaders = headers.toMap()
         val identity = screenModel.shared.playbackIdentity?.takeIf {
             it.input === source && it.url == url && it.headers == submittedHeaders &&
                 source.url == url && source.headerMap == submittedHeaders
         }
-        val hadMedia = startedUrl != null
+        val hadMedia = startedInput != null
         // 起播语义由共享层随地址声明 ([VideoPlayViewModelShared.autoPlay]): 装载新章节恒起播
         // (上一章的暂停不得被新章继承); 手选清晰度保持用户当前暂停意图 (对照原版
         // `if (oldPlayer.isPlaying) newPlayer.play()`)
         val keepPlaying = screenModel.shared.autoPlay.value || !hadMedia ||
             player.state.value.playWhenReady
-        startedUrl = url
+        startedInput = source
         val seq = ++mediaSeq
         scope.launch {
             try {
@@ -382,7 +382,7 @@ class MediampVideoPlayerController(
                 // 只有最新一次装载有权处理失败: 旧装载的真实错误不得清掉新装载的守卫或触发重试
                 if (released || seq != mediaSeq) return@launch
                 // 装载抛异常同样要清守卫, 否则该章在页面剩余生命周期内不可重试
-                startedUrl = null
+                startedInput = null
                 playbackBinding = null
                 AppLog.put("mediamp 加载失败: ${e.message}", e)
                 val retried = screenModel.shared.retryOnPlayError(startMs)
@@ -490,11 +490,11 @@ class MediampVideoPlayerController(
      * 停止并卸载当前媒体 (切章 / 刷新时由渲染层调用)。
      *
      * 共享层把 `videoUrl` 置 null 只表示"没有新源"、不是命令; 不显式停的话上一章画面与
-     * 声音会一直播到新章解析完。同时清 [startedUrl], 让同链接重试可用。
+     * 声音会一直播到新章解析完。同时清 [startedInput], 让同链接重试可用。
      */
     override fun stop() {
         playbackBinding = null
-        startedUrl = null
+        startedInput = null
         if (released) return
         // 停止也是一次媒体命令: 在途装载的失败处理随之作废
         ++mediaSeq
@@ -508,9 +508,9 @@ class MediampVideoPlayerController(
      * 按当前地址与请求头重装一次 (外部直投错误遮罩的「重新加载」, 见
      * [VideoPlayerController.reload])。
      *
-     * 不能靠重发 StateFlow: 渲染层是 `LaunchedEffect(url)`, 同址不重跑, StateFlow 对相等值
-     * 也不发射; 而 [startPlayback] 开头的 `startedUrl == url` 守卫会把同址重载直接吃成空操作
-     * (就是之前那颗死按钮), 所以必须先把守卫清掉。
+     * 不能靠重发 StateFlow: 渲染层按输入身份订阅, 同输入不重跑, StateFlow 对相等值
+     * 也不发射; 而 [startPlayback] 开头的 `startedInput === source` 守卫会把同一输入重载
+     * 直接吃成空操作 (就是之前那颗死按钮), 所以必须先把守卫清掉。
      *
      * 停与装排在**同一条**协程里顺序发出: 复用 [stop] 会另起一条 launch, 其 `stopPlayback()`
      * 挂起期间本方法后续的 `setMediaData` 能插到它前面, 同一条地址就变成两次并发装载。
@@ -526,7 +526,7 @@ class MediampVideoPlayerController(
         val headers = source.headerMap.toMap()
         // 守卫先清 (startPlayback 自会重挂); released 后不得再碰播放器
         playbackBinding = null
-        startedUrl = null
+        startedInput = null
         if (released) return
         // 在途装载的失败处理作废: 否则它会在这次重装后清掉守卫、再触发一轮重试
         ++mediaSeq
@@ -671,7 +671,7 @@ class MediampVideoPlayerController(
         if (released) return
         released = true
         playbackBinding = null
-        startedUrl = null
+        startedInput = null
         closePlayer()
     }
 
@@ -735,8 +735,6 @@ private fun MediampSurfaceRender(
 ) {
     val videoUrl by screenModel.shared.videoUrl.collectAsState()
     val source = videoUrl
-    val url = source?.url
-    val headers = source?.headerMap ?: emptyMap()
 
     // 画面缩放: 手势层只写共享状态。mediamp 把视频帧画进 Compose 场景 (Canvas 绘制 GPU 纹理),
     // 所以图层变换直接生效 —— 实测 mpv 的 video-scale/video-align 在 vo=libmpv 渲染路径下不改变画面
@@ -755,12 +753,14 @@ private fun MediampSurfaceRender(
     }
 
     // 起播位置必须在 effect 内现取: 上一版在组合期读 curBook.durChapterPos, 拿到的是
-    // 上一次重组的快照, 与切章位置重置赛跑 → 下一章从上一章的位置起播
-    LaunchedEffect(url) {
-        if (url != null) {
+    // 上一次重组的快照, 与切章位置重置赛跑 → 下一章从上一章的位置起播。
+    // 键是真实输入对象: 同 URL 新输入/新请求头 (切档重签) 是新 AnalyzeUrlCore 必须重装,
+    // 同输入重组/单纯改标题保留同一引用不重跑。
+    LaunchedEffect(source) {
+        if (source != null) {
             controller.startPlayback(
-                url,
-                headers,
+                source.url,
+                source.headerMap,
                 screenModel.shared.startPositionMs.value,
                 source,
             )

@@ -20,8 +20,9 @@ import java.util.stream.Collectors
  *   见 [io.legado.app.data.BundledDatabaseDriver]) 同源
  * - 文件名格式由 [BookChapter.getFileName] 派生 (`00001-{titleMD5}.nb`)
  *
- * 对应 Android 端 [io.legado.app.help.book.BookHelp] 的 saveText / getContent /
- * delContent 等方法的桌面实现, 不依赖 Android FileUtils / appCtx.externalFiles。
+ * 对应 Android 端 [io.legado.app.help.book.BookHelp] 的 saveText / delContent
+ * 等方法的桌面实现, 不依赖 Android FileUtils / appCtx.externalFiles。
+ * 正文读取与缓存判定由 [BookStorage] 的默认实现统一提供。
  *
  * 注册: desktop 模块启动时通过 [BookStorageProviders.register] 注入。
  */
@@ -35,6 +36,7 @@ class JvmBookStorage(
     override fun getFolderName(book: Book): String = book.getFolderName()
 
     override fun getChapterFiles(book: Book): List<String> {
+        if (BookHelpShared.shouldSkipChapterFiles(book)) return emptyList()
         val bookDir = rootDir.resolve(getFolderName(book))
         if (!Files.isDirectory(bookDir)) return emptyList()
         // 列出目录下所有普通文件名 (与 Android BookHelp.getChapterFiles 返回 HashSet<String> 对齐)
@@ -99,14 +101,6 @@ class JvmBookStorage(
         }
     }
 
-    override fun getContent(book: Book, chapter: BookChapter): String? {
-        val file = resolveChapterFile(book, chapter)
-        if (!Files.isRegularFile(file)) return null
-        val content = Files.readAllBytes(file).toString(Charsets.UTF_8)
-        // 与 Android BookHelp.getContent 行为对齐: 空字符串视为无内容
-        return content.ifEmpty { null }
-    }
-
     override fun delContent(book: Book) {
         val bookDir = rootDir.resolve(getFolderName(book))
         if (Files.isDirectory(bookDir)) {
@@ -119,11 +113,6 @@ class JvmBookStorage(
         // 删除单个章节缓存 (正文 + 线上音视频书的媒体本体与歌词), 与 Android BookHelp.delContent
         // 行为对齐
         BookHelpShared.delChapterCache(book, chapter)
-    }
-
-    override fun hasContent(book: Book, chapter: BookChapter): Boolean {
-        return Files.isRegularFile(resolveChapterFile(book, chapter)) ||
-            BookHelpShared.hasChapterMediaCache(book, chapter)
     }
 
     override fun clearCache() {

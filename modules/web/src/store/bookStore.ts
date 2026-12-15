@@ -12,6 +12,15 @@ import type { webReadConfig } from '@/web'
 import { toast } from '@/utils/toast'
 
 const catalogKey = (bookUrl: string, origin?: string) => `${bookUrl}\u0000${origin || ''}`
+type ReadingBook = BaseBook & {
+  chapterPos: number
+  chapterIndex: number
+  chapterUrl?: string
+  isSeachBook?: boolean
+  type?: number
+  coverUrl?: string
+  origin?: string
+}
 
 const default_config: webReadConfig = {
   theme: 0,
@@ -40,15 +49,7 @@ export const useBookStore = defineStore('book', {
       shelfGroupCache: {} as Record<string, Book[]>,
       catalog: [] as BookChapter[],
       catalogIdentity: '',
-      readingBook: { chapterPos: 0, chapterIndex: 0 } as BaseBook & {
-        chapterPos: number
-        chapterIndex: number
-        chapterUrl?: string
-        isSeachBook?: boolean
-        type?: number
-        coverUrl?: string
-        origin?: string
-      },
+      readingBook: { chapterPos: 0, chapterIndex: 0 } as ReadingBook,
       contentLoading: true,
       showContent: false,
       config: default_config,
@@ -199,6 +200,40 @@ export const useBookStore = defineStore('book', {
       this.catalog = normalized
       this.catalogIdentity = catalogKey(bookUrl, origin)
       return normalized
+    },
+    discardPreview(bookUrl: string, origin?: string) {
+      const matches = (book: { bookUrl?: string; origin?: string }) =>
+        book.bookUrl === bookUrl && (book.origin || '') === (origin || '')
+      const reading = this.readingBook
+      const readingMatches = matches(reading)
+      if (this.shelf.some(matches) || (readingMatches && reading.isSeachBook === false)) return
+      if (this.catalogIdentity === catalogKey(bookUrl, origin)) {
+        this.catalog = []
+        this.catalogIdentity = ''
+      }
+      if (readingMatches && reading.isSeachBook === true) {
+        this.readingBook = { chapterPos: 0, chapterIndex: 0 } as ReadingBook
+      }
+      if (
+        sessionStorage.getItem('bookUrl') === bookUrl &&
+        (sessionStorage.getItem('bookOrigin') || '') === (origin || '') &&
+        sessionStorage.getItem('isSeachBook') === 'true'
+      ) {
+        for (const key of [
+          'bookUrl',
+          'bookName',
+          'bookAuthor',
+          'chapterIndex',
+          'chapterPos',
+          'chapterUrl',
+          'isSeachBook',
+          'bookOrigin',
+          'bookType',
+          'bookCover',
+        ]) {
+          sessionStorage.removeItem(key)
+        }
+      }
     },
     setContentLoading(loading: boolean) {
       this.contentLoading = loading

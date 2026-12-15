@@ -27,7 +27,6 @@ import io.legado.app.model.chapter.ChapterLoadingGuard
 import io.legado.app.model.chapter.ChapterProgressSnapshot
 import io.legado.app.model.chapter.ChapterProgressWriteGate
 import io.legado.app.model.chapter.ChapterProgressStore
-import io.legado.app.model.chapter.resolveChapter
 import io.legado.app.model.chapter.updateResourceUrl
 import io.legado.app.model.session.BookSession
 import io.legado.app.model.session.BookSessionState
@@ -809,8 +808,9 @@ class VideoPlayViewModelShared(
         var opened = false
         progressWriteGate.withLock {
             if (session !== s || acceptedBookKey != key) return@withLock
-            // 目录列表与 lastSessionChapters 在同一次门禁内提交。
+            // 目录列表与 lastSessionChapters 在同一次门禁内提交, 后续按址选章或拒绝已删章。
             val chapters = sessionChaptersLocked(st)
+            commitTocListLocked(chapters)
             found = chapters.indexOfFirst { it.url == selection.chapterUrl }
             if (found < 0) {
                 // 已移除章址: 拒绝本次选择, 保留当前可用媒体/加载态, 不回退旧序号。
@@ -819,7 +819,6 @@ class VideoPlayViewModelShared(
             }
             val book = mergeSessionBookLocked(st)
             curBookSource = st.source?.copy()
-            commitTocListLocked(chapters)
             try {
                 ChapterProgressStore.writeSelection(book, selection.chapterUrl, selection.position)
                 book.durChapterIndex = found
@@ -980,7 +979,7 @@ class VideoPlayViewModelShared(
         // 快捷键等旁路调到这里就直接返回, 不得去读不存在的书源与章节表
         if (isDirect) return
         val epoch = expectedContentEpoch ?: contentEpoch
-        val (cancel, start) = progressWriteGate.withStateBlocking {
+        val action: (() -> Unit)? = progressWriteGate.withStateBlocking<(() -> Unit)?> {
             if (contentEpoch != epoch) return@withStateBlocking null
             val book = curBook ?: return@withStateBlocking null
             val source = curBookSource
@@ -992,34 +991,61 @@ class VideoPlayViewModelShared(
                 _loadState.value = ChapterLoadState.Error("章节列表为空")
                 return@withStateBlocking null
             }
+            val targetIndex = if (refresh) {
+                activeTargetChapterUrl?.let { targetUrl ->
+                    val found = chapters.indexOfFirst { it.url == targetUrl }
+                    if (found < 0) {
+                        reportPlayError("刷新失败: 章节已不在当前目录 $targetUrl")
+                        return@withStateBlocking null
+                    }
+                    found
+                } ?: index
+            } else index
+            val requested = chapters.getOrNull(targetIndex)
+            // 卷头 (TVBox 线路分组头) 不可播, 按当前目录顺延到下一可播集
+            val playable = if (requested?.isVolume == true) {
+                chapters.nextPlayable(targetIndex + 1, +1)
+            } else requested
+            val actualIndex = if (requested?.isVolume == true && playable != null) {
+                playable.index
+            } else targetIndex
             // 先撤销旧任务的发布资格。取消、启动与预解析都在进度锁外执行。
-            val cancel = loadGuard.detachOutside(index, clearAll = true)
-            if (refresh) chapters.getOrNull(index)?.resourceUrl = null
-            _loadState.value = ChapterLoadState.Loading
+            val cancel = loadGuard.detachOutside(actualIndex, clearAll = true)
+            if (refresh) (playable ?: requested)?.resourceUrl = null
             playbackIdentity = null
             _videoUrl.value = null
             _videoSource.value = null
             _resolutions.value = emptyList()
             _currentResolutionIndex.value = 0
             if (!refresh || pendingSeekMs == null) pendingSeekMs = seekPositionMs
-            _curChapterIndex.value = index
-            _curChapterTitle.value = chapters.getOrNull(index)?.title.orEmpty()
+            _curChapterIndex.value = actualIndex
+            _curChapterTitle.value = (playable ?: requested)?.title.orEmpty()
             activeChapterUrl = null
-            // 冻结本次目标章地址: 刷新/重试按它在新目录定位 (未发布时序号可能被目录接纳改掉)。
-            if (!refresh) activeTargetChapterUrl = chapters.getOrNull(index)?.url
-            val preload = preloader
-            val launch = loadGuard.register(index) {
-                preload.cancel()
-                loadVideoChapter(index, persistProgress, epoch, book, source, chapters, refresh)
+            if (playable == null) {
+                val message = if (requested == null) "章节不存在: $targetIndex" else "分组无剧集: ${requested.title}"
+                if (!refresh) activeTargetChapterUrl = requested?.url
+                _loadState.value = ChapterLoadState.Error(message)
+                return@withStateBlocking cancel
             }
-            cancel to launch
-        } ?: return
-        cancel()
-        start()
+            _loadState.value = ChapterLoadState.Loading
+            // 冻结实际可播章址: 刷新/重试按它在新目录定位, 不能冻结卷头或锁外旧序号。
+            activeTargetChapterUrl = playable.url
+            val preload = preloader
+            val start = loadGuard.register(actualIndex) {
+                preload.cancel()
+                loadVideoChapter(actualIndex, playable, persistProgress, epoch, book, source, chapters, refresh)
+            }
+            return@withStateBlocking {
+                cancel()
+                start()
+            }
+        }
+        action?.invoke()
     }
 
     private suspend fun loadVideoChapter(
         index: Int,
+        chapter: BookChapter,
         persistProgress: Boolean,
         epoch: Int,
         book: Book,
@@ -1045,34 +1071,7 @@ class VideoPlayViewModelShared(
                 // header @js: 求值 + 规则解析均同步), 跑主线程会卡住进入转场窗口。
                 // StateFlow 写入线程安全, withContext 返回后 finally 在主线程落 loadState。
                 withContext(IoDispatcher) {
-                    // 内存目录优先, 库兜底 (实现已收敛至 resolveChapter, 四模式共用)
-                    var chapterIndex = index
-                    var chapter = resolveChapter(book, chapterIndex, chapters) ?: run {
-                        commitIfCurrent {
-                            _loadState.value = ChapterLoadState.Error("章节不存在: $index")
-                        }
-                        return@withContext
-                    }
-                    // 卷头 (TVBox 线路分组头) 不可播: 恢复播放位置等入口可能落在卷头上,
-                    // 顺延到本线路下一可播集 (与 nextPlayable 跳卷口径一致)
-                    if (chapter.isVolume) {
-                        val next = chapters.nextPlayable(chapterIndex + 1, +1)
-                        if (next == null) {
-                            commitIfCurrent {
-                                _loadState.value = ChapterLoadState.Error("分组无剧集: ${chapter.title}")
-                            }
-                            return@withContext
-                        }
-                        chapterIndex = next.index
-                        chapter = next
-                    }
-                    // 卷头顺延后的序号与标题同一次提交: 旧任务晚到的写入不得覆盖新一轮
-                    val committed = commitIfCurrent {
-                        if (chapterIndex != index) _curChapterIndex.value = chapterIndex
-                        _curChapterTitle.value = chapter.title
-                    }
-                    if (!committed) return@withContext
-
+                    if (!stillCurrent()) return@withContext
                     // 有效缓存副本优先: 离线/断网也能直接起播; 清晰度选择在缓存态下不可用,
                     // 播不出时首次重试改走直链并恢复源配置
                     val cachedUri = cachedMediaUri(book, chapter)
@@ -1084,8 +1083,8 @@ class VideoPlayViewModelShared(
                         } else {
                             checkNotNull(source) { "书源不存在" }
                             chapter.resourceUrl.takeUnless { refresh } ?: WebBook.getContentAwait(
-                                source, book, chapter, chapters.nextPlayable(chapterIndex + 1, +1)?.url,
-                                needSave = false,
+                                source, book, chapter, chapters.nextPlayable(index + 1, +1)?.url,
+                                needSave = false, saveTitleOnly = true,
                             )
                         }
                         check(content.isNotEmpty()) { "未获取到资源链接" }
@@ -1114,7 +1113,7 @@ class VideoPlayViewModelShared(
                         preloader.preload(
                             book = book,
                             chapters = chapters,
-                            centerIndex = chapterIndex,
+                            centerIndex = index,
                             inBookshelf = !book.isNotShelf,
                         ) { target ->
                             WebBook.getContentAwait(
@@ -1122,7 +1121,7 @@ class VideoPlayViewModelShared(
                                 book,
                                 target,
                                 chapters.nextPlayable(target.index + 1, +1)?.url,
-                                needSave = false
+                                needSave = false, saveTitleOnly = true,
                             )
                         }
                     }
@@ -1510,23 +1509,12 @@ class VideoPlayViewModelShared(
         // 直投地址就是一条固定 URI, 没有“重新拉取章节内容”可做 (刷新钮在直投态不渲染)
         if (isDirect) return
         // 书和目录可以先于初始选章提交发布，只有引擎接纳后才能按当前集重试。
-        val chapters = chapterList
-        if (engineBookKey == null || chapters.isNullOrEmpty()) {
+        if (engineBookKey == null || chapterList.isNullOrEmpty()) {
             retryAcceptedBook()
             return
         }
-        // 刷新/重试是原章内容请求的续跑: 按冻结的目标章地址在新目录定位, 再登记守卫。
-        // 装载中未发布时目录接纳会重排序号, 不能拿可能已变的旧序号装成别的章。
-        val targetUrl = activeTargetChapterUrl
-        if (targetUrl != null) {
-            val found = chapters.indexOfFirst { it.url == targetUrl }
-            if (found < 0) {
-                reportPlayError("刷新失败: 章节已不在当前目录 $targetUrl")
-                return
-            }
-            loadChapter(found, persistProgress, seekPositionMs, refresh = true)
-            return
-        }
+        // 刷新/重试由 loadChapter 在同一次进度门禁内按冻结章址定位当前目录并登记守卫，
+        // 不使用门外的旧序号。
         loadChapter(_curChapterIndex.value, persistProgress, seekPositionMs, refresh = true)
     }
 

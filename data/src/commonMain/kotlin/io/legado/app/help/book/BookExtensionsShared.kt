@@ -43,12 +43,19 @@ import kotlinx.coroutines.withContext
  * 注意: 同包名同签名扩展函数不允许在两个模块同时定义, 需从 app 端删除已下沉的扩展。
  */
 
-fun Book.getFolderNameNoCache(): String = bookCacheFolder(name, bookUrl, origin)
+fun Book.getFolderNameNoCache(): String = bookCacheFolder(name, bookUrl, origin, type)
+
+/** 本地书判定: 实体扩展与缓存清理查询共用。 */
+internal fun isLocalBook(type: Int, origin: String): Boolean =
+    if (type == 0) {
+        origin == BookType.localTag || origin.startsWith(BookType.webDavTag)
+    } else {
+        type and BookType.local > 0
+    }
 
 /** 在线书同址换源时，正文、图片、媒体和迟到的旧下载必须落在不同目录。 */
-internal fun bookCacheFolder(name: String, bookUrl: String, origin: String): String {
-    val identity = if (origin == BookType.localTag || origin.startsWith(BookType.webDavTag)) bookUrl
-    else "$bookUrl\u0000$origin"
+internal fun bookCacheFolder(name: String, bookUrl: String, origin: String, type: Int): String {
+    val identity = if (isLocalBook(type, origin)) bookUrl else "$bookUrl\u0000$origin"
     return name.replace(AppPattern.fileNameRegex, "").take(9) + MD5Utils.md5Encode16(identity)
 }
 
@@ -89,12 +96,7 @@ val BaseBook.isNotShelf: Boolean
     get() = isType(BookType.notShelf)
 
 val BaseBook.isLocal: Boolean
-    get() {
-        if (type == 0) {
-            return origin == BookType.localTag || origin.startsWith(BookType.webDavTag)
-        }
-        return isType(BookType.local)
-    }
+    get() = isLocalBook(type, origin)
 
 /**
  * 目录书: 源文件是一整个目录 (每一集是目录里的文件), 目录本身绝不随下架删除。

@@ -612,11 +612,10 @@ const startReading = async (targetIndex?: number) => {
       : await loadCatalog()
   if (!chapters || leaving) return
 
-  let index = -1
+  const savedIndex = 'durChapterIndex' in target ? target.durChapterIndex : 0
+  let index = savedIndex
   if (knownChapterUrl) {
     index = chapters.findIndex(chapter => chapter.url === knownChapterUrl)
-  } else if ('durChapterIndex' in target && chapters[target.durChapterIndex]?.url) {
-    index = target.durChapterIndex
   }
   const selectedChapter = chapters[index]
   if (!selectedChapter?.url) {
@@ -630,7 +629,7 @@ const startReading = async (targetIndex?: number) => {
   const chapterUrl = selectedChapter.url
   const previousChapterUrl = hasPrevious
     ? previous.chapterUrl
-    : ('durChapterIndex' in target ? chapters[target.durChapterIndex]?.url : undefined)
+    : chapters[savedIndex]?.url
   const previousPos = hasPrevious
     ? previous.chapterPos
     : (('durChapterPos' in target ? target.durChapterPos : 0) || 0)
@@ -687,6 +686,7 @@ onBeforeRouteLeave(async to => {
       leaving = false
       return false
     }
+    store.discardPreview(target.bookUrl, originOf(target))
   } catch (e) {
     console.error('[BookInfo] 释放临时预览失败:', e)
     toast.error(e instanceof Error && e.message ? e.message : '释放临时预览失败，请重试')

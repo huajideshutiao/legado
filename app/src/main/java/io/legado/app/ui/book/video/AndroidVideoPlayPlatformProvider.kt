@@ -639,31 +639,24 @@ internal class AndroidVideoPlayerController(
     private val _playback = MutableStateFlow(PlaybackSnapshot())
     override val playback: StateFlow<PlaybackSnapshot> = _playback.asStateFlow()
 
-    /** 已加载的 url: 页面转场会重建 RenderSurface 组合, LaunchedEffect(videoUrl.collect)
-     *  随之重启并被 StateFlow 补发同值, 守卫避免重复 setMediaItem+prepare 从头重播
-     *  (对齐桌面 startedUrl / iOS / ohos loadedUrl 模式)。[stop] 必须同步清掉它,
-     *  内存 m3u8 清单分支这里存的是清单文本 (同址去重仍用得上), 它**不是可播 URI**,
-     *  不能拿去重装媒体 —— 见 [playableUrl]。 */
-    private var loadedUrl: String? = null
-
-    /** 当前装载绑定的共享输入身份。 */
+    /**
+     * 当前已装媒体的共享输入身份 (input 引用 + mediaToken)。
+     *
+     * 渲染槽重建后 videoUrl 收集会补发同一个 AnalyzeUrlCore, [updateSource] 用它匹配
+     * 真实输入而不按 URL 去重: 同一次输入/单纯改标题 (保留 input 与 mediaToken) 不重启,
+     * 同 URL 的新输入/新请求头必须重新装载。[stop] 等卸载必须同步清掉它。
+     */
     private var loadedPlaybackIdentity: VideoPlaybackIdentity? = null
 
     /** 最后 READY 确认的 MediaItem。 */
     private var confirmedItem: MediaItem? = null
 
     /**
-     * 本次装载对应的章号; 错误回调用它与当前章号比对, 不一致 = 旧章晚到错误, 直接丢弃
-     * (否则会把"刷新"落到刚切到的新章上, 新章白多跑一轮装载)。
-     */
-    private var loadedChapterIndex: Int = -1
-
-    /**
      * 可播 URI (直链 / 本地地址); 内存 m3u8 清单分支为 null。
      *
-     * 格式重试要拿地址重建 MediaItem, 而内存分支的 [loadedUrl] 存的是清单文本, 拿去重建
-     * 必失败并坠入格式重环 —— 所以格式重试只对 [playableUrl] 非空时生效 (与 [updateSource]
-     * 的 `hasPlayableScheme()` 分流同口径)。
+     * 格式重试要拿地址重建 MediaItem, 而内存分支没有可播 URI, 拿清单文本重建必失败并坠入
+     * 格式重环 —— 所以格式重试只对 [playableUrl] 非空时生效 (与 [updateSource] 的
+     * `hasPlayableScheme()` 分流同口径)。
      */
     private var playableUrl: String? = null
 
@@ -738,18 +731,24 @@ internal class AndroidVideoPlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            // 旧章晚到错误 (装载已被切章/取消作废) 直接丢弃: 否则 retryOnPlayError 会按
-            // 新章 index 重拉, 把刚启动的新章装载取消并重跑一轮 (格式重试也可能拿新媒体验
-            // 验旧错误码)。
-            if (loadedChapterIndex != screenModel.shared.curChapterIndex.value) {
+            // 错误只归真实已装媒体: 已装输入身份须仍对应共享层当前实际输入 (标题更新保留
+            // input/mediaToken 仍匹配; 目录反转只改章序不影响归属), 且播放器当前 MediaItem
+            // 就是这次装载放进播放器的那个 mediaToken。旧装载/已被新输入取代的错误直接丢弃。
+            val loaded = loadedPlaybackIdentity ?: return
+            val current = screenModel.shared.playbackIdentity ?: return
+            if (loaded.input !== current.input || loaded.url != current.url ||
+                loaded.headers != current.headers || loaded.key != current.key ||
+                loaded.mediaToken !== current.mediaToken ||
+                player.currentMediaItem?.localConfiguration?.tag !== loaded.mediaToken
+            ) {
                 return
             }
             confirmedItem = null
             // 对齐 FongMi ExoPlayerEngine.handleError → retryFormat: jar 代理地址无扩展名,
             // progressive 首装失败后按错误码换 mimeType 重装续播; 同一格式只重一次
             // (原版同错误码会反复 setFormat 成环, 属明显缺陷不复刻, 重试仍败则走下方上报)。
-            // 换格式只对"可播 URI"成立: 内存 m3u8 分支的 [loadedUrl] 是清单文本, 拿它
-            // setMediaItem 必失败并坠入换格式环 (见 [playableUrl])。
+            // 换格式只对"可播 URI"成立: 内存 m3u8 分支的 [playableUrl] 为 null, 拿清单
+            // 文本 setMediaItem 必失败并坠入换格式环。
             val retryUrl = playableUrl
             val retryFormat = ExoPlayerHelper.retryMimeType(error.errorCode)
             if (retryUrl != null && retryFormat != null && triedFormats.add(retryFormat)) {
@@ -765,9 +764,8 @@ internal class AndroidVideoPlayerController(
                 publishPlayback()
                 return
             }
-            // 对齐 iOS handlePlayError: 先清 loadedUrl 守卫, 自动重试 (refreshChapter 重新
-            // emit 同 URL) 才能放行重载
-            loadedUrl = null
+            // 对齐 iOS handlePlayError: 先清已装身份守卫, 自动重试 (refreshChapter 重新
+            // emit 新输入) 才能放行重载
             playableUrl = null
             loadedPlaybackIdentity = null
             val retried = screenModel.shared.retryOnPlayError(
@@ -816,25 +814,29 @@ internal class AndroidVideoPlayerController(
     }
 
     fun updateSource(analyzeUrl: AnalyzeUrlCore) {
-        // 同 URL 已在播则跳过: 转场结束 RenderSurface 重新组合后 collect 补发同值,
-        // 不重复 setMediaItem (会清播放列表并把位置重置为 0)
-        if (analyzeUrl.url == loadedUrl) return
+        // 同一次输入已在播则跳过: 转场结束 RenderSurface 重建后 collect 补发同一
+        // AnalyzeUrlCore; 单纯改标题只更新 shared.playbackIdentity 的标题并保留 input/
+        // mediaToken, 不重复 setMediaItem (会清播放列表并把位置重置为 0)。
+        // 同 URL 的新输入/新请求头是新的 AnalyzeUrlCore, 必须重新装载。
         val identity = screenModel.shared.playbackIdentity?.takeIf {
             it.input === analyzeUrl && it.url == analyzeUrl.url && it.headers == analyzeUrl.headerMap
         }
+        if (loadedPlaybackIdentity?.input === analyzeUrl &&
+            loadedPlaybackIdentity?.mediaToken === identity?.mediaToken
+        ) return
+        // 上一次已有装载媒体要在覆盖 loadedPlaybackIdentity 前判定, 决定切档是否延续暂停意图
+        val hadLoadedMedia = loadedPlaybackIdentity != null
         confirmedItem = null
         loadedPlaybackIdentity = identity
         // 起播语义由共享层随地址声明 ([autoPlay]): 装载新章节恒起播 (对齐原版 refreshPlayer
         // 的 prepare + play, 上一章的暂停不得被新章继承); 手选清晰度保持用户当前暂停意图
         // (对照原版 switchResolution 的 `if (oldPlayer.isPlaying) newPlayer.play()`, 读意图位
         // playWhenReady 而非 isPlaying, 避免把缓冲中误判成无播放意图)
-        val keepPaused = !screenModel.shared.autoPlay.value && loadedUrl != null
+        val keepPaused = !screenModel.shared.autoPlay.value && hadLoadedMedia
                 && player.playbackState != Player.STATE_IDLE
                 && !player.playWhenReady
-        loadedUrl = analyzeUrl.url
         lastHeaders = analyzeUrl.headerMap
         triedFormats.clear()
-        loadedChapterIndex = screenModel.shared.curChapterIndex.value
         // 直链判定用 shared 的同一份判据 (http/https/file/content): 上一版只判 http 开头,
         // 外部投来的本地视频 (file:// 与 content://) 会掉进下面的内存 m3u8 清单分支 ——
         // 拿一条文件 URI 去建 HlsMediaSource, 观感就是进页黑屏报错。
@@ -990,7 +992,7 @@ internal class AndroidVideoPlayerController(
     /**
      * 停止并卸载当前媒体 (共享层 videoUrl 置 null = 章节重新加载中/刷新, 见
      * [VideoPlayerController.stop]): 不显式停的话切章时上一章画面与声音会一直响到新章解析完。
-     * 必须同步清 [loadedUrl] 守卫, 否则同链接重试会被当成「已在播」跳过。
+     * 必须同步清 [loadedPlaybackIdentity] 守卫, 否则同输入重试会被当成「已在播」跳过。
      *
      * 先 [Player.stop] 再 clearMediaItems, 顺序不能反: 清空播放列表在 media3 眼里等同"没有媒体
      * 可播", 会被报成 STATE_ENDED, 监听器据此当成"播完"再推进一章 (点选集播下一集、点下一章
@@ -1004,10 +1006,8 @@ internal class AndroidVideoPlayerController(
     override fun stop() {
         confirmedItem = null
         loadedPlaybackIdentity = null
-        loadedUrl = null
         playableUrl = null
         triedFormats.clear()
-        loadedChapterIndex = -1
         player.stop()
         player.clearMediaItems()
         publishPlayback()
@@ -1018,10 +1018,10 @@ internal class AndroidVideoPlayerController(
      * [VideoPlayerController.reload])。
      *
      * 不靠重发 StateFlow: 渲染层订阅的就是这条地址, 同值不发射、collect 也不会重跑。
-     * 这里复用 [stop] (清 [loadedUrl] 守卫 + 卸媒体), 再用**同一个** AnalyzeUrlCore 重走
+     * 这里复用 [stop] (清 [loadedPlaybackIdentity] 守卫 + 卸媒体), 再用**同一个** AnalyzeUrlCore 重走
      * [updateSource]: 直链与内存 m3u8 两条分支按原地址形态自然分流, 起播位置仍读
      * startPositionMs (ScreenModel 在 reload 前已写好续播点)。
-     * 守卫不清的话 [updateSource] 第一行的同址判定会把重试直接吃成空操作。
+     * 守卫不清的话 [updateSource] 第一行的同输入判定会把重试直接吃成空操作。
      */
     override fun reload() {
         val source = screenModel.shared.videoUrl.value

@@ -18,7 +18,6 @@ import io.legado.app.help.writeTextAtomically
 import io.legado.app.utils.ArchiveUtils
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.SvgUtils
-import io.legado.app.utils.exists
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.getFile
 import io.legado.app.utils.isContentScheme
@@ -270,17 +269,10 @@ object BookHelp {
     }
 
     /**
-     * 检测该章节是否下载
+     * 检测该章节是否已缓存, 委托 [AndroidBookStorage.hasContent] 统一判定。
      */
     fun hasContent(book: Book, bookChapter: BookChapter): Boolean {
-        if (BookHelpShared.shouldSkipHasContent(book, bookChapter)) {
-            return true
-        }
-        return downloadDir.exists(
-            cacheFolderName,
-            book.getFolderName(),
-            bookChapter.getFileName()
-        ) || BookHelpShared.hasChapterMediaCache(book, bookChapter)
+        return AndroidBookStorage.hasContent(book, bookChapter)
     }
 
     internal fun checkImage(bytes: ByteArray): Boolean {

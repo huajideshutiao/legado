@@ -13,7 +13,7 @@ import okio.IOException
  * [BookStorage] iOS/鸿蒙 (Native target) 共用真实实现 (基于 [kotlin.io.File])。
  *
  * # 共用原因
- * iOS 与鸿蒙两端 BookStorage 主体逻辑完全一致 (章节缓存 I/O: saveText/getContent/hasContent/
+ * iOS 与鸿蒙两端 BookStorage 主体逻辑完全一致 (章节缓存 I/O: saveText/
  * delContent/clearCache/updateCacheFolder/clearInvalidCache), 仅 iOS 端原用 NSFileManager + NSData,
  * 鸿蒙端用 kotlin.io.File; Kotlin/Native 在 iOS/linuxArm64 (鸿蒙) 上均支持 [kotlin.io.File],
  * 故统一改为 [kotlin.io.File] 实现下沉到 nativeMain 共用,
@@ -28,8 +28,6 @@ import okio.IOException
  * # 行为清单
  * - [saveText]: [File.mkdirs] + [io.legado.app.help.writeTextAtomically] (同目录临时件 + 改名
  *   就位; 阅读页与写入并发整读同一章节文件, 不能让读方拿到半截正文)
- * - [getContent]: [File.readText] (UTF-8) + 空字符串视为无内容
- * - [hasContent]: [File.exists]
  * - [delContent]/[clearCache]: [File.deleteRecursively] (递归删除整本书缓存目录)
  * - [getChapterFiles]: [File.listFiles] + 过滤普通文件 (排除子目录)
  * - [updateCacheFolder]: [File.renameTo] 查返回值, 失败时原目录原地不动并如实记日志
@@ -45,6 +43,7 @@ class NativeBookStorage(
     override fun getFolderName(book: Book): String = book.getFolderName()
 
     override fun getChapterFiles(book: Book): List<String> {
+        if (BookHelpShared.shouldSkipChapterFiles(book)) return emptyList()
         val bookDir = resolveBookDir(book)
         val dir = File(bookDir)
         if (!dir.exists()) return emptyList()
@@ -102,13 +101,6 @@ class NativeBookStorage(
         }
     }
 
-    override fun getContent(book: Book, chapter: BookChapter): String? {
-        val file = File(resolveChapterFile(book, chapter))
-        // 不存在 = null 未命中; 真实读取错误原样抛出, 不吞成未命中
-        if (!file.exists()) return null
-        return file.readText().ifEmpty { null }
-    }
-
     override fun delContent(book: Book) {
         val bookDir = File(resolveBookDir(book))
         if (bookDir.exists()) {
@@ -120,11 +112,6 @@ class NativeBookStorage(
     override fun delContent(book: Book, chapter: BookChapter) {
         // 删除单个章节缓存 (正文 + 线上音视频书的媒体本体与歌词)
         BookHelpShared.delChapterCache(book, chapter)
-    }
-
-    override fun hasContent(book: Book, chapter: BookChapter): Boolean {
-        return File(resolveChapterFile(book, chapter)).exists() ||
-            BookHelpShared.hasChapterMediaCache(book, chapter)
     }
 
     override fun clearCache() {
