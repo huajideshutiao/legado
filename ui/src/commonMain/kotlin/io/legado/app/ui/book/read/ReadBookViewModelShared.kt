@@ -845,25 +845,80 @@ class ReadBookViewModelShared(
     }
 
     /**
-     * 更新章节标题并落库 (对照原版 ContentEditDialog.editTitle:
-     * `bookChapterDao.update(chapter)` + `ReadBook.loadContent(resetPageOffset = false)`)。
-     *
-     * 同步替换内存目录项 (StateFlow 换新列表实例触发重组), 使菜单/目录立即显示新标题;
-     * 然后按当前进度重载正文 (标题变化影响页内显示标题)。
+     * 改题与保存正文共用的写入准入和书址锁:
+     * - 在线未入架试读不改正式缓存/目录, 提示先入架;
+     * - 本地未入架仅正文保存沿用原章对象写本地缓存, 不因无正式目录失能;
+     * - 正式书在书址锁内经 [BookHelpShared.shelfChapter] 按来源/书址/章址核验并取数据库最新章;
+     * - 缺失给出现有变更提示, 异常走失败提示, 取消继续传播。
+     * 锁内只执行 DAO/磁盘写入，保存通知由调用方在锁外发布。
      */
-    fun renameChapter(index: Int, newTitle: String) {
-        val book = readBook.book.value ?: return
-        scope.launch {
-            val chapterDao = AppDbProviders.get().bookChapterDao
-            val chapter = chapterDao.getChapter(book.bookUrl, index) ?: return@launch
-            chapter.title = newTitle
-            chapterDao.update(chapter)
-            // 内存目录同步替换 (data class 新实例, 不影响其他字段引用)
-            readBook.chapterListValue = readBook.chapterListValue?.map { c ->
-                if (c.index == index) chapter else c
+    private suspend fun writeChapter(
+        book: Book,
+        chapter: BookChapter,
+        failureMessage: String,
+        block: suspend (BookChapter) -> Unit,
+    ): BookChapter? {
+        if (book.isNotShelf && !book.isLocal) {
+            withContext(mainDispatcher) { Toasters.get().toast("请先把书籍加入书架") }
+            return null
+        }
+        return try {
+            val current = BookSessionStore.withCatalogWrite(book.bookUrl) {
+                val current = if (book.isNotShelf) {
+                    chapter
+                } else {
+                    BookHelpShared.shelfChapter(book, chapter) ?: return@withCatalogWrite null
+                }
+                currentCoroutineContext().ensureActive()
+                block(current)
+                current
             }
-            ReadBookEvents.postMenuRefresh()
-            loadGuard.launch(index) { loadContent(index) }
+            if (current == null) {
+                withContext(mainDispatcher) { Toasters.get().toast("书籍来源或章节已变更") }
+            }
+            current
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("$failureMessage\n${e.message}", e, true)
+            null
+        }
+    }
+
+    /**
+     * 更新章节标题并落库 (对照原版 ContentEditDialog.editTitle)。
+     *
+     * 人工改题入口仅在架书；正式书经 [writeChapter] 在同一书址锁内核验并按章址单列更新；先写标题，再以事务
+     * 最后一步同步改名已存在的正文缓存，失败抛错回滚标题。目录刷新复用 Room 观察既有链路；
+     * 提交成功后主线程回调最新章副本，失败不回调。
+     */
+    fun renameChapter(
+        book: Book,
+        chapter: BookChapter,
+        newTitle: String,
+        onSuccess: (BookChapter) -> Unit,
+    ) {
+        scope.launch(IoDispatcher) {
+            val saved = writeChapter(book, chapter, "修改章节标题失败") { current ->
+                val oldFileName = current.getFileName()
+                val renamed = current.copy(title = newTitle)
+                val newFileName = renamed.getFileName()
+                val storage = BookStorageProviders.get()
+                val renameCache = oldFileName != newFileName &&
+                    storage.hasCacheFile(book, oldFileName)
+                val db = AppDbProviders.get()
+                db.runInTransactionSuspending {
+                    db.bookChapterDao.upTitle(book.bookUrl, current.url, newTitle)
+                    if (renameCache &&
+                        !storage.renameCacheFile(book, oldFileName, newFileName)
+                    ) {
+                        error("章节缓存文件重命名失败")
+                    }
+                }
+            } ?: return@launch
+            // data class copy 不会带出类体惰性 titleMD5，后续按新标题重新计算文件名。
+            val renamed = saved.copy(title = newTitle)
+            withContext(mainDispatcher) { onSuccess(renamed) }
         }
     }
 
@@ -2765,22 +2820,57 @@ class ReadBookViewModelShared(
     }
 
     /**
-     * 保存章节正文 (对照 app 端 ReadBookViewModel.saveContent)。
+     * 保存指定章节正文 (对照 app 端 ReadBookViewModel.saveContent)。
      *
-     * 取当前章 BookChapter, 调 [BookHelpShared.saveContent] 落盘 + 发 EventBus 事件,
-     * 然后清缓存重载当前章 (resetPageOffset=false 保留进度)。
+     * 经 [writeChapter] 统一准入与书址锁, 以锁内确认的最新章落盘；通知由本方法在锁外发布。
+     * 仅当仍停留同一书源同一章阅读时重载当前章，保留章内位置且不跳回已切走的旧章。
      */
-    fun saveContent(book: Book, content: String) {
-        scope.launch {
-            val durIndex = readBook.durChapterIndex.value
-            val chapter = resolveChapter(book, durIndex, readBook.chapterList.value)
-                ?: return@launch
-            BookHelpShared.saveContent(book, chapter, content)
-            // 清当前章已处理内容缓存 + 重载 (对照 app 端 ReadBook.loadContent(durChapterIndex, resetPageOffset=false), 保偏移)
-            processedContentCache.remove(durIndex)
-            readBook.clearTextChapter()
-            loadGuard.launch(durIndex) { loadContent(durIndex) }
+    fun saveContent(book: Book, chapter: BookChapter, content: String) {
+        scope.launch(IoDispatcher) {
+            val saved = writeChapter(book, chapter, "保存正文失败") { current ->
+                BookStorageProviders.get().saveText(book, current, content)
+            } ?: return@launch
+            BookHelpShared.notifyContentSaved(book, saved)
+            withContext(mainDispatcher) { reloadChapter(book, saved) }
         }
+    }
+
+    /**
+     * 编辑保存/重置后处理目标章: 同书同源且目录仍有目标章址时，先移除该章已处理缓存并只清
+     * 它占用的滑窗槽；当前章保持活动章校验后按原位置重载，邻章只在已有登记装载时替换，
+     * 远章只失效处理缓存；清槽后门外刷新页面流，覆盖回翻取到已清章节。
+     */
+    fun reloadChapter(book: Book, chapter: BookChapter) {
+        val start = readBook.progressState {
+            val currentBook = readBook.book.value ?: return@progressState null
+            if (currentBook.bookUrl != book.bookUrl || currentBook.origin != book.origin) {
+                return@progressState null
+            }
+            val chapterList = readBook.chapterList.value
+            val targetIndex = chapterList.indexOfFirst {
+                it.bookUrl == book.bookUrl && it.url == chapter.url
+            }
+            if (targetIndex < 0) return@progressState null
+            val offset = targetIndex - readBook.durChapterIndex.value
+            if (offset == 0 && readBook.activeChapterUrl != chapter.url) {
+                return@progressState null
+            }
+            processedContentCache.remove(targetIndex)
+            if (offset !in -1..1) return@progressState null
+            readBook.updateTextChapter(offset, null)
+            val launch = if (offset == 0 || loadGuard.currentJob(targetIndex) != null) {
+                loadGuard.register(targetIndex) {
+                    loadContent(targetIndex, expectedChapterUrl = chapter.url)
+                }
+            } else {
+                null
+            }
+            {
+                syncPageFlows()
+                launch?.invoke()
+            }
+        } ?: return
+        start()
     }
 
     /**

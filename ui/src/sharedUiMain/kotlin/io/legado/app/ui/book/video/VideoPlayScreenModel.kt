@@ -5,7 +5,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.Bookmark
@@ -506,20 +505,15 @@ class VideoPlayScreenModel : ScreenModel {
         ) { index, size, loadState, publishedChapters ->
             // 返回增量合并函数交给 update{} 原子完成: scope 是线程池, 本收集器与下面的
             // 分辨率收集器、UI 线程直写并发操作同一个 _state, 非原子读改写会整字段丢更新
-            // 共享回显只合入属于当前内容代的值 (旧代 book/目录不得抢回 B 的标题/目录)
+            // 共享回显只合入属于当前内容代的值 (旧代目录不得抢回)
             val published = shared.isCurrentContentPublished
             val chapters = if (published) publishedChapters else emptyList()
-            // 装载对账后以库里那本为准刷新书名/在架态 (路由快照的 type 位不可信);
-            // null (已清空/尚未装载) 时保留调用方已发布的值
-            val loaded = if (published) shared.curBook else null
             val merge: (VideoPlayUiState) -> VideoPlayUiState = { cur ->
                 cur.copy(
                     curChapterIndex = index,
                     chapterSize = size,
                     loadState = loadState,
                     chapters = chapters,
-                    bookName = loaded?.name ?: cur.bookName,
-                    inShelf = loaded?.let { !it.isNotShelf } ?: cur.inShelf,
                 )
             }
             merge
@@ -549,20 +543,27 @@ class VideoPlayScreenModel : ScreenModel {
 
         // 内容切换由 Session 状态驱动: 旧媒体在接纳前退休, 回调只卸平台媒体与业务回显。
         shared.onSessionContentSwitched = { clearForContentSwitch(null) }
-        // 引擎按 Session 发布已接纳书籍; 换源等内部转绑不重新点路由, 以该发布同步接纳身份。
+        // 引擎按 Session 发布已接纳书籍; 换源等内部转绑不重新点路由, 以该发布同步接纳身份与显示。
         scope.launch {
             shared.acceptedBookRef.collect { ref ->
                 if (ref == null) return@collect
                 if (acceptedTarget is VideoPlayTarget.Direct) return@collect
                 val target = VideoPlayTarget.FromBook(ref)
+                val book = ref.asBook()
                 val identity = identityOf(target)
                 if (acceptedIdentity?.sameContent(identity) == true) {
                     acceptedTarget = target
-                    return@collect
+                } else {
+                    shared.progressGate().withLockBlocking {
+                        acceptedTarget = target
+                        acceptedIdentity = identity
+                    }
                 }
-                shared.progressGate().withLockBlocking {
-                    acceptedTarget = target
-                    acceptedIdentity = identity
+                _state.update {
+                    it.copy(
+                        bookName = book.name,
+                        inShelf = !book.isNotShelf,
+                    )
                 }
             }
         }
@@ -1112,27 +1113,6 @@ class VideoPlayScreenModel : ScreenModel {
             chapterName = shared.curChapterTitle.value,
         ) ?: return
         _state.update { it.copy(pendingBookmark = bookmark) }
-    }
-
-    /**
-     * 从书籍详情返回: 只同步新书名与在架状态。
-     *
-     * 不重装书源、不切章、不重置进度 —— 那会把正在播的内容与位置一起丢掉。
-     */
-    fun onBookInfoReturned() {
-        val book = shared.curBook ?: return
-        val epoch = shared.contentEpoch
-        scope.launch {
-            val dbBook = AppDbProviders.get().bookDao.getBook(book.bookUrl)
-            // 查库期间可能已换目标或退出: 旧结果不得改新页面
-            if (shared.contentEpoch != epoch || shared.curBook !== book) return@launch
-            if (dbBook != null) {
-                book.name = dbBook.name
-                book.type = dbBook.type
-            }
-            if (!shared.updateBookTitleOnly(book, epoch)) return@launch
-            _state.update { it.copy(bookName = book.name, inShelf = dbBook != null) }
-        }
     }
 
     /** 清除待编辑书签 (Route 端 BookmarkDialog 关闭后调用) */

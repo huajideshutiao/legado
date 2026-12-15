@@ -427,8 +427,8 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         hasRefreshedOnPlayError = false
         ReadTimeRecorder.end(ReadTimeRecorder.Source.AUDIO)
         stopPlay()
-        // 起播失败后没有在播/暂停的媒体: 不把内容绑定永久留给无媒体的会话
-        // (下次按键经 ensurePlaybackBinding 重新接通)
+        // 起播失败后没有在播/暂停的媒体: 页面仍绑定同书时由页面寿命保留目录与观察,
+        // 其余入口按原逻辑解绑 (下次按键经 ensurePlaybackBinding 重新接通)
         AudioPlayShared.releasePlayback(this)
         host.onHostStopRequest()
     }

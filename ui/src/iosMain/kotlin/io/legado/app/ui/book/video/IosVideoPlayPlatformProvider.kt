@@ -541,8 +541,9 @@ class IosVideoPlayerController(
         val realHeaders = headers.filterKeys { key -> key != cookieJarHeader }
         if (url == loadedUrl && realHeaders == loadedHeaders) return
         // 起播语义由共享层随地址声明 ([autoPlay]): 装载新章节恒起播 (上一章的暂停不得被
-        // 新章继承); 手选清晰度保持用户当前暂停意图
-        val keepPlaying = screenModel.shared.autoPlay.value || loadedUrl == null || playWhenReady
+        // 新章继承); 手选清晰度保持用户当前暂停意图。接纳时只把意图落一次到
+        // [playWhenReady], 卸载旧媒体不清它; 异步副本完成时直接沿用期间用户可能改写的值。
+        playWhenReady = screenModel.shared.autoPlay.value || loadedUrl == null || playWhenReady
         loadedUrl = url
         loadedHeaders = realHeaders
         // 先卸上一件媒体 (保留 AVPlayer 本体: 渲染面绑的是实例引用, 换源不换实例可避开
@@ -571,7 +572,7 @@ class IosVideoPlayerController(
                 return
             }
         }
-        loadMedia(url, realHeaders, keepPlaying)
+        loadMedia(url, realHeaders)
     }
 
     /**
@@ -579,12 +580,12 @@ class IosVideoPlayerController(
      *
      * 沙盒外文件副本只把副本地址传到这里供 AVPlayer 读取；[loadedUrl]/[loadedHeaders]
      * 始终保留共享层发布的原地址与有效请求头，[playbackPositionFor] 按原址核对归属。
+     * 是否起播直接读目前的 [playWhenReady] (副本复制期间可被暂停改写，不得在此重算覆盖)。
      * 起播恢复点必须在注册观察器之前写入：缓存命中时 KVO 初始回调会同步 onReady。
      */
     private fun loadMedia(
         address: String,
         headers: Map<String, String>,
-        keepPlaying: Boolean,
     ) {
         val nsUrl = NSURL.URLWithString(address.canonicalizeUri()) ?: run {
             handlePlayError("视频地址不可用")
@@ -613,7 +614,7 @@ class IosVideoPlayerController(
         registerEndObserver(newItem)
         registerBufferingObserver(newItem)
         registerStatusObserver(newItem)
-        if (keepPlaying) startPlayback()
+        if (playWhenReady) startPlayback()
         publishPlayback()
     }
 
@@ -644,11 +645,9 @@ class IosVideoPlayerController(
                 val previous = stableCopyPath
                 stableCopyPath = localPath
                 previous?.let { runCatching { FileSystem.SYSTEM.delete(it.toPath()) } }
-                // 暂停意图按副本就绪时用户当前意图重算 (copy 期间用户可暂停/恢复)
-                val keepPlaying = screenModel.shared.autoPlay.value ||
-                    loadedUrl == null || playWhenReady
-                // 副本地址只交给 AVPlayer 读取; loadedUrl/loadedHeaders 仍是共享层原址与有效请求头
-                loadMedia("file://$localPath", headers, keepPlaying)
+                // 副本地址只交给 AVPlayer 读取; loadedUrl/loadedHeaders 仍是共享层原址与有效请求头。
+                // 是否起播由 loadMedia 直接读当前的 playWhenReady (复制期间的 pause 已落下)。
+                loadMedia("file://$localPath", headers)
             } catch (e: CancellationException) {
                 copiedPath?.takeIf { it != stableCopyPath }?.let {
                     runCatching { FileSystem.SYSTEM.delete(it.toPath()) }
@@ -962,7 +961,7 @@ class IosVideoPlayerController(
         }
     }
 
-    /** 卸载当前 item 与观察器 (不清 loadedUrl: 由调用方按语义决定; 也不销毁 AVPlayer 本体) */
+    /** 卸载当前 item 与观察器 (不清 loadedUrl / playWhenReady: 由调用方按语义决定; 也不销毁 AVPlayer 本体) */
     private fun unloadMedia() {
         statusObserver?.dispose()
         statusObserver = null

@@ -250,16 +250,18 @@ fun TocContent(
         screenModel.bind(modelBookRef)
     }
 
-    // 对照 Activity.observeLiveBus: SAVE_CONTENT 事件触发 cacheFileNames 增量更新
-    LaunchedEffect(Unit) {
+    // 对照 Activity.observeLiveBus: SAVE_CONTENT 事件触发 cacheFileNames 增量更新。
+    // 模型按书址来源重建, 监听随模型一起换; 只认已接纳正式书 (在架) 的身份与章址, 拒旧来源/试读。
+    LaunchedEffect(screenModel) {
         FlowBus.with(EventBus.SAVE_CONTENT).collect { event ->
             (event as? Pair<*, *>)?.let { (savedBook, chapter) ->
                 val bookTyped = savedBook as? Book ?: return@let
                 val chapterTyped = chapter as? BookChapter ?: return@let
                 val currentState = BookSessionStore.current(screenModel)?.current ?: return@let
+                if (!currentState.inBookshelf) return@let
                 if (BookContentKey(bookTyped.bookUrl, bookTyped.origin) != currentState.key) return@let
-                val currentChapter = currentState.chapters.getOrNull(chapterTyped.index)
-                if (currentChapter != null && currentChapter.url != chapterTyped.url) return@let
+                val currentChapter = currentState.chapters.getOrNull(chapterTyped.index) ?: return@let
+                if (currentChapter.url != chapterTyped.url) return@let
                 screenModel.dispatch(TocUiEvent.AddCacheFile(chapterTyped.getFileName()))
             }
         }

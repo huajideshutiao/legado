@@ -128,11 +128,10 @@ fun ContentEditDialog(
     val editText = stringResource(Res.string.edit)
     val loadErrorText = stringResource(Res.string.loading_error)
 
-    // 标题本地 state: 重命名成功后由回调更新, chapterName 参数变化 (外部重载) 时重新同步
-    var titleState by remember(chapterName) { mutableStateOf(chapterName) }
     // 标题编辑子对话框开关 (原版 titleBar.toolbar 点击 → alert 编辑标题)
     var showTitleEdit by remember { mutableStateOf(false) }
-    var titleEditState by remember { mutableStateOf(titleState) }
+    // 标题输入初值取当前传入标题，每次点击标题时重新初始化
+    var titleEditState by remember { mutableStateOf(chapterName) }
 
     // 本地编辑 state: content 参数变化时 (如 reset 后调用方更新 content) 重新初始化
     var contentState by remember(content) { mutableStateOf(content) }
@@ -217,10 +216,10 @@ fun ContentEditDialog(
     AppDialogScaffold(
         // 返回箭头/外部点击/系统返回直接关闭不保存 (2026-08 变更: 原 onCancel 自动保存改为关闭不保存)
         onDismissRequest = { onDismiss() },
-        title = titleState,
+        title = chapterName,
         titleClickable = onRenameChapter != null,
         onTitleClick = {
-            titleEditState = titleState
+            titleEditState = chapterName
             showTitleEdit = true
         },
         titleActions = {
@@ -251,7 +250,7 @@ fun ContentEditDialog(
                         onClick = {
                             dismissMenu()
                             // 与 app 端 sendToClip("$title\n${contentView?.text}") 等价
-                            clipTextSink("$titleState\n$contentState")
+                            clipTextSink("$chapterName\n$contentState")
                             Toasters.get().toast(copySuccessText)
                         },
                     ) {
@@ -311,7 +310,6 @@ fun ContentEditDialog(
                 Spacer(Modifier.weight(1f))
                 AppTextButton(text = okText) {
                     showTitleEdit = false
-                    titleState = titleEditState
                     onRenameChapter(titleEditState)
                 }
             },

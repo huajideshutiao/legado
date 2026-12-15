@@ -731,15 +731,12 @@ internal class AndroidVideoPlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            // 错误只归真实已装媒体: 已装输入身份须仍对应共享层当前实际输入 (标题更新保留
-            // input/mediaToken 仍匹配; 目录反转只改章序不影响归属), 且播放器当前 MediaItem
-            // 就是这次装载放进播放器的那个 mediaToken。旧装载/已被新输入取代的错误直接丢弃。
-            val loaded = loadedPlaybackIdentity ?: return
-            val current = screenModel.shared.playbackIdentity ?: return
-            if (loaded.input !== current.input || loaded.url != current.url ||
-                loaded.headers != current.headers || loaded.key != current.key ||
-                loaded.mediaToken !== current.mediaToken ||
-                player.currentMediaItem?.localConfiguration?.tag !== loaded.mediaToken
+            // 错误只归真实已装媒体: 已装身份的非空 mediaToken、共享当前标记与播放器当前
+            // MediaItem tag 三者一致 (标题更新保留该标记; 目录反转只改章序不影响归属)。
+            // 任一不一致说明错误不属于当前已装媒体, 直接丢弃。
+            val loadedMediaToken = loadedPlaybackIdentity?.mediaToken ?: return
+            if (screenModel.shared.playbackIdentity?.mediaToken !== loadedMediaToken ||
+                player.currentMediaItem?.localConfiguration?.tag !== loadedMediaToken
             ) {
                 return
             }
@@ -756,8 +753,7 @@ internal class AndroidVideoPlayerController(
                 // (对照 [updateSource] 的 keepPaused 口径; 出错进 IDLE 也不清意图位)
                 val keepPaused = !player.playWhenReady
                 val retryPositionMs = player.currentPosition.coerceAtLeast(0L)
-                val retryMediaToken = player.currentMediaItem?.localConfiguration?.tag
-                setPlayableMedia(retryUrl, lastHeaders, retryFormat, retryMediaToken)
+                setPlayableMedia(retryUrl, lastHeaders, retryFormat, loadedMediaToken)
                 player.prepare()
                 if (retryPositionMs > 0L) player.seekTo(retryPositionMs)
                 if (!keepPaused) player.play()

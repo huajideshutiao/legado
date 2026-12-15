@@ -22,6 +22,7 @@ import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
+import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
@@ -565,29 +566,37 @@ class ReaderScreenModel(
      * 正文不含章节标题, 标题由标题栏展示)。内容编辑对话框与桌面端文字选择对话框共用,
      * 替代误用当前页文本 (curTextPage) 作为整章正文的问题。
      *
-     * @param reset true 时先删缓存并重新拉取 (在线书走 WebBook.getContentAwait), 再读取处理
-     *   (对照原版 menu_reset 语义: delContent + 重拉 + 读新缓存)。
+     * @param reset true 时在线正式书经 [BookHelpShared.getContentAwait] 在书址锁内核验后删旧缓存并重拉,
+     *   本地书清缓存后重读原文件; 缺源时不删已保存内容。
      */
     suspend fun loadChapterFullText(reset: Boolean = false): String? {
         val book = viewModel.book.value ?: return null
         val chapter = currentChapter ?: return null
-        // 缓存删除/读取 + ContentProcessor 处理均含同步文件 IO, 必须切 IO 线程
-        // (对照原版 ContentEditViewModel.initContent 在 Coroutine.async(IO) 中执行)
-        return withContext(IoDispatcher) {
-            if (reset) {
-                BookStorageProviders.get().delContent(book, chapter)
-                if (!book.isLocal) {
-                    val source = viewModel.bookSource.value
-                    if (source != null) {
-                        WebBook.getContentAwait(source, book, chapter)
-                    }
-                }
-            }
-            val raw = BookHelpShared.getContent(book, chapter) ?: return@withContext null
-            ContentProcessorProviders.get()
-                .getContent(book, chapter, raw, includeTitle = false, useReplace = true)
-                .toString()
+        return loadChapterFullText(book, chapter, reset)
+    }
+
+    /** 按弹窗打开时固定的书/章加载全文，不回读当前阅读目标。 */
+    suspend fun loadChapterFullText(
+        book: Book,
+        chapter: BookChapter,
+        reset: Boolean = false,
+    ): String? = withContext(IoDispatcher) {
+        val refreshed = if (!reset) {
+            null
+        } else if (book.isLocal) {
+            // 本地书无远端来源：清章节缓存后由 getContent 重读原文件 (EPUB 成功后重写缓存)
+            BookStorageProviders.get().delContent(book, chapter)
+            null
+        } else {
+            val source = SourceHelp.sourceFor(book) ?: error("书源不存在")
+            // 现有书址锁内核验目标章后再删旧缓存并重拉, 已保存内容随 WebBook 成功结果重写
+            BookHelpShared.getContentAwait(source, book, chapter, refresh = true)
         }
+        val raw = refreshed ?: BookHelpShared.getContent(book, chapter)
+            ?: return@withContext null
+        ContentProcessorProviders.get()
+            .getContent(book, chapter, raw, includeTitle = false, useReplace = true)
+            .toString()
     }
 
     /** 书源登录入口是否可见 (对照原版 ReadMenu: menu_login.isVisible = hasLogin) */

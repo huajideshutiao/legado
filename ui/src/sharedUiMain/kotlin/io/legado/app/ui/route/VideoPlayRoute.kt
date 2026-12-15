@@ -180,16 +180,11 @@ fun VideoPlayRoute(
                 }
 
                 RouteResults.BOOK_INFO -> {
-                    // 书籍详情返回: 按回传 payload 分流 (对照原版 bookInfoResult 的 RESULT_DELETED
-                    // 分支, 也与 ReaderRoute / MangaReaderRoute 同口径)。
-                    // 上一版忽略 payload、改查 `bookDao.getBook(bookUrl) != null` 当“在架”判据:
-                    // 从搜索/发现打开的视频书 (BookRef.Search, 不入 books 表) 本就不在库,
-                    // 于是“点标题进详情 → 返回”会把视频页自己 pop 关掉。
+                    // 详情删除结果透传 (对照原版 bookInfoResult 的 RESULT_DELETED 分支,
+                    // 与 ReaderRoute / MangaReaderRoute 同口径); 普通返回的元数据由
+                    // acceptedBookRef 与 Session 观察统一同步。
                     if (result.payload is RouteResultPayload.Deleted) {
                         navigator.pop(RouteResultPayload.Deleted)
-                    } else {
-                        // 只同步新书名与在架状态: 重装源/切章/重置进度会把正在播的内容丢掉
-                        screenModel.onBookInfoReturned()
                     }
                 }
             }

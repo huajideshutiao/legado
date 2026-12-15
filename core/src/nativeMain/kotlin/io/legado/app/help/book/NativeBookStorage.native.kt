@@ -99,6 +99,7 @@ class NativeBookStorage(
         if (!writeTextAtomically(path, text)) {
             throw IOException("章节正文写入失败: $path")
         }
+        BookHelpShared.upWordCount(book, chapter, text)
     }
 
     override fun delContent(book: Book) {

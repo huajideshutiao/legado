@@ -6,6 +6,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.readSimulating
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.config.AppConfigProviders
@@ -102,6 +103,9 @@ class TocScreenModel(
         // 旧标题批次可能在后台算完才回主线程: 重绑时先撤, 不让它把旧书标题写进新目录
         displayTitleJob?.cancel()
         displayTitleJob = null
+        // 缓存名按接纳后的实际书扫, 路由种子不能定归属: 先撤旧扫描任务
+        cacheFileJob?.cancel()
+        cacheFileJob = null
         collapseInitialized = false
         displayTitles.clear()
         // 展示使用隔离副本: 展示端读取 config 等惰性字段只写副本, 不写 Session 发布的共享书
@@ -124,10 +128,9 @@ class TocScreenModel(
                 isLocalBook = initialBook.isLocal,
             )
         }
-        session = BookSessionStore.bind(this, ref)
-        initCacheFileNames(initialBook)
+        val current = BookSessionStore.bind(this, ref)
+        session = current
         upBookmarks()
-        val current = session ?: return
         sessionJob = scope.launch {
             current.state.collect { sessionState -> applySessionState(sessionState) }
         }
@@ -163,13 +166,15 @@ class TocScreenModel(
             collapseInitialized = false
             displayTitles.clear()
         }
+        // 完整目录初次出现 (含重绑/换书后重置) 即缓存归属的起点, 复用折叠初始化同一判定
+        val firstFull = full.isNotEmpty() && !collapseInitialized
 
         val shown = displayedChapters(full, book, previous.searchKey)
         var collapsed = previous.collapsedVolumes
         var chapterScroll = previous.chapterScroll
         var displayTitleMap = previous.displayTitleMap
         val chaptersChanged = newBook || full != previous.fullChapters || shown != previous.chapters
-        if (full.isNotEmpty() && !collapseInitialized) {
+        if (firstFull) {
             collapsed = defaultCollapsedVolumes(shown, book.durChapterIndex)
             val display = buildChapterDisplayList(shown, collapsed)
             var scrollPos = 0
@@ -184,6 +189,14 @@ class TocScreenModel(
             displayTitles.clear()
             displayTitleMap = emptyMap()
         }
+        // 缓存名归属只随接纳书变: 完整目录到达后, 首次/换书源/改名/本地类型或在架资格变化才重扫。
+        // 普通进度与搜索不改这些字段, 不重扫也不按进度算缓存目录; 目录未到前只清结果不扫。
+        val cacheRebound = full.isNotEmpty() && (
+            firstFull ||
+                oldBook?.name != book.name ||
+                oldBook?.isLocal != book.isLocal ||
+                oldBook?.isNotShelf != book.isNotShelf
+            )
         _state.update {
             it.copy(
                 book = book,
@@ -194,7 +207,13 @@ class TocScreenModel(
                 displayTitleMap = displayTitleMap,
                 chapterScroll = chapterScroll,
                 isLocalBook = book.isLocal,
+                // 归属变化时同次清空旧缓存名, 扫描期间 SAVE_CONTENT 增量可安全并入
+                cacheFileNames = if (cacheRebound) emptySet() else it.cacheFileNames,
             )
+        }
+        // 归属变化都过一遍扫描入口: 正式在线书才真正启动, 试读/本地书在此撤旧任务
+        if (cacheRebound) {
+            initCacheFileNames(book)
         }
         if (chaptersChanged) {
             upDisplayTitles(chapterScroll.pos)
@@ -301,11 +320,15 @@ class TocScreenModel(
     }
 
     /**
-     * 扫描缓存文件名: 取消旧任务避免回填; 同一绑定期间由 SAVE_CONTENT 追加的
-     * 缓存名与本次扫描结果合并, 不覆盖新值; 换书由 [bind] 清空后重扫。
+     * 同步缓存名归属: 先撤旧扫描 (换试读/本地书也要撤), 再按是否正式在线决定是否启动。
+     * 正式在线书的扫描结果与同一绑定期间 SAVE_CONTENT 的增量合并, 不覆盖新值;
+     * 归属变化由 [applySessionState] 在同次状态更新清空旧名后调用。
      */
     private fun initCacheFileNames(book: Book) {
         cacheFileJob?.cancel()
+        cacheFileJob = null
+        // 本地书/卷头恒可读, 试读无持久缓存: 两者只需撤旧任务, 不扫
+        if (book.isLocal || book.isNotShelf) return
         val scanBook = book.sessionCopy()
         cacheFileJob = scope.launch {
             val names = withContext(IoDispatcher) { getChapterFiles(scanBook) }
@@ -364,7 +387,6 @@ class TocScreenModel(
         return try {
             current.applyTocRule(tocUrl, splitLongChapter)
             val accepted = current.state.value.book
-            initCacheFileNames(accepted)
             upBookmarks()
             accepted
         } catch (e: CancellationException) {

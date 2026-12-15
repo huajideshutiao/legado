@@ -51,7 +51,7 @@ internal val Book.isOnlineTrial: Boolean
  */
 object BookHelpShared {
     /** 必须在书址锁内调用。临时阅读不能借用刚刚入架或其他来源的章节。 */
-    private suspend fun shelfChapter(book: Book, chapter: BookChapter): BookChapter? {
+    suspend fun shelfChapter(book: Book, chapter: BookChapter): BookChapter? {
         if (book.isNotShelf || chapter.bookUrl != book.bookUrl) return null
         return AppDbProviders.get().bookChapterDao.getShelfChapters(
             book.bookUrl, book.origin, chapter.index, chapter.index,
@@ -330,11 +330,16 @@ object BookHelpShared {
         }
     }
 
+    /** 正文落盘后的既有保存通知；调用方持书址锁时不得调用。 */
+    fun notifyContentSaved(book: Book, chapter: BookChapter) {
+        val storage = BookStorageProviders.get()
+        if (storage.hasContent(book, chapter)) postEvent(EventBus.SAVE_CONTENT, Pair(book, chapter))
+    }
+
     /** 保存章节正文并通知阅读页 (对照 app 端 `BookHelp.saveContent`)。 */
     fun saveContent(book: Book, chapter: BookChapter, content: String) {
-        val storage = BookStorageProviders.get()
-        storage.saveText(book, chapter, content)
-        if (storage.hasContent(book, chapter)) postEvent(EventBus.SAVE_CONTENT, Pair(book, chapter))
+        BookStorageProviders.get().saveText(book, chapter, content)
+        notifyContentSaved(book, chapter)
     }
 
     /**

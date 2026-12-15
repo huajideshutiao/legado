@@ -294,7 +294,7 @@ class AudioPlayScreenModel : ScreenModel {
         pendingTocSelection = toc
         pendingLocateIndex = locateIndex.takeIf { toc == null }
         pendingLocatePos = chapterPos ?: 0
-        BookSessionStore.bind(pageOwner, book)
+        AudioPlayShared.bindPage(pageOwner, book)
         if (replaceTarget || !ready || locateIndex == null && toc == null) {
             if (!replaceTarget && initJob?.isActive == true) return
             dispatch(AudioPlayUiEvent.Init(book, replaceContent = replaceTarget))
@@ -332,6 +332,10 @@ class AudioPlayScreenModel : ScreenModel {
         } else if (acceptedContentKey?.let(::isCatalogReadyFor) != true) return
         action()
     }
+
+    /** 无宿主且已停止时拒绝调位; 不误拦直投与正在装载/播放的目标。 */
+    private fun canSeekFromUi(): Boolean =
+        directUrl != null || AudioPlayShared.hasPlaybackHost() || AudioPlayShared.status != Status.STOP
 
     /**
      * 目录选章 (宽窄屏面板/弹窗与详情返回同一入口): 章址在点击时冻结, 只按真实章址定位。
@@ -386,7 +390,7 @@ class AudioPlayScreenModel : ScreenModel {
                 pendingTocSelection = null
                 pendingLocateIndex = null
                 // 直投无书: 页面绑定不再指向任何目标 (播放侧绑定由直投接纳内解绑)
-                BookSessionStore.release(pageOwner)
+                AudioPlayShared.releasePage(pageOwner)
                 AudioPlayShared.beginDirectContent(route.url, route.displayTitle)
                 _state.value = AudioPlayUiState(
                     title = route.displayTitle,
@@ -511,14 +515,16 @@ class AudioPlayScreenModel : ScreenModel {
 
             AudioPlayUiEvent.ChangePlayMode -> AudioPlayShared.changePlayMode()
 
-            is AudioPlayUiEvent.Seek -> locate { AudioPlayShared.adjustProgress(event.positionMs) }
+            is AudioPlayUiEvent.Seek -> if (canSeekFromUi()) locate {
+                AudioPlayShared.adjustProgress(event.positionMs)
+            }
 
             is AudioPlayUiEvent.SetTimer -> AudioPlayShared.setTimer(event.minute)
 
             is AudioPlayUiEvent.SetSpeed -> AudioPlayShared.adjustSpeed(event.speed)
 
             // adjustProgress + PAUSE 时 resume
-            is AudioPlayUiEvent.LrcClick -> locate {
+            is AudioPlayUiEvent.LrcClick -> if (canSeekFromUi()) locate {
                 AudioPlayShared.adjustProgress(event.time)
                 if (AudioPlayShared.status == Status.PAUSE) AudioPlayShared.resume()
                 // 跳转目标随跳转信号一并发布, 歌词调度当帧即按目标位置重定位
@@ -592,9 +598,7 @@ class AudioPlayScreenModel : ScreenModel {
             }
         }
         // 页面退出只释放本页绑定: 播放侧绑定归音频会话寿命, 后台继续播的 A 书不受影响
-        val page = BookSessionStore.current(pageOwner)
-        BookSessionStore.release(pageOwner)
-        if (page != null) AudioPlayShared.releasePlaybackIfBoundTo(page.current.book.toRouteRef())
+        AudioPlayShared.releasePage(pageOwner)
     }
 }
 

@@ -156,6 +156,9 @@ object AudioPlayShared {
      */
     private val playbackOwner = Any()
 
+    /** 当前实际音频页面的绑定 owner (无头无页面为 null); 仅记录普通 owner 引用。 */
+    private var pageOwner: Any? = null
+
     /** 播放内容状态订阅 (换绑时切到新会话, 解绑时取消)。 */
     private var contentObserveJob: Job? = null
     private var observedSession: BookSession? = null
@@ -325,31 +328,63 @@ object AudioPlayShared {
     }
 
     /**
-     * 解绑播放内容: 会话终结、起播失败、直投换内容与页面仅浏览退出时调用。
+     * 整体解绑播放内容 (直投换内容等入口)。
      *
      * 先摘活动进度提供者再释放绑定; 会话已不在时无需再摘。页面自己的绑定按页面寿命另行释放。
      */
     fun releasePlayback() = withBindingLock { releasePlaybackLocked() }
 
-    /** 页面或无头装载结束，只收回尚未交给播放器的绑定。 */
+    /** 页面绑定内容会话并登记当前实际页面 owner。 */
+    fun bindPage(owner: Any, ref: BookRef): BookSession = withBindingLock {
+        pageOwner = owner
+        BookSessionStore.bind(owner, ref)
+    }
+
+    /** 页面释放自己的绑定; 仅登记 owner 仍是自己时清引用并收回同书无宿主的播放绑定。 */
+    fun releasePage(owner: Any) = withBindingLock {
+        val pageTarget = BookSessionStore.current(owner)?.target
+        BookSessionStore.release(owner)
+        if (pageOwner !== owner) return@withBindingLock
+        pageOwner = null
+        if (playbackHost == null && pageTarget != null &&
+            pageTarget === playbackSession()?.target
+        ) releasePlaybackLocked()
+    }
+
+    /** 是否有实际接管当前播放内容的宿主。 */
+    fun hasPlaybackHost(): Boolean = withBindingLock { playbackHost != null }
+
+    /** 无头装载失败时，仅当没有播放宿主且播放侧仍绑定本目标才整体解绑。 */
     fun releasePlaybackIfBoundTo(ref: BookRef) = withBindingLock {
         if (playbackHost == null && playbackSession()?.current?.key == ref.contentKey) releasePlaybackLocked()
     }
 
     internal fun releasePlayback(host: AudioPlaySession) = withBindingLock {
-        if (playbackHost === host) releasePlaybackLocked()
+        if (playbackHost !== host) return@withBindingLock
+        val pageTarget = pageOwner?.let { BookSessionStore.current(it)?.target }
+        if (pageTarget != null && pageTarget === playbackSession()?.target) {
+            cancelProgressSync()
+            clearPlaybackHostLocked()
+            return@withBindingLock
+        }
+        releasePlaybackLocked()
+    }
+
+    /** 清掉宿主与当前媒体写入资格; 调用方须持有 bindingLock。 */
+    private fun clearPlaybackHostLocked() {
+        playbackHost = null
+        progressWriteGate.withStateBlocking {
+            readyRequest = null
+            if (directUrl == null) durPlayUrl = ""
+        }
     }
 
     private fun releasePlaybackLocked() {
         contentObserveJob?.cancel()
         contentObserveJob = null
         observedSession = null
-        playbackHost = null
+        clearPlaybackHostLocked()
         savePlaybackVariables()
-        progressWriteGate.withStateBlocking {
-            readyRequest = null
-            if (directUrl == null) durPlayUrl = ""
-        }
         mirroredState = null
         BookSessionStore.release(playbackOwner)
     }

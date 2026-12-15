@@ -73,7 +73,7 @@ interface BookStorage {
     /**
      * 判断书籍缓存目录下某个文件是否存在 (按文件名, 不含路径)。
      *
-     * 与 [getChapterFiles] 不同: 不做本地 txt / 视频 / 音频短路, 直查文件系统,
+     * 与 [getChapterFiles] 不同: 不做在线试读 / 本地音视频短路, 直查文件系统,
      * 对应 Android 端原 `File(path).exists()`。供 `.nr` 标记等非章节正文文件使用。
      */
     fun hasCacheFile(book: Book, fileName: String): Boolean

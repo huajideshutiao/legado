@@ -99,6 +99,7 @@ class JvmBookStorage(
         if (!writeTextAtomically(file.toString(), text)) {
             throw IOException("章节正文写入失败: $file")
         }
+        BookHelpShared.upWordCount(book, chapter, text)
     }
 
     override fun delContent(book: Book) {
