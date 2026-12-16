@@ -184,7 +184,6 @@ fun HomeSectionEditDialog(
             AddSectionStep.FAVORITES, AddSectionStep.SOURCES ->
                 goToStep(AddSectionStep.CONTENT)
             AddSectionStep.CATEGORIES -> {
-                clearConfigInput()
                 clearCategorySelection()
                 goToStep(AddSectionStep.SOURCES)
             }
@@ -207,11 +206,9 @@ fun HomeSectionEditDialog(
     }
 
     fun applyCategory(kind: CategoryLabel) {
+        clearCategorySelection()
         selectedExploreUrl = kind.url
         selectedExploreName = kind.title
-        selectedSearchKey = null
-        selectedSearchTagValues = emptyList()
-        selectedSearchTagNames = emptyList()
     }
 
     suspend fun loadSourceOptions(): Boolean {
@@ -368,18 +365,19 @@ fun HomeSectionEditDialog(
         }
         if (editSection != null || step == AddSectionStep.FAVORITES) {
             if (editSection == null) favoriteOptions = null
-            pinnedExplores = withContext(IoDispatcher) { PinnedExploreHelp.getPinnedExplores() }
+            val favorites = withContext(IoDispatcher) { PinnedExploreHelp.getPinnedExplores() }
+            if (editSection != null) {
+                pinnedExplores = favorites
+            } else if (favorites.isEmpty()) {
+                Toasters.get().toast(noFavoriteText)
+                goToStep(AddSectionStep.CONTENT)
+            } else {
+                favoriteOptions = favorites
+            }
         }
         if (editSection != null) {
             selectedSource = withContext(IoDispatcher) {
                 AppDbProviders.get().bookSourceDao.getBookSource(editSection.sourceUrl)
-            }
-        } else if (step == AddSectionStep.FAVORITES) {
-            if (pinnedExplores.isEmpty()) {
-                Toasters.get().toast(noFavoriteText)
-                goToStep(AddSectionStep.CONTENT)
-            } else {
-                favoriteOptions = pinnedExplores
             }
         }
     }
@@ -406,12 +404,10 @@ fun HomeSectionEditDialog(
             AppDbProviders.get().bookSourceDao.getBookSource(url)
         }
         if (source == null) {
-            pendingSourceUrl = null
             goToStep(AddSectionStep.SOURCES)
             return@LaunchedEffect
         }
         if (!loadCategoryOptions(source)) {
-            pendingSourceUrl = null
             goToStep(AddSectionStep.SOURCES)
             return@LaunchedEffect
         }
