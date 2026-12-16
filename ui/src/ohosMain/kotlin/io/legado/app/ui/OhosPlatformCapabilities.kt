@@ -245,6 +245,13 @@ object OhosPlatformCapabilities : NativePlatformCapabilities {
         }
     }
 
+    override fun onTtsEngineChanged() {
+        if (OhosReadAloudHost.isRun) {
+            // 正在播放则重载；暂停时记录重建位置，继续朗读才启用新配置。
+            OhosReadAloudHost.play(play = !OhosReadAloudHost.isPause)
+        }
+    }
+
     /**
      * 导出分发「上传 URL」: 走 commonMain 下沉的 [upLoadToDirectLink] (压缩/上传/解析直链
      * 四端同一份), 平台文件载荷与压缩由 [DirectLinkUploadNativePrimitives] 注入。失败路径也

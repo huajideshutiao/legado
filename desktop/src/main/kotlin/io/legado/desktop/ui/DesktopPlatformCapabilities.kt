@@ -74,6 +74,7 @@ import io.legado.desktop.help.applyDesktopLanguagePref
 import io.legado.desktop.help.restartDesktopAppForLanguage
 import io.legado.desktop.help.book.DesktopBookExport
 import io.legado.desktop.help.source.DesktopCheckSource
+import io.legado.desktop.help.tts.DesktopReadAloudHost
 import io.legado.desktop.help.webview.DesktopWebViewEngines
 import io.legado.desktop.help.webview.WebViewWindowHandle
 import io.legado.desktop.help.webview.WebViewWindowRequest
@@ -1229,6 +1230,13 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
         runCatching { ProcessBuilder(command).start() }.onFailure {
             AppLog.put("打开系统 TTS 设置失败: ${it.message}", it)
             unsupported("系统 TTS 设置")
+        }
+    }
+
+    override fun onTtsEngineChanged() {
+        if (DesktopReadAloudHost.isRun) {
+            // 正在播放则重载；暂停时记录重建位置，继续朗读才启用新配置。
+            DesktopReadAloudHost.play(play = !DesktopReadAloudHost.isPause)
         }
     }
 

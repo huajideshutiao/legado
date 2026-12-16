@@ -1098,6 +1098,9 @@ fun ReaderRoute(
         is ReaderDialogEvent.ReadAloudConfig -> {
             ReadAloudConfigDialogHost(
                 onDismiss = { closeDialog() },
+                onSaveReadConfig = { book, change ->
+                    scope.launch { screenModel.saveReadConfig(book, change) }
+                },
             )
         }
 

@@ -230,6 +230,9 @@ interface PlatformCapabilities {
     /** 保存引擎后刷新平台正在使用的朗读配置。 */
     fun onHttpTtsEdited(engine: HttpTTS) = Unit
 
+    /** 朗读引擎配置变更后按最新配置重新选路（仅已运行朗读时由各端重载，未运行不启动）。 */
+    fun onTtsEngineChanged() = Unit
+
     // 触摸滑动阈值 (对照 app 端 ViewConfiguration.get(ctx).scaledTouchSlop), 默认 0
     fun getScaledTouchSlop(): Int = 0
 

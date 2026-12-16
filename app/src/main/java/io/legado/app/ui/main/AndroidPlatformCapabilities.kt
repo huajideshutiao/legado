@@ -565,6 +565,14 @@ class AndroidPlatformCapabilities(
         }
     }
 
+    /** 引擎切换后先按旧服务类停播，再按新配置重取服务类并重载。 */
+    override fun onTtsEngineChanged() {
+        if (!BaseReadAloudService.isRun) return
+        val wasPause = BaseReadAloudService.pause
+        ReadAloud.upReadAloudClass()
+        ReadAloud.play(App.instance, play = !wasPause)
+    }
+
     // 对照 app 端 FontSelectDialog.loadFontFiles: pref 字体目录 + externalFiles/font 合并去重排序
     override suspend fun scanFontItems(): List<FontItem> = withContext(IO) {
         val fontRegex = AppPattern.fontFileRegex

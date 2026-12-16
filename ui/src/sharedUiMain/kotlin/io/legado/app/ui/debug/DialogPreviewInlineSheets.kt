@@ -29,7 +29,10 @@ internal fun buildSheetEntries(): List<DialogPreviewEntry.Inline> = listOf(
         titleOf(Res.string.aloud_config),
         "ReadAloudConfigDialogHost",
     ) { onDismiss ->
-        ReadAloudConfigDialogHost(onDismiss = onDismiss)
+        ReadAloudConfigDialogHost(
+            onDismiss = onDismiss,
+            onSaveReadConfig = { _, _ -> },
+        )
     },
     DialogPreviewEntry.Inline(DialogPreviewGroup.SHEET, "sheet_bg_text_config", nameText("背景与文字"), "BgTextConfigDialogHost") { onDismiss ->
         BgTextConfigDialogHost(onDismiss = onDismiss)
