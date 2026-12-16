@@ -6,7 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalDensity
 
 /**
- * [rememberMandatoryGestureBottomPx] 的 iOS / 鸿蒙 actual: 底部系统手势区
+ * [rememberMandatoryGestureBottomPx] 的鸿蒙 actual: 底部系统手势区
  * (home indicator / 手势导航条避让区) 高度, 与正文避让同源取
  * [WindowInsets.navigationBars] (见 StatusBarsPadding.native.kt)。
  *

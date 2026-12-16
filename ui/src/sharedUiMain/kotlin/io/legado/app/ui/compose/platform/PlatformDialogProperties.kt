@@ -38,9 +38,10 @@ expect fun platformSheetDialogProperties(): DialogProperties
 /**
  * 底部避让 insets (底部弹层面板 / 编辑页根容器共用)。
  *
- * - Android (decor=false 弹窗) / iOS / 鸿蒙: ime ∪ navigationBars (逐边 max) —— 键盘
+ * - Android (decor=false 弹窗) / 鸿蒙: ime ∪ navigationBars (逐边 max) —— 键盘
  *   弹出时 ime 与导航栏 insets 并存, max 让面板底边恰顶在键盘顶 (不多避让); 键盘收起
- *   时 ime=0 剩导航栏 (iOS 为底部安全区), 面板不贴物理屏底被黑条/home 指示条压住
+ *   时 ime=0 剩导航栏, 面板不贴物理屏底被黑条/导航指示条压住
+ * - iOS: 主窗口底部 insets 固定 13dp, 弹层取 ime ∪ 固定 13dp 底部避让 (键盘仍取系统真实 ime)
  * - desktop: 仅 ime (无系统栏概念, navigationBars 恒 0, 取并集等价)
  */
 @Composable

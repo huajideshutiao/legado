@@ -247,9 +247,10 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
     /**
      * 依次试 [urls], 任一被系统接受即止; 全不接受时调 [onAllFailed]。
      *
-     * `openURL` 的 completionHandler 回调线程不保证是主线程, 故后续动作统一回主线程。
+     * `openURL` 的 completionHandler 按系统文档在主线程回调; 仍保留既有的显式主队列派发,
+     * 不以回调线程为前提。
      *
-     * 纯机制函数, 不含任何未公开 scheme —— 上架前只需处理 [CRASH_DEEP_LINKS]。
+     * 纯机制函数, 不含任何未公开 scheme —— 上架前需处理 [CRASH_DEEP_LINKS] 与 [TTS_DEEP_LINKS]。
      */
     private fun tryDeepLink(urls: List<String>, onAllFailed: () -> Unit) {
         fun attempt(index: Int) {
@@ -295,6 +296,32 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
             Toasters.get().toast(CRASH_REPORT_HINT)
         }
     }
+
+    /**
+     * 尝试打开系统朗读设置。
+     *
+     * 依次试 [TTS_DEEP_LINKS]; 系统全部拒绝时只 toast 提示, 不弹说明框或确认框。
+     * 回调 accepted 仅表示系统接受并打开了 URL, 不代表已落到目标子页。
+     */
+    override fun openTtsSettings() {
+        tryDeepLink(TTS_DEEP_LINKS) {
+            Toasters.get().toast(syncGetString("cannot_open_system_tts_settings"))
+        }
+    }
+
+    /**
+     * 尝试打开系统朗读设置的深链 (按层级从深到浅逐个试)。
+     *
+     * 均为未公开 scheme (`App-prefs:`), 上架前必须移除 (改用公开的
+     * `UIApplication.openSettingsURLString` 或去掉深链让入口落到失败 toast);
+     * 打开回调只表示系统接受 URL, 不保证落到目标子页。
+     */
+    private val TTS_DEEP_LINKS = listOf(
+        // 辅助功能 → 朗读内容 (目标页)
+        "App-prefs:root=ACCESSIBILITY&path=SPEECH_TITLE",
+        // 退一级: 辅助功能
+        "App-prefs:root=ACCESSIBILITY",
+    )
 
     private val appDb get() = AppDbProviders.get()
     private val prefs get() = PreferenceProviders.get()

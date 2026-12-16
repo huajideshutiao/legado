@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+
 package io.legado.app
 
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -8,6 +10,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalPlatformWindowInsets
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.window.ComposeUIViewController
 import io.legado.app.constant.AppLog
@@ -49,6 +52,8 @@ import io.legado.app.ui.compose.platform.LocalThemeStoreProvider
 import io.legado.app.ui.compose.platform.SharedAppConfigProvider
 import io.legado.app.ui.compose.platform.SharedEventBusProvider
 import io.legado.app.ui.compose.platform.SharedThemeStoreProvider
+import io.legado.app.ui.compose.platform.iosFixedBottomWindowInsetsProvider
+import io.legado.app.ui.compose.platform.rememberIosFixedBottomWindowInsets
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.toast.UiToastHost
 import io.legado.app.ui.reader.ReaderDictWord
@@ -117,6 +122,7 @@ fun MainViewController(): UIViewController {
         // 零薄壳: AppNavigator + ScreenModelStore 是唯一状态源 (对照 desktop Main.kt line 346-347)
         val navigator = remember { AppNavigator(AppRoute.Main()) }
         val screenModelStore = remember { ScreenModelStore() }
+        val iosFixedWindowInsets = rememberIosFixedBottomWindowInsets()
 
         // 系统深浅色变化入口 (themeMode="0" 跟随系统): Compose 侧读到的系统深色值回写业务层,
         // 由业务层按新的日/夜重算并应用主题色 (初值走同一条链, 见注册期的 NativeSystemTheme.init)
@@ -126,6 +132,7 @@ fun MainViewController(): UIViewController {
         }
 
         CompositionLocalProvider(
+            LocalPlatformWindowInsets provides iosFixedWindowInsets,
             LocalThemeStoreProvider provides themeStoreProvider,
             LocalAppConfigProvider provides appConfigProvider,
             LocalEventBusProvider provides eventBusProvider,
@@ -146,7 +153,7 @@ fun MainViewController(): UIViewController {
                 AppTheme(anchor = LocalWindowInfo.current.containerSize) {
                     // 根容器用 Box 而非 Column: 下方各宿主 (文本菜单/查词/Toast) 靠 Z 序叠在页面上,
                     // Column 的兄弟节点永不重叠, 宿主拿不到可覆盖页面的布局空间
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Box(modifier = Modifier.fillMaxSize().iosFixedBottomWindowInsetsProvider(iosFixedWindowInsets)) {
                         // 零薄壳: shared LegadoApp 统一管理导航栈 + ScreenModel 生命周期,
                         // 所有路由由 shared RouteContent 直接渲染; 根级键盘焦点由 shared 内部处理
                         // (handleBackKey 与焦点节点同链, 无控件持焦时键盘事件仍可达)

@@ -88,6 +88,7 @@
     <string name="speak_engine">朗读引擎</string>
     <string name="sys_tts_config">系统 TTS 设置</string>
     <string name="sys_tts_config_summary">打开系统 TTS 设置界面</string>
+    <string name="cannot_open_system_tts_settings">无法打开系统朗读设置</string>
     <string name="chapter_list">目录</string>
     <string name="bookmark">书签</string>
     <string name="export">导出</string>

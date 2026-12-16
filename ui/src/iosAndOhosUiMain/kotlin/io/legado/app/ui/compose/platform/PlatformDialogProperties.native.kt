@@ -4,11 +4,6 @@
 
 package io.legado.app.ui.compose.platform
 
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.union
-import androidx.compose.runtime.Composable
 import androidx.compose.ui.window.DialogProperties
 
 /**
@@ -37,11 +32,3 @@ actual fun platformSheetDialogProperties(): DialogProperties = DialogProperties(
     usePlatformDefaultWidth = false,
     usePlatformInsets = false,
 )
-
-/**
- * iOS / 鸿蒙: ime ∪ navigationBars (逐边 max)。iOS 的 navigationBars 即底部安全区
- * (home 指示条), 键盘弹起时 ime 更大、收起时安全区兜底, 面板不被指示条压住。
- */
-@Composable
-actual fun bottomSheetBottomInsets(): WindowInsets =
-    WindowInsets.ime.union(WindowInsets.navigationBars)

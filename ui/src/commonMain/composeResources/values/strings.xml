@@ -88,6 +88,7 @@
     <string name="speak_engine">Speak Engine</string>
     <string name="sys_tts_config">System tts Settings</string>
     <string name="sys_tts_config_summary">Open the system tts settings interface</string>
+    <string name="cannot_open_system_tts_settings">Unable to open system TTS settings</string>
     <string name="chapter_list">Chapters</string>
     <string name="bookmark">Bookmarks</string>
     <string name="export">Export</string>
