@@ -463,7 +463,8 @@ class ReadBookViewModelShared(
     val chapterSelectionVersion: Long get() = chapterSelectionEpoch.value
 
     /** 入口在进度门禁内登记后，早先的异步定位不能再接管正文。 */
-    fun markUserChapterSelection() {
+    fun markUserChapterSelection(takePosition: Boolean = false) {
+        if (takePosition) readBook.takeWebBookProgress()
         chapterSelectionEpoch.incrementAndGet()
     }
     private var downloadScope: CoroutineScope = newDownloadScope()
@@ -544,6 +545,8 @@ class ReadBookViewModelShared(
 
     /** 当前已接纳正文的章址与章内位置; 调用方已持 owner 门禁。 */
     private fun activeTocProgress(): TocActiveProgress? {
+        // 有待接收的 Web 进度时不能用旧活动章偏移回填目录/数据库, 留给 ChapterTocSync 沿用库里最新进度
+        if (readBook.webBookProgress.value != null) return null
         val chapterUrl = readBook.activeChapterUrl ?: return null
         val index = readBook.durChapterIndex.value
         val chapter = readBook.chapterList.value.firstOrNull { it.url == chapterUrl } ?: return null
@@ -836,6 +839,8 @@ class ReadBookViewModelShared(
      * 进度条 page 模式松手后按页索引跳转, 跨章时由排版层自动接续。
      */
     fun skipToPage(index: Int) {
+        val page = readBook.curChapter?.getPage(index) ?: return
+        if (page.chapterPosition != readBook.durChapterPosValue) readBook.takeWebBookProgress()
         resetScrollOffset()
         readBook.skipToPage(index)
         // 对照原版 skipToPage → curPageChanged → preDownload (页位变化即刷新预下载窗口)
@@ -1190,7 +1195,12 @@ class ReadBookViewModelShared(
     }
 
     /** 按最新会话目录一次落位，装载期间章址随引擎目录保留到正文接纳。 */
-    fun openChapterByUrl(chapterUrl: String, durChapterPos: Int, expectedSelectionVersion: Long) {
+    fun openChapterByUrl(
+        chapterUrl: String,
+        durChapterPos: Int,
+        expectedSelectionVersion: Long,
+        webAtSelection: BookProgress? = null,
+    ) {
         val (cancel, start) = readBook.progressState {
             if (expectedSelectionVersion != chapterSelectionVersion) return@progressState null
             val snapshot = bookSession()?.state?.value ?: return@progressState null
@@ -1204,6 +1214,9 @@ class ReadBookViewModelShared(
             // 目录更新与 acceptSessionChapters 共用提交: 非纯追加先摘除全部在途装载、
             // 清旧序号缓存并接纳新目录; 纯追加/目录未变保留原窗口任务。
             val update = commitDirectoryUpdateLocked(snapshot.chapters)
+            if (webAtSelection != null && positionChanged(index, durChapterPos)) {
+                readBook.claimWebBookProgress(webAtSelection)
+            }
             readBook.clearActiveChapterLocked()
             readBook.clearTextChapter()
             readBook.updateDurChapterIndex(index)
@@ -2083,9 +2096,9 @@ class ReadBookViewModelShared(
     ): Boolean {
         val curIndex = readBook.durChapterIndex.value
         if (curIndex < readBook.simulatedChapterSize - 1) {
-            if (userAction) markUserChapterSelection()
+            if (userAction) markUserChapterSelection(takePosition = true)
             val (newCur, cancel) = readBook.progressState {
-                readBook.updateDurChapterPos(0)
+                readBook.writePosition(0, if (userAction) PositionOrigin.User else PositionOrigin.Automatic)
                 readBook.updateDurChapterIndex(curIndex + 1)
                 readBook.slideTextChaptersNext()
                 val nextChapter = readBook.curTextChapter.value
@@ -2169,7 +2182,7 @@ class ReadBookViewModelShared(
     ): Boolean {
         val curIndex = readBook.durChapterIndex.value
         if (curIndex > 0) {
-            if (userAction) markUserChapterSelection()
+            if (userAction) markUserChapterSelection(takePosition = true)
             val prevPos = if (toLast) {
                 readBook.prevTextChapter.value?.lastReadLength ?: POSITION_PENDING_PAGE
             } else {
@@ -2251,11 +2264,13 @@ class ReadBookViewModelShared(
                 book = book,
                 durChapterIndex = index,
                 durChapterPos = encodedChapterPos(),
-                // 按已接纳章地址取内存目录里的同一章; 目录交换后不得按旧序号猜新章
-                chapter = readBook.chapterList.value.firstOrNull { it.url == chapterUrl },
+                chapter = chapter,
                 chapterUrl = chapterUrl,
-                // 交接保存允许旧章已让位; 普通保存要求活动章仍是这一章
-                stillCurrent = { forHandoff || readBook.activeChapterUrl == chapterUrl },
+                // 交接允许旧章退休，但不能覆盖仍待接收的 Web 进度。
+                stillCurrent = {
+                    readBook.webBookProgressValue == null &&
+                        (forHandoff || readBook.activeChapterUrl == chapterUrl && publishedContentKey == expected)
+                },
                 // 落库时按地址取当前目录里的真实章: 序号与章名取自同一对象, 不受重排影响
                 resolveCurrentChapter = {
                     readBook.chapterList.value.firstOrNull { it.url == chapterUrl }
@@ -2358,43 +2373,37 @@ class ReadBookViewModelShared(
         )
     }
 
-    /**
-     * 跳到指定进度并重排当前章（原版 ReadBook.setProgress 的等价物）：越界守卫 + index/pos 未变则跳过。
-     *
-     * 带进度的跳转一律走本方法：只有本路径会排版并回填三章滑窗。
-     *
-     * 原版 setProgress：赋 index/pos + clearTextChapter + loadContent(resetPageOffset=true)，
-     * 无 saveRead。故自行成对写 index/pos 后走 loadChapter (index 已变, 不触发跳章分支的
-     * 清滑窗/saveRead), 并显式要求归零滚动偏移
-     *
-     * @return false = 越界或进度未变, 未发生跳转
-     */
+    internal fun positionChanged(index: Int, pos: Int): Boolean =
+        readBook.durChapterIndexValue != index || readBook.durChapterPosValue != pos
+
+    /** Web 恢复只定位，不把接纳正文当成原生切章再保存。 */
     fun setProgress(progress: BookProgress): Boolean {
-        if (progress.durChapterIndex >= readBook.chapterSize) return false
-        if (readBook.durChapterIndex.value == progress.durChapterIndex &&
-            readBook.durChapterPos.value == progress.durChapterPos
-        ) return false
-        readBook.progressState {
+        val index = progress.durChapterIndex
+        val pos = progress.durChapterPos
+        val applied = readBook.progressState {
+            if (index !in 0 until readBook.chapterSize || !positionChanged(index, pos) ||
+                !readBook.claimWebBookProgress(progress)
+            ) return@progressState false
+            markUserChapterSelection()
+            clearPublishedIdentity()
             readBook.clearActiveChapterLocked()
             readBook.clearTextChapter()
-            readBook.updateDurChapterIndex(progress.durChapterIndex)
-            readBook.updateDurChapterPos(progress.durChapterPos)
+            readBook.updateDurChapterIndex(index)
+            readBook.updateDurChapterPos(pos)
+            true
         }
-        // 对照原版 setProgress → loadContent(resetPageOffset = true): 跳进度归零滚动偏移
-        loadChapter(progress.durChapterIndex, keepScrollOffset = false)
-        return true
+        if (applied) loadChapter(index, keepScrollOffset = false)
+        return applied
     }
 
     /**
      * 用户确认同步云端进度（原版 ReadBookActivity.sureNewProgress okButton → ReadBook.setProgress）：
-     * 跳转后落库。
+     * 跳转后经正文接纳落库。
      */
     fun confirmSyncProgress(progress: BookProgress) {
         ReadBookEvents.clearNewProgressConfirm()
-        markUserChapterSelection()
-        if (setProgress(progress)) {
-            saveProgress()
-        }
+        if (!positionChanged(progress.durChapterIndex, progress.durChapterPos)) return
+        openChapter(progress.durChapterIndex, progress.durChapterPos, saveOnAccept = true)
     }
 
     /** 用户取消同步云端进度：仅清事件 replay 缓存，避免 UI 重建时重复弹窗。 */
@@ -2742,7 +2751,7 @@ class ReadBookViewModelShared(
         saveOnAccept: Boolean = false,
     ) {
         if (index !in 0 until readBook.chapterSize) return
-        if (userAction) markUserChapterSelection()
+        if (userAction) markUserChapterSelection(positionChanged(index, durChapterPos))
         readBook.progressState {
             readBook.clearActiveChapterLocked()
             // 对照原版 openChapter 的无条件 `durChapterPos = durChapterPos`: 同章时也落位
@@ -3577,7 +3586,7 @@ data class SearchPosition(
  * - `textChapter.getContent()` → [content]
  * - `searchContentQuery` (ViewModel 字段) → [query]
  *
- * 实现逻辑与 app 端原方法完全一致, 仅做位置迁移与参数化, 未改变任何计算步骤。
+ * 正文重新处理后可能已没有该次命中，此时不定位。
  *
  * @param pages 章节已排版的页列表 (对应 TextChapter.pages)
  * @param content 章节正文全文 (对应 TextChapter.getContent())
@@ -3590,20 +3599,17 @@ fun searchResultPositions(
     content: String,
     query: String,
     searchResult: SearchResult
-): SearchPosition {
-    // calculate search result's pageIndex
+): SearchPosition? {
     val queryLength = query.length
-
-    var count = 0
-    var index = content.indexOf(query)
-    while (count != searchResult.resultCountWithinChapter) {
-        index = content.indexOf(query, index + queryLength)
-        count += 1
+    var contentPosition = content.indexOf(query)
+    repeat(searchResult.resultCountWithinChapter) {
+        if (contentPosition < 0) return null
+        contentPosition = content.indexOf(query, contentPosition + queryLength)
     }
-    val contentPosition = index
+    if (contentPosition < 0) return null
     var pageIndex = 0
     var length = pages[pageIndex].text.length
-    while (length < contentPosition && pageIndex + 1 < pages.size) {
+    while (length <= contentPosition && pageIndex + 1 < pages.size) {
         pageIndex += 1
         length += pages[pageIndex].text.length
     }
@@ -3612,7 +3618,7 @@ fun searchResultPositions(
     val currentPage = pages[pageIndex]
     val curTextLines = currentPage.lines
     var lineIndex = 0
-    var curLine = curTextLines[lineIndex]
+    var curLine = curTextLines.firstOrNull() ?: return null
     length = length - currentPage.text.length + curLine.text.length
     if (curLine.isParagraphEnd) length++
     while (length <= contentPosition && lineIndex + 1 < curTextLines.size) {

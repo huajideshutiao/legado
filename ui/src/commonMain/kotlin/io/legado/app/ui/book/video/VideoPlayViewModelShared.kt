@@ -496,7 +496,6 @@ class VideoPlayViewModelShared(
                     startSessionListener(s)
                     publishAcceptedBookRef()
                     ReadTimeRecorder.setBook(ReadTimeRecorder.Source.VIDEO, st.book.name)
-                    ReadTimeRecorder.start(ReadTimeRecorder.Source.VIDEO, st.book.name)
                     val (index, seekMs) = applied
                     // 仅提交首装过程中最后一次到达的定位。
                     val newerSelection = pendingTocSelection?.takeIf { it.bookKey == key }
@@ -1263,7 +1262,6 @@ class VideoPlayViewModelShared(
         if (!opened) return
         publishAcceptedBookRef()
         ReadTimeRecorder.setBook(ReadTimeRecorder.Source.VIDEO, curBook?.name.orEmpty())
-        ReadTimeRecorder.start(ReadTimeRecorder.Source.VIDEO, curBook?.name.orEmpty())
         loadChapter(
             index,
             persistProgress = false,
@@ -1702,10 +1700,10 @@ class VideoPlayViewModelShared(
     fun onExit(validPosition: Pair<Long, Long>?) {
         // 直投不留痕: 既不存进度也不上传, 还不通知书架刷新
         if (isDirect) return
-        // 退出时固定书/章/位置参数: 异步落库/上传不得回头读“当前书”(单页换内容后已是新书)
-        val book = curBook ?: return
         // 结束视频计时 (对照 app onPause: ReadTimeRecorder.end); 与进度是否有效无关。
         ReadTimeRecorder.end(ReadTimeRecorder.Source.VIDEO)
+        // 退出时固定书/章/位置参数: 异步落库/上传不得回头读“当前书”(单页换内容后已是新书)
+        val book = curBook ?: return
         ReadTimeRecorder.flushAll()
         if (validPosition == null) return
         val (positionMs, durationMs) = validPosition

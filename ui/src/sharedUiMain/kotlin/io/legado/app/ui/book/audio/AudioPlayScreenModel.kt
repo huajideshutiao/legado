@@ -46,7 +46,7 @@ import kotlin.concurrent.Volatile
  * 音频播放页 shared ScreenModel。
  *
  * 下沉自 app 端 [AudioPlayActivity] 的状态持有与命令派发:
- * - 播放状态 (title/subTitle/coverUrl/isPlaying/playMode 等) 由本类托管; 位置/缓冲/时长三项
+ * - 播放状态 (title/subTitle/coverUrl/playStatus/playMode 等) 由本类托管; 位置/缓冲/时长三项
  *   单独走 [progress] (每秒都变, 进聚合状态会让整页逐秒重组),
  *   通过订阅 [FlowBus] sticky 事件更新 (对照 Activity.observeLiveBus)
  * - 播放命令 (togglePlay/prev/next/seek/setTimer/setSpeed/changePlayMode) 通过 [dispatch]
@@ -168,7 +168,7 @@ class AudioPlayScreenModel : ScreenModel {
         scope.launch {
             FlowBus.withSticky(EventBus.AUDIO_STATE).collect { value ->
                 if (value is Int) {
-                    _state.update { it.copy(isPlaying = value == Status.PLAY) }
+                    _state.update { it.copy(playStatus = value) }
                 }
             }
         }
@@ -493,7 +493,7 @@ class AudioPlayScreenModel : ScreenModel {
             }
 
             AudioPlayUiEvent.TogglePlay -> {
-                // 对照 viewModel.togglePlay: PLAY→pause / PAUSE→resume / else→载入；
+                // 对照 viewModel.togglePlay: PLAY/LOADING→pause / PAUSE→resume / else→载入；
                 // 已接纳目标目录未提交且初始化在飞时不发第二次目录/URL 装载;
                 // 目录装载失败且无在飞初始化时用播放钮显式重装本目标目录 (不经路由同键去重)
                 val target = pageBook
@@ -504,7 +504,7 @@ class AudioPlayScreenModel : ScreenModel {
                     return
                 }
                 when (AudioPlayShared.status) {
-                    Status.PLAY -> AudioPlayShared.pause()
+                    Status.PLAY, Status.LOADING -> AudioPlayShared.pause()
                     Status.PAUSE -> AudioPlayShared.resume()
                     else -> AudioPlayShared.loadOrUpPlayUrl()
                 }
@@ -628,7 +628,7 @@ data class AudioPlayUiState(
     val coverVisible: Boolean = true,
     val timerMinute: Int = 0,
     val speed: Float = 1f,
-    val isPlaying: Boolean = false,
+    val playStatus: Int = Status.STOP,
     val loading: Boolean = false,
     val playMode: AudioPlayShared.PlayMode = AudioPlayShared.PlayMode.LIST_END_STOP,
     val prevEnabled: Boolean = true,
@@ -640,7 +640,10 @@ data class AudioPlayUiState(
     val hasLogin: Boolean = false,
     /** 外部直投音频页 (无书: 隐藏目录/书签/书源等入口) */
     val isDirect: Boolean = false,
-)
+) {
+    /** 仅真正 PLAY 时供歌词与背景使用；按钮可暂停另由 PLAY/LOADING 判定。 */
+    val isPlaying: Boolean get() = playStatus == Status.PLAY
+}
 
 /** 音频播放 UI 事件 (对照 [AudioPlayScreenContent] onXxx 回调) */
 sealed interface AudioPlayUiEvent {

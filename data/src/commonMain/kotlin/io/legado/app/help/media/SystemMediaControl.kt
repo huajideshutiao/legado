@@ -22,6 +22,7 @@ data class NowPlayingInfo(
     val coverUrl: String?,
     val isPlaying: Boolean,
     val isPaused: Boolean,
+    val isLoading: Boolean,
     val positionMs: Long,
     val durationMs: Long,
     val playbackRate: Float,
@@ -205,7 +206,8 @@ object SystemMediaControl {
                 author = book?.author ?: "",
                 coverUrl = coverUrl ?: AudioPlayShared.durCoverUrl ?: book?.getDisplayCover(),
                 isPlaying = isPlaying,
-                isPaused = status == Status.PAUSE || status == Status.LOADING,
+                isPaused = status == Status.PAUSE,
+                isLoading = status == Status.LOADING,
                 positionMs = positionMs ?: AudioPlayShared.durChapterPos.toLong(),
                 durationMs = AudioPlayShared.durAudioSize.toLong(),
                 playbackRate = playbackRate,
@@ -240,6 +242,7 @@ object SystemMediaControl {
                 coverUrl = book?.getDisplayCover(),
                 isPlaying = isPlaying,
                 isPaused = !isPlaying,
+                isLoading = false,
                 positionMs = 0L,
                 durationMs = 0L,
                 playbackRate = 1f,
@@ -291,6 +294,16 @@ object SystemMediaControl {
      * @param positionMs [RemoteMediaCommand.Seek] 的目标位置
      */
     fun onRemoteCommand(command: RemoteMediaCommand, positionMs: Long = 0L) {
+        if (owner == Owner.Audio && AudioPlayShared.status == Status.LOADING) {
+            when (command) {
+                RemoteMediaCommand.Play -> return
+                RemoteMediaCommand.Pause, RemoteMediaCommand.TogglePlayPause -> {
+                    AudioPlayShared.pause()
+                    return
+                }
+                else -> Unit
+            }
+        }
         when (command) {
             RemoteMediaCommand.Play -> if (!isPlaying) togglePlayPause()
             RemoteMediaCommand.Pause -> if (isPlaying) togglePlayPause()
@@ -345,7 +358,7 @@ object SystemMediaControl {
             }
 
             owner == Owner.Audio -> when (AudioPlayShared.status) {
-                Status.PLAY -> AudioPlayShared.pause()
+                Status.PLAY, Status.LOADING -> AudioPlayShared.pause()
                 Status.PAUSE -> AudioPlayShared.resume()
                 // 停止态 (stopPlay / 切章): 对照原版通知 action 的 else 分支重新拉流
                 else -> AudioPlayShared.loadOrUpPlayUrl()

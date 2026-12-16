@@ -254,7 +254,7 @@ class OhosAudioPlayCommander : NowPlayingSessionHost() {
                 } catch (e: Exception) {
                     AppLog.put("播放出错\n${e.message}", e)
                     toast("$mediaUrl ${e.message}")
-                    session.abortPlayback()
+                    session.abortPlayback(attemptId)
                 }
             }
         }

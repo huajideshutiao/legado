@@ -31,6 +31,7 @@ import io.legado.app.help.storage.BackupFileOps
 import io.legado.app.help.toast.Toasters
 import io.legado.app.help.tts.OneShotTts
 import io.legado.app.model.ActiveReadBookRegistry
+import io.legado.app.model.PositionOrigin
 import io.legado.app.model.ReadBookPlatforms
 import io.legado.app.model.ReadBookShared
 import io.legado.app.model.ReadTimeRecorder
@@ -71,7 +72,6 @@ import io.legado.app.utils.stackTraceStr
 import io.legado.app.utils.systemCurrentTimeMillis
 import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -81,7 +81,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onEmpty
@@ -694,41 +693,40 @@ class ReaderScreenModel(
         showActionMenu()
     }
 
-    /** 跨章跳转的等排版任务, 搜索菜单上一个/下一个连点时只保留最后一次 */
-    private var searchJumpJob: Job? = null
-
-    /**
-     * 全文搜索跳转（对照原版 ReadBookActivity.skipToSearch）：跨章时装载目标章并等排版完成再定位。
-     *
-     * 必须走 [ReadBookViewModelShared.loadChapter]：[ReadBookShared.openChapter] 那条链清掉三章
-     * 滑窗后只取正文不排版，curTextChapter 永不回填，阅读页卡"加载中"且 [jumpToPosition] 首行直接返回。
-     */
+    /** 只有实际命中且发生位移，才接管点击时已经收到的 Web 进度。 */
     fun skipToSearch(searchResult: SearchResult) {
-        viewModel.markUserChapterSelection()
-        if (searchResult.chapterIndex != readBook.durChapterIndexValue) {
-            searchJumpJob?.cancel()
-            searchJumpJob = scope.launch {
-                viewModel.loadChapter(searchResult.chapterIndex, null, false, saveOnAccept = true)
-                // 对照原版 skipToSearch: 跳章时 durChapterPos 归零 (原版 openChapter 默认 0)
-                // 排版产物回填滑窗后才有 pages 可定位 (装载失败的占位章同样带本章号, 不会干等)
-                viewModel.curTextChapter.first { it?.chapterIndex == searchResult.chapterIndex }
-                withContext(mainDispatcher) { jumpToPosition(searchResult) }
+        val index = searchResult.chapterIndex
+        if (index !in 0 until readBook.chapterSize) return
+        val webAtStart = readBook.webBookProgressValue
+        val fromChapter = readBook.durChapterIndexValue
+        val fromPage = readBook.durPageIndexValue
+        fun locate() {
+            if (jumpToPosition(searchResult, fromChapter, fromPage)) {
+                readBook.claimWebBookProgress(webAtStart)
             }
+        }
+        if (index == fromChapter && readBook.curChapter != null) {
+            locate()
         } else {
-            jumpToPosition(searchResult)
+            viewModel.markUserChapterSelection()
+            viewModel.openChapter(index, success = ::locate, userAction = false, saveOnAccept = true)
         }
     }
 
     /**
      * 跳转到命中位置并高亮（对照原版 ReadBookActivity.jumpToPosition:1140-1161）。
      * 定位选区仍供手柄/菜单使用；搜索视觉由独立章内区间在绘制期投影，
-     * 不再把命中状态写入排版列。
+     * 不再把命中状态写入排版列。返回真实定位成功且章/页位置有变化，重复命中同页不充当接管。
      */
-    private fun jumpToPosition(searchResult: SearchResult) {
-        val curTextChapter = viewModel.curTextChapter.value ?: return
-        // 装载失败的章节是占位消息章 (正文里没有命中词, 视口未注入时还可能整页无行),
-        // searchResultPositions 会算出 -1 起的行列索引, 不能拿它去定位选区
-        if (curTextChapter.pages.firstOrNull()?.isMsgPage != false) return
+    private fun jumpToPosition(
+        searchResult: SearchResult,
+        fromChapter: Int,
+        fromPage: Int,
+    ): Boolean {
+        val curTextChapter = viewModel.curTextChapter.value ?: return false
+        if (curTextChapter.chapterIndex != searchResult.chapterIndex ||
+            curTextChapter.pages.firstOrNull()?.isMsgPage != false
+        ) return false
         searchMenuState.updateSearchInfo()
         val query = searchContentQuery
         val pos = searchResultPositions(
@@ -737,7 +735,7 @@ class ReaderScreenModel(
             content = curTextChapter.pages.joinToString("") { it.text },
             query = query,
             searchResult = searchResult,
-        )
+        ) ?: return false
         // searchResultPositions 的 charIndex 是行内 UTF-16 偏移，不是排版列号。
         // 先得到章内半开区间；程序化选区随后按 TextColumn.charData.length 逐列反算，
         // 与 PageOverlayProjector 的搜索高亮共用同一字符账本。
@@ -747,8 +745,10 @@ class ReaderScreenModel(
             ?.getOrNull(pos.lineIndex)
             ?.chapterPosition
             ?.plus(pos.charIndex)
-            ?: return
+            ?: return false
         val chapterEndExclusive = chapterStart + query.length
+        val pageChanged = searchResult.chapterIndex != fromChapter || pos.pageIndex != fromPage
+        if (searchResult.chapterIndex == fromChapter && pageChanged) viewModel.markUserChapterSelection()
         selection.updateSearchHighlight(
             SearchHighlightOverlay(
                 chapterIndex = searchResult.chapterIndex,
@@ -765,6 +765,7 @@ class ReaderScreenModel(
                 endChapterOffsetExclusive = chapterEndExclusive,
             )
         }
+        return pageChanged
     }
 
     /**
@@ -821,7 +822,14 @@ class ReaderScreenModel(
 
     private val contentRequests = MutableStateFlow<ContentRequest?>(null)
 
-    private class Locate(val index: Int?, val pos: Int, val selection: ChapterSelection?, val version: Long)
+    private class Locate(
+        val index: Int?,
+        val pos: Int,
+        val selection: ChapterSelection?,
+        val version: Long,
+        val webProgress: BookProgress?,
+        val replaceContent: Boolean,
+    )
     private var pendingLocate: Locate? = null
 
     /**
@@ -836,6 +844,7 @@ class ReaderScreenModel(
         chapterIndex: Int?,
         chapterPos: Int?,
         tocSelection: ChapterSelection? = null,
+        webAtSelection: BookProgress? = readBook.webBookProgressValue,
     ) {
         val key = ref.contentKey
         val selection = tocSelection?.takeIf { it.bookKey == key && it.chapterUrl.isNotEmpty() }
@@ -845,9 +854,20 @@ class ReaderScreenModel(
         if (!replace && selection == null && index == null && (ready || contentRequests.value != null)) return
         val locate = readBook.progressState {
             acceptedContentKey = key
-            viewModel.markUserChapterSelection()
+            val position = selection?.position ?: chapterPos ?: 0
+            val targetUrl = selection?.chapterUrl ?: index?.let { readBook.chapterList.value.getOrNull(it)?.url }
+            if (replace || targetUrl != null &&
+                (targetUrl != readBook.chapterList.value.getOrNull(readBook.durChapterIndexValue)?.url ||
+                    position != readBook.durChapterPosValue)
+            ) {
+                viewModel.markUserChapterSelection()
+            }
             pendingLocate = if (selection != null || index != null) {
-                Locate(index, selection?.position ?: chapterPos ?: 0, selection, viewModel.chapterSelectionVersion)
+                Locate(
+                    index, position, selection, viewModel.chapterSelectionVersion,
+                    if (!replace && selection != null) webAtSelection else null,
+                    replace || !ready,
+                )
             } else null
             pendingLocate
         }
@@ -866,31 +886,31 @@ class ReaderScreenModel(
     /** 首装、复用和页内选章共用。门内按最新目录取真实章址，完成写入才切换正文。 */
     private suspend fun applyPendingLocate(locate: Locate): Boolean {
         val selection = locate.selection
-        val chapter = try {
+        val located = try {
             withContext(IoDispatcher) {
                 readBook.progressGate().withLock {
                     if (pendingLocate !== locate || locate.version != viewModel.chapterSelectionVersion) {
                         return@withLock null
                     }
-                    val session = BookSessionStore.current(readBook) ?: return@withLock null
-                    val snapshot = session.state.value
+                    val snapshot = BookSessionStore.current(readBook)?.current ?: return@withLock null
                     if (snapshot.key != acceptedContentKey) return@withLock null
                     val chapter = if (selection != null) {
                         if (snapshot.key != selection.bookKey) return@withLock null
                         snapshot.chapters.firstOrNull { it.url == selection.chapterUrl }
                     } else locate.index?.let(snapshot.chapters::getOrNull)
                     if (chapter == null || chapter.url.isEmpty()) return@withLock null
-                    if (selection != null) {
+                    val moved = viewModel.positionChanged(chapter.index, locate.pos)
+                    if (selection != null && (moved || locate.replaceContent)) {
                         withContext(NonCancellable) {
-                            ChapterProgressStore.writeSelection(snapshot.book, chapter.url, locate.pos)
+                            if (moved && readBook.webBookProgressValue == locate.webProgress) {
+                                ChapterProgressStore.writeSelection(snapshot.book, chapter.url, locate.pos)
+                            }
                             readBook.clearActiveChapterLocked()
                         }
-                    } else if (viewModel.publishedIdentity == snapshot.key &&
-                        (chapter.index != readBook.durChapterIndexValue || locate.pos != readBook.durChapterPosValue)
-                    ) {
+                    } else if (moved && viewModel.publishedIdentity == snapshot.key) {
                         readBook.saveCurrentBookProgress()
                     }
-                    chapter
+                    chapter to (moved || locate.replaceContent)
                 }
             }
         } catch (e: CancellationException) {
@@ -899,7 +919,7 @@ class ReaderScreenModel(
             AppLog.put("提交选章进度失败\n${e.message}", e, true)
             null
         }
-        if (chapter == null) {
+        if (located == null) {
             return readBook.progressState {
                 if (pendingLocate !== locate) true else {
                     pendingLocate = null
@@ -907,11 +927,15 @@ class ReaderScreenModel(
                 }
             }
         }
-        viewModel.openChapterByUrl(
-            chapterUrl = chapter.url,
-            durChapterPos = locate.pos,
-            expectedSelectionVersion = locate.version,
-        )
+        val (chapter, openContent) = located
+        if (openContent) {
+            viewModel.openChapterByUrl(
+                chapterUrl = chapter.url,
+                durChapterPos = locate.pos,
+                expectedSelectionVersion = locate.version,
+                webAtSelection = locate.webProgress,
+            )
+        }
         readBook.progressState { if (pendingLocate === locate) pendingLocate = null }
         return true
     }
@@ -1207,16 +1231,13 @@ class ReaderScreenModel(
     /** 存跳转前进度快照 (对照原版 ReadBook.saveCurrentBookProgress, 已有快照时不覆盖) */
     fun saveCurrentBookProgress() = readBook.saveCurrentBookProgress()
 
-    /**
-     * 恢复并清空快照 (对照原版 ReadBook.restoreLastBookProgress)。
-     *
-     * 落位走 [ReadBookViewModelShared.setProgress]：只有它会排版并回填滑窗。
-     */
+    /** 恢复跳转前的快照，位置未变时保留正在排版的正文。 */
     fun restoreLastBookProgress() {
         val progress = readBook.lastBookProgress ?: return
         readBook.lastBookProgress = null
-        viewModel.markUserChapterSelection()
-        viewModel.setProgress(progress)
+        if (viewModel.positionChanged(progress.durChapterIndex, progress.durChapterPos)) {
+            viewModel.openChapter(progress.durChapterIndex, progress.durChapterPos)
+        }
     }
 
     /** 放弃快照 (对照原版 restoreLastBookProcess 的 noButton/onCancelled 分支) */
@@ -1309,7 +1330,8 @@ class ReaderScreenModel(
             ?: return
         val ref = readBook.bookValue?.sessionCopy()?.toRouteRef() ?: return
         val selection = ChapterSelection(key, url, pos ?: 0)
-        scope.launch { acceptRouteContent(ref, null, null, selection) }
+        val pending = readBook.webBookProgressValue
+        scope.launch { acceptRouteContent(ref, null, null, selection, pending) }
     }
 
     override fun onPreRemoved() {
@@ -1375,7 +1397,7 @@ class ReaderScreenModel(
      *
      * - 开始阅读计时 (原版 onResume 首行 ReadTimeRecorder.start(READ_BOOK))
      * - web 端阅读时, app 处于阅读界面, 本地记录会覆盖 web 保存的进度, 在此处恢复
-     *   (先一次取清待接收进度再应用, 避免应用期间新到达的进度被事后清掉)
+     *   (捕获待接收值，仅在进度可实际施加且 CAS 认领成功时应用；等待期间新到的 B 保留在 flow)
      *
      * 网络监听/广播注册/时间刷新等由平台 actual 接入。
      */
@@ -1385,11 +1407,7 @@ class ReaderScreenModel(
             ReadTimeRecorder.Source.READ_BOOK,
             readBook.book.value?.name ?: ""
         )
-        readBook.takeWebBookProgress()?.let {
-            // 排版路径落位, 见 restoreLastBookProgress
-            viewModel.markUserChapterSelection()
-            viewModel.setProgress(it)
-        }
+        readBook.webBookProgressValue?.let(viewModel::setProgress)
     }
 
     // region 选中文字动作回调（T1: app/desktop 两端 onReplace/onBookmark/onSearchContent 提为共享）
@@ -1572,7 +1590,7 @@ class ReaderScreenModel(
             // 走 VM 的翻页/切章 (与其余所有翻页入口同一条路径): 切章经三章滑窗,
             // 目标章已排版则立即可取页, 未排版则由 VM 的装载任务补上, 下面取不到页时
             // 自然回落"从当前进度读"
-            if (!viewModel.nextPage()) viewModel.moveToNextChapter(userAction = false)
+            if (!viewModel.nextPage(PositionOrigin.ReadAloud)) viewModel.moveToNextChapter(userAction = false)
             pagePos--
         }
         // 翻页后新章尚未排完时取不到页, 退回从当前进度读 (与 startPos=0 同义)
@@ -1605,14 +1623,10 @@ class ReaderScreenModel(
 
             // 对照原版 "chapter" 分支: 首次拖动弹"章节跳转确认", 取消/关闭恢复原进度;
             // 确认后走原版 skipToChapter 语义: 先存跳转前进度快照再跳章 (返回键可恢复)
-            else -> {
-                if (confirmSkipToChapter) {
-                    viewModel.markUserChapterSelection()
-                    saveCurrentBookProgress()
-                    viewModel.loadChapter(progress, null, false, saveOnAccept = true)
-                } else {
-                    postDialogEvent(ReaderDialogEvent.ChapterJumpConfirm(progress))
-                }
+            else -> if (confirmSkipToChapter) {
+                skipToChapter(progress)
+            } else {
+                postDialogEvent(ReaderDialogEvent.ChapterJumpConfirm(progress))
             }
         }
     }
@@ -1621,9 +1635,13 @@ class ReaderScreenModel(
     fun confirmChapterJump(progress: Int, token: Long) {
         clearDialogEvent(token)
         confirmSkipToChapter = true
-        viewModel.markUserChapterSelection()
+        skipToChapter(progress)
+    }
+
+    private fun skipToChapter(index: Int) {
+        if (index !in 0 until readBook.chapterSize || index == readBook.durChapterIndexValue) return
         saveCurrentBookProgress()
-        viewModel.loadChapter(progress, null, false, saveOnAccept = true)
+        viewModel.openChapter(index, saveOnAccept = true)
     }
 
     // endregion

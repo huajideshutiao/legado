@@ -271,10 +271,7 @@ data class Book(
      */
     fun delete() {
         // ReadBook.book 单例经 provider 解耦, 删除当前阅读书时清空阅读状态
-        val readBookProvider = ReadBookStateProviders.getOrNull()
-        if (readBookProvider != null && readBookProvider.currentBookUrl == bookUrl) {
-            readBookProvider.clearCurrentBook()
-        }
+        ReadBookStateProviders.getOrNull()?.clearCurrentBook(this)
         runBlocking { AppDbProviders.get().bookDao.delete(this@Book) }
         addType(BookType.notShelf)
     }

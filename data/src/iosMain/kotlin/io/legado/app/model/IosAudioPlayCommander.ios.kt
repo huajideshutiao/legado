@@ -274,6 +274,10 @@ private class IosAvAudioPlayController : AudioPlayController {
         state = AudioPlayController.STATE_IDLE
     }
 
+    override fun stopForAttempt(attemptId: Long) {
+        if (attemptId == 0L || itemAttempt == attemptId) stop()
+    }
+
     override fun seekTo(position: Long) {
         if (state == AudioPlayController.STATE_READY || state == AudioPlayController.STATE_ENDED) {
             player?.seekToTime(CMTimeMake(position, 1000))

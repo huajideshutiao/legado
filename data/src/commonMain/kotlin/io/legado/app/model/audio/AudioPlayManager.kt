@@ -305,6 +305,18 @@ class AudioPlayManager(
         preloader.cancel()
     }
 
+    /** 持有进度门禁时摘取失败播放的旧任务，取消动作由调用方在门外执行。 */
+    internal fun detachFailedPlaybackLocked(): () -> Unit {
+        val content = loadGuard.detachOutside(0, clearAll = true)
+        val jobs = listOf(progressSlot, coverSlot, lrcSlot).map { it.detach() }
+        val preload = preloader.detach()
+        return {
+            content()
+            jobs.forEach { it() }
+            preload()
+        }
+    }
+
     /**
      * 作废在途的章节正文装载 (暂停时调用, 见 [AudioPlaySession.pause])。
      *
@@ -425,13 +437,9 @@ class AudioPlayManager(
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            val report = gate.withStateBlocking {
-                if (!current()) return@withStateBlocking false
-                AudioPlayShared.status = Status.STOP
-                postEvent(EventBus.AUDIO_STATE, Status.STOP)
-                true
+            if (session.stopFailedPlayback { current() }) {
+                AppLog.put("获取资源链接出错\n$e", e, true)
             }
-            if (report) AppLog.put("获取资源链接出错\n$e", e, true)
         } finally {
             endLoading(loading)
         }

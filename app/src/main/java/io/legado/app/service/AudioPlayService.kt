@@ -364,7 +364,7 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
         lyricOverlayHost.attach()
         armLyricOverlayWatch()
         armLrcWatch()
-        upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PLAYING)
+        upMediaSessionPlaybackState()
         loadCover(AudioPlay.durCoverUrl)
     }
 
@@ -391,9 +391,7 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
 
     /** 播放态变化后刷 MediaSession 与通知 (位置由 MediaSession 自己从引擎读, 不用入参)。 */
     override fun onSessionSync(positionMs: Long?) {
-        upMediaSessionPlaybackState(
-            if (pause) PlaybackStateCompat.STATE_PAUSED else PlaybackStateCompat.STATE_PLAYING
-        )
+        upMediaSessionPlaybackState()
         upMediaMetadata()
         upAudioPlayNotification()
     }
@@ -443,11 +441,26 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
         }
     }
 
+    private fun upMediaSessionPlaybackState() {
+        upMediaSessionPlaybackState(
+            when (AudioPlayShared.status) {
+                Status.PLAY -> PlaybackStateCompat.STATE_PLAYING
+                Status.LOADING -> PlaybackStateCompat.STATE_BUFFERING
+                Status.PAUSE -> PlaybackStateCompat.STATE_PAUSED
+                else -> PlaybackStateCompat.STATE_STOPPED
+            }
+        )
+    }
+
     private fun upMediaSessionPlaybackState(state: Int) {
         mediaSessionCompat?.setPlaybackState(
             PlaybackStateCompat.Builder()
                 .setActions(MEDIA_SESSION_ACTIONS)
-                .setState(state, exoPlayer.currentPosition, 1f)
+                .setState(
+                    state,
+                    exoPlayer.currentPosition,
+                    if (state == PlaybackStateCompat.STATE_PLAYING) 1f else 0f
+                )
                 .setBufferedPosition(exoPlayer.bufferedPosition)
                 // 媒体卡片 (Android 13+) 的按钮顺序 = 自定义动作的添加顺序 (先添加的排最左):
                 // 歌词在左、停止在右, 与通知栏动作顺序 (见 createNotification) 同一口径
@@ -555,12 +568,7 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
         lyricOverlayWatchJob?.cancel()
         lyricOverlayWatchJob = lifecycleScope.launch {
             AudioLyricOverlay.enabled.drop(1).collect {
-                val state = when (AudioPlayShared.status) {
-                    Status.PLAY -> PlaybackStateCompat.STATE_PLAYING
-                    Status.PAUSE -> PlaybackStateCompat.STATE_PAUSED
-                    else -> PlaybackStateCompat.STATE_STOPPED
-                }
-                upMediaSessionPlaybackState(state)
+                upMediaSessionPlaybackState()
                 upAudioPlayNotification()
             }
         }

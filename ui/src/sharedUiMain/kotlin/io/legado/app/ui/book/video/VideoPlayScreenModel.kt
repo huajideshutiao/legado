@@ -486,8 +486,8 @@ class VideoPlayScreenModel : ScreenModel {
     private val _videoAspectRatio = MutableStateFlow<Float?>(null)
     val videoAspectRatio: StateFlow<Float?> = _videoAspectRatio.asStateFlow()
 
-    /** onExit 已执行标记: 一次活跃期只保存一次 (释放后位置归零), [onResume] 重开 */
-    private var exited = false
+    /** 活跃期结束/尚未进入标记: 初始未活跃, 仅 [onResume] 转活跃; [onExit] 保证一次活跃期只保存一次 */
+    private var exited = true
 
     /** 标题净化计算任务 (章节列表变更时重算, 旧任务取消) */
     private var displayTitleJob: Job? = null
@@ -698,8 +698,15 @@ class VideoPlayScreenModel : ScreenModel {
     private fun clearForContentSwitch(target: VideoPlayTarget?) {
         // 卸旧媒体: 控制器保留, 平台按新源重新装载
         controller?.stop()
-        // 旧书计时只结束视频类型
-        ReadTimeRecorder.end(ReadTimeRecorder.Source.VIDEO)
+        // 旧书计时仅在本页活跃时更新: 切直投立即结束 VIDEO (直投不再补书名恢复计时);
+        // 切书先占位待 setBook 补书名. 非活跃不改延迟结束排程, 恢复计时只由 onResume 的 start 负责。
+        if (!exited) {
+            if (target is VideoPlayTarget.Direct) {
+                ReadTimeRecorder.endImmediately(ReadTimeRecorder.Source.VIDEO)
+            } else {
+                ReadTimeRecorder.start(ReadTimeRecorder.Source.VIDEO, "")
+            }
+        }
         val displayName = when (target) {
             is VideoPlayTarget.Direct -> target.displayTitle.orEmpty()
             is VideoPlayTarget.FromBook -> target.book.asBook().name
@@ -982,7 +989,6 @@ class VideoPlayScreenModel : ScreenModel {
             shared.isDirect -> retryDirectPlay()
             // 由书进入的重试统一交给共享引擎，按首次选择是否已提交决定从哪里继续。
             acceptedTarget is VideoPlayTarget.FromBook -> onRefreshChapter()
-            else -> controller?.play() ?: Unit
         }
     }
 

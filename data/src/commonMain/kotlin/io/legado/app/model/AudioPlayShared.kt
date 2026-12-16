@@ -236,11 +236,16 @@ object AudioPlayShared {
 
     /** 由宿主实际收到起播/装载命令时接管；只有接管者负责终结解绑。 */
     internal fun takePlayback(host: AudioPlaySession): Boolean = withBindingLock {
-        if (directUrl != null) return@withBindingLock true
-        val key = acceptedBookKey ?: return@withBindingLock false
-        if (!isCatalogReadyFor(key)) return@withBindingLock false
+        takePlaybackLocked(host)
+    }
+
+    /** 调用方持有绑定锁；实链安装与宿主接管在同一次提交内完成。 */
+    internal fun takePlaybackLocked(host: AudioPlaySession): Boolean {
+        if (directUrl != null) return true
+        val key = acceptedBookKey ?: return false
+        if (!isCatalogReadyFor(key)) return false
         playbackHost = host
-        true
+        return true
     }
 
     /**
@@ -252,12 +257,12 @@ object AudioPlayShared {
     val currentBook = MutableStateFlow<Book?>(null)
 
     /**
-     * 绑定提交锁: 只串行"绑定落定/观察挂载/解绑"三段 (均为非挂起的小段),
-     * 不含装载等待、门禁内的库写与播放器动作。顺序即后到请求胜。
+     * 绑定提交锁: 串行绑定接纳、媒体安装与失败退出，顺序即后到请求胜。
+     * 失败退出的宿主同步与停止在进度门禁外、绑定锁内完成；装载等待、库写和旧媒体清理不进本锁。
      */
     private val bindingLock = SynchronizedObject()
 
-    private fun <T> withBindingLock(block: () -> T): T = synchronized(bindingLock, block)
+    internal fun <T> withBindingLock(block: () -> T): T = synchronized(bindingLock, block)
 
     /** 同一绑定在换源后仍保持引用，释放再重开同一本书则是不同绑定。 */
     private fun isCurrentPlayback(session: BookSession): Boolean = playbackSession() === session
@@ -290,7 +295,12 @@ object AudioPlayShared {
         try {
             if (changing) {
                 withContext(NonCancellable) {
-                    withContext(mainDispatcher) { if (isCurrentPlayback(session)) stopPlay() }
+                    withContext(mainDispatcher) {
+                        if (isCurrentPlayback(session)) {
+                            stopPlay()
+                            ReadTimeRecorder.endImmediately(ReadTimeRecorder.Source.AUDIO)
+                        }
+                    }
                     handoff?.let { saveReadSnapshot(it) }
                 }
             }
@@ -361,12 +371,17 @@ object AudioPlayShared {
     }
 
     internal fun releasePlayback(host: AudioPlaySession) = withBindingLock {
-        if (playbackHost !== host) return@withBindingLock
+        releasePlaybackLocked(host)
+    }
+
+    /** 调用方持有绑定锁；失败退出与继任请求的安装按同一顺序提交。 */
+    internal fun releasePlaybackLocked(host: AudioPlaySession) {
+        if (playbackHost !== host) return
         val pageTarget = pageOwner?.let { BookSessionStore.current(it)?.target }
         if (pageTarget != null && pageTarget === playbackSession()?.target) {
             cancelProgressSync()
             clearPlaybackHostLocked()
-            return@withBindingLock
+            return
         }
         releasePlaybackLocked()
     }
@@ -436,7 +451,10 @@ object AudioPlayShared {
      */
     private suspend fun stopPlaybackFor(session: BookSession, key: BookContentKey) {
         withContext(mainDispatcher) {
-            if (isCurrentPlayback(session) && session.current.key == key && status == Status.STOP) stopPlay()
+            if (isCurrentPlayback(session) && session.current.key == key && status == Status.STOP) {
+                stopPlay()
+                ReadTimeRecorder.endImmediately(ReadTimeRecorder.Source.AUDIO)
+            }
         }
     }
 
@@ -537,6 +555,9 @@ object AudioPlayShared {
     internal fun isCurrentMedia(request: AudioPlayRequest): Boolean =
         request.bookKey?.let { isCurrentChapter(it, request.chapterUrl) } ?: (directUrl == request.url)
 
+    /** 本次媒体已由带身份的 READY 回调接纳，恢复命令不能代替首次接纳。 */
+    internal fun isReadyMedia(request: AudioPlayRequest): Boolean = readyRequest === request
+
     internal fun retireMedia(request: AudioPlayRequest) {
         if (readyRequest === request) readyRequest = null
     }
@@ -552,6 +573,9 @@ object AudioPlayShared {
         val firstReady = progressWriteGate.withStateBlocking {
             if (!current() || !isCurrentMedia(request)) return@withStateBlocking null
             status = state
+            if (state == Status.PLAY) {
+                request.book?.let { ReadTimeRecorder.start(ReadTimeRecorder.Source.AUDIO, it.name) }
+            }
             if (duration > 0 && duration.toInt() != durAudioSize) saveDurChapter(duration)
             if (readyRequest === request) return@withStateBlocking false
             readyRequest = request
@@ -632,8 +656,8 @@ object AudioPlayShared {
             directUrl = url
             directTitle = title
         }
-        // 旧书的听书时长到此收尾; 直投没有可归属的书, 不再计入时长
-        ReadTimeRecorder.end(ReadTimeRecorder.Source.AUDIO)
+        // 旧书的听书时长立即收尾; 直投没有可归属的书, 不再计入时长
+        ReadTimeRecorder.endImmediately(ReadTimeRecorder.Source.AUDIO)
         status = Status.STOP
         // 门禁外实际停旧播放 (主线程/引擎线程); 调用方随后发 play 与本次停播同序
         withContext(mainDispatcher) { stopPlay() }

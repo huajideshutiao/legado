@@ -136,10 +136,12 @@ iOS 端代码改动 (iosMain/) 在 Windows 上无法编译验证, 但 IDE (Andro
 
 ## 签名
 
+本项目 iOS 端没有 App Store 上架计划，不将 App Store 上架审核要求作为技术选型、
+依赖选择或功能设计的限制条件。
+
 `project.yml` 默认 `CODE_SIGN_STYLE: Automatic`, `DEVELOPMENT_TEAM: ""` (空)。
 
-- 本地调试: 用 Personal Team (Apple ID 免费账号即可, 7 天签名)
-- 上架 App Store: 在 Xcode Signing & Capabilities 中填 Apple Developer 团队 ID
+本地调试: 用 Personal Team (Apple ID 免费账号即可, 7 天签名)
 
 ## iOS 端零薄壳架构
 

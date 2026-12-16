@@ -21,6 +21,7 @@ import io.legado.app.help.coroutine.runBlockingInScope
 import io.legado.app.model.chapter.ChapterProgressSnapshot
 import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.chapter.ChapterProgressWriteGate
+import io.legado.app.model.session.sessionKey
 import io.legado.app.ui.book.read.ReadBookEvents
 import io.legado.app.ui.book.read.ReadConfigChange
 import io.legado.app.ui.book.read.page.entities.TextChapterShared
@@ -55,7 +56,7 @@ import kotlin.coroutines.EmptyCoroutineContext
  * [updateTextChapter] 回填。
  */
 @Suppress("MemberVisibilityCanBePrivate")
-open class ReadBookShared : CoroutineScope {
+open class ReadBookShared(handoffFrom: ReadBookShared? = null) : CoroutineScope {
 
     /**
      * 本书任务父 Job: Main/IO 书级任务都挂在它下, 换书时整树取消并可等真正结束。
@@ -242,7 +243,9 @@ open class ReadBookShared : CoroutineScope {
             _inBookshelf.value = value
         }
 
-    private val _webBookProgress = MutableStateFlow<BookProgress?>(null)
+    // 朗读接管后旧页仍会异步保存，两端必须看到同一份待收进度。
+    private val _webBookProgress: MutableStateFlow<BookProgress?> =
+        handoffFrom?._webBookProgress ?: MutableStateFlow(null)
     val webBookProgress: StateFlow<BookProgress?> = _webBookProgress.asStateFlow()
 
     /** app 端 `ReadBook.webBookProgress` 可写视图（web 端阅读进度记录） */
@@ -297,6 +300,7 @@ open class ReadBookShared : CoroutineScope {
             incomingBook = book,
         )
         val isDiffBook = isContentSwitch || initState.isDifferentBook
+        if (bookValue != null && bookValue?.sessionKey != book.sessionKey) webBookProgressValue = null
         this.bookValue = book
         this.bookSourceValue = source
         applyImageStyle(book, source)
@@ -319,7 +323,6 @@ open class ReadBookShared : CoroutineScope {
             callback?.upContent()
             ReadBookEvents.postConfig(ReadConfigChange.PAGE_ANIM)
             lastBookProgress = null
-            webBookProgressValue = null
         }
 
         ReadBookEvents.postMenuRefresh()
@@ -414,6 +417,7 @@ open class ReadBookShared : CoroutineScope {
             val nextPagePos = it.getNextPageLength(durChapterPosValue)
             if (nextPagePos >= 0) {
                 hasNextPage = true
+                if (origin == PositionOrigin.User) takeWebBookProgress()
                 writePosition(nextPagePos, origin)
                 callback?.upContent()
             }
@@ -427,6 +431,7 @@ open class ReadBookShared : CoroutineScope {
             val prevPagePos = it.getPrevPageLength(durChapterPosValue)
             if (prevPagePos >= 0) {
                 hasPrevPage = true
+                if (prevPagePos != durChapterPosValue) takeWebBookProgress()
                 durChapterPosValue = prevPagePos
                 callback?.upContent()
             }
@@ -514,14 +519,16 @@ open class ReadBookShared : CoroutineScope {
                 ?: return@snapshotBlocking null
             if (chapter.index != index) return@snapshotBlocking null
             ChapterProgressSnapshot(
-            book = book,
-            durChapterIndex = index,
-            durChapterPos = durChapterPosValue *
-                (if (curChapter?.isLastIndex(durPageIndexValue) == true) -1 else 1),
-            chapter = chapter,
-            chapterUrl = chapterUrl,
-                // 落库前复核: 活动章已被换掉时, 这份快照不再代表当前进度
-                stillCurrent = { activeChapterUrl == chapterUrl },
+                book = book,
+                durChapterIndex = index,
+                durChapterPos = durChapterPosValue *
+                    (if (curChapter?.isLastIndex(durPageIndexValue) == true) -1 else 1),
+                chapter = chapter,
+                chapterUrl = chapterUrl,
+                stillCurrent = {
+                    activeChapterUrl == chapterUrl && bookValue?.sessionKey == book.sessionKey &&
+                        webBookProgressValue == null
+                },
                 resolveCurrentChapter = {
                     chapterListValue?.firstOrNull { it.url == chapterUrl }
                 },
@@ -678,8 +685,12 @@ open class ReadBookShared : CoroutineScope {
         webBookProgressValue = progress
     }
 
-    /** 一次取清待接收的 web 进度，避免先应用后清空抹掉新到达的进度。 */
+    /** 用户直接接管位置时取清待收进度。 */
     fun takeWebBookProgress(): BookProgress? = _webBookProgress.getAndUpdate { null }
+
+    /** 点击时固定的待接收 web 值；仅在跳转成功且实际位置变化后认领，等待期间新到的值不误清。 */
+    fun claimWebBookProgress(expected: BookProgress?): Boolean =
+        _webBookProgress.compareAndSet(expected, null)
 
     /**
      * 加载指定章节内容 (当前/前后一章)。
@@ -743,6 +754,9 @@ open class ReadBookShared : CoroutineScope {
 enum class PositionOrigin {
     /** 用户翻页/跳章等主动操作。 */
     User,
+
+    /** 自动翻页/自动滚动等程序推进，不是用户接管也不是朗读推进。 */
+    Automatic,
 
     /** 朗读自己推进进度。 */
     ReadAloud,

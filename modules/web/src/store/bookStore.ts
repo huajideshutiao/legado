@@ -206,12 +206,11 @@ export const useBookStore = defineStore('book', {
       this.catalogIdentity = catalogKey(bookUrl, origin)
       return normalized
     },
+    // 仅在服务端已释放、页面实际离开时丢弃试读，书架旧缓存不能代替本次回执。
     discardPreview(bookUrl: string, origin?: string) {
-      const matches = (book: { bookUrl?: string; origin?: string }) =>
-        book.bookUrl === bookUrl && (book.origin || '') === (origin || '')
       const reading = this.readingBook
-      const readingMatches = matches(reading)
-      if (this.shelf.some(matches) || (readingMatches && reading.isSeachBook === false)) return
+      const readingMatches = matchesShelfBook(reading, bookUrl, origin)
+      if (readingMatches && reading.isSeachBook === false) return
       if (this.catalogIdentity === catalogKey(bookUrl, origin)) {
         this.catalog = []
         this.catalogIdentity = ''
@@ -306,24 +305,33 @@ export const useBookStore = defineStore('book', {
       if (!progress) return false
       return API.saveBookProgressWithBeacon(progress)
     },
-    updateShelfProgress(progress: BookProgress) {
-      const matches = (book: { bookUrl?: string; origin?: string }) =>
-        matchesShelfBook(book, progress.bookUrl, progress.origin)
-      const update = (book: Book): Book => matches(book)
-        ? {
-            ...book,
-            durChapterIndex: progress.durChapterIndex,
-            durChapterPos: progress.durChapterPos,
-            durChapterTime: progress.durChapterTime,
-            durChapterTitle: progress.durChapterTitle,
-          }
-        : book
-      this.shelf = this.shelf.map(update)
+    updateShelfBooks(
+      { bookUrl, origin }: Pick<Book, 'bookUrl' | 'origin'>,
+      update: (book: Book) => Book | null,
+    ) {
+      const apply = (books: Book[]) => books.flatMap(book =>
+        matchesShelfBook(book, bookUrl, origin) ? update(book) ?? [] : book,
+      )
+      this.shelf = apply(this.shelf)
       for (const groupKey of Object.keys(this.shelfGroupCache)) {
-        this.shelfGroupCache[groupKey] = this.shelfGroupCache[groupKey].map(update)
+        this.shelfGroupCache[groupKey] = apply(this.shelfGroupCache[groupKey])
       }
+    },
+    updateShelfProgress(progress: BookProgress) {
+      const update = (book: Book): Book => ({
+        ...book,
+        durChapterIndex: progress.durChapterIndex,
+        durChapterPos: progress.durChapterPos,
+        durChapterTime: progress.durChapterTime,
+        durChapterTitle: progress.durChapterTitle,
+      })
+      this.updateShelfBooks(progress, update)
       const detail = this.detailBook
-      if (detail && 'durChapterTime' in detail && matches(detail)) {
+      if (
+        detail &&
+        'durChapterTime' in detail &&
+        matchesShelfBook(detail, progress.bookUrl, progress.origin)
+      ) {
         this.setDetailBook(update(detail))
       }
     },

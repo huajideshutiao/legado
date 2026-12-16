@@ -23,8 +23,9 @@ import kotlinx.coroutines.launch
  *
  * - [start] 在阅读真正开始或恢复时调用 (Activity onResume / 朗读 play / 音频 play 等)
  * - [end] 在阅读暂停或结束时调用 (Activity onPause / 朗读 pause、stop / 音频 pause、stop / Service onDestroy)
- * - [setBook] 在 source 的当前书名变化时通知; 仅在 source 已经 start 过 (active 或 pending) 时才生效,
- *   避免无 reader 上下文的路径 (如 MediaButtonReceiver 调 ReadBook.initData) 误启动会话.
+ * - [setBook] 在 source 的当前书名变化时通知; 仅在 source 已经 start 过且未进入延迟结束排程时才生效,
+ *   避免无 reader 上下文的路径 (如 MediaButtonReceiver 调 ReadBook.initData) 误启动会话,
+ *   也避免已失去活跃期的页面在异步装载完成后撤销结束排程.
  *
  * 每本书一个独立会话, 多源 (READ_BOOK、READ_ALOUD、AUDIO、MANGA、VIDEO) 用引用计数:
  * - 同一本书的多个源 (例如阅读页 + TTS 朗读同一本书) 共用计时, 不会双计
@@ -107,15 +108,16 @@ object ReadTimeRecorder {
     /**
      * 通知 source 当前的书名 (异步加载书完成、切换书源等场景).
      *
-     * 仅当 source 已经 start 过 (active 或 pending) 时才生效.
+     * 仅当 source 已经 start 过且不在延迟结束排程 (endJobs) 中时才生效.
      * 这是有意为之: 部分调用路径 (如 MediaButtonReceiver 触发 ReadBook.initData) 没有对应的
-     * Activity / Service 在前台, 不应在这里凭空创建会话. 让 setBook 对未 start 的 source 静默
-     * no-op, 是阻止幽灵会话泄漏的关键保证. 切勿改成 "找不到就 start" 的写法.
+     * Activity / Service 在前台, 不应在这里凭空创建会话; source 已排队结束时异步装载完成也不得
+     * 取消结束或恢复计时 (恢复由下次 start 负责). 让 setBook 对未 start / 已排队结束的 source
+     * 静默 no-op, 是阻止幽灵会话泄漏的关键保证. 切勿改成 "找不到就 start" 的写法.
      */
     fun setBook(source: String, bookName: String) {
         if (bookName.isEmpty()) return
         synchronized(lock) {
-            endJobs.remove(source)?.cancel()
+            if (source in endJobs) return
             val oldBook = sourceBook[source] ?: return
             if (oldBook == bookName) return
             if (oldBook.isNotEmpty()) {

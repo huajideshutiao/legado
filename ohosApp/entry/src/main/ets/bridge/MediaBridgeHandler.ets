@@ -58,6 +58,7 @@ import {
  *   "duration": <number?>,     // 总时长 (毫秒)
  *   "isPlaying": <boolean?>,
  *   "isPaused": <boolean?>,
+ *   "isLoading": <boolean?>,
  *   "coverUrl": "<string?>"    // 封面 URL / 本地路径, 无封面时不带
  * }
  *
@@ -357,6 +358,7 @@ interface MediaCommand extends BridgeCommand {
   duration?: number;
   isPlaying?: boolean;
   isPaused?: boolean;
+  isLoading?: boolean;
   coverUrl?: string;
   /** 仅 setDesktopLyric: AVSession 元数据的 LRC 全文 (≤40960 字节) */
   lyric?: string;
@@ -1977,6 +1979,8 @@ async function handleSyncNowPlaying(cmd: MediaCommand): Promise<void> {
       stateCode = avSession.PlaybackState.PLAYBACK_STATE_PLAY;
     } else if (cmd.isPaused === true) {
       stateCode = avSession.PlaybackState.PLAYBACK_STATE_PAUSE;
+    } else if (cmd.isLoading === true) {
+      stateCode = avSession.PlaybackState.PLAYBACK_STATE_BUFFERING;
     }
 
     const playbackState: avSession.AVPlaybackState = {

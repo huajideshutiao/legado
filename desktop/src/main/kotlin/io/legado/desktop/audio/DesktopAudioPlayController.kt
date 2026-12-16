@@ -112,12 +112,14 @@ class DesktopAudioPlayController(private val player: DesktopAudioPlayer) :
 
     /** 设置播放源 (直链 + 请求头), 起播位置随装载一并生效。 */
     fun setSource(url: String, headers: Map<String, String>, startPosMs: Long, attemptId: Long) {
-        // 推进代次: 上一轮的迟到回调 (onReady / onEndOfMedia / onError) 据此丢弃,
-        // 不会把已停下的播放写成 READY/PLAY, 也不会误触发自动换章; attempt 与 round 同源。
-        publishLoadRound {
-            LoadRound(it.generation + 1, startPosMs, attemptId, prepared = false, errorReported = false)
+        synchronized(load) {
+            // 推进代次: 上一轮的迟到回调 (onReady / onEndOfMedia / onError) 据此丢弃,
+            // 不会把已停下的播放写成 READY/PLAY, 也不会误触发自动换章; attempt 与 round 同源。
+            publishLoadRound {
+                LoadRound(it.generation + 1, startPosMs, attemptId, prepared = false, errorReported = false)
+            }
+            player.setUrl(url, headers)
         }
-        player.setUrl(url, headers)
     }
 
     override suspend fun prepare() {
@@ -147,6 +149,12 @@ class DesktopAudioPlayController(private val player: DesktopAudioPlayer) :
     override fun stop() {
         publishLoadRound { it.copy(generation = it.generation + 1, prepared = false) }
         player.stop()
+    }
+
+    override fun stopForAttempt(attemptId: Long) {
+        synchronized(load) {
+            if (attemptId != 0L && load.get().attemptId == attemptId) stop()
+        }
     }
 
     override fun seekTo(position: Long) = player.seekTo(position)

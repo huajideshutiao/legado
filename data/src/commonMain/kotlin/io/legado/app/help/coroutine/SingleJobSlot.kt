@@ -54,14 +54,31 @@ class SingleJobSlot(private val scope: CoroutineScope) {
 
     /** 抢占: 推进世代并取走当前协程, 返回新世代号。并发下只有一个调用者拿到旧协程。 */
     private fun seize(): Long {
+        val (generation, job) = takeSlot()
+        job?.cancel()
+        return generation
+    }
+
+    /** CAS 推进世代并取走当前协程, 不取消取出的旧协程。 */
+    private fun takeSlot(): Pair<Long, Job?> {
         while (true) {
             val cur = slot.value
             val next = Slot(cur.generation + 1, null)
             if (slot.compareAndSet(cur, next)) {
-                cur.job?.cancel()
-                return next.generation
+                return next.generation to cur.job
             }
         }
+    }
+
+    /**
+     * 摘除当前协程并推进世代, 但不立即取消; 返回只取消本次摘下旧协程的闭包。
+     *
+     * 供持有外部门禁的调用方在门内摘槽、门外再取消, 避免在门内执行 [Job.cancel];
+     * 摘除后新 [restart] 发布的协程与返回闭包无关, 不会被旧闭包取消。
+     */
+    fun detach(): () -> Unit {
+        val (_, job) = takeSlot()
+        return { job?.cancel() }
     }
 
     /**

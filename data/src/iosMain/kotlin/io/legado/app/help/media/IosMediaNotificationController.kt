@@ -82,6 +82,10 @@ object IosMediaNotificationController : NowPlayingSink {
     override fun sync(info: NowPlayingInfo) {
         scope.launch {
             ensureRemoteCommands()
+            val pausable = info.isPlaying || info.isLoading
+            val center = MPRemoteCommandCenter.sharedCommandCenter()
+            center.pauseCommand.enabled = pausable
+            center.playCommand.enabled = !pausable
             val map = mutableMapOf<Any?, Any?>()
             if (info.title.isNotEmpty()) map[MPMediaItemPropertyTitle] = info.title
             if (info.bookName.isNotEmpty()) map[MPMediaItemPropertyArtist] = info.bookName

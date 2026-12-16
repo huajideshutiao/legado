@@ -795,8 +795,11 @@ object DesktopMediaTray {
 
     /** 对照 AudioPlayService 通知 action: Timer / 上一章 / 播放暂停 / 下一章 / 停止。 */
     private fun addAudioEntries(entries: MutableList<MenuEntry>, audioStatus: Int) {
-        val paused = audioStatus == Status.PAUSE
-        val toggleLabel = if (paused) str("resume", "继续") else str("pause", "暂停")
+        val toggleLabel = when (audioStatus) {
+            Status.PLAY, Status.LOADING -> str("pause", "暂停")
+            Status.PAUSE -> str("resume", "继续")
+            else -> str("play", "播放")
+        }
         // 原版通知第 1 个 action 是 Timer (addTimer 每次 +10 分钟, 180 封顶再按归零)
         entries += MenuEntry(str("set_timer", "定时")) { AudioPlayShared.addTimer() }
         // 桌面歌词浮窗开关 (关歌词不停播放)
@@ -808,7 +811,11 @@ object DesktopMediaTray {
             }
         ) { AudioLyricOverlay.setEnabled(!AudioLyricOverlay.enabled.value) }
         entries += MenuEntry(toggleLabel) {
-            if (paused) AudioPlayShared.resume() else AudioPlayShared.pause()
+            when (audioStatus) {
+                Status.PLAY, Status.LOADING -> AudioPlayShared.pause()
+                Status.PAUSE -> AudioPlayShared.resume()
+                else -> AudioPlayShared.loadOrUpPlayUrl()
+            }
         }
         entries += MenuEntry(str("previous_chapter", "上一章")) { AudioPlayShared.prev() }
         entries += MenuEntry(str("next_chapter", "下一章")) { AudioPlayShared.next() }

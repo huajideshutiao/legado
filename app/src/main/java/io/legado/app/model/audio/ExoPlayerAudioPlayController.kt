@@ -64,6 +64,11 @@ class ExoPlayerAudioPlayController(
     override fun play() = exoPlayer.play()
     override fun pause() = exoPlayer.pause()
     override fun stop() = exoPlayer.stop()
+
+    override fun stopForAttempt(attemptId: Long) {
+        if (attemptId == 0L || exoPlayer.currentMediaItem?.mediaId?.toLongOrNull() == attemptId) stop()
+    }
+
     override fun seekTo(position: Long) = exoPlayer.seekTo(position)
     override fun setPlaybackSpeed(speed: Float) = exoPlayer.setPlaybackSpeed(speed)
     override suspend fun prepare() = exoPlayer.prepare()

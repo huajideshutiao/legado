@@ -147,7 +147,7 @@ object ChapterProgressStore {
         val appDb = AppDbProviders.get()
         var trial = false
         var outcome: AcceptedProgress? = null
-        appDb.runInTransactionSuspending(
+        suspend fun commit() = appDb.runInTransactionSuspending(
             onCommitted = {
                 if (trial) {
                     outcome = null
@@ -219,6 +219,9 @@ object ChapterProgressStore {
                 )
             },
         )
+        // 与原生选章串行，门禁覆盖事务和提交后的待收进度发布。
+        val session = BookSessionStore.find(key)
+        if (session == null) commit() else session.withReader { commit() }
         outcome
     }
 

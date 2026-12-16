@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import io.legado.app.data.entities.Book
 import io.legado.app.help.book.isImage
+import io.legado.app.model.PositionOrigin
 import io.legado.app.ui.book.read.ReadBookViewModelShared
 import io.legado.app.ui.book.read.page.SplineFling
 import io.legado.app.ui.book.read.page.entities.PageDirectionShared
@@ -166,7 +167,7 @@ class ScrollPageDelegateCompose(
      *
      * @return false = 命中硬边界（书首/书末），调用方应停止自动翻页
      */
-    override fun onAutoScrollBy(deltaPx: Float): Boolean = applyScrollDelta(-deltaPx)
+    override fun onAutoScrollBy(deltaPx: Float): Boolean = applyScrollDelta(-deltaPx, automatic = true)
 
     // region 滚动核心算法 (对照旧 ContentTextView.scroll :138-170)
 
@@ -182,7 +183,7 @@ class ScrollPageDelegateCompose(
      *
      * @return false = 命中硬边界 (书首/书末), 调用方应停止惯性并复位手势
      */
-    private fun applyScrollDelta(delta: Float): Boolean {
+    private fun applyScrollDelta(delta: Float, automatic: Boolean = false): Boolean {
         var offset = _currentOffset + delta
         val cur = viewModel.curTextPage.value
         if (cur == null) {
@@ -225,8 +226,8 @@ class ScrollPageDelegateCompose(
 
             // 拖过页底: 下一页从下方滑入 (旧 moveToNext 分支)
             offset < -h -> {
-                if (!viewModel.nextPage()) {
-                    if (!viewModel.moveToNextChapter()) {
+                if (!viewModel.nextPage(if (automatic) PositionOrigin.Automatic else PositionOrigin.User)) {
+                    if (!viewModel.moveToNextChapter(userAction = !automatic)) {
                         // 全书末: 钳制到页底 (旧 moveToNext 失败 → pageOffset = -height)
                         _currentOffset = -h
                         viewModel.updateScrollOffset((-h).toInt())

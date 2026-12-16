@@ -4,6 +4,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.Status
 import io.legado.app.help.coroutine.SingleJobSlot
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.media.SleepTimer
 import io.legado.app.help.media.SystemMediaControl
 import io.legado.app.help.toast.Toasters
@@ -13,6 +14,7 @@ import io.legado.app.model.ReadTimeRecorder
 import io.legado.app.utils.postEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlin.concurrent.Volatile
 
 /**
@@ -214,62 +216,72 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         postEvent(EventBus.AUDIO_STATE, Status.STOP)
         manager.clearLoading()
         // 会话还活着 (切章也走这里), 只更新播放态不撤会话。
-        // 刻意不动 isPaused 与阅读计时: ReadTimeRecorder 按 refCount 配对, 而切章后的起播不经
-        // resume, 这里 end 掉就再无对应的 start; isPaused 置真则通知会在拉链接那几秒显示"已暂停"
+        // 刻意不动 isPaused 与听书计时: stopPlay 同时服务同书切章/重载, 计时结算由暂停、终止及
+        // 换书/直投路径负责; isPaused 置真则通知会在拉链接那几秒显示"已暂停"
         host.onSessionSync()
     }
 
     override fun pause() {
-        if (!isRunning) return
-        // 引擎暂停调用失败不改会话状态: 暂停意图已落 (isPaused / playWhenReady / 状态事件),
-        // 失败只记日志, 不把失败升级成会话终结
-        runCatching {
-            isPaused = true
-            ReadTimeRecorder.end(ReadTimeRecorder.Source.AUDIO)
-            manager.cancelProgressJob()
-            // 作废在途正文装载: 正文到手即触发起播, 不作废则用户按下暂停后音频会自己放出来
-            manager.cancelContentLoad()
-            // 在途的起播环节与本环一起收位: 只作废不收位就会一直转圈
-            manager.clearLoading()
-            position = manager.positionMs
-            currentRequest?.let { AudioPlayShared.playPositionChanged(it, position) }
-            // 缓冲中按的暂停: 光调 pause() 不落 playWhenReady, 引擎缓冲完会自己起播
-            host.controller.playWhenReady = false
-            if (host.controller.isPlaying) host.controller.pause()
-            AudioPlayShared.status = Status.PAUSE
-            postEvent(EventBus.AUDIO_STATE, Status.PAUSE)
-            host.onSessionSync()
-        }.onFailure {
-            AppLog.put("暂停出错\n${it.message}", it)
+        host.scope.launch(mainDispatcher) {
+            if (!isRunning) return@launch
+            // 引擎暂停调用失败不改会话状态: 暂停意图已落 (isPaused / playWhenReady / 状态事件),
+            // 失败只记日志, 不把失败升级成会话终结
+            runCatching {
+                isPaused = true
+                ReadTimeRecorder.end(ReadTimeRecorder.Source.AUDIO)
+                manager.cancelProgressJob()
+                // 作废在途正文装载: 正文到手即触发起播, 不作废则用户按下暂停后音频会自己放出来
+                manager.cancelContentLoad()
+                // 在途的起播环节与本环一起收位: 只作废不收位就会一直转圈
+                manager.clearLoading()
+                position = manager.positionMs
+                currentRequest?.let { AudioPlayShared.playPositionChanged(it, position) }
+                // 缓冲中按的暂停: 光调 pause() 不落 playWhenReady, 引擎缓冲完会自己起播
+                host.controller.playWhenReady = false
+                if (host.controller.isPlaying) host.controller.pause()
+                AudioPlayShared.status = Status.PAUSE
+                postEvent(EventBus.AUDIO_STATE, Status.PAUSE)
+                host.onSessionSync()
+            }.onFailure {
+                AppLog.put("暂停出错\n${it.message}", it)
+            }
         }
     }
 
     override fun resume() {
-        if (!isRunning) return
-        // 起播失败即终结会话 (对照 app 原版 resume 的 catch → stopSelf)
-        runCatching {
-            // 先落播放意图再判直链 (顺序对照 app 原版 resume): 暂停作废了在途装载时直链为空,
-            // 这条补资源的早退路径同样要切到"在播"、并计入听书时长
-            isPaused = false
-            AudioPlayShared.book?.let {
-                ReadTimeRecorder.start(ReadTimeRecorder.Source.AUDIO, it.name)
-            }
-            // 直链还没解析过 (会话刚起 / 播完停在末章 / 暂停作废了在途装载): 先补齐资源再起播
+        host.scope.launch(mainDispatcher) {
+            if (!isRunning) return@launch
             val request = currentRequest
-            if (request == null || url.isEmpty() || AudioPlayShared.durPlayUrl.isEmpty()) {
-                AudioPlayShared.loadOrUpPlayUrl()
-                return
+            // 恢复失败沿既有宿主停止路径收尾，保留会话。
+            runCatching {
+                // 先落播放意图再判直链 (顺序对照 app 原版 resume): 暂停作废了在途装载时直链为空,
+                // 这条补资源的早退路径经重新装载，待 READY 为在播态后再开始计时
+                isPaused = false
+                // 直链还没解析过 (会话刚起 / 播完停在末章 / 暂停作废了在途装载): 先补齐资源再起播
+                if (request == null || url.isEmpty() || AudioPlayShared.durPlayUrl.isEmpty()) {
+                    AudioPlayShared.loadOrUpPlayUrl()
+                    return@launch
+                }
+                if (!AudioPlayShared.isCurrentMedia(request)) return@launch
+                host.controller.playWhenReady = true
+                if (host.controller.playbackState != AudioPlayController.STATE_READY ||
+                    !AudioPlayShared.isReadyMedia(request)
+                ) {
+                    AudioPlayShared.status = Status.LOADING
+                    postEvent(EventBus.AUDIO_STATE, Status.LOADING)
+                    host.onSessionSync()
+                    return@launch
+                }
+                if (!host.controller.isPlaying) host.controller.play()
+                manager.upPlayProgress(request)
+                AudioPlayShared.status = Status.PLAY
+                postEvent(EventBus.AUDIO_STATE, Status.PLAY)
+                startAudioTiming(request)
+                host.onSessionSync()
+            }.onFailure {
+                AppLog.put("恢复播放出错\n${it.message}", it)
+                request?.let { failed -> abortPlayback(failed) }
             }
-            if (!AudioPlayShared.isCurrentMedia(request)) return
-            host.controller.playWhenReady = true
-            if (!host.controller.isPlaying) host.controller.play()
-            manager.upPlayProgress(request)
-            AudioPlayShared.status = Status.PLAY
-            postEvent(EventBus.AUDIO_STATE, Status.PLAY)
-            host.onSessionSync()
-        }.onFailure {
-            AppLog.put("恢复播放出错\n${it.message}", it)
-            abortPlayback()
         }
     }
 
@@ -342,9 +354,6 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
             onTimeout = { AudioPlayShared.stop() },
             onTick = { host.onSessionSync() },
         )
-        AudioPlayShared.book?.let {
-            ReadTimeRecorder.start(ReadTimeRecorder.Source.AUDIO, it.name)
-        }
         host.onSessionStart()
         val pending = host.pendingTimerMinute
         if (pending > 0) {
@@ -397,6 +406,11 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
 
     // region 起播
 
+    /** 以完整请求中的书启动听书计时; 直投请求无书不记录。 */
+    private fun startAudioTiming(request: AudioPlayRequest) {
+        request.book?.let { ReadTimeRecorder.start(ReadTimeRecorder.Source.AUDIO, it.name) }
+    }
+
     private fun start(request: AudioPlayRequest? = null) {
         if (request == null) {
             ensureRunning()
@@ -414,32 +428,72 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         playSlot.restart { runTriggerPlay(request) }
     }
 
-    /**
-     * 起播/恢复失败的收尾: 清掉本次装载意图、停播放并请求宿主退出, 会话保持存活。
-     *
-     * 对照原版 `play()` / `resume()` 的 `onError → stopSelf()`。直链与暂停态必须一并复位:
-     * 留着直链会让恢复命令走“引擎上已有媒体项”的短路分支, 落在没有本次媒体项的引擎上,
-     * 状态被置成在播却无声。会话级资源与宿主同寿命, 不在这里撤 —— 撤了没有补挂点。
-     */
-    internal fun abortPlayback() {
-        url = ""
+    /** 失败资格、会话状态和旧任务在同一次门禁提交；门外只清理已摘取的对象。 */
+    internal fun stopFailedPlayback(valid: () -> Boolean): Boolean {
+        val cleanup = gate.withStateBlocking {
+            if (!isRunning || !valid()) return@withStateBlocking null
+            detachFailedPlaybackLocked()
+        } ?: return false
+        cleanup()
+        host.onSessionSync()
+        return true
+    }
+
+    private fun detachFailedPlaybackLocked(): () -> Unit {
         isPaused = true
-        hasRefreshedOnPlayError = false
         ReadTimeRecorder.end(ReadTimeRecorder.Source.AUDIO)
-        stopPlay()
-        // 起播失败后没有在播/暂停的媒体: 页面仍绑定同书时由页面寿命保留目录与观察,
-        // 其余入口按原逻辑解绑 (下次按键经 ensurePlaybackBinding 重新接通)
-        AudioPlayShared.releasePlayback(this)
-        host.onHostStopRequest()
+        AudioPlayShared.savePlaybackVariables()
+        val cancelPlay = playSlot.detach()
+        val cancelResources = manager.detachFailedPlaybackLocked()
+        val retiredId = retireRequestLocked()
+        manager.clearPendingSeek()
+        manager.clearLoading()
+        AudioPlayShared.status = Status.STOP
+        postEvent(EventBus.AUDIO_STATE, Status.STOP)
+        return {
+            cancelPlay()
+            cancelResources()
+            if (retiredId != 0L) {
+                host.onRetirePlayback(retiredId)
+                host.controller.stopForAttempt(retiredId)
+            }
+        }
+    }
+
+    /** 清掉当前请求失败起播的直链并请求宿主停止；过期失败不修改现行播放。 */
+    internal fun abortPlayback(request: AudioPlayRequest) {
+        val cleanup = AudioPlayShared.withBindingLock {
+            val cleanup = gate.withStateBlocking {
+                if (!isRunning || currentRequest !== request || !AudioPlayShared.isCurrentMedia(request)) {
+                    return@withStateBlocking null
+                }
+                url = ""
+                hasRefreshedOnPlayError = false
+                detachFailedPlaybackLocked()
+            } ?: return@withBindingLock null
+            AudioPlayShared.releasePlaybackLocked(this)
+            host.onSessionSync()
+            host.onHostStopRequest()
+            cleanup
+        } ?: return
+        cleanup()
+    }
+
+    /** 鸿蒙回退下载沿用原 attempt，先解析为相应请求再走同一失败入口。 */
+    internal fun abortPlayback(attemptId: Long) {
+        val request = currentRequest?.takeIf { it.id == attemptId } ?: return
+        abortPlayback(request)
     }
 
     /** 先让迟到回调与心跳失去写入资格，再在门外撤平台源。 */
-    private fun retireRequest(): Long = gate.withStateBlocking {
-        val request = currentRequest ?: return@withStateBlocking 0L
+    private fun retireRequest(): Long = gate.withStateBlocking { retireRequestLocked() }
+
+    private fun retireRequestLocked(): Long {
+        val request = currentRequest ?: return 0L
         currentRequest = null
         lastRetiredRequestId = request.id
         AudioPlayShared.retireMedia(request)
-        request.id
+        return request.id
     }
 
     /**
@@ -449,11 +503,12 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
      * 起播链路失败只停播放并请求宿主停止, 会话不终结。
      */
     private suspend fun runTriggerPlay(request: AudioPlayRequest?) {
-        runCatching { triggerPlay(request) }.onFailure {
+        var selected: AudioPlayRequest? = null
+        runCatching { triggerPlay(request) { selected = it } }.onFailure {
             if (it is CancellationException) throw it
             AppLog.put("播放出错\n${it.message}", it)
             host.toast("$url ${it.message}")
-            abortPlayback()
+            selected?.let { failed -> abortPlayback(failed) }
         }
     }
 
@@ -462,7 +517,7 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
      *
      * 已解析完成的请求不再从全局字段重组；显式播放则在门内读取当前目标。
      */
-    private suspend fun triggerPlay(resolved: AudioPlayRequest?) {
+    private suspend fun triggerPlay(resolved: AudioPlayRequest?, onSelected: (AudioPlayRequest) -> Unit) {
         if (resolved == null && !AudioPlayShared.ensurePlaybackBinding()) return
         if (!isRunning || !AudioPlayShared.takePlayback(this)) return
         val request = gate.withStateBlocking {
@@ -471,6 +526,7 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
             if (input.url != AudioPlayShared.durPlayUrl) return@withStateBlocking null
             input
         } ?: return
+        onSelected(request)
         if (request.url.isEmpty()) {
             manager.loadPlayUrl()
             return
@@ -479,14 +535,19 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         host.onRetirePlayback(retiredId)
         host.controller.stopForAttempt(retiredId)
         manager.cancelProgressJob()
-        val installed = gate.withStateBlocking {
-            if (!isRunning || !AudioPlayShared.isCurrentMedia(request)) return@withStateBlocking false
-            currentRequest = request
-            isPaused = false
-            position = request.positionMs
-            url = request.url
-            AudioPlayShared.status = Status.LOADING
-            true
+        val installed = AudioPlayShared.withBindingLock {
+            gate.withStateBlocking {
+                if (!isRunning || !AudioPlayShared.isCurrentMedia(request) ||
+                    request.url != AudioPlayShared.durPlayUrl
+                ) return@withStateBlocking false
+                if (!AudioPlayShared.takePlaybackLocked(this)) return@withStateBlocking false
+                currentRequest = request
+                isPaused = false
+                position = request.positionMs
+                url = request.url
+                AudioPlayShared.status = Status.LOADING
+                true
+            }
         }
         if (!installed) return
         host.onCoverUrl(AudioPlayShared.durCoverUrl)
@@ -560,24 +621,26 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
      * 超时/即时返回都不退休 currentRequest, 所以正确迟到的 READY 仍会走到这里。
      */
     override fun onPlaybackReady(attemptId: Long) {
-        handleEngineCallback {
-            val request = currentRequest ?: return@handleEngineCallback
-            if (request.id != attemptId) return@handleEngineCallback
-            val position = manager.positionMs
-            val duration = host.controller.duration
-            val state = if (host.controller.playWhenReady) Status.PLAY else Status.PAUSE
-            if (!AudioPlayShared.onSessionReady(request, position, duration, state) { currentRequest === request }) {
-                return@handleEngineCallback
+        host.scope.launch(mainDispatcher) {
+            handleEngineCallback {
+                val request = currentRequest ?: return@handleEngineCallback
+                if (request.id != attemptId) return@handleEngineCallback
+                val position = manager.positionMs
+                val duration = host.controller.duration
+                val state = if (host.controller.playWhenReady) Status.PLAY else Status.PAUSE
+                if (!AudioPlayShared.onSessionReady(request, position, duration, state) { currentRequest === request }) {
+                    return@handleEngineCallback
+                }
+                hasRefreshedOnPlayError = false
+                host.onPlaybackReady()
+                manager.endLoading(playLoadingToken)
+                // 倍速重设: AVPlayer 的 play() 会把 rate 打回 1, mpv 换引擎实例后也回 1x
+                host.controller.setPlaybackSpeed(playSpeed)
+                postEvent(EventBus.AUDIO_SPEED, playSpeed)
+                postEvent(EventBus.AUDIO_STATE, state)
+                manager.upPlayProgress(request)
+                host.onSessionSync()
             }
-            hasRefreshedOnPlayError = false
-            host.onPlaybackReady()
-            manager.endLoading(playLoadingToken)
-            // 倍速重设: AVPlayer 的 play() 会把 rate 打回 1, mpv 换引擎实例后也回 1x
-            host.controller.setPlaybackSpeed(playSpeed)
-            postEvent(EventBus.AUDIO_SPEED, playSpeed)
-            postEvent(EventBus.AUDIO_STATE, state)
-            manager.upPlayProgress(request)
-            host.onSessionSync()
         }
     }
 
@@ -594,15 +657,10 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
                 manager.refreshChapter(request)
                 return@handleEngineCallback
             }
-            hasRefreshedOnPlayError = true
-            manager.cancelProgressJob()
-            isPaused = true
-            // 对照 app 原版 onPlayerError: 只落 STOP + 提示, 不终结会话 —— 通知与播控卡片留着,
-            // 用户可以再按播放重试
-            AudioPlayShared.status = Status.STOP
-            postEvent(EventBus.AUDIO_STATE, Status.STOP)
-            manager.endLoading(playLoadingToken)
-            host.onSessionSync()
+            if (!stopFailedPlayback {
+                    currentRequest === request && AudioPlayShared.isCurrentMedia(request)
+                }
+            ) return@handleEngineCallback
             val message = host.playerErrorMessage(error)
             AppLog.put(message, error)
             host.toast(message)

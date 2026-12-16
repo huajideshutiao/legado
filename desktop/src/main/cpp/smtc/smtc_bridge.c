@@ -43,6 +43,7 @@ static const IID IID_TL_PROPS = {0x5125316a, 0xc3a2, 0x475b, {0x85, 0x07, 0x93, 
 
 /* ---- 枚举 (WinRT) ---- */
 #define PLAYBACK_CLOSED 0
+#define PLAYBACK_CHANGING 1
 #define PLAYBACK_STOPPED 2
 #define PLAYBACK_PLAYING 3
 #define PLAYBACK_PAUSED 4
@@ -396,6 +397,7 @@ typedef struct SmtcSnapshot {
     wchar_t cover[1024];
     int playing;
     int paused;
+    int loading;
     int prevnext;
     long long pos_ms;
     long long dur_ms;
@@ -556,16 +558,17 @@ static void apply_pending(void) {
     int state_changed = !g_has_applied ||
             s.playing != g_applied.playing ||
             s.paused != g_applied.paused ||
+            s.loading != g_applied.loading ||
             s.prevnext != g_applied.prevnext;
 
     /* 元数据先落地再开启会话: 避免消费方看到"已启用但还没内容"的中间态 */
     if (meta_changed) push_metadata(&s);
 
     if (state_changed) {
-        int status = s.playing ? PLAYBACK_PLAYING : (s.paused ? PLAYBACK_PAUSED : PLAYBACK_STOPPED);
+        int status = s.playing ? PLAYBACK_PLAYING : (s.paused ? PLAYBACK_PAUSED : (s.loading ? PLAYBACK_CHANGING : PLAYBACK_STOPPED));
         VT(g_smtc, SMTC)->put_PlaybackStatus(g_smtc, status);
-        VT(g_smtc, SMTC)->put_IsPlayEnabled(g_smtc, s.playing ? FALSE : TRUE);
-        VT(g_smtc, SMTC)->put_IsPauseEnabled(g_smtc, s.playing ? TRUE : FALSE);
+        VT(g_smtc, SMTC)->put_IsPlayEnabled(g_smtc, (s.playing || s.loading) ? FALSE : TRUE);
+        VT(g_smtc, SMTC)->put_IsPauseEnabled(g_smtc, (s.playing || s.loading) ? TRUE : FALSE);
         VT(g_smtc, SMTC)->put_IsStopEnabled(g_smtc, TRUE);
         VT(g_smtc, SMTC)->put_IsPreviousEnabled(g_smtc, s.prevnext ? TRUE : FALSE);
         VT(g_smtc, SMTC)->put_IsNextEnabled(g_smtc, s.prevnext ? TRUE : FALSE);
@@ -778,7 +781,7 @@ __declspec(dllexport) long lgsmtc_last_hr(void) {
 /** 推送状态/元数据/进度 (只写快照并唤醒工作线程; WinRT 调用一律在工作线程做)。 */
 __declspec(dllexport) void lgsmtc_update(
         const wchar_t *title, const wchar_t *artist, const wchar_t *album,
-        const wchar_t *cover, int playing, int paused, int prevnext,
+        const wchar_t *cover, int playing, int paused, int loading, int prevnext,
         long long pos_ms, long long dur_ms, double rate) {
     if (!g_inited) return;
     EnterCriticalSection(&g_lock);
@@ -788,6 +791,7 @@ __declspec(dllexport) void lgsmtc_update(
     copy_ws(g_pending.cover, 1024, cover);
     g_pending.playing = playing;
     g_pending.paused = paused;
+    g_pending.loading = loading;
     g_pending.prevnext = prevnext;
     g_pending.pos_ms = pos_ms;
     g_pending.dur_ms = dur_ms;

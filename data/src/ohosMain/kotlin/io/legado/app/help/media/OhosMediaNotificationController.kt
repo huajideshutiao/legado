@@ -50,6 +50,7 @@ object OhosMediaNotificationController : NowPlayingSink, OhosNativeBridge.MediaE
                 speed = info.playbackRate,
                 isPlaying = info.isPlaying,
                 isPaused = info.isPaused,
+                isLoading = info.isLoading,
                 coverUrl = info.coverUrl?.takeIf { it.isNotBlank() },
             )
         )
@@ -106,6 +107,7 @@ object OhosMediaNotificationController : NowPlayingSink, OhosNativeBridge.MediaE
         val speed: Float? = null,
         val isPlaying: Boolean? = null,
         val isPaused: Boolean? = null,
+        val isLoading: Boolean? = null,
         val coverUrl: String? = null,
         val lyric: String? = null,
         val visible: Boolean? = null,

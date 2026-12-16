@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -397,8 +398,9 @@ object CacheBookShared {
         private val onDownloadSet = linkedSetOf<Int>()
         private val batchDownloadSet = mutableSetOf<Int>()
         private val tasks = CompositeCoroutine()
+        /** 在途目录补载作用域 Job 集合 (锁保护): stop() 锁内取出并在锁外取消。 */
+        private val tocJobs = mutableSetOf<Job>()
         private var isStopped = false
-        private var retryingCount = 0
         private var isLoading = false
         private var queueClaims = 0
 
@@ -414,11 +416,11 @@ object CacheBookShared {
 
         private fun isRunningLocked(): Boolean =
             waitDownloadSet.isNotEmpty() || onDownloadSet.isNotEmpty() ||
-                retryingCount > 0 || isLoading || queueClaims > 0
+                isLoading || queueClaims > 0
 
         private fun canEvictLocked(): Boolean =
             !isLoading && queueClaims == 0 && waitDownloadSet.isEmpty() &&
-                onDownloadSet.isEmpty() && retryingCount == 0
+                onDownloadSet.isEmpty()
 
         private fun removeFromPoolLocked() {
             cacheBookMapRef.casUpdate { cur ->
@@ -455,12 +457,13 @@ object CacheBookShared {
          * 不得与本方法重复调用。
          */
         fun finishEnqueue() {
-            synchronized(lock) {
+            val notify = synchronized(lock) {
                 releaseQueueClaimLocked()
                 isLoading = false
                 if (canEvictLocked()) removeFromPoolLocked()
+                !isStopped
             }
-            postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
+            if (notify) postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
         }
 
         fun isRun(): Boolean = synchronized(lock) {
@@ -498,11 +501,46 @@ object CacheBookShared {
          * 不覆盖等待期间其他流程已写入的目录/元数据。
          *
          * 失败时本方法自行收尾 ([failToc]): 复位加载中标记并把模型移出下载池, 各端调用点
-         * 只需放弃本次入队; 取消同样先收尾再原样重抛。
+         * 只需放弃本次入队; 外部取消先收尾再原样重抛, 模型 stop()/close() 触发的取消由
+         * 该次停止自行发出最终事件并返回 false。停止会取消进入不可取消提交段前的
+         * 目录补载; 进入不可取消提交段后仍会继续提交 (即使随后仍在等待阅读器门禁、
+         * Room 事务尚未开始)。
          *
-         * @return false=拉取失败 (该书的下载任务已在收尾中移除)
+         * @return false=拉取失败、已停止或已被移出下载池
          */
         suspend fun ensureToc(): Boolean {
+            return try {
+                coroutineScope {
+                    val scopeJob = coroutineContext.job
+                    synchronized(lock) {
+                        if (isStopped || cacheBookMap[book.bookUrl] !== this@CacheBookModelShared) {
+                            return@coroutineScope false
+                        }
+                        isLoading = true
+                        tocJobs.add(scopeJob)
+                    }
+                    try {
+                        ensureTocBody()
+                    } finally {
+                        synchronized(lock) {
+                            tocJobs.remove(scopeJob)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                if (synchronized(lock) { isStopped }) {
+                    if (currentCoroutineContext().isActive) return false
+                } else {
+                    failToc()
+                }
+                throw e
+            } catch (e: Throwable) {
+                failToc()
+                throw e
+            }
+        }
+
+        private suspend fun ensureTocBody(): Boolean {
             val original = book.sessionCopy()
             // null 表示请求的归属已失效，不能再用原来源补载。
             suspend fun useStoredCatalog(): Boolean? = AppDbProviders.get().readSnapshot {
@@ -514,55 +552,47 @@ object CacheBookShared {
                 chapterList = chapters
                 true
             }
-            setLoading(true)
-            try {
+            if (useStoredCatalog() ?: return failToc()) return true
+            tocEnsureMutex.withLock {
                 if (useStoredCatalog() ?: return failToc()) return true
-                tocEnsureMutex.withLock {
-                    if (useStoredCatalog() ?: return failToc()) return true
-                    val name = original.name
-                    val source = bookSource
-                    val candidate = original.sessionCopy()
-                    val updateInfo = candidate.tocUrl.isEmpty()
-                    var fetchingToc = false
-                    val toc = try {
-                        if (updateInfo) getBookInfoAwait(source, candidate)
-                        fetchingToc = true
-                        BookChapterLoader.fetchCatalog(candidate, source)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        currentCoroutineContext().ensureActive()
-                        AppDbProviders.get().bookDao.updateLastCheckTime(
-                            original.bookUrl, original.origin, systemCurrentTimeMillis(), clearCount = fetchingToc,
-                        )
-                        val stage = if (fetchingToc) "目录" else "详情页"
-                        AppLog.put("《$name》目录为空且加载${stage}失败\n${e.message}", e, false)
-                        return failToc()
-                    }
-                    try {
-                        val committed = BookChapterLoader.commit(
-                            oldBook = original,
-                            book = candidate,
-                            chapters = toc,
-                            updateInfo = updateInfo,
-                            source = source,
-                            onlyIfEmpty = true,
-                        )
-                        book = committed.book.sessionCopy()
-                        chapterList = committed.chapterList.map { it.copy() }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        AppLog.put("《$name》目录为空且提交目录失败\n${e.message}", e, false)
-                        return failToc()
-                    }
+                val name = original.name
+                val source = bookSource
+                val candidate = original.sessionCopy()
+                val updateInfo = candidate.tocUrl.isEmpty()
+                var fetchingToc = false
+                val toc = try {
+                    if (updateInfo) getBookInfoAwait(source, candidate)
+                    fetchingToc = true
+                    BookChapterLoader.fetchCatalog(candidate, source)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    currentCoroutineContext().ensureActive()
+                    AppDbProviders.get().bookDao.updateLastCheckTime(
+                        original.bookUrl, original.origin, systemCurrentTimeMillis(), clearCount = fetchingToc,
+                    )
+                    val stage = if (fetchingToc) "目录" else "详情页"
+                    AppLog.put("《$name》目录为空且加载${stage}失败\n${e.message}", e, false)
+                    return failToc()
                 }
-            } catch (e: CancellationException) {
-                failToc()
-                throw e
-            } catch (e: Throwable) {
-                failToc()
-                throw e
+                currentCoroutineContext().ensureActive()
+                try {
+                    val committed = BookChapterLoader.commit(
+                        oldBook = original,
+                        book = candidate,
+                        chapters = toc,
+                        updateInfo = updateInfo,
+                        source = source,
+                        onlyIfEmpty = true,
+                    )
+                    book = committed.book.sessionCopy()
+                    chapterList = committed.chapterList.map { it.copy() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("《$name》目录为空且提交目录失败\n${e.message}", e, false)
+                    return failToc()
+                }
             }
             return true
         }
@@ -580,17 +610,19 @@ object CacheBookShared {
         }
 
         fun stop() {
-            synchronized(lock) {
+            val jobs = synchronized(lock) {
+                if (isStopped) return
                 isStopped = true
                 waitDownloadSet.clear()
                 onDownloadSet.clear()
                 batchDownloadSet.clear()
                 isLoading = false
-                retryingCount = 0
                 queueClaims = 0
-                if (canEvictLocked()) removeFromPoolLocked()
+                removeFromPoolLocked()
+                tocJobs.toList().also { tocJobs.clear() }
             }
             tasks.clear()
+            jobs.forEach { it.cancel() }
             postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
         }
 
@@ -654,7 +686,7 @@ object CacheBookShared {
 
         private fun onPreError(chapter: BookChapter, error: Throwable) = synchronized(lock) {
             if (isStopped) return@synchronized
-            retryingCount++
+            // 重试延迟期间保持 onDownloadSet 占用，由 onPostError 或任务完成收尾释放
             recordFailure(chapter, error)
         }
 
@@ -671,10 +703,6 @@ object CacheBookShared {
                     error
                 )
             }
-        }
-
-        private fun onRetryFinished() = synchronized(lock) {
-            if (retryingCount > 0) retryingCount--
         }
 
         private fun onError(chapter: BookChapter, error: Throwable) = synchronized(lock) {
@@ -696,15 +724,10 @@ object CacheBookShared {
             }
         }
 
-        private fun releasePreclaimedChapter(index: Int) = synchronized(lock) {
-            onDownloadSet.remove(index)
-            batchDownloadSet.remove(index)
-            if (canEvictLocked()) removeFromPoolLocked()
-        }
-
         /**
          * 任务真实完成收尾：已结算任务已在结算时释放占用，这里只清理空闲模型；
-         * 未结算（取消）时释放单章占用、按批量归属回队并在同一锁内清理空闲模型。
+         * 未结算（取消）时释放单章占用，只有仍在池中且属于批量的章节才回队并保留批量归属，
+         * 否则一并清掉批量归属，并在同一锁内清理空闲模型。
          *
          * @return 收尾时模型是否已停止; stop() 已自行发出最终事件, 调用方据此避免重复发送。
          */
@@ -712,8 +735,12 @@ object CacheBookShared {
             val stopped = isStopped
             if (!settled) {
                 onDownloadSet.remove(index)
-                if (index in batchDownloadSet && !stopped) {
-                    waitDownloadSet.add(index)
+                if (index in batchDownloadSet) {
+                    if (!stopped && cacheBookMap[book.bookUrl] === this) {
+                        waitDownloadSet.add(index)
+                    } else {
+                        batchDownloadSet.remove(index)
+                    }
                 }
             }
             if (canEvictLocked()) removeFromPoolLocked()
@@ -765,12 +792,19 @@ object CacheBookShared {
                     key.bookUrl, key.origin, chapterIndex, chapterIndex + 1,
                 )
             } catch (e: Throwable) {
-                releasePreclaimedChapter(chapterIndex)
+                if (e !is CancellationException) {
+                    synchronized(lock) { batchDownloadSet.remove(chapterIndex) }
+                }
+                val stopped = onTaskFinished(chapterIndex, settled = false)
+                if (!stopped) postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
                 throw e
             }
             val chapter = chapters.firstOrNull { it.index == chapterIndex }
             if (chapter == null) {
-                releasePreclaimedChapter(chapterIndex)
+                synchronized(lock) { batchDownloadSet.remove(chapterIndex) }
+                if (!onTaskFinished(chapterIndex, settled = false)) {
+                    postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
+                }
                 return
             }
             var settled = false
@@ -811,13 +845,9 @@ object CacheBookShared {
                     }.onError {
                         onPreError(chapter, it)
                         //出现错误等待一秒后重新加入待下载列表
-                        try {
-                            delay(1000)
-                            onPostError(chapter, it)
-                            settled = true
-                        } finally {
-                            onRetryFinished()
-                        }
+                        delay(1000)
+                        onPostError(chapter, it)
+                        settled = true
                     }.also {
                         tasks.add(it)
                     }
@@ -837,13 +867,9 @@ object CacheBookShared {
                     }.onError {
                         onPreError(chapter, it)
                         //出现错误等待一秒后重新加入待下载列表
-                        try {
-                            delay(1000)
-                            onPostError(chapter, it)
-                            settled = true
-                        } finally {
-                            onRetryFinished()
-                        }
+                        delay(1000)
+                        onPostError(chapter, it)
+                        settled = true
                     }.also {
                         tasks.add(it)
                     }
@@ -870,13 +896,9 @@ object CacheBookShared {
                     }.onError {
                         onPreError(chapter, it)
                         //出现错误等待一秒后重新加入待下载列表
-                        try {
-                            delay(1000)
-                            onPostError(chapter, it)
-                            settled = true
-                        } finally {
-                            onRetryFinished()
-                        }
+                        delay(1000)
+                        onPostError(chapter, it)
+                        settled = true
                         downloadFinish(taskBook, chapter, "获取正文失败\n${it.message}")
                     }.also {
                         tasks.add(it)

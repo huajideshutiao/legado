@@ -126,8 +126,9 @@ enum class AudioPlaySidePanelKind { TOC, REVIEW }
  * @param progress 位置/缓冲/时长子状态 (只有进度区在这一层订阅, 心跳不牵动整页重组)
  * @param durationMs 总时长 ms
  * @param bufferMs 缓冲进度 ms
- * @param isPlaying 播放中 (回显播放/暂停钮)
- * @param loading 加载中 (回显 CircularProgressIndicator)
+ * @param isPlaying 真正播放中 (仅 PLAY, 供歌词/背景等展示)
+ * @param canPause 按钮可暂停 (PLAY 或 LOADING)
+ * @param loading 显示加载等待圈 (loading 或 LOADING 状态)
  * @param playMode 播放模式 (回显播放模式钮图标)
  * @param prevEnabled 上一章钮可用
  * @param nextEnabled 下一章钮可用
@@ -163,6 +164,7 @@ fun AudioPlayScreenContent(
     speed: Float,
     progress: StateFlow<AudioPlayProgress>,
     isPlaying: Boolean,
+    canPause: Boolean,
     loading: Boolean,
     playMode: AudioPlayShared.PlayMode,
     prevEnabled: Boolean,
@@ -386,7 +388,7 @@ fun AudioPlayScreenContent(
                 onSeek = onSeek,
             )
             PlayMenu(
-                isPlaying = isPlaying,
+                canPause = canPause,
                 loading = loading,
                 playMode = playMode,
                 timerMinute = timerMinute,
@@ -739,7 +741,7 @@ private fun ProgressRow(
 
 @Composable
 private fun PlayMenu(
-    isPlaying: Boolean,
+    canPause: Boolean,
     loading: Boolean,
     playMode: AudioPlayShared.PlayMode,
     timerMinute: Int,
@@ -810,7 +812,7 @@ private fun PlayMenu(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    painter = rememberPainter(if (isPlaying) "ic_pause_24dp" else "ic_play_24dp"),
+                    painter = rememberPainter(if (canPause) "ic_pause_24dp" else "ic_play_24dp"),
                     contentDescription = stringResource(Res.string.audio_play),
                     tint = Color.Black,
                     modifier = Modifier.size(24.dp),
