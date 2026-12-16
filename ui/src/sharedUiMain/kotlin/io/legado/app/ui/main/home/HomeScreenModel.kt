@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
  * - 6 个 LiveData Observer → tabs 用 StateFlow, 5 个事件用 SharedFlow collector
  * - onPageVisible/onPageChanged/refreshTab/loadInfinite 直接转发到 [viewModelShared]
  * - openAddSection/openManageSection/openManageTab 只翻转 [addSectionOf]/[manageSectionOf]/[manageTab]
- *   状态, 由 MainRoute 据此弹 shared Compose 对话框 (HomeSectionAddDialog/HomeSectionManageDialog/
+ *   状态, 由 MainRoute 据此弹 shared Compose 对话框 (HomeSectionEditDialog/HomeSectionManageDialog/
  *   HomeTabManageDialog)
  * - HomePageVisible 内 tabSections.getOrPut → StateFlow.update 幂等写入
  *

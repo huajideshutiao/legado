@@ -4,7 +4,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,8 +13,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.Icon
-import androidx.compose.material.IconButton
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,10 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDbProviders
@@ -43,11 +37,9 @@ import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.source.exploreKinds
 import io.legado.app.help.toast.Toasters
 import io.legado.app.ui.compose.component.AppCheckbox
-import io.legado.app.ui.compose.component.AppDialogScaffold
 import io.legado.app.ui.compose.component.AppDialogSizes
 import io.legado.app.ui.compose.component.AppPickDialog
 import io.legado.app.ui.compose.component.AppRadioButton
-import io.legado.app.ui.compose.component.AppSearchField
 import io.legado.app.ui.compose.component.AppTextButton
 import io.legado.app.ui.compose.component.AppUnderlineTextField
 import io.legado.app.ui.compose.component.FastScrollLazyColumn
@@ -62,7 +54,6 @@ import kotlinx.coroutines.withContext
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.add
 import legado.ui.generated.resources.cancel
-import legado.ui.generated.resources.close
 import legado.ui.generated.resources.current_selection
 import legado.ui.generated.resources.delete
 import legado.ui.generated.resources.explore_empty
@@ -90,11 +81,8 @@ import legado.ui.generated.resources.home_style_infinite_grid_note
 import legado.ui.generated.resources.home_style_infinite_grid_unavailable
 import legado.ui.generated.resources.home_style_rank_list
 import legado.ui.generated.resources.home_title_empty
-import legado.ui.generated.resources.ic_baseline_close
-import legado.ui.generated.resources.ic_search
 import legado.ui.generated.resources.ok
 import legado.ui.generated.resources.search
-import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -113,7 +101,6 @@ fun HomeSectionEditDialog(
     val colors = AppTheme.colors
     val scope = rememberCoroutineScope()
     val searchState = rememberAppDialogSearchState()
-    val focusRequester = remember { FocusRequester() }
     val isAdd = editing == null
 
     var title by remember(editing) { mutableStateOf(editing?.title.orEmpty()) }
@@ -159,8 +146,7 @@ fun HomeSectionEditDialog(
         coverVideo = false
     }
 
-    fun clearContentSelection() {
-        selectedSource = null
+    fun clearCategorySelection() {
         selectedExploreUrl = null
         selectedExploreName = null
         selectedSearchKey = null
@@ -168,12 +154,9 @@ fun HomeSectionEditDialog(
         selectedSearchTagNames = emptyList()
     }
 
-    fun clearCategorySelection() {
-        selectedExploreUrl = null
-        selectedExploreName = null
-        selectedSearchKey = null
-        selectedSearchTagValues = emptyList()
-        selectedSearchTagNames = emptyList()
+    fun clearContentSelection() {
+        selectedSource = null
+        clearCategorySelection()
     }
 
     fun goToStep(target: AddSectionStep) {
@@ -220,11 +203,7 @@ fun HomeSectionEditDialog(
 
     fun applySource(source: BookSource) {
         selectedSource = source
-        selectedExploreUrl = null
-        selectedExploreName = null
-        selectedSearchKey = null
-        selectedSearchTagValues = emptyList()
-        selectedSearchTagNames = emptyList()
+        clearCategorySelection()
     }
 
     fun applyCategory(kind: CategoryLabel) {
@@ -476,45 +455,14 @@ fun HomeSectionEditDialog(
         if (isAdd && step != AddSectionStep.CONTENT) goBack() else onDismiss()
     }
 
-    AppDialogScaffold(
+    AppPickDialog(
         onDismissRequest = onDismiss,
         title = stepTitle,
+        searchState = searchState,
+        searchHint = searchHint,
+        searchEnabled = isListStep,
         onBack = onBackAction,
-        titleContent = if (isListStep && searchState.active) {
-            {
-                AppSearchField(
-                    value = searchState.query,
-                    onValueChange = searchState::onQueryChange,
-                    hint = searchHint,
-                    modifier = Modifier.weight(1f),
-                    textFieldModifier = Modifier.focusRequester(focusRequester),
-                )
-                LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
-            }
-        } else {
-            null
-        },
-        titleActions = {
-            if (isListStep) {
-                if (searchState.active) {
-                    IconButton(onClick = searchState::exit) {
-                        Icon(
-                            painter = painterResource(Res.drawable.ic_baseline_close),
-                            contentDescription = stringResource(Res.string.close),
-                            tint = colors.primaryText,
-                        )
-                    }
-                } else {
-                    IconButton(onClick = searchState::enter) {
-                        Icon(
-                            painter = painterResource(Res.drawable.ic_search),
-                            contentDescription = searchHint,
-                            tint = colors.primaryText,
-                        )
-                    }
-                }
-            }
-        },
+        fullHeight = isAdd,
         bottomBar = {
             if (isAdd) {
                 AppTextButton(
@@ -546,8 +494,6 @@ fun HomeSectionEditDialog(
                 AppTextButton(text = stringResource(Res.string.ok)) { save() }
             }
         },
-        contentPadding = PaddingValues(0.dp),
-        fullHeight = isAdd,
         properties = AppDialogSizes.properties(),
     ) {
         if (!isAdd || step == AddSectionStep.CONFIG) {

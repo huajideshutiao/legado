@@ -76,6 +76,8 @@ fun rememberAppDialogSearchState(): AppDialogSearchState = remember { AppDialogS
  * @param bottomBar     底栏按钮槽; null = 不排底栏
  * @param titleActions  顶栏右侧额外动作 (溢出菜单等); 搜索态下连同放大镜一并隐藏
  *                      (搜索态只留退出大叉, 由本组件给出)
+ * @param onBack        顶栏返回箭头动作, 缺省关闭对话框 (退出搜索态由右侧大叉承担)
+ * @param fullHeight    true = 固定全高, false = 高度按内容自适应 (同 [AppDialogScaffold])
  */
 @Composable
 fun AppPickDialog(
@@ -89,6 +91,8 @@ fun AppPickDialog(
     titleActions: @Composable RowScope.() -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
     properties: DialogProperties = AppDialogSizes.properties(),
+    onBack: () -> Unit = onDismissRequest,
+    fullHeight: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = AppTheme.colors
@@ -110,8 +114,7 @@ fun AppPickDialog(
                 LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
             }
         } else null,
-        // 返回箭头: 关闭对话框 (退出搜索态由右侧大叉承担)
-        onBack = onDismissRequest,
+        onBack = onBack,
         titleActions = {
             when {
                 searchState.active -> {
@@ -140,7 +143,7 @@ fun AppPickDialog(
         },
         bottomBar = bottomBar,
         contentPadding = contentPadding,
-        fullHeight = true,
+        fullHeight = fullHeight,
         properties = properties,
         content = content,
     )

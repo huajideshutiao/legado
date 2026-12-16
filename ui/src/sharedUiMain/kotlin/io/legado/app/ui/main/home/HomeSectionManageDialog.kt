@@ -127,8 +127,9 @@ fun HomeSectionManageDialog(
     }
 
     if (addingSection) {
-        HomeSectionAddDialog(
+        HomeSectionEditDialog(
             tabTitle = tabTitle,
+            editing = null,
             onDismiss = { addingSection = false },
         )
     }

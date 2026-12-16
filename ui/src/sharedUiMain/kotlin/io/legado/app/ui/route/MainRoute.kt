@@ -108,7 +108,7 @@ import io.legado.app.ui.main.explore.ExploreUiEvent
 import io.legado.app.ui.main.explore.ExploreUiState
 import io.legado.app.ui.main.home.HomeScreen
 import io.legado.app.ui.main.home.HomeScreenModel
-import io.legado.app.ui.main.home.HomeSectionAddDialog
+import io.legado.app.ui.main.home.HomeSectionEditDialog
 import io.legado.app.ui.main.home.HomeSectionManageDialog
 import io.legado.app.ui.main.home.HomeTabManageDialog
 import io.legado.app.ui.main.home.SectionCoverRow
@@ -547,8 +547,9 @@ private fun HomeTabContent(
 
     // 顶栏"新增栏目"任务: 目标分组为点开时的当前分组
     addSectionOf?.let { tabTitle ->
-        HomeSectionAddDialog(
+        HomeSectionEditDialog(
             tabTitle = tabTitle,
+            editing = null,
             onDismiss = { screenModel.closeAddSection() },
         )
     }
