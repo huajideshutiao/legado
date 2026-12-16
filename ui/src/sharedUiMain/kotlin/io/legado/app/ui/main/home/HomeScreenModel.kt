@@ -22,8 +22,9 @@ import kotlinx.coroutines.launch
  * 对照 app 端 [io.legado.app.ui.main.home.HomeTabState] + HomeViewModel 的数据流:
  * - 6 个 LiveData Observer → tabs 用 StateFlow, 5 个事件用 SharedFlow collector
  * - onPageVisible/onPageChanged/refreshTab/loadInfinite 直接转发到 [viewModelShared]
- * - openManageSection/openManageTab 只翻转 [manageSectionOf]/[manageTab] 状态,
- *   由 MainRoute 据此弹 shared Compose 对话框 (HomeSectionManageDialog/HomeTabManageDialog)
+ * - openAddSection/openManageSection/openManageTab 只翻转 [addSectionOf]/[manageSectionOf]/[manageTab]
+ *   状态, 由 MainRoute 据此弹 shared Compose 对话框 (HomeSectionAddDialog/HomeSectionManageDialog/
+ *   HomeTabManageDialog)
  * - HomePageVisible 内 tabSections.getOrPut → StateFlow.update 幂等写入
  *
  * 事件总线 (HOME_TAB/HOME_SECTION) 对照 HomeFragment/HomeTabFragment 的 observeEvent:
@@ -53,6 +54,10 @@ class HomeScreenModel : ScreenModel, HomeUiActions {
         )
     )
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
+
+    /** "新增栏目"任务对话框的目标 tab (非 null 即显示); 由 MainRoute 订阅后弹 shared 对话框 */
+    private val _addSectionOf = MutableStateFlow<String?>(null)
+    val addSectionOf: StateFlow<String?> = _addSectionOf.asStateFlow()
 
     /** "管理展示项"对话框的目标 tab (非 null 即显示); 由 MainRoute 订阅后弹 shared 对话框 */
     private val _manageSectionOf = MutableStateFlow<String?>(null)
@@ -235,6 +240,11 @@ class HomeScreenModel : ScreenModel, HomeUiActions {
         _state.update { it.copy(currentPage = page) }
     }
 
+    /** 打开"新增栏目"任务对话框: 固定当前分组, 由 MainRoute 弹窗 */
+    override fun openAddSection() {
+        _addSectionOf.value = currentTabTitle() ?: return
+    }
+
     /** 打开"管理展示项"对话框: 置状态由 MainRoute 弹窗 (对照 HomeTabState.openManageSection) */
     override fun openManageSection() {
         _manageSectionOf.value = currentTabTitle() ?: return
@@ -243,6 +253,11 @@ class HomeScreenModel : ScreenModel, HomeUiActions {
     /** 打开"管理分组"对话框: 置状态由 MainRoute 弹窗 (对照 HomeTabState.openManageTab) */
     override fun openManageTab() {
         _manageTab.value = true
+    }
+
+    /** 关闭"新增栏目"任务对话框 */
+    fun closeAddSection() {
+        _addSectionOf.value = null
     }
 
     /** 关闭"管理展示项"对话框 */

@@ -48,7 +48,7 @@ fun HomeSectionManageDialog(
     var sections by remember(tabTitle) {
         mutableStateOf(HomeTabHelpShared.getSections(tabTitle))
     }
-    // 点 item 编辑该展示项; addingSection 表示新增 (原 HomeSectionEditDialog.newInstance)
+    // 点 item 编辑该展示项 (原编辑流程); addingSection 进入同一新增任务流程
     var editingSection by remember { mutableStateOf<HomeSection?>(null) }
     var addingSection by remember { mutableStateOf(false) }
 
@@ -126,14 +126,17 @@ fun HomeSectionManageDialog(
         }
     }
 
-    if (addingSection || editingSection != null) {
+    if (addingSection) {
+        HomeSectionAddDialog(
+            tabTitle = tabTitle,
+            onDismiss = { addingSection = false },
+        )
+    }
+    editingSection?.let { section ->
         HomeSectionEditDialog(
             tabTitle = tabTitle,
-            editing = editingSection,
-            onDismiss = {
-                addingSection = false
-                editingSection = null
-            },
+            editing = section,
+            onDismiss = { editingSection = null },
         )
     }
 }

@@ -62,9 +62,11 @@ import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.bottom_line
 import legado.ui.generated.resources.home
+import legado.ui.generated.resources.home_add_section
 import legado.ui.generated.resources.home_manage
 import legado.ui.generated.resources.home_tab_empty
 import legado.ui.generated.resources.home_tab_manage
+import legado.ui.generated.resources.ic_add
 import legado.ui.generated.resources.ic_other_setting
 import legado.ui.generated.resources.ic_groups
 import org.jetbrains.compose.resources.painterResource
@@ -74,12 +76,14 @@ import org.jetbrains.compose.resources.stringResource
  * 下沉所需资源 key 清单 (供 ResourceProvider 各平台 actual 补全)
  *
  * Painter key (drawable):
- *   - ic_other_setting 主页"管理展示项"图标
+ *   - ic_add           主页"添加栏目"图标
+ *   - ic_other_setting 主页"栏目管理"图标
  *   - ic_groups        主页"管理分组"图标 (ResourceProvider 已支持)
  *
  * String key (string):
- *   - home              主页标题 (tab 数<=1 时显示)
- *   - home_manage       管理展示项 contentDescription
+ *   - home              空分组时的顶栏标题
+ *   - home_add_section  添加栏目 contentDescription
+ *   - home_manage       栏目管理 contentDescription
  *   - home_tab_manage   管理分组 contentDescription
  *   - home_tab_empty    tab 空态文案
  *   - bottom_line       无更多数据文案
@@ -158,6 +162,8 @@ interface HomeUiActions {
     fun onPageVisible(tabTitle: String)
     /** 页变化 (由 Pager 派发, 用于持久化当前页) */
     fun onPageChanged(page: Int)
+    /** 打开"新增栏目"任务对话框 (当前 tab) */
+    fun openAddSection()
     /** 打开"管理展示项"对话框 (当前 tab) */
     fun openManageSection()
     /** 打开"管理分组"对话框 */
@@ -288,7 +294,7 @@ fun HomeScreen(
     }
 }
 
-/** 顶栏: 分组 tab (>1 才显示, 否则标题"主页") + 管理展示项/管理分组入口 (对照 main_home 菜单)。 */
+/** 顶栏: 分组 tab (>1 才显示, 单分组显示实际分组名) + 添加栏目/栏目管理/管理分组三个图标入口。 */
 @Composable
 private fun HomeTopBar(
     actions: HomeUiActions,
@@ -319,11 +325,18 @@ private fun HomeTopBar(
                 }
             } else {
                 Text(
-                    text = stringResource(Res.string.home),
+                    text = tabs.firstOrNull()?.title ?: stringResource(Res.string.home),
                     color = colors.primaryText,
                     fontSize = 20.sp,
                     maxLines = 1,
                     modifier = Modifier.weight(1f),
+                )
+            }
+            IconButton(onClick = { actions.openAddSection() }) {
+                Icon(
+                    painter = painterResource(Res.drawable.ic_add),
+                    contentDescription = stringResource(Res.string.home_add_section),
+                    tint = colors.primaryText,
                 )
             }
             IconButton(onClick = { actions.openManageSection() }) {

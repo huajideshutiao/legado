@@ -108,6 +108,7 @@ import io.legado.app.ui.main.explore.ExploreUiEvent
 import io.legado.app.ui.main.explore.ExploreUiState
 import io.legado.app.ui.main.home.HomeScreen
 import io.legado.app.ui.main.home.HomeScreenModel
+import io.legado.app.ui.main.home.HomeSectionAddDialog
 import io.legado.app.ui.main.home.HomeSectionManageDialog
 import io.legado.app.ui.main.home.HomeTabManageDialog
 import io.legado.app.ui.main.home.SectionCoverRow
@@ -472,7 +473,8 @@ private fun HomeTabContent(
 ) {
     val state by screenModel.state.collectAsState()
     val scope = rememberCoroutineScope()
-    // 顶栏两个管理入口的弹窗态由 ScreenModel 持有, 本 Route 据此渲染 shared 对话框
+    // 顶栏三个入口的弹窗态由 ScreenModel 持有, 本 Route 据此渲染 shared 对话框
+    val addSectionOf by screenModel.addSectionOf.collectAsState()
     val manageSectionOf by screenModel.manageSectionOf.collectAsState()
     val manageTab by screenModel.manageTab.collectAsState()
 
@@ -543,6 +545,13 @@ private fun HomeTabContent(
         },
     )
 
+    // 顶栏"新增栏目"任务: 目标分组为点开时的当前分组
+    addSectionOf?.let { tabTitle ->
+        HomeSectionAddDialog(
+            tabTitle = tabTitle,
+            onDismiss = { screenModel.closeAddSection() },
+        )
+    }
     // 顶栏"管理展示项" (对照 main_home 菜单 menu_manage_section)
     manageSectionOf?.let { tabTitle ->
         HomeSectionManageDialog(

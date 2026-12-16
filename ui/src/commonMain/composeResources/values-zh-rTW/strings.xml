@@ -923,9 +923,9 @@
     <string name="search_style_by_book">按書聚簇</string>
     <string name="search_style_by_source">按源分類</string>
     <string name="home">首頁</string>
-    <string name="home_add_section">新增組件</string>
-    <string name="home_edit_section">編輯組件</string>
-    <string name="home_section_title">組件標題</string>
+    <string name="home_add_section">添加欄目</string>
+    <string name="home_edit_section">編輯欄目</string>
+    <string name="home_section_title">欄目標題</string>
     <string name="home_select_source">選擇書源</string>
     <string name="home_select_category">選擇分類</string>
     <string name="home_pick_favorite">從收藏中選取</string>
@@ -941,19 +941,27 @@
     <string name="home_title_empty">標題不能為空</string>
     <string name="home_infinite_only_one">只能新增一個瀑布網格</string>
     <string name="home_source_invalid">書源無效</string>
-    <string name="home_manage">管理組件</string>
+    <string name="home_manage">欄目管理</string>
     <string name="home_cover_video">影片封面（16:9）</string>
     <string name="home_tab_manage">管理分組</string>
     <string name="home_tab_add">新增分組</string>
     <string name="home_tab_edit">編輯分組</string>
     <string name="home_tab_title">分組名稱</string>
     <string name="home_tab_name_duplicate">分組名稱已存在</string>
-    <string name="home_tab_section_count">%1$d 個組件</string>
-    <string name="home_tab_empty">此分組無組件，點擊右上角+新增</string>
+    <string name="home_tab_section_count">%1$d 個欄目</string>
+    <string name="home_tab_empty">此分組暫無欄目</string>
     <string name="home_tab_delete_confirm">刪除分組「%1$s」？</string>
-    <string name="home_tab_delete_confirm_with_sections">分組「%1$s」包含%2$d個組件，將一併刪除</string>
-    <string name="home_manage_for_tab">管理「%1$s」組件</string>
-    <string name="home_manage_empty">此分組無組件，點擊右上角+新增</string>
+    <string name="home_tab_delete_confirm_with_sections">分組「%1$s」包含%2$d個欄目，將一併刪除</string>
+    <string name="home_manage_for_tab">管理「%1$s」欄目</string>
+    <string name="home_manage_empty">此分組暫無欄目</string>
+    <string name="home_add_pick_favorite">從收藏選擇</string>
+    <string name="home_add_pick_source">按書源選擇</string>
+    <string name="home_add_configure">配置欄目</string>
+    <string name="home_add_target_group">目標分組：%1$s</string>
+    <string name="home_add_previous">上一步</string>
+    <string name="home_add_change">更換</string>
+    <string name="home_style_infinite_grid_note">瀑布網格（每組僅一個，固定在底部）</string>
+    <string name="home_style_infinite_grid_unavailable">瀑布網格（每組僅一個，固定在底部，目前分組已有一個）</string>
     <string-array name="book_type">
         <item>文字</item>
         <item>音訊</item>
