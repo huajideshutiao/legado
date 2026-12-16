@@ -319,9 +319,9 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
     /**
      * 尝试打开系统朗读设置的深链 (按层级从深到浅逐个试)。
      *
-     * 均为未公开 scheme (`App-prefs:`), 上架前必须移除 (改用公开的
-     * `UIApplication.openSettingsURLString` 或去掉深链让入口落到失败 toast);
-     * 打开回调只表示系统接受 URL, 不保证落到目标子页。
+     * 均为未公开 scheme (`App-prefs:`), 上架前必须移除 (去掉深链后入口走失败 toast);
+     * `UIApplication.openSettingsURLString` 只能打开本应用设置, 不是系统朗读设置的
+     * 等价替代; 打开回调只表示系统接受 URL, 不保证落到目标子页。
      */
     private val TTS_DEEP_LINKS = listOf(
         // 辅助功能 → 朗读内容 (目标页)

@@ -9,9 +9,8 @@ import androidx.compose.ui.platform.LocalDensity
 /**
  * [rememberMandatoryGestureBottomPx] 的 Android actual:
  * 走 `WindowInsets.mandatorySystemGestures.getBottom()`（foundation-layout 1.11.4 存在，
- * getter 为 @Composable；内部经 WindowInsetsHolder 用 `getInsetsIgnoringVisibility` 读取，
- * 与原版 `rootWindowInsets.getInsetsIgnoringVisibility(Type.mandatorySystemGestures())`
- * 语义一致：手势条隐藏时也按占位算）。
+ * getter 为 @Composable；CMP 1.11.1 的 AndroidWindowInsets.update 调 `getInsets(type)` 取
+ * 当前 mandatorySystemGestures bottom inset，随系统手势条当前可见性取值）。
  *
  * 不缓存：与 ReadViewComposable 读 statusBars/navigationBars 同风格，inset 变化
  * （旋转 / 三键与手势导航切换）随重组刷新。
