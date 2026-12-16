@@ -18,10 +18,6 @@ import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,7 +65,8 @@ import org.jetbrains.compose.resources.stringResource
  * # 与原版的差异 (KMP 限制 + 2026-10-12 用户拍板)
  *
  * - 桌面端无系统 TTS 引擎列表, 仅保留"系统默认"占位行
- * - 原版底部"书籍/通用/取消"三个按钮不保留: 选中即由调用方持久化, 关闭走标题栏返回/点遮罩
+ * - 原版底部"书籍/通用/取消"三个按钮不保留: 选中由调用方保存，成功后更新 [selectedEngineUrl]，
+ *   关闭走标题栏返回/点遮罩
  * - 标题栏三点菜单 + 行级 登录/测试 为新增功能 (原版菜单只有导入导出族)
  *
  * # 样式 (Arco Design 规范)
@@ -79,7 +76,7 @@ import org.jetbrains.compose.resources.stringResource
  * - 无阴影 (Surface 默认无阴影)
  *
  * @param engines HTTP TTS 引擎列表 (调用方负责从 appDb.httpTTSDao.flowAll() 加载)
- * @param selectedEngineUrl 当前选中引擎 id 字符串 (null=系统默认)
+ * @param selectedEngineUrl 当前选中引擎 id 字符串 (null=系统默认)，选中态以调用方保存后的值为准
  * @param onSelectEngine 用户点击引擎行回调 (参数为引擎 id 字符串, null=系统默认)
  * @param onEditEngines 新增(null)/编辑(非 null)指定 HttpTTS
  * @param onDeleteEngine 删除指定 HttpTTS (行内删除按钮)
@@ -106,8 +103,6 @@ fun SpeakEngineDialog(
     onExport: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    // 当前选中引擎 id 字符串 (本地状态, 用于即时更新 RadioButton 选中态)
-    var selected by remember(selectedEngineUrl) { mutableStateOf(selectedEngineUrl) }
     val colors = AppTheme.colors
 
     AppDialogScaffold(
@@ -151,19 +146,16 @@ fun SpeakEngineDialog(
             item(key = "sysDefault") {
                 EngineRow(
                     name = stringResource(Res.string.system_default),
-                    checked = selected == null,
+                    checked = selectedEngineUrl == null,
                     onTestSpeak = { onTestSpeak(null) },
-                    onSelect = {
-                        selected = null
-                        onSelectEngine(null)
-                    },
+                    onSelect = { onSelectEngine(null) },
                 )
             }
             // HTTP TTS 引擎列表 (与原版 items(items.size, key = { items[it].id }) 对齐)
             items(engines, key = { it.id }) { httpTTS ->
                 EngineRow(
                     name = httpTTS.name,
-                    checked = httpTTS.id.toString() == selected,
+                    checked = httpTTS.id.toString() == selectedEngineUrl,
                     onEdit = { onEditEngines(httpTTS) },
                     onDelete = { onDeleteEngine(httpTTS) },
                     // 对齐书源编辑界面登录项显隐: 无登录入口不显示
@@ -171,10 +163,7 @@ fun SpeakEngineDialog(
                         { onLogin(httpTTS) }
                     } else null,
                     onTestSpeak = { onTestSpeak(httpTTS) },
-                    onSelect = {
-                        selected = httpTTS.id.toString()
-                        onSelectEngine(httpTTS.id.toString())
-                    },
+                    onSelect = { onSelectEngine(httpTTS.id.toString()) },
                 )
             }
         }

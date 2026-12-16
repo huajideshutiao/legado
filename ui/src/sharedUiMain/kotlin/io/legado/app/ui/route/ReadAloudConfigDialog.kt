@@ -60,14 +60,14 @@ import org.jetbrains.compose.resources.stringResource
  * 暂无对应 ScreenModel, 电话暂停开关/朗读引擎摘要等状态用 remember { mutableStateOf } 暂存,
  * 待宿主下沉后替换为 ScreenModel 统一管理。
  *
- * onTtsEngine 弹出共享 [SpeakEngineDialog] (引擎列表来自 httpTTSDao.flowAll), 选中即写全局、
- * 清当前活动书籍覆盖并通知平台重新选路; onSysTtsConfig 调用
+ * onTtsEngine 弹出共享 [SpeakEngineDialog] (引擎列表来自 httpTTSDao.flowAll), 选中后等待保存成功，
+ * 再同步当前活动书籍覆盖、写全局并通知平台重新选路; onSysTtsConfig 调用
  * [PlatformCapabilityProviders.get].openTtsSettings 跳转系统 TTS 设置。
  */
 @Composable
 fun ReadAloudConfigDialogHost(
     onDismiss: () -> Unit,
-    onSaveReadConfig: (Book, (Book.ReadConfig) -> Unit) -> Unit,
+    onSaveReadConfig: suspend (Book, (Book.ReadConfig) -> Unit) -> Book?,
 ) {
     AppDialogScaffold(
         onDismissRequest = onDismiss,
@@ -86,7 +86,7 @@ fun ReadAloudConfigDialogHost(
 @Composable
 private fun ReadAloudConfigContent(
     onSysTtsConfig: () -> Unit,
-    onSaveReadConfig: (Book, (Book.ReadConfig) -> Unit) -> Unit,
+    onSaveReadConfig: suspend (Book, (Book.ReadConfig) -> Unit) -> Book?,
 ) {
     // 对照 app 端 pausePhoneCallsEnabled = AppConfig.ignoreAudioFocus
     val pref = PreferenceProviders.get()
@@ -112,6 +112,8 @@ private fun ReadAloudConfigContent(
     }
     var showSpeakEngineDialog by remember { mutableStateOf(false) }
     var showTtsUrlInput by remember { mutableStateOf(false) }
+    // 保存期间忽略再次选择，避免并行保存结果乱序覆盖新选择
+    var savingEngine by remember { mutableStateOf(false) }
 
     // 朗读试听器 (行/编辑器测试共用; 关闭对话框时停声)
     // 一次性朗读器 (行/编辑器试听共用, 强制指定引擎不走配置; 关闭对话框时停声)
@@ -158,15 +160,32 @@ private fun ReadAloudConfigContent(
             engines = engines,
             selectedEngineUrl = selectedEngineUrl,
             onSelectEngine = { url ->
-                // 先抓取当前活动书籍；清内存覆盖后生效配置立即取新全局，持久化只针对这一本
-                val activeBook = ActiveReadBookRegistry.current?.bookValue
-                selectedEngineUrl = url
-                appConfig.setTtsEngine(url)
-                if (activeBook != null) {
-                    activeBook.config.ttsEngine = null
-                    onSaveReadConfig(activeBook) { config -> config.ttsEngine = null }
+                if (!savingEngine) {
+                    // 在任何悬挂前抓取当前活动书籍；保存只针对这一本
+                    val activeBook = ActiveReadBookRegistry.current?.bookValue
+                    savingEngine = true
+                    scope.launch {
+                        try {
+                            if (activeBook == null) {
+                                // 无活动书（预览/无书场景）只更新全局，不启动朗读
+                                selectedEngineUrl = url
+                                appConfig.setTtsEngine(url)
+                                return@launch
+                            }
+                            val saved = onSaveReadConfig(activeBook) { config ->
+                                config.ttsEngine = null
+                            }
+                            if (saved == null) return@launch
+                            // 保存成功后先同步内存覆盖，再写全局并重选路，避免读到旧覆盖
+                            activeBook.config.ttsEngine = saved.config.ttsEngine
+                            appConfig.setTtsEngine(url)
+                            selectedEngineUrl = url
+                            PlatformCapabilityProviders.get().onTtsEngineChanged()
+                        } finally {
+                            savingEngine = false
+                        }
+                    }
                 }
-                PlatformCapabilityProviders.get().onTtsEngineChanged()
             },
             // 新增/编辑引擎走平台能力 (app 端 HttpTtsEditDialog, engine=null 新增)
             onEditEngines = { engine ->

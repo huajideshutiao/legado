@@ -400,13 +400,14 @@ private fun SourcePickerPreview(onDismiss: () -> Unit) {
 @Composable
 private fun SpeakEnginePreview(onDismiss: () -> Unit) {
     var engines by remember { mutableStateOf<List<HttpTTS>>(emptyList()) }
+    var selectedEngineUrl by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         engines = previewRead("朗读引擎样本") { AppDbProviders.get().httpTTSDao.all() }.orEmpty()
     }
     SpeakEngineDialog(
         engines = engines,
-        selectedEngineUrl = null,
-        onSelectEngine = {},
+        selectedEngineUrl = selectedEngineUrl,
+        onSelectEngine = { selectedEngineUrl = it },
         onEditEngines = {},
         onDeleteEngine = {},
         onLogin = {},
