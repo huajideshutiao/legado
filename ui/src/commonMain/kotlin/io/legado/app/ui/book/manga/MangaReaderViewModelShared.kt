@@ -959,7 +959,7 @@ class MangaReaderViewModelShared(
             }
         }
         val reposition = mapped != previousIndex ||
-            (keptCur != null && oldCur?.chapter?.index != center.index) ||
+            (keptCur != null && oldCur.chapter.index != center.index) ||
             (activeUrl != null && keptCur == null) ||
             (keptCur == null && wasError)
         return MangaWindowUpdate(detach, reload, reposition, resetPreDownloader)

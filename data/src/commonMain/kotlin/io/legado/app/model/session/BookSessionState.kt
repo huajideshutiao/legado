@@ -26,6 +26,7 @@ internal val Book.sessionKey: BookContentKey get() = BookContentKey(bookUrl, ori
  * 一次接纳的书、来源及完整目录。发布后只读。需要向 JS 或引擎交付可写实体时用 [workingCopy]。
  * 刷新期间保留上一次有效目录；错误只描述当前操作，不使已接纳的数据失效。
  */
+@ConsistentCopyVisibility
 data class BookSessionState internal constructor(
     val book: Book,
     val source: BookSource? = null,

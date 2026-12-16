@@ -194,8 +194,8 @@ class TocScreenModel(
         val cacheRebound = full.isNotEmpty() && (
             firstFull ||
                 oldBook?.name != book.name ||
-                oldBook?.isLocal != book.isLocal ||
-                oldBook?.isNotShelf != book.isNotShelf
+                oldBook.isLocal != book.isLocal ||
+                oldBook.isNotShelf != book.isNotShelf
             )
         _state.update {
             it.copy(
@@ -218,7 +218,7 @@ class TocScreenModel(
         if (chaptersChanged) {
             upDisplayTitles(chapterScroll.pos)
         }
-        if (newBook || oldBook?.name != book.name || oldBook?.author != book.author) {
+        if (newBook || oldBook.name != book.name || oldBook.author != book.author) {
             upBookmarks()
         }
     }

@@ -311,7 +311,7 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
                 book.author = resolved.author
             }
         }
-        if (needInfo && source != null) {
+        if (needInfo) {
             WebBook.getBookInfoAwait(source, book, canReName)
             if (search) {
                 val match = BookChapterLoader.resolveShelfBook(book, true)
