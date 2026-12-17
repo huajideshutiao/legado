@@ -69,8 +69,8 @@ internal data class LocalFileMeta(
  *   [withLocalDirAccess] 授权租约 —— iOS 只能浏览用户经 UIDocumentPicker 显式授权的目录
  *   (minimal bookmark 持久化, 冷启动由 IosPlatformCapabilities.initImportBookData 恢复),
  *   鸿蒙目录经 picker URI 归一为 POSIX 路径, 桥接未就绪时降级返回 null;
- * - **沙盒语义**: desktop 上架只引用原文件路径, 移动端把普通书文件**复制**进
- *   `{filesDir}/books`, bookUrl 指向沙盒内副本, 保证重启后仍可读;
+ * - **选文件导入**: 已授权目录中的列表项直接引用原文件; 系统面板多选默认先复制进沙盒, iOS 可在持久 bookmark 可用时改为直引原文件;
+ *   鸿蒙继续复制到 `{filesDir}/books`, 保证其缓存物化件释放后仍可读;
  * - **压缩包**: 无压缩包内选章阅读 UI, openReader 走 [FileAssociationDispatch]
  *   的直接导入链 (对照 Android startRead 的 onArchiveFileClick 分支, 平台能力上限)。
  */
@@ -218,32 +218,37 @@ object NativeImportBook {
     /**
      * 导入系统面板选定的文件 (不经列表勾选)。
      *
-     * 选定文件是临时件 (iOS 的 Import 副本 / 鸿蒙的缓存物化件), 一律先复制进沙盒再导入:
-     * 压缩包在包内没有书籍文件时导入的是压缩包自身 (见 FileBookLocalImportShared), 引用临时件会在
-     * 临时件被清掉后失效; 其余情形复制后与列表上架同一条链。
+     * 系统面板选定文件: 默认是临时件 (iOS 复制模式 / 鸿蒙缓存物化件), 复制进沙盒后再导入;
+     * 当 [copyToSandbox] 为 false 时, 调用方必须已为路径建立持久访问权限 (iOS security-scoped bookmark),
+     * 直接导入原路径并由平台访问器在每次读取时恢复授权。
+     *
+     * @param copyToSandbox false 时保留原文件引用, 调用方须保证其持久访问权限已登记
      */
     fun importPickedFiles(
         paths: List<String>,
         onComplete: () -> Unit,
         onNeedBooksDir: (suspend () -> Boolean)? = null,
         scope: CoroutineScope,
-        // 已交付物化副本的释放回调: 成功/取消/失败/从未启动都恰好一次; onComplete 只做 UI 成功刷新
+        // 选择器物化副本的释放回调: 成功/取消/失败/从未启动都恰好一次; 直引模式为 no-op
         onRelease: () -> Unit = {},
+        copyToSandbox: Boolean = true,
     ) {
         val released = kotlinx.atomicfu.atomic(false)
         val job = scope.launch {
             try {
                 val items = arrayListOf<NativeImportFile>()
                 for (path in paths) {
-                    // 每份新副本开始前确认本次真实请求仍有效; 已开始的同步 copy 结束后由下一轮退出
+                    // 每个文件开始处理前确认本次真实请求仍有效; 已开始的同步 copy 结束后由下一轮退出
                     currentCoroutineContext().ensureActive()
                     try {
-                        items.add(NativeImportFile(sandboxCopy(File(path))))
+                        val source = File(path)
+                        val importFile = if (copyToSandbox) sandboxCopy(source) else source
+                        items.add(NativeImportFile(importFile))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: DuplicateBookException) {
-                        // 判重预判提前到复制阶段: 仍按原导入循环的语义停批 (提示文案沿用导入失败那条),
-                        // 不把批量里的重复变成"提示后继续"; 其它复制错误沿用下面的逐条提示并继续
+                        // 复制模式下的判重预判提前到复制阶段: 仍按原导入循环的语义停批 (提示文案沿用导入失败那条),
+                        // 不把批量里的重复变成"提示后继续"; 其它文件准备错误沿用下面的逐条提示并继续
                         val fileName = File(path).name
                         AppLog.put("导入 $fileName 出错\n${e.message}", e)
                         Toasters.get().toast("导入 $fileName 出错\n${e.message}")

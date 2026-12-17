@@ -20,6 +20,7 @@ import platform.Foundation.dataWithContentsOfURL
 import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerMode
 import platform.UIKit.UIDocumentPickerViewController
+import platform.UniformTypeIdentifiers.UTType
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
@@ -38,7 +39,8 @@ import io.legado.app.utils.File
  *
  * # 设计要点
  * - **主线程**: UIKit present 必须主线程, 用 `dispatch_async(dispatch_get_main_queue())` 切换;
- * - **Import 模式**: 选中的文件会被系统复制到沙盒临时目录, URL 可直接读不需 security-scoped access;
+ * - **选择模式**: `asCopy=true` 把文件复制到沙盒临时目录; `asCopy=false` 原地打开并回传受 security scope 保护的原 URL;
+ *   原地模式须先持久化 bookmark, 后续访问由授权租约完成;
  * - **delegate 强引用**: `picker.delegate` 是 weak 引用, 用 [activeDelegates] 持有强引用防止
  *   Kotlin/Native tracing GC 回收 delegate 导致回调失效 (自引用不构成 GC root, 需外部持有);
  * - **取消**: 协程取消时调 `picker.dismissViewControllerAnimated` 关闭弹窗, delegate 回调 resume 为 no-op。
@@ -63,15 +65,16 @@ private class PickerLease(private val gate: Mutex) {
 /**
  * 弹 [UIDocumentPickerViewController] 选文件, 返回选中的 [NSURL] 列表。
  *
- * @param contentTypes UTI 字符串列表 (如 "public.json", "public.text"), 传给
- *   `UIDocumentPickerViewController(documentTypes:in:)` 过滤可选文件类型;
+ * @param contentTypes UTI 字符串列表 (如 "public.json", "public.text"), 用现代 opening API 过滤可选文件类型;
  * @param allowsMultiple 是否允许多选 (默认 false)
+ * @param asCopy true 将文件复制到沙盒临时目录; false 原地打开并回传 security-scoped URL
  * @return 选中的 [NSURL] 列表, 用户取消返回 null
  */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 suspend fun pickDocuments(
     contentTypes: List<String>,
     allowsMultiple: Boolean = false,
+    asCopy: Boolean = true,
 ): List<NSURL>? {
     pickerGate.lock()
     val lease = PickerLease(pickerGate)
@@ -91,10 +94,19 @@ suspend fun pickDocuments(
             if (block.isActive) block.resumeWithException(IOException("顶层视图不可呈现, 无法弹出文件选择面板"))
             return@dispatch_async
         }
-        @Suppress("DEPRECATION")
+        val identifiers = contentTypes.distinct()
+        val types = identifiers.mapNotNull { UTType.typeWithIdentifier(it) }.toMutableList()
+        if (types.size < identifiers.size) {
+            UTType.typeWithIdentifier("public.item")?.let { itemType ->
+                if (types.none { it == itemType }) types += itemType
+            }
+        }
+        if (types.isEmpty()) {
+            UTType.typeWithIdentifier("public.item")?.let { types += it }
+        }
         val picker = UIDocumentPickerViewController(
-            documentTypes = contentTypes,
-            inMode = UIDocumentPickerMode.UIDocumentPickerModeImport,
+            forOpeningContentTypes = types,
+            asCopy = asCopy,
         )
         picker.allowsMultipleSelection = allowsMultiple
         pickerRef = picker
@@ -104,10 +116,12 @@ suspend fun pickDocuments(
             onPick = { urls ->
                 holder.firstOrNull()?.let { activeDelegates.remove(it) }
                 lease.release()
-                // 把 URLs 交给 continuation 的取消回调: resume 与消费之间被取消也能清理临时副本
+                // 复制模式产生的临时件若在消费前取消需要删除; 原地模式的 URL 属于用户原文件, 绝不删除。
                 block.resume(urls) { _, value, _ ->
-                    value.forEach { url ->
-                        runCatching { NSFileManager.defaultManager.removeItemAtURL(url, null) }
+                    if (asCopy) {
+                        value.forEach { url ->
+                            runCatching { NSFileManager.defaultManager.removeItemAtURL(url, null) }
+                        }
                     }
                 }
             },
@@ -142,7 +156,7 @@ suspend fun pickDocuments(
 /**
  * 读取选中文件的内容为 [ByteArray]。
  *
- * 用 [NSData.dataWithContentsOfURL] 读取 (Import 模式下文件已复制到沙盒临时目录, 可直接读);
+ * 用 [NSData.dataWithContentsOfURL] 读取 (仅复制模式下文件已在沙盒临时目录; 原地 URL 必须由调用方先起 security scope);
  * NSData → ByteArray 用 `bytes.readBytes` 拷贝 (模式同 [IosImageOps.toByteArray])。
  *
  * @param url 从 [pickDocuments] 返回的 [NSURL]

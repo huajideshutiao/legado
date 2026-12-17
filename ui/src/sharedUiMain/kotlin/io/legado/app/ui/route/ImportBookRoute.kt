@@ -6,6 +6,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import io.legado.app.constant.AppPattern
+import io.legado.app.constant.DirUsage
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.toast.Toasters
@@ -109,7 +110,10 @@ fun ImportBookRoute(
         override fun onPickFiles() {
             scope.launch {
                 val picked = withContext(IoDispatcher) {
-                    PlatformServiceProviders.get().files.pickFiles(FileFilter.Books)
+                    PlatformServiceProviders.get().files.pickFiles(
+                        FileFilter.Books,
+                        accessUsage = DirUsage.BookTree,
+                    )
                 }
                 if (picked.isEmpty()) return@launch
                 val (supported, unsupported) = picked.partition {

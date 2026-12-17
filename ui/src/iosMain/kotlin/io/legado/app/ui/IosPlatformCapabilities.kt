@@ -557,7 +557,7 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
         scope = scope,
     )
 
-    /** 选文件导入: 面板回传的临时件先复制进沙盒再走上架链, 不经列表勾选。 */
+    /** 选文件导入: 选择器已登记 security-scoped bookmark, 直接引用原文件路径上架。 */
     override fun importPickedBookFiles(
         files: List<PickedFile>,
         onComplete: () -> Unit,
@@ -567,8 +567,9 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
         onComplete,
         onNeedBooksDir = { ensureBookSaveDirSelected(currentCoroutineContext()[Job]) },
         scope = scope,
+        copyToSandbox = false,
         onRelease = {
-            // 导入已把内容复制进沙盒; 无论成功/取消/失败都只清本次交付的临时副本
+            // 原地打开没有选择器临时副本; 释放接口保持兼容, iOS 实现为 no-op
             files.forEach { PlatformServiceProviders.get().files.discardPickedFile(it.ref) }
         },
     )

@@ -66,7 +66,7 @@ data class SavedRef(val value: String)
  * 用户选定的一个文件 (多选入口回传)。
  *
  * [ref] 的形态随端: 安卓是 SAF 文档地址 (`content://`, 交本端导入链使用), 桌面是绝对路径,
- * iOS 是系统复制进沙盒的临时路径, 鸿蒙是应用缓存里的物化路径 —— 各端导入链原样消费自己的形态。
+ * iOS 普通选择是系统复制进沙盒的临时路径, 请求持久授权时是原文件路径, 鸿蒙是应用缓存里的物化路径。
  * [name] 是文件名 (扩展名判定与提示用): 安卓取提供方显示名, 其余端取回传路径的文件名。
  */
 data class PickedFile(val ref: String, val name: String)
@@ -86,6 +86,13 @@ interface FilePickerService {
      * @return 选定文件列表; 用户取消返回空列表
      */
     suspend fun pickFiles(filter: FileFilter): List<PickedFile>
+
+    /**
+     * 请求按 [accessUsage] 用途返回可持久访问的文件引用 (例如 iOS security-scoped bookmark)。
+     * 不支持持久授权的平台沿用普通 [pickFiles] 行为。
+     */
+    suspend fun pickFiles(filter: FileFilter, accessUsage: DirUsage): List<PickedFile> =
+        pickFiles(filter)
 
     /**
      * 弹本端"保存到文件"入口, 由平台把 [text] 写进用户选定的目标, 返回保存后的引用。

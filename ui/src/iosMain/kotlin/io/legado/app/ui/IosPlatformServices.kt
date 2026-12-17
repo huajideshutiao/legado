@@ -131,15 +131,34 @@ private object IosFilePickerService : FilePickerService {
     /**
      * 多选文件 (书籍/字体导入)。
      *
-     * 面板用 Import 模式: 系统把选中文件复制进沙盒临时目录后回传路径, 不需要目录授权 ——
-     * 书放在提供方根目录 (选不到目录) 或云盘这类位置也能导。
+     * 默认复制到沙盒临时目录, 与字体导入以及仍需临时件的调用兼容。
      */
     override suspend fun pickFiles(filter: FileFilter): List<PickedFile> =
-        pickDocuments(filter.toUtis(), allowsMultiple = true)
+        pickDocuments(filter.toUtis(), allowsMultiple = true, asCopy = true)
             ?.mapNotNull { url ->
                 url.path?.let { path -> PickedFile(path, path.substringAfterLast('/')) }
             }
             ?: emptyList()
+
+    /**
+     * 多选并为 [accessUsage] 登记持久 bookmark: 返回原文件路径, 不生成系统临时副本。
+     */
+    override suspend fun pickFiles(
+        filter: FileFilter,
+        accessUsage: DirUsage,
+    ): List<PickedFile> = pickDocuments(
+        filter.toUtis(),
+        allowsMultiple = true,
+        asCopy = false,
+    )?.mapNotNull { url ->
+        val path = IosSecurityScopedStorage.ingestExternalFile(url, accessUsage)
+        if (path == null) {
+            Toasters.get().toast("无法获得文件访问权限: ${url.lastPathComponent ?: "未知文件"}")
+            null
+        } else {
+            PickedFile(path, url.lastPathComponent ?: path.substringAfterLast('/'))
+        }
+    } ?: emptyList()
 
     /**
      * iOS 没有"先选路径后写入"的系统面板: 先把内容写进沙盒临时件, 再弹系统"文件"面板让用户挑
