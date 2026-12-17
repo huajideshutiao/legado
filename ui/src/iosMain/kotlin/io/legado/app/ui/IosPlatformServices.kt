@@ -151,12 +151,22 @@ private object IosFilePickerService : FilePickerService {
         allowsMultiple = true,
         asCopy = false,
     )?.mapNotNull { url ->
-        val path = IosSecurityScopedStorage.ingestExternalFile(url, accessUsage)
-        if (path == null) {
-            Toasters.get().toast("无法获得文件访问权限: ${url.lastPathComponent ?: "未知文件"}")
+        val path = url.path ?: return@mapNotNull null
+        val name = url.lastPathComponent ?: path.substringAfterLast('/')
+        val extension = name.substringAfterLast('.', "")
+        val needsPersistentAccess = filter.extensions.isEmpty() ||
+            filter.extensions.any { it.equals(extension, ignoreCase = true) }
+        // 不支持项仍回传名称供导入页提示, 但不为不会读取的文件保留持久授权。
+        val pickedPath = if (needsPersistentAccess) {
+            IosSecurityScopedStorage.ingestExternalFile(url, accessUsage)
+        } else {
+            path
+        }
+        if (pickedPath == null) {
+            Toasters.get().toast("无法获得文件访问权限: $name")
             null
         } else {
-            PickedFile(path, url.lastPathComponent ?: path.substringAfterLast('/'))
+            PickedFile(pickedPath, name)
         }
     } ?: emptyList()
 
