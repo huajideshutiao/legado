@@ -97,6 +97,8 @@ fun PageKeyDialog(
 
     AppDialogScaffold(
         onDismissRequest = onDismiss,
+        // 不显示标题栏返回箭头；关闭仍可走系统返回、点外部与确认按钮
+        onBack = null,
         title = stringResource(Res.string.custom_page_key),
         // 底部按钮行: 对话框标准文字按钮 (不自行切分宽度); 重置走中性靠左, 确认靠右
         bottomBar = {

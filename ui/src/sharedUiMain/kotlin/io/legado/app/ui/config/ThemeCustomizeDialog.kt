@@ -419,7 +419,10 @@ fun ThemeCustomizeDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 // 日/夜切换单选组: EDIT_PREFS 是从设置页明确入口进的, 不显示
-                Row(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = DesignTokens.viewHeightXl),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     ModeRadio(
                         text = stringResource(Res.string.day),
                         selected = !isNight,
