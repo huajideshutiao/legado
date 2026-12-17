@@ -103,9 +103,9 @@ import org.jetbrains.compose.resources.stringResource
  *   - HomeSectionComposables.kt: SectionBlock/InfiniteHeader/InfiniteGridCard + 私有
  *     CoverRow/RankColumn/FourRow/NovelCoverCard/RankItem/VideoCardView/SectionOptions
  *     全部依赖 AndroidView/封面组件/ItemExploreVideoBinding/colorResource/stringResource
- *   - HomeSectionEditDialog.kt / HomeSectionManageDialog.kt / HomeTabManageDialog.kt /
- *     HomeTabEditDialog.kt: 已下沉本包 (纯 Compose + HomeTabHelpShared + FlowBus),
- *     弹窗态由 HomeScreenModel 持有, MainRoute 渲染
+ *   - HomeSectionEditDialog.kt / HomeSectionAddDialog.kt / HomeSectionManageDialog.kt /
+ *     HomeTabManageDialog.kt / HomeTabEditDialog.kt: 已下沉本包 (纯 Compose + HomeTabHelpShared + FlowBus),
+ *     顶栏入口弹窗态由 HomeScreenModel 持有、MainRoute 渲染，添加栏目流程与栏目管理内部继续弹原对话框
  *   - HomeViewModel.kt / HomeTabState: 依赖 appDb + HomeTabHelp + LiveData + activity, L3
  *     (HomeTabState 实现 HomeUiActions 桥接); HomeEvents.kt 已下沉 commonMain
  *   - SectionTitleRow: 已下沉 ui HomeSectionWidgets.kt (仅该文件使用, 含

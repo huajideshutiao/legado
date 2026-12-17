@@ -82,7 +82,7 @@ import org.jetbrains.compose.resources.stringResource
 /**
  * 添加栏目流程从前置选择弹窗带入配置弹窗的初始选择 (仅 editing == null 时使用)。
  */
-internal data class HomeSectionInitialSelection(
+data class HomeSectionInitialSelection(
     val source: BookSource,
     val exploreUrl: String,
     val exploreName: String,

@@ -19,10 +19,8 @@ import io.legado.app.ui.compose.component.AppSelectorDialog
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import legado.ui.generated.resources.Res
-import legado.ui.generated.resources.explore_empty
 import legado.ui.generated.resources.home_add_pick_explore
 import legado.ui.generated.resources.home_add_section
-import legado.ui.generated.resources.home_no_favorite
 import legado.ui.generated.resources.home_pick_favorite
 import legado.ui.generated.resources.home_select_category
 import legado.ui.generated.resources.home_select_source
@@ -56,31 +54,17 @@ fun HomeSectionAddDialog(
     val pickExploreText = stringResource(Res.string.home_add_pick_explore)
     val selectSourceText = stringResource(Res.string.home_select_source)
     val selectCategoryText = stringResource(Res.string.home_select_category)
-    val noFavoriteText = stringResource(Res.string.home_no_favorite)
-    val exploreEmptyText = stringResource(Res.string.explore_empty)
     val noExploreText = stringResource(Res.string.home_source_no_explore)
 
-    // 进入列表选择层时拉取候选项 (收藏 / 启用发现的源列表), 空则回首层并 toast
+    // 进入列表选择层时拉取候选项 (收藏 / 启用发现的源列表)
     LaunchedEffect(stage) {
         when (stage) {
             AddSectionStage.FAVORITE -> {
-                val list = withContext(IoDispatcher) { PinnedExploreHelp.getPinnedExplores() }
-                if (list.isEmpty()) {
-                    Toasters.get().toast(noFavoriteText)
-                    stage = AddSectionStage.CHOICE
-                } else {
-                    favorites = list
-                }
+                favorites = withContext(IoDispatcher) { PinnedExploreHelp.getPinnedExplores() }
             }
             AddSectionStage.SOURCE -> {
-                val parts = withContext(IoDispatcher) {
+                sources = withContext(IoDispatcher) {
                     AppDbProviders.get().bookSourceDao.flowExplore(enabled = true).first()
-                }
-                if (parts.isEmpty()) {
-                    Toasters.get().toast(exploreEmptyText)
-                    stage = AddSectionStage.CHOICE
-                } else {
-                    sources = parts
                 }
             }
             else -> Unit
@@ -152,33 +136,29 @@ fun HomeSectionAddDialog(
             )
         }
         AddSectionStage.FAVORITE -> {
-            favorites?.let { list ->
-                HomeSearchPickDialog(
-                    title = pickFavoriteText,
-                    items = list,
-                    label = { "${it.sourceName} · ${it.categoryName}${it.tagSuffix()}" },
-                    onDismiss = {
-                        favoriteRequest = null
-                        stage = AddSectionStage.CHOICE
-                    },
-                ) { fav ->
-                    if (favoriteRequest == null) favoriteRequest = fav
-                }
+            HomeSearchPickDialog(
+                title = pickFavoriteText,
+                items = favorites.orEmpty(),
+                label = { "${it.sourceName} · ${it.categoryName}${it.tagSuffix()}" },
+                onDismiss = {
+                    favoriteRequest = null
+                    stage = AddSectionStage.CHOICE
+                },
+            ) { fav ->
+                if (favoriteRequest == null) favoriteRequest = fav
             }
         }
         AddSectionStage.SOURCE -> {
-            sources?.let { list ->
-                HomeSearchPickDialog(
-                    title = selectSourceText,
-                    items = list,
-                    label = { it.bookSourceName },
-                    onDismiss = {
-                        sourceRequest = null
-                        stage = AddSectionStage.CHOICE
-                    },
-                ) { part ->
-                    if (sourceRequest == null) sourceRequest = part
-                }
+            HomeSearchPickDialog(
+                title = selectSourceText,
+                items = sources.orEmpty(),
+                label = { it.bookSourceName },
+                onDismiss = {
+                    sourceRequest = null
+                    stage = AddSectionStage.CHOICE
+                },
+            ) { part ->
+                if (sourceRequest == null) sourceRequest = part
             }
         }
         AddSectionStage.CATEGORY -> {
