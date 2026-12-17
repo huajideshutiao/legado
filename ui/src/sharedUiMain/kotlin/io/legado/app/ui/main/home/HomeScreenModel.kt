@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
  * - 6 个 LiveData Observer → tabs 用 StateFlow, 5 个事件用 SharedFlow collector
  * - onPageVisible/onPageChanged/refreshTab/loadInfinite 直接转发到 [viewModelShared]
  * - openAddSection/openManageSection/openManageTab 只翻转 [addSectionOf]/[manageSectionOf]/[manageTab]
- *   状态, 由 MainRoute 据此弹 shared Compose 对话框 (HomeSectionEditDialog/HomeSectionManageDialog/
+ *   状态, 由 MainRoute 据此弹 shared Compose 对话框 (HomeSectionAddDialog/HomeSectionManageDialog/
  *   HomeTabManageDialog)
  * - HomePageVisible 内 tabSections.getOrPut → StateFlow.update 幂等写入
  *
@@ -55,15 +55,15 @@ class HomeScreenModel : ScreenModel, HomeUiActions {
     )
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
 
-    /** "新增栏目"任务对话框的目标 tab (非 null 即显示); 由 MainRoute 订阅后弹 shared 对话框 */
+    /** "添加栏目"流程对话框的目标 tab (非 null 即显示); 由 MainRoute 订阅后弹 shared 对话框 */
     private val _addSectionOf = MutableStateFlow<String?>(null)
     val addSectionOf: StateFlow<String?> = _addSectionOf.asStateFlow()
 
-    /** "管理展示项"对话框的目标 tab (非 null 即显示); 由 MainRoute 订阅后弹 shared 对话框 */
+    /** "栏目管理"对话框的目标 tab (非 null 即显示); 由 MainRoute 订阅后弹 shared 对话框 */
     private val _manageSectionOf = MutableStateFlow<String?>(null)
     val manageSectionOf: StateFlow<String?> = _manageSectionOf.asStateFlow()
 
-    /** "管理分组"对话框是否显示; 由 MainRoute 订阅后弹 shared 对话框 */
+    /** "分组管理"对话框是否显示; 由 MainRoute 订阅后弹 shared 对话框 */
     private val _manageTab = MutableStateFlow(false)
     val manageTab: StateFlow<Boolean> = _manageTab.asStateFlow()
 
@@ -240,32 +240,32 @@ class HomeScreenModel : ScreenModel, HomeUiActions {
         _state.update { it.copy(currentPage = page) }
     }
 
-    /** 打开"新增栏目"任务对话框: 固定当前分组, 由 MainRoute 弹窗 */
+    /** 打开"添加栏目"流程对话框: 固定当前分组, 由 MainRoute 弹窗 */
     override fun openAddSection() {
         _addSectionOf.value = currentTabTitle() ?: return
     }
 
-    /** 打开"管理展示项"对话框: 置状态由 MainRoute 弹窗 (对照 HomeTabState.openManageSection) */
+    /** 打开"栏目管理"对话框: 置状态由 MainRoute 弹窗 (对照 HomeTabState.openManageSection) */
     override fun openManageSection() {
         _manageSectionOf.value = currentTabTitle() ?: return
     }
 
-    /** 打开"管理分组"对话框: 置状态由 MainRoute 弹窗 (对照 HomeTabState.openManageTab) */
+    /** 打开"分组管理"对话框: 置状态由 MainRoute 弹窗 (对照 HomeTabState.openManageTab) */
     override fun openManageTab() {
         _manageTab.value = true
     }
 
-    /** 关闭"新增栏目"任务对话框 */
+    /** 关闭"添加栏目"流程对话框 */
     fun closeAddSection() {
         _addSectionOf.value = null
     }
 
-    /** 关闭"管理展示项"对话框 */
+    /** 关闭"栏目管理"对话框 */
     fun closeManageSection() {
         _manageSectionOf.value = null
     }
 
-    /** 关闭"管理分组"对话框 */
+    /** 关闭"分组管理"对话框 */
     fun closeManageTab() {
         _manageTab.value = false
     }
@@ -317,7 +317,7 @@ class HomeScreenModel : ScreenModel, HomeUiActions {
         }
     }
 
-    /** 当前选中 tab 的标题; 用于"管理展示项"快捷入口 (对照 HomeTabState.currentTabTitle) */
+    /** 当前选中 tab 的标题; 用于栏目管理/添加栏目等入口 (对照 HomeTabState.currentTabTitle) */
     private fun currentTabTitle(): String? {
         val st = _state.value
         return st.tabs.getOrNull(st.currentPage)?.title

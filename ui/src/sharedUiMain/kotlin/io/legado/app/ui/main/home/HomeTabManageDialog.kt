@@ -35,7 +35,7 @@ import io.legado.app.utils.postEvent
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.edit
 import legado.ui.generated.resources.home_tab_add
-import legado.ui.generated.resources.home_tab_manage
+import legado.ui.generated.resources.group_manage
 import legado.ui.generated.resources.home_tab_section_count
 import legado.ui.generated.resources.ic_add
 import legado.ui.generated.resources.ic_baseline_sort_24
@@ -75,7 +75,7 @@ fun HomeTabManageDialog(onDismiss: () -> Unit) {
     // 全高型: 顶栏 (标题 + 新增) 进标准壳体, 列表骨架只承载列表, 无底栏
     AppDialogScaffold(
         onDismissRequest = onDismiss,
-        title = stringResource(Res.string.home_tab_manage),
+        title = stringResource(Res.string.group_manage),
         titleActions = {
             IconButton(onClick = { addingTab = true }) {
                 Icon(

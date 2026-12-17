@@ -65,7 +65,6 @@ import legado.ui.generated.resources.group_manage
 import legado.ui.generated.resources.home_add_section
 import legado.ui.generated.resources.home_manage_for_tab
 import legado.ui.generated.resources.home_tab_add
-import legado.ui.generated.resources.home_tab_manage
 import legado.ui.generated.resources.lookup_word
 import legado.ui.generated.resources.manga_color_filter
 import legado.ui.generated.resources.manga_footer_config
@@ -252,7 +251,7 @@ internal suspend fun buildDialogEntries(
         DialogPreviewEntry.Inline(DialogPreviewGroup.DIALOG, "dialog_home_tab_edit", titleOf(Res.string.home_tab_add), "HomeTabEditDialog") { onDismiss ->
             HomeTabEditDialog(onDismiss = onDismiss)
         },
-        DialogPreviewEntry.Inline(DialogPreviewGroup.DIALOG, "dialog_home_tab_manage", titleOf(Res.string.home_tab_manage), "HomeTabManageDialog") { onDismiss ->
+        DialogPreviewEntry.Inline(DialogPreviewGroup.DIALOG, "dialog_home_tab_manage", titleOf(Res.string.group_manage), "HomeTabManageDialog") { onDismiss ->
             HomeTabManageDialog(onDismiss = onDismiss)
         },
         DialogPreviewEntry.Inline(DialogPreviewGroup.DIALOG, "dialog_dict", titleOf(Res.string.lookup_word), "DictDialogHost") { onDismiss ->

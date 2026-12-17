@@ -518,8 +518,7 @@
     <string name="home">Home</string>
     <string name="home_manage">Manage sections</string>
     <string name="home_more">More</string>
-    <string name="home_tab_empty">No sections in this group</string>
-    <string name="home_tab_manage">Manage groups</string>
+    <string name="home_tab_empty">No sections in this group, tap + in upper right to add</string>
     <string name="my">Me</string>
     <string name="language">Language</string>
     <string name="add_to_text_context_menu_s">Long tap to display Legado·Search in the operation menu</string>
@@ -1094,15 +1093,7 @@
     <string name="home_tab_delete_confirm">Delete group "%1$s"?</string>
     <string name="home_tab_delete_confirm_with_sections">Group "%1$s" contains %2$d sections, all will be deleted</string>
     <string name="home_manage_for_tab">Manage "%1$s" sections</string>
-    <string name="home_manage_empty">No sections in this group</string>
-    <string name="home_add_pick_favorite">Choose from favorites</string>
-    <string name="home_add_pick_source">Choose by source</string>
-    <string name="home_add_configure">Configure section</string>
-    <string name="home_add_target_group">Target group: %1$s</string>
-    <string name="home_add_previous">Previous step</string>
-    <string name="home_add_change">Change</string>
-    <string name="home_style_infinite_grid_note">Waterfall grid (one per group, fixed at bottom)</string>
-    <string name="home_style_infinite_grid_unavailable">Waterfall grid (one per group, fixed at bottom; already used in this group)</string>
+    <string name="home_add_pick_explore">Choose from source explore categories</string>
     <string name="load_default_http_tts_failed">Failed to load default HttpTTS\n%1$s</string>
     <string name="webdav_sync_progress_failed">Failed to sync reading progress to WebDav\n%1$s</string>
     <string name="force_refresh_busy">Refreshing in progress, please wait</string>
