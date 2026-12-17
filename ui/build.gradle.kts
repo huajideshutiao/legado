@@ -24,28 +24,16 @@ val enableIosTarget = providers.gradleProperty("enableIosTarget").orNull?.toBool
 val enableOhosTarget = providers.gradleProperty("enableOhosTarget").orNull?.toBoolean() ?: false
 val composeVersion = libs.versions.cmp.get()
 
-// CPF fork 只发布 Android/iOS/OHOS 变体, 不发布 Desktop JVM 变体 (与 :shared 同款策略)。
-// enableOhosTarget 时 settings 把 catalog 的 cmp/lifecycleMultiplatform 整体切到 fork 版本,
-// 非 ohos 目标 (jvm/android) 的依赖解析也会拿到 fork 版本, 触发
-// "KMP Dependencies Resolution Failure ... Unresolved platforms: [jvm]"。
-// 对策: 非 ohos 配置把 fork 版本重写回官方基线主版本 (1.9.2-0.5.0-25 → 1.9.2,
-// 2.9.4-0.5.0-25 → 2.9.4); ohos 配置保持 fork 版本 (root build.gradle.kts 的
-// eachDependency 已对 ohos 配置统一强制 fork 版本)。
+// CPF fork 只发布 Android/iOS/OHOS 变体, 不发布 Desktop JVM 变体。
+// 非 ohos 配置的 CMP 版本回退已由根 build.gradle.kts 统一处理；此处保留根脚本未覆盖的
+// org.jetbrains.androidx (lifecycle) 非 ohos 回退。
 if (enableOhosTarget) {
     val forkCatalog = extensions.getByType<VersionCatalogsExtension>().named("libs")
-    val forkComposeVersion =
-        forkCatalog.findVersion("composeMultiplatform-ohos").get().requiredVersion
     val forkLifecycleVersion =
         forkCatalog.findVersion("androidx-ohos").get().requiredVersion
     configurations.configureEach {
         if (name.contains("ohos", ignoreCase = true)) return@configureEach
         resolutionStrategy.eachDependency {
-            if (requested.group.startsWith("org.jetbrains.compose") &&
-                requested.version == forkComposeVersion
-            ) {
-                useVersion(forkComposeVersion.substringBefore("-"))
-                because("CPF does not publish Desktop JVM variants; non-ohos targets use the official base version")
-            }
             if (requested.group.startsWith("org.jetbrains.androidx") &&
                 requested.version == forkLifecycleVersion
             ) {
@@ -240,7 +228,7 @@ kotlin {
                 implementation(libs.androidx.sqlite.bundled)
                 // SvgRasterizer 的 jsvg 渲染 + skiko 编码
                 implementation(libs.jsvg)
-                implementation("org.jetbrains.skiko:skiko-awt:0.144.6")
+                implementation(libs.skiko.awt)
             }
         }
         val nativeMain = if (enableIosTarget || enableOhosTarget) {
@@ -282,7 +270,7 @@ kotlin {
                 dependsOn(sharedUiMain)
                 dependsOn(iosAndOhosUiMain!!)
                 dependencies {
-                    implementation("androidx.sqlite:sqlite-framework:2.7.0-alpha01-0.3.0")
+                    implementation(libs.androidx.sqlite.framework)
                     implementation(libs.ktor.client.core)
                     implementation(libs.ktor.client.cio)
                     // K/N 2.x link 检查: sharedLib.export 导出 compose export klib, 其依赖
@@ -320,19 +308,3 @@ kotlin {
     }
 }
 
-if (enableOhosTarget) {
-    // CPF fork CMP 1.9.2 的 sharedBounds/SharedTransitionLayout 仍带
-    // @ExperimentalSharedTransitionApi (官方 1.11 已转正), 而 sharedUiMain 是四端共享源码,
-    // 不能为鸿蒙单独加 @OptIn —— 只在这一条编译上开 opt-in (与旧 :shared 同款)。
-    tasks.matching { it.name == "compileKotlinOhosArm64" }.configureEach {
-        (this as? org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile)?.compilerOptions?.optIn
-            ?.addAll(
-                listOf(
-                    "androidx.compose.animation.ExperimentalSharedTransitionApi",
-                    // 本机 K/N 2.2.21 (CPF) 里 kotlin.time.Clock 仍带 ExperimentalTime,
-                    // CI 2.3.20 已转正, 故只在这条编译上开 opt-in。
-                    "kotlin.time.ExperimentalTime",
-                )
-            )
-    }
-}

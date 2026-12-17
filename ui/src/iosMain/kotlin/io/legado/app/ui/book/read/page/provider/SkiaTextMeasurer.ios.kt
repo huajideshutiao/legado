@@ -1,5 +1,14 @@
 package io.legado.app.ui.book.read.page.provider
 
+import org.jetbrains.skia.FontSlant
+import org.jetbrains.skia.FontStyle
+import org.jetbrains.skia.FontWeight
+import org.jetbrains.skia.FontWidth
+
+/** iOS actual: 官方 skiko 0.156 的 FontStyle 接收 FontWeight。 */
+internal actual fun readerFontStyleOf(weight: Int): FontStyle =
+    FontStyle(FontWeight(weight), FontWidth.NORMAL, FontSlant.UPRIGHT)
+
 /** iOS actual: CMP skiko 把 `FontFamily.Default` 映射到的系统字体别名表。 */
 internal actual val readerFontFamilies: Array<String?> = arrayOf(
     ".AppleSystemUIFont", "PingFang SC", "Helvetica Neue", "Helvetica"

@@ -102,7 +102,8 @@ android {
         base.archivesName.set("${name}_${version}")
 
         val cronetVersion = libs.versions.cronet.get()
-        val cronetMainVersion = cronetVersion.substring(0, cronetVersion.indexOf('.')) + ".0.0.0"
+        // cronet-bundled 500.1.0 内置 Chromium 155，升级 cronet 时同步核对内核主版本
+        val cronetMainVersion = "155.0.0.0"
         buildConfigField("String", "Cronet_Version", "\"$cronetVersion\"")
         buildConfigField("String", "Cronet_Main_Version", "\"$cronetMainVersion\"")
     }
@@ -301,7 +302,6 @@ dependencies {
 
     implementation(libs.androidx.webkit)
     implementation(libs.androidx.documentfile)
-    implementation(libs.androidx.emoji2)
 
     implementation(libs.lifecycle.service)
 
@@ -338,8 +338,8 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.okio)
     implementation(libs.play.services.cronet)
-    implementation(libs.cronet.api)
-    implementation(libs.cronet.embedded)
+    implementation(libs.cronet.core)
+    implementation(libs.cronet.bundled)
 
     implementation(libs.coil3.compose)
     implementation(libs.coil3.gif)

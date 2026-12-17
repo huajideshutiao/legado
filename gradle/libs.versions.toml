@@ -1,75 +1,62 @@
 [versions]
 # ===== 构建工具链 =====
-agp = "9.4.1"
-kotlin = "2.3.20"
+agp = "9.5.3"
+kotlin = "2.5.0"
 # KSP2 与 Kotlin 版本解耦; 2.2.21-2.0.4 的 KSP1 在 KMP expect/actual 上会抛
 # "Unexpected symbol type null", 必须用 2.3.x 的 KSP2。
-ksp = "2.3.11"
+ksp = "2.3.16"
 
 # ===== Compose Multiplatform (Android/桌面共用基线) =====
-cmp = "1.11.1"
+cmp = "1.13.0"
 # 官方 CMP 版本 (与 cmp 非鸿蒙值同源): 鸿蒙模式 settings 把 cmp 切到 CPF fork (无 jvm 变体),
 # 而引用 compose runtime 注解的 commonMain 代码 (:data AnimeFilterList 的 @Stable) 需要
-# android/jvm 变体齐全的官方构件; ohos 配置由 OhosTargetConventionPlugin 替换为 fork 版
-composeMultiplatform-jvm = "1.11.1"
-# 0.41.0 对 CMP 1.10 编译 (Kotlin 2.3.21, iosArm64 klib abi 2.3.0), 与本项目工具链兼容。
-# 2026-09-19 实测 0.44.0/0.45.0: 其自身 klib 已恢复 Kotlin 2.3 可消费, 但 0.43+ 的
-# markdown-renderer-coil3 强制 coil3 >= 3.5.0 (runtime 依赖), 而 coil 3.5.0/3.6.0 的
-# iosArm64 klib 均为 Kotlin 2.4.10 编译 (abi 2.4.0, KLIB resolver 拒载), coil 3.6.0 还会
-# 拉入 CMP foundation 1.12.0 触发 plugin 版本不匹配警告。
-# 解锁条件: 项目迁移 Kotlin 2.4.x 工具链 (连带 CMP 1.12 / KSP 2.4; 注意 ohos fork 模式
-# 钉在 Kotlin 2.2.21-0.5.0, 需 fork 侧同步跟进)。到时直接上 0.45.0 (含 0.43/0.44 全部修复)。
-multiplatformMarkdown = "0.41.0"
-# coil 3.4.0 = iOS klib 兼容 Kotlin 2.3.20 的最高版本 (3.5.0+ 的 iOS klib 为 Kotlin 2.4 ABI)。
-# coil 传递的 skiko (0.9.22.2) 远旧于 CMP 1.11.1 的 skiko (0.144.6); skiko 版本归 CMP 拥有,
-# 由 legado.compose 约定插件的 ComponentMetadataRule 统一剔除 coil3 组件元数据中的 skiko 依赖。
+# android/jvm 变体齐全的官方构件; 非 ohos 配置统一回退到官方版本, ohos 配置由 OhosTargetConventionPlugin 替换为 fork 版
+composeMultiplatform-jvm = "1.13.0"
+skiko = "0.156.1"
+# 0.46.0 编译于 Kotlin 2.4.21 (ABI 2.4.0), 可被 Kotlin 2.5.0 消费; -coil3 声明 coil-compose 3.6.3,
+# 由 catalog 的 coil3 3.7.0 统一解析。
+multiplatformMarkdown = "0.46.0"
+# coil 3.7.0 编译于 Kotlin 2.5.0 (ABI 2.5.0), 依赖 CMP 1.13.0 与 skiko 0.156.1;
+# skiko 版本归 CMP 拥有, 由 legado.compose 约定插件的 ComponentMetadataRule 统一剔除 coil3 组件元数据中的 skiko 依赖。
 # 升级守卫: 未来升级 CMP 或 coil 时, 须在 :desktop 端验证图片解码 (SkiaImageDecoder) 运行时兼容性。
 # 桌面视频播放引擎: open-ani/mediamp (Compose Multiplatform 播放抽象, 替代自研 libmpv 直通渲染)。
-# 0.3.0 于 2026-08-09 发布 (基于 CMP 1.11 基线), 与 CMP 1.11.1 + Kotlin 2.3.20 匹配。
-mediamp = "0.3.0"
-# 必须与 cmp 基线匹配 (CMP 1.11.x ↔ JetBrains lifecycle 2.10.0;
-# CMP 1.10.x ↔ 2.9.4)。Android target 不再单独钉 androidx foundation:
-# CMP 1.11.1 的安卓映射即 androidx foundation 1.11.2 (含 1.11 的 ActionMode
-# SelectionContainer 复制后闪"仅全选"过渡帧修复), 桌面/安卓同基线。
-lifecycleMultiplatform = "2.10.0"
+# 0.6.0 基于 CMP 1.13.0 + Kotlin 2.5.0, 与当前主链匹配。
+mediamp = "0.6.0"
+# 必须与 cmp 基线匹配 (CMP 1.13.0 ↔ JetBrains lifecycle 2.11.0)。
+lifecycleMultiplatform = "2.11.0"
 
 # ===== 鸿蒙 (CPF fork) 专属版本 =====
-# 默认工具链跟随 Android/iOS/JVM 依赖的 KLIB ABI; OHOS 通过 enableOhosTarget
-# 在 settings/build-logic 中单独切到 CPF Kotlin 2.2.21-0.4.0。
-kotlin-ohos = "2.2.21-0.5.0-12"
-composeMultiplatform-ohos = "1.9.2-0.5.0-25"
-# CPF ohos 配套库版本 (2026-08: 0.5.0 仅发布 kotlin/compose/androidx 主体,
-# 其余配套库仍为 0.4.0 基线; 升级统一改此处, 禁止在构建脚本硬编码)
-coroutines-ohos = "1.10.2-0.4.0"
-atomicfu-ohos = "0.31.0-0.4.0"
-okio-ohos = "3.16.4-0.4.0"
-serialization-ohos = "1.9.1-0.4.0"
-ktor-ohos = "3.3.3-0.3.0"
-androidx-ohos = "2.9.4-0.5.0-25"
-room-ohos = "3.0.0-alpha01-0.3.0"
-sqlite-ohos = "2.7.0-alpha01-0.3.0"
+# 0.1.0 线与公开 OHPM @cpf-kmp-cmp/compose 1.12.0-0.1.0 对齐; 升级统一改此处, 禁止在构建脚本硬编码
+kotlin-ohos = "2.4.21-0.1.0-14"
+composeMultiplatform-ohos = "1.12.0-0.1.0-26"
+coroutines-ohos = "1.11.0-0.1.0-07"
+atomicfu-ohos = "0.33.0-0.1.0-07"
+okio-ohos = "3.17.0-0.1.0-07"
+serialization-ohos = "1.11.0-0.1.0-07"
+ktor-ohos = "3.5.1-0.1.0-01"
+androidx-ohos = "2.11.0-0.1.0-26"
+room-ohos = "3.0.2-0.1.0-03"
+sqlite-ohos = "2.7.0-0.1.0-03"
 stately-ohos = "2.1.0-0.4.0"
 
 # ===== JetBrains 官方库 (kotlinx) =====
 coroutines = "1.11.0"
-kotlinxSerializationJson = "1.11.0"
+kotlinxSerializationJson = "1.13.0"
 atomicfu = "0.33.0"
 
 # ===== AndroidX / Google 官方库 =====
-core = "1.18.0"
-appcompat = "1.7.1"
+core = "1.20.0"
+appcompat = "1.8.0"
 activity = "1.13.0"
-lifecycle = "2.10.0"
+lifecycle = "2.11.1"
 media = "1.8.0"
-media3 = "1.10.1"
-webkit = "1.16.0"
+media3 = "1.11.1"
+webkit = "1.18.0"
 documentfile = "1.1.0"
-# ui-text 以 runtime 作用域传递 emoji2 1.4.0; 词边界修正需编译期引用 EmojiCompat
-emoji2 = "1.4.0"
 
-sqlite = "2.7.0"
-room = "3.0.1"
-collection = "1.6.0"
+sqlite = "2.7.1"
+room = "3.0.3"
+collection = "1.7.0"
 playServicesCronet = "18.1.1"
 # Android Baseline Profile: 生成器 (benchmark 1.5.0) 与运行时安装器 (profileinstaller);
 # profileinstaller 无 1.5.0, 最新即 1.4.1, 钉最新
@@ -78,19 +65,19 @@ profileinstaller = "1.4.1"
 testJunit = "1.3.0"
 testRunner = "1.7.0"
 espresso = "3.7.0"
-uiautomator = "2.4.0"
+uiautomator = "2.4.1"
 
 # ===== 网络栈 =====
-okhttp = "5.4.0"
-gson = "2.11.0"
-zxing = "3.5.3"
+okhttp = "5.5.1"
+gson = "2.15.0"
+zxing = "3.5.4"
 guava = "33.8.0-android"
-okio = "3.18.1"
-kmp-zip = "0.12.1"
-epub4kmp = "0.3.0"
-ktor = "3.5.2"
-cronet = "143.7445.0"
-coil3 = "3.4.0"
+okio = "3.18.2"
+kmp-zip = "3.0.0"
+epub4kmp = "1.0.0"
+ktor = "3.6.2"
+cronet = "500.1.0"
+coil3 = "3.7.0"
 
 # ===== HTML / XML / SVG 解析 =====
 ksoup = "0.2.6"
@@ -107,7 +94,7 @@ androidsvg = "1.4"
 commonsCompress = "1.28.0"
 zstdJava = "0.1.16"
 desugar = "2.1.5"
-xz = "1.12"
+xz = "1.13"
 pdfbox = "3.0.8"
 jaudiotagger = "3.0.1"
 
@@ -124,7 +111,7 @@ quickChineseTransfer = "0.2.16"
 
 # ===== 嵌入式服务 / JSON =====
 nanoHttpd = "2.3.1"
-json = "20260814"
+json = "20261213"
 
 # ===== 桌面 JVM 专属 =====
 jna = "5.19.1"
@@ -139,10 +126,10 @@ jna = "5.19.1"
 #   asm-tree 再传递 asm:asm:9.10.1, Gradle 冲突消解 (最新版胜出) 会把显式钉的
 #   更低版本静默抬到 9.10.1 —— 故直接钉 Dex2Jar 2.4.38 POM 实际配套的 9.10.1
 #   (任务书给的 9.9.1 对 2.4.38 不成立, 详见桌面扩展加载汇报)
-dex2jar = "2.4.38"
-asm = "9.10.1"
+dex2jar = "2.4.39"
+asm = "9.11.1"
 apkParser = "2.6.10"
-apksig = "9.4.0"
+apksig = "9.5.3"
 
 # ===== UI 组件 =====
 reorderable = "3.1.0"
@@ -197,6 +184,7 @@ kotlinx-serialization-protobuf = { module = "org.jetbrains.kotlinx:kotlinx-seria
 jetbrains-kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test" }
 runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "cmp" }
 runtime-jvm = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "composeMultiplatform-jvm" }
+skiko-awt = { module = "org.jetbrains.skiko:skiko-awt", version.ref = "skiko" }
 
 # ===== AndroidX / Google 官方库 =====
 core-ktx = { module = "androidx.core:core-ktx", version.ref = "core" }
@@ -214,7 +202,6 @@ androidx-media3-ui = { module = "androidx.media3:media3-ui", version.ref = "medi
 media3-datasource-okhttp = { module = "androidx.media3:media3-datasource-okhttp", version.ref = "media3" }
 androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
 androidx-documentfile = { module = "androidx.documentfile:documentfile", version.ref = "documentfile" }
-androidx-emoji2 = { module = "androidx.emoji2:emoji2", version.ref = "emoji2" }
 androidx-sqlite-bundled = { module = "androidx.sqlite:sqlite-bundled", version.ref = "sqlite" }
 androidx-sqlite-framework = { module = "androidx.sqlite:sqlite-framework", version.ref = "sqlite" }
 room-common = { module = "androidx.room3:room3-common", version.ref = "room" }
@@ -248,8 +235,8 @@ ktor-client-darwin = { module = "io.ktor:ktor-client-darwin", version.ref = "kto
 ktor-server-core = { module = "io.ktor:ktor-server-core", version.ref = "ktor" }
 ktor-server-cio = { module = "io.ktor:ktor-server-cio", version.ref = "ktor" }
 ktor-server-websockets = { module = "io.ktor:ktor-server-websockets", version.ref = "ktor" }
-cronet-api = { module = "org.chromium.net:cronet-api", version.ref = "cronet" }
-cronet-embedded = { module = "org.chromium.net:cronet-embedded", version.ref = "cronet" }
+cronet-core = { module = "org.chromium.net:cronet", version.ref = "cronet" }
+cronet-bundled = { module = "org.chromium.net:cronet-bundled", version.ref = "cronet" }
 play-services-cronet = { module = "com.google.android.gms:play-services-cronet", version.ref = "playServicesCronet" }
 coil3-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil3" }
 coil3-gif = { module = "io.coil-kt.coil3:coil-gif", version.ref = "coil3" }

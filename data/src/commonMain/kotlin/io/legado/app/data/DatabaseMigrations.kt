@@ -27,7 +27,7 @@ object DatabaseMigrations {
  * 三条手写迁移的迁移体 (纯 SQL / 纯逻辑, 无平台差异)。
  *
  * 时间换算走 [midnightSecFromDayKey] / [prevDayKey] / [systemCurrentTimeMillis] expect
- * (JVM 半区 actual 就是原来的 java.util.Calendar 代码), 各平台 Migration 子类只做一行委托。
+ * (JVM 半区 actual 就是原来的 java.util.Calendar 代码), Migration 子类只做一行委托。
  */
 object DatabaseMigrationsData {
 
@@ -154,15 +154,23 @@ object DatabaseMigrationsData {
 }
 
 /**
- * 三条 Migration 子类由各平台源集提供: 官方 Room3 的 `Migration.migrate` 是 suspend,
- * 鸿蒙 CPF fork 的不是 (与 [Migration84To85] 同一处平台差异)。
- *
- * 与 [Migration84To85] 的区别: `AutoMigrationSpec.onPostMigrate` 有默认实现, 故那边能用
- * `expect class ... : AutoMigrationSpec`; 而 `Migration.migrate` 是 abstract, expect class
- * 无法留一个签名随平台变的抽象成员不声明, 故这里用 expect 工厂函数, 三个 actual 只做一行委托。
+ * 三条手写迁移的 Migration 子类统一在 commonMain 提供; `Migration.migrate` 是 suspend,
+ * 迁移体见 [DatabaseMigrationsData]。
  */
-internal expect fun migration80To81(): Migration
+internal fun migration80To81(): Migration = object : Migration(80, 81) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        DatabaseMigrationsData.migrate80To81(connection)
+    }
+}
 
-internal expect fun migration81To82(): Migration
+internal fun migration81To82(): Migration = object : Migration(81, 82) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        DatabaseMigrationsData.migrate81To82(connection)
+    }
+}
 
-internal expect fun migration82To83(): Migration
+internal fun migration82To83(): Migration = object : Migration(82, 83) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        DatabaseMigrationsData.migrate82To83(connection)
+    }
+}

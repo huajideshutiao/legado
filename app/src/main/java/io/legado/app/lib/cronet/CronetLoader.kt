@@ -28,7 +28,7 @@ object CronetLoader : CronetEngine.Builder.LibraryLoader(), Cronet.LoaderInterfa
 
     private const val soVersion = BuildConfig.Cronet_Version
     private const val aarUrl =
-        "https://maven.aliyun.com/repository/google/org/chromium/net/cronet-embedded/$soVersion/cronet-embedded-$soVersion.aar"
+        "https://maven.aliyun.com/repository/google/org/chromium/net/cronet-bundled/$soVersion/cronet-bundled-$soVersion.aar"
     private const val soName = "libcronet.$soVersion.so"
 
     /** 中间件名每次唯一: 落于目标同目录 (见 [io.legado.app.utils.atomicWriteTempPath])。 */

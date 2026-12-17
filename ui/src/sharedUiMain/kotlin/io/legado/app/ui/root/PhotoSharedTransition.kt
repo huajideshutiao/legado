@@ -22,7 +22,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 
 /**
  * 官方共享转场作用域 (androidx.compose.animation 的 SharedTransitionLayout 提供)。
@@ -34,13 +36,8 @@ import androidx.compose.ui.Modifier
  */
 val LocalSharedTransitionScope = staticCompositionLocalOf<SharedTransitionScope?> { null }
 
-/**
- * 共享盒的缩放模式: 内容按终态尺寸布局一次再整体缩放, 不逐帧重排。
- *
- * 走 expect 而非直接调用: CPF 鸿蒙 fork CMP (1.9.2-0.5.0-25) 里该工厂叫 `ScaleToBounds`,
- * 官方 CMP 1.11.1 里叫 `scaleToBounds` (fork 落后于官方的重命名)。
- */
-internal expect val photoSharedResizeMode: ResizeMode
+/** 共享盒的缩放模式: 内容按终态尺寸布局一次再整体缩放, 不逐帧重排。 */
+private val photoSharedResizeMode = ResizeMode.scaleToBounds(ContentScale.Fit, Alignment.Center)
 
 /**
  * 共享元素转场总闸: 只由 eInk 与系统动画时长决定 (原先还有一个「容器变换动画」开关, 该机制

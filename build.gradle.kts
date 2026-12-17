@@ -40,6 +40,7 @@ val ohosDependencyVersions = mapOf(
     // 若不加此映射, 组内其余请求方的官方 2.7.0 会把 fork 版拉回去。
     "androidx.sqlite:sqlite" to ohosVersion("sqlite-ohos"),
     "androidx.sqlite:sqlite-framework" to ohosVersion("sqlite-ohos"),
+    "androidx.sqlite:sqlite-async" to ohosVersion("sqlite-ohos"),
 )
 
 subprojects {
@@ -60,8 +61,19 @@ subprojects {
         )
 
         resolutionStrategy.eachDependency {
+            val isIndependentComposeArtifact =
+                requested.group == "org.jetbrains.compose.annotation-internal" ||
+                    requested.group == "org.jetbrains.compose.collection-internal" ||
+                    (requested.group == "org.jetbrains.compose.runtime" &&
+                        requested.name.startsWith("runtime-annotation"))
             if (isHarmonyMode && requested.group == "org.jetbrains.kotlin") {
                 useVersion(ohosVersion("kotlin-ohos"))
+            }
+            if (isHarmonyMode && !isOhosConfiguration &&
+                requested.group.startsWith("org.jetbrains.compose") &&
+                !isIndependentComposeArtifact
+            ) {
+                useVersion(ohosVersion("composeMultiplatform-jvm"))
             }
             if (isHarmonyMode && isOhosConfiguration && !name.startsWith(
                     "ksp",
@@ -73,7 +85,9 @@ subprojects {
                 if (requested.group == "io.ktor") {
                     useVersion(ohosVersion("ktor-ohos"))
                 }
-                if (requested.group.startsWith("org.jetbrains.compose")) {
+                if (requested.group.startsWith("org.jetbrains.compose") &&
+                    !isIndependentComposeArtifact
+                ) {
                     useVersion(ohosVersion("composeMultiplatform-ohos"))
                 }
                 if (requested.group == "org.jetbrains.androidx") {

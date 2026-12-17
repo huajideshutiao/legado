@@ -32,33 +32,13 @@ fun normalizeJvmNativeArch(rawArch: String): String = when (val arch = rawArch.l
 // 对多 jar 同名 META-INF/services 只保留第一个 jar 的内容 (2026-08-18 最小实验证实 MainDispatcherFactory
 // 被覆盖为 TestMainDispatcherFactory), 官方逐 jar 输出无此问题。
 
-// CPF 的 root metadata 只发布 Android/iOS/OHOS 变体，Desktop JVM 继续使用同基线的
-// JetBrains 平台制品 (与 ui/build.gradle.kts 同款 resolutionStrategy 对齐);
-// 版本从 catalog 读取 (显式索引避免点分歧义), 禁止硬编码
-val isHarmonyMode = providers.gradleProperty("enableOhosTarget").getOrNull() == "true"
-// catalog 经 rootProject 的 VersionCatalogsExtension 访问 (与 build-logic 同款模式)
+// 非 ohos 配置的 CMP 版本回退已由根 build.gradle.kts 统一处理。
+// catalog 经 rootProject 的 VersionCatalogsExtension 访问 (与 build-logic 同款模式), 禁止硬编码。
 private val ohosCatalog =
     rootProject.extensions.getByType<VersionCatalogsExtension>().named("libs")
 
 private fun ohosVersion(key: String): String =
     ohosCatalog.findVersion(key).get().requiredVersion
-
-val activeComposeVersion =
-    if (isHarmonyMode) ohosVersion("composeMultiplatform-ohos") else ohosVersion("cmp")
-
-configurations.configureEach {
-    resolutionStrategy.eachDependency {
-        if (requested.group.startsWith("org.jetbrains.compose") &&
-            requested.version == activeComposeVersion
-        ) {
-            // CPF 基线 (如 1.9.2-0.5.0-25) 的 Desktop JVM 平台制品 = 主版本 (1.9.2)
-            // 仅鸿蒙模式真正生效 (CPF 版本带后缀 → 重写为主版本); 非鸿蒙模式下
-            // activeComposeVersion = 主版本 (如 1.11.1), useVersion 是同版本 no-op。
-            useVersion(activeComposeVersion.substringBefore("-"))
-            because("CPF does not publish Desktop JVM variants")
-        }
-    }
-}
 
 // KP6+: 安装类型由编译期参数控制 (用户裁决: 不靠 runtime/ 目录嗅探, 改 BuildConfig)
 // gradle property: -Plegado.installType=portable|installed|dev (默认 dev 保护开发流程)
@@ -120,13 +100,13 @@ tasks.named("compileKotlin").configure { dependsOn(generateInstallType) }
 // 版本单一来源 = libs.versions.toml 的 mediamp; 各平台工件的 SHA-1 按版本预置在此 —— 升 mediamp
 // 版本必须同时补新版本的五个校验值, 否则配置期直接报错 (比运行期下载失败早发现)。
 private val mediaRuntimeSha1ByRelease: Map<String, Map<String, String>> = mapOf(
-    // 值来源: Maven Central 上各平台 <artifact>-<version>.jar.sha1 (2026-09-15 实测与阿里镜像一致)
-    "0.3.0" to mapOf(
-        "windows-x64" to "77ba37f9ef80537dafbcdf3009802e839464943c",
-        "windows-arm64" to "684ebeac4a8a85d97e965ae7928e84f2198e0726",
-        "linux-x64" to "8e221ff2bb7b58957dbfd3b257e705539f078612",
-        "macos-x64" to "78ce63a55e433a1dc041d56d72f90829270c7380",
-        "macos-arm64" to "7ceb34bd7269baaf64dc1f304a9ef1a4ee5add2b",
+    // 值来源: Maven Central 上各平台 <artifact>-<version>.jar.sha1
+    "0.6.0" to mapOf(
+        "windows-x64" to "3a33b59fb56accad8d7f47a75f01266150af0631",
+        "windows-arm64" to "d6ac19e190f095638e8e475766a8afcf4707e2a1",
+        "linux-x64" to "ab659ca0007564c1933d8fe855a9863dbd7e4f67",
+        "macos-x64" to "935b2cf3d1dc12a5a848b2a9e4868db909a0e57f",
+        "macos-arm64" to "2c78e00b6fe39be52fd3968d58ee5b5646ca6ee9",
     ),
 )
 
@@ -291,9 +271,7 @@ dependencies {
     // Compose UI 测试 (compose.desktop.uiTestJUnit4 已弃用转 error, 直接声明同版本坐标;
     // 版本跟 composeMultiplatform 走, 与插件展开值一致)
     testImplementation(
-        "org.jetbrains.compose.ui:ui-test-junit4:${
-            ohosVersion(if (isHarmonyMode) "composeMultiplatform-ohos" else "cmp")
-        }"
+        "org.jetbrains.compose.ui:ui-test-junit4:${ohosVersion("composeMultiplatform-jvm")}"
     )
 }
 

@@ -74,6 +74,8 @@ actual fun MarkdownContent(content: String, modifier: Modifier) {
             inlineCodeBackground = colors.primaryText.copy(alpha = 0.1f),
             dividerColor = colors.secondaryText,
             tableBackground = colors.primaryText.copy(alpha = 0.02f),
+            highlightText = colors.secondaryText,
+            highlightBackground = colors.accent.copy(alpha = 0.16f),
         ),
         typography = typography,
         modifier = modifier,

@@ -1,5 +1,13 @@
 package io.legado.app.ui.book.read.page.provider
 
+import org.jetbrains.skia.FontSlant
+import org.jetbrains.skia.FontStyle
+import org.jetbrains.skia.FontWidth
+
+/** 鸿蒙 actual: CPF skiko 0.150 的 FontStyle 接收 Int 字重。 */
+internal actual fun readerFontStyleOf(weight: Int): FontStyle =
+    FontStyle(weight, FontWidth.NORMAL, FontSlant.UPRIGHT)
+
 /** 鸿蒙 actual: CMP skiko 把 `FontFamily.Default` 映射到的系统字体别名表。 */
 internal actual val readerFontFamilies: Array<String?> = arrayOf(
     "HarmonyOS Sans", "HarmonyOS Sans SC", "Noto Sans CJK SC", "sans-serif"

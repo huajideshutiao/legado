@@ -1,11 +1,13 @@
 package io.legado.app.data
 
+import androidx.room3.RoomDatabase
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDatabaseDefaultData.insert
 import io.legado.app.data.entities.BookGroup
 import io.legado.app.help.DefaultDataShared
+import kotlin.concurrent.Volatile
 
 /**
  * 建库预置数据 (下沉自 app 端 `io.legado.app.dbCallback.onCreate`)。
@@ -13,8 +15,7 @@ import io.legado.app.help.DefaultDataShared
  * app 端的 dbCallback 还做了 `setLocale(Locale.CHINESE)` (BookmarkDao 的 collate localized 依赖它),
  * 那段依赖框架 SQLite 的 AndroidSQLiteConnection, 非 Android 端没有对应物, 故不在本类内。
  *
- * 挂载点 (`RoomDatabase.Callback`) 由各平台 source set 提供: 官方 Room3 的 Callback 方法是
- * suspend, 鸿蒙 CPF fork 的是非 suspend, 与 [Migration84To85] 同一处平台差异。
+ * 挂载点 [AppDatabaseDefaults] 统一在 commonMain 提供 (Room3 的 Callback 方法为 suspend)。
  *
  * 建库与破坏性重建都调 [insert]: 后者会 dropAllTables, 不补的话四个预置分组就永久没了。
  * 两段 SQL 都幂等 (分组 `where not exists`, 键盘助手 `insert or replace`)。
@@ -85,5 +86,33 @@ object AppDatabaseDefaultData {
                 }
             }
         }.onFailure { AppLog.put("写入默认键盘助手失败", it) }
+    }
+}
+
+/**
+ * 建库预置数据回调, 内容见 [AppDatabaseDefaultData]。
+ *
+ * 破坏性迁移回调早于建表 (room3 顺序: dropAllTables → onDestructiveMigration → createAllTables),
+ * 故只置标记, 由 onOpen (建表之后) 补插。
+ */
+object AppDatabaseDefaults : RoomDatabase.Callback() {
+
+    @Volatile
+    private var needInsertDefaults = false
+
+    override suspend fun onCreate(connection: SQLiteConnection) {
+        AppDatabaseDefaultData.insert(connection)
+    }
+
+    override suspend fun onDestructiveMigration(connection: SQLiteConnection) {
+        needInsertDefaults = true
+    }
+
+    override suspend fun onOpen(connection: SQLiteConnection) {
+        // 必须由标记门控, 否则每次启动 insert or replace 会覆盖用户改过的键盘助手
+        if (needInsertDefaults) {
+            needInsertDefaults = false
+            AppDatabaseDefaultData.insert(connection)
+        }
     }
 }

@@ -84,12 +84,15 @@ import java.util.jar.*;
  *   KotlinMultiplatformAndroidComponentsExtension.onVariants(selector(), Function1)
  *
  * 栈变换 (调用点原栈为 [receiver, block]):
- *   ASTORE 4                      -> [receiver]
- *   DUP                           -> [receiver, receiver]
- *   INVOKEINTERFACE selector()    -> [receiver, selector]
- *   ALOAD 4                       -> [receiver, selector, block]
+ *   SWAP                          -> [block, receiver]
+ *   DUP                           -> [block, receiver, receiver]
+ *   INVOKEINTERFACE selector()    -> [block, receiver, selector]
+ *   DUP2_X1                       -> [receiver, selector, block, receiver, selector]
+ *   POP2                          -> [receiver, selector, block]
  *   INVOKEINTERFACE onVariants(VariantSelector, Function1)
  *
+ * 不占用局部变量槽: 原方法 slot 4 保存跨分支存活的 Version,
+ * 若用 ASTORE 4 会覆盖它并破坏既有 StackMapTable 帧 (Gradle 加载时 VerifyError)。
  * selector() 即 onVariants 的 Kotlin 默认值来源 (AndroidComponentsExtension.kt),
  * 显式取它与走默认参数等价; 目标方法为直线代码, 故只需重算 maxStack。
  */
@@ -146,10 +149,11 @@ public class PatchAndroidResources {
                     @Override
                     public void visitMethodInsn(int opcode, String owner, String mName, String mDesc, boolean itf) {
                         if (owner.equals(OWNER) && mName.equals(OLD_NAME) && mDesc.equals(OLD_DESC)) {
-                            super.visitVarInsn(Opcodes.ASTORE, 4);
+                            super.visitInsn(Opcodes.SWAP);
                             super.visitInsn(Opcodes.DUP);
                             super.visitMethodInsn(Opcodes.INVOKEINTERFACE, OWNER, "selector", SELECTOR_DESC, true);
-                            super.visitVarInsn(Opcodes.ALOAD, 4);
+                            super.visitInsn(Opcodes.DUP2_X1);
+                            super.visitInsn(Opcodes.POP2);
                             super.visitMethodInsn(Opcodes.INVOKEINTERFACE, OWNER, NEW_NAME, NEW_DESC, true);
                         } else {
                             super.visitMethodInsn(opcode, owner, mName, mDesc, itf);

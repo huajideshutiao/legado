@@ -11,7 +11,7 @@ check(providers.gradleProperty("enableOhosTarget").orNull.toBoolean())
 val sourceArchives = configurations.create("epubSourceArchives")
 dependencies {
     sourceArchives("com.darkrockstudios:epub4kmp-core:${libs.versions.epub4kmp.get()}:sources@jar")
-    sourceArchives("io.github.pdvrieze.xmlutil:core:0.91.3:sources@jar")
+    sourceArchives("io.github.pdvrieze.xmlutil:core:1.0.2.1:sources@jar")
     sourceArchives("no.synth:kmp-zip:${libs.versions.kmp.zip.get()}:sources@jar")
     sourceArchives("no.synth:kmp-zip-okio:${libs.versions.kmp.zip.get()}:sources@jar")
     commonMainImplementation("com.squareup.okio:okio:${libs.versions.okio.ohos.get()}")
@@ -26,10 +26,10 @@ val generatedSources = layout.buildDirectory.dir("generated/epubSources")
  * 挂载 (kotlin.srcDir) 与解包产物校验共用本清单, 避免两处各写一份而漏检。
  */
 val unpackedSourceRoots: Map<String, List<String>> = mapOf(
-    "epub4kmp-core-" to listOf("commonMain"),
-    "core-" to listOf("commonMain", "commonDomMain", "nativeMain"),
-    "kmp-zip-0" to listOf("commonMain", "commonNonJvmMain", "nativeMain", "linuxMain", "pureKotlinCryptoMain"),
-    "kmp-zip-okio-" to listOf("commonMain", "nativeMain"),
+    "epub4kmp-core-" to listOf("commonMain", "nativeMain"),
+    "core-" to listOf("commonMain", "nativeOrWasmMain", "nativeMain"),
+    "kmp-zip-3" to listOf("commonMain", "commonNonJvmMain", "nativeMain", "linuxMain", "pureKotlinCryptoMain"),
+    "kmp-zip-okio-" to listOf("commonMain", "commonNonJvmMain"),
 )
 
 val unpackSources = tasks.register<Sync>("unpackEpubSources") {
@@ -63,6 +63,9 @@ val unpackSources = tasks.register<Sync>("unpackEpubSources") {
 }
 
 kotlin {
+    // xmlutil 1.0.2.1 源码使用 @IgnorableReturnValue；CPF Kotlin 2.4.21 要求
+    // 开启 return-value-checker 才允许该实验注解（仅开启检查，不改变生成代码）。
+    compilerOptions.freeCompilerArgs.add("-Xreturn-value-checker=check")
     // zlib 绑定用 K/N 自带 platform.zlib (含 -lz linkerOpts): 自建 cinterop 与预导入
     // platform PCH 重复, struct/函数会被静默去重只剩宏与 typedef, 编译期才报 Unresolved。
     this::class.java.getMethod("ohosArm64").invoke(this)
@@ -76,17 +79,18 @@ kotlin {
         val ohosMain = maybeCreate("ohosMain").apply {
             dependsOn(commonMain)
             listOf(
-                "core-/commonDomMain", "core-/nativeMain",
-                "kmp-zip-0/commonNonJvmMain", "kmp-zip-0/nativeMain",
-                "kmp-zip-0/pureKotlinCryptoMain",
-                "kmp-zip-okio-/nativeMain",
+                "core-/nativeOrWasmMain", "core-/nativeMain",
+                "epub4kmp-core-/nativeMain",
+                "kmp-zip-3/commonNonJvmMain", "kmp-zip-3/nativeMain",
+                "kmp-zip-3/pureKotlinCryptoMain",
+                "kmp-zip-okio-/commonNonJvmMain",
             ).forEach { root -> kotlin.srcDir(generatedSources.map { it.dir(root) }) }
         }
         // kmp-zip 的 zlibCrc32Update expect 在 nativeMain、actual 在 linuxMain,
         // 上游为父子源集; 平铺同 fragment 会报 expect/actual 同模块冲突, 故 linux 独立下游 fragment。
         val kmpZipLinux = maybeCreate("kmpZipLinuxMain").apply {
             dependsOn(ohosMain)
-            kotlin.srcDir(generatedSources.map { it.dir("kmp-zip-0/linuxMain") })
+            kotlin.srcDir(generatedSources.map { it.dir("kmp-zip-3/linuxMain") })
         }
         maybeCreate("ohosArm64Main").apply {
             dependsOn(ohosMain)

@@ -10,7 +10,7 @@ import io.legado.app.data.entities.BookGroup
  *
  * 历史数据清洗原写在 AppDatabase.onOpen 里每次打开库都会跑, 实际只需对存量数据执行一次,
  * 借 84→85 自动迁移的 onPostMigrate 一次性完成。本对象集中放清洗 SQL (纯 SQL, 无平台差异),
- * 各平台 [Migration84To85] actual 的 onPostMigrate 只做一行委托。
+ * [Migration84To85] 的 onPostMigrate 只做一行委托。
  */
 object Migration84To85Data {
 
@@ -40,10 +40,11 @@ object Migration84To85Data {
 /**
  * 84→85 自动迁移的数据清洗 spec (AutoMigrationSpec, 挂在 @Database autoMigrations)。
  *
- * 官方 Room3 的 `AutoMigrationSpec.onPostMigrate` 是 suspend, 鸿蒙 CPF fork 的不是
- * (与 AppDatabaseDefaults 同一处平台差异), 故 expect/actual 按平台分文件:
- * - jvmAndAndroidMain / iosMain: suspend 版本
- * - ohosMain: 非 suspend 版本
- * 清洗逻辑见 [Migration84To85Data], 三个 actual 均只做委托。
+ * Room3 的 `AutoMigrationSpec.onPostMigrate` 是 suspend, 统一在 commonMain 实现;
+ * 清洗逻辑见 [Migration84To85Data]。
  */
-expect class Migration84To85 : AutoMigrationSpec
+class Migration84To85 : AutoMigrationSpec {
+    override suspend fun onPostMigrate(connection: SQLiteConnection) {
+        Migration84To85Data.clean(connection)
+    }
+}

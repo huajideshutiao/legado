@@ -1,6 +1,14 @@
 package io.legado.app.ui.book.read.page.provider
 
+import org.jetbrains.skia.FontSlant
+import org.jetbrains.skia.FontStyle
+import org.jetbrains.skia.FontWeight
+import org.jetbrains.skia.FontWidth
 import java.util.Locale
+
+/** 桌面 actual: 官方 skiko 0.156 的 FontStyle 接收 FontWeight。 */
+internal actual fun readerFontStyleOf(weight: Int): FontStyle =
+    FontStyle(FontWeight(weight), FontWidth.NORMAL, FontSlant.UPRIGHT)
 
 /**
  * 桌面 actual: CMP skiko 把 `FontFamily.Default` 映射到的 `FontFamily.SansSerif` 平台别名表

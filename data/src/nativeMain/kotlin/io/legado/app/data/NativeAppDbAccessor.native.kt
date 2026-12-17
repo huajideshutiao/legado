@@ -38,9 +38,8 @@ import io.legado.app.data.dao.TxtTocRuleDao
  * useWriterConnection 把写连接放进协程上下文 (ConnectionElement), block 内的 suspend DAO
  * 会复用同一连接加入事务; immediateTransaction 对应 BEGIN IMMEDIATE, 抛异常自动回滚。
  *
- * 鸿蒙端的 room3 是 CPF fork (androidx.room3:room3-*-ohosarm64:3.0.0-alpha01-0.3.0),
- * 本文件只经 klib 元数据核对过 immediateTransaction/useWriterConnection 声明存在,
- * 未做编译验证; iOS 端用的官方 room3 变体同理。
+ * 鸿蒙端使用 CPF fork 的 room3 (androidx.room3:room3-*-ohosarm64:3.0.2-0.1.0-03),
+ * iOS 端使用官方 room3 变体。
  *
  * 模式参考 desktop `DesktopAppDbAccessor` 实现。
  */

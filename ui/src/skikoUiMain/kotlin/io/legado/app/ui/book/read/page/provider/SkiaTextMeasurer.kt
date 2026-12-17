@@ -13,9 +13,7 @@ import kotlinx.atomicfu.locks.synchronized
 import org.jetbrains.skia.BreakIterator
 import org.jetbrains.skia.Font
 import org.jetbrains.skia.FontMgr
-import org.jetbrains.skia.FontSlant
 import org.jetbrains.skia.FontStyle
-import org.jetbrains.skia.FontWidth
 import org.jetbrains.skia.Typeface
 
 /**
@@ -140,7 +138,7 @@ class SkiaTextMeasurer(
         fallbackAdvances.getOrPut(codePoint) {
             val typeface = runCatching {
                 FontMgr.default.matchFamilyStyleCharacter(
-                    primaryFamily, fontStyleOf(weight), readerFallbackLocaleTags, codePoint
+                    primaryFamily, readerFontStyleOf(weight), readerFallbackLocaleTags, codePoint
                 )
             }.getOrNull()
             if (typeface == null) {
@@ -171,13 +169,6 @@ class SkiaTextMeasurer(
         }
 
         /**
-         * 100..900 字重 → skia [FontStyle]。单参 `FontStyle(Int)` 在 skiko 里是 internal,
-         * 公开构造为 (weight, width, slant); 阅读正文只调字重, 宽度与倾斜取常规。
-         */
-        private fun fontStyleOf(weight: Int): FontStyle =
-            FontStyle(weight, FontWidth.NORMAL, FontSlant.UPRIGHT)
-
-        /**
          * 与 Compose `FontFamily.Default` 同源的默认字形: CMP skiko 把 Default 映射到平台字体别名表,
          * 这里按同一份表 ([readerFontFamilies]) 向 [FontMgr.default] 取; 取不到给 null (Skia 默认字形)。
          * 字重走 [FontStyle], 与绘制侧 `TextStyle.fontWeight` 取同一个面。
@@ -187,7 +178,7 @@ class SkiaTextMeasurer(
                 ReaderFontAlias.SansSerif -> runCatching {
                     FontMgr.default.matchFamiliesStyle(
                         readerFontFamilies,
-                        fontStyleOf(description.weight),
+                        readerFontStyleOf(description.weight),
                     )
                 }.getOrNull()
             }
@@ -215,6 +206,13 @@ class SkiaTextMeasurer(
         }
     }
 }
+
+/**
+ * 100..900 字重 → skia [FontStyle]。阅读正文只调字重, 宽度与倾斜取常规。
+ * 官方 skiko 0.156 用 FontWeight value class 构造, CPF 鸿蒙 skiko 0.150 用 Int 字重构造,
+ * 两个版本的公开构造签名不兼容, 由各端 actual 适配。
+ */
+internal expect fun readerFontStyleOf(weight: Int): FontStyle
 
 /** 平台系统字体别名表 (与各端 Compose `FontFamily.Default` 的映射同源)。 */
 internal expect val readerFontFamilies: Array<String?>

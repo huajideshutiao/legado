@@ -24,29 +24,6 @@ val enableIosTarget = providers.gradleProperty("enableIosTarget").orNull?.toBool
 val enableOhosTarget = providers.gradleProperty("enableOhosTarget").orNull?.toBoolean() ?: false
 val composeVersion = libs.versions.cmp.get()
 
-// CPF fork 只发布 Android/iOS/OHOS 变体, 不发布 Desktop JVM 变体 (与 :ui 同款策略)。
-// enableOhosTarget 时 settings 把 catalog 的 cmp 整体切到 fork 版本, 非 ohos 配置
-// (jvm/android) 的依赖解析也会拿到 fork 版本, 触发
-// "KMP Dependencies Resolution Failure ... Unresolved platforms: [jvm]"。
-// 对策: 非 ohos 配置把 fork 版本重写回官方基线主版本; ohos 配置保持 fork 版本
-// (root build.gradle.kts 的 eachDependency 已对 ohos 配置统一强制 fork 版本)。
-if (enableOhosTarget) {
-    val forkComposeVersion =
-        extensions.getByType<VersionCatalogsExtension>().named("libs")
-            .findVersion("composeMultiplatform-ohos").get().requiredVersion
-    configurations.configureEach {
-        if (name.contains("ohos", ignoreCase = true)) return@configureEach
-        resolutionStrategy.eachDependency {
-            if (requested.group.startsWith("org.jetbrains.compose") &&
-                requested.version == forkComposeVersion
-            ) {
-                useVersion(forkComposeVersion.substringBefore("-"))
-                because("CPF does not publish Desktop JVM variants; non-ohos targets use the official base version")
-            }
-        }
-    }
-}
-
 kotlin {
     jvm()
 

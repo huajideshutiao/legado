@@ -20,24 +20,15 @@ plugins {
 }
 
 room3 {
-    // 鸿蒙走派生目录 (与 :shared 同款: CPF fork 的 room3 编译器是 alpha01, 见 deriveOhosRoomSchemas)
-    schemaDirectory(
-        if (providers.gradleProperty("enableOhosTarget").orNull?.toBoolean() == true) {
-            layout.buildDirectory.dir("ohosRoomSchemas").get().asFile.absolutePath
-        } else {
-            "$projectDir/schemas"
-        }
-    )
+    schemaDirectory("$projectDir/schemas")
 }
 
 val isMacHost = System.getProperty("os.name").startsWith("Mac", ignoreCase = true)
 val enableIosTarget = providers.gradleProperty("enableIosTarget").orNull?.toBoolean() ?: isMacHost
 val enableOhosTarget = providers.gradleProperty("enableOhosTarget").orNull?.toBoolean() ?: false
 
-// 带 `@Entity(withoutRowId = ...)` 的实体源码单独放一个 srcDir (同 :shared 的机制,
-// 鸿蒙构建由 deriveOhosRoomEntities 换派生副本)。
+// 带 `@Entity(withoutRowId = ...)` 的实体源码单独放一个 srcDir (Android/JVM/iOS/鸿蒙共用)。
 val ROOM_ENTITIES_SRC_DIR = "src/roomEntitiesMain/kotlin"
-val ENTITY_PACKAGE_PATH = "io/legado/app/data/entities"
 
 // nativeMain 里依赖 C 符号的桥文件: 从 nativeMain 排除, stage 进 leaf 源集
 // (quickjs = model/script JS 桥, generateCNamesAliases 在 build-logic)。
@@ -73,226 +64,6 @@ fun registerOhosInteropStage(taskName: String, outputDirName: String): TaskProvi
     } else null
 val stageNativeInteropForOhos =
     registerOhosInteropStage("stageNativeInteropForOhos", "generated/nativeInterop/ohosArm64Main")
-
-// ============ 鸿蒙 Room 派生三件套 (从 :shared 迁移, 见 foundation/data/core/ui 各模块 build 脚本注释) ============
-abstract class DeriveOhosRoomSchemas : DefaultTask() {
-    @get:InputDirectory
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val sourceDirectory: DirectoryProperty
-
-    @get:OutputDirectory
-    abstract val outputDirectory: DirectoryProperty
-
-    @TaskAction
-    fun derive() {
-        val src = sourceDirectory.get().asFile
-        val out = outputDirectory.get().asFile
-        out.deleteRecursively()
-        src.walkTopDown().filter { it.isFile && it.extension == "json" }.forEach { file ->
-            val target = out.resolve(file.relativeTo(src).invariantSeparatorsPath)
-            target.parentFile.mkdirs()
-            target.writeText(strip(file.readText()))
-        }
-    }
-
-    private fun strip(json: String): String = UNKNOWN_KEYS.fold(json) { text, key ->
-        text.replace(Regex(""",\s*"$key"\s*:\s*$JSON_SCALAR"""), "")
-            .replace(Regex(""""$key"\s*:\s*$JSON_SCALAR\s*,\s*"""), "")
-    }
-
-    private companion object {
-        val UNKNOWN_KEYS = listOf("withoutRowId")
-        const val JSON_SCALAR = """(?:true|false|null|-?\d+(?:\.\d+)?|"(?:[^"\\]|\\.)*")"""
-    }
-}
-
-abstract class DeriveOhosRoomEntities : DefaultTask() {
-    @get:InputFiles
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val sources: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val guardedSources: ConfigurableFileCollection
-
-    @get:Input
-    abstract val packagePath: Property<String>
-
-    @get:OutputDirectory
-    abstract val outputDirectory: DirectoryProperty
-
-    @TaskAction
-    fun derive() {
-        val stray = guardedSources.files.filter { it.readText().contains("withoutRowId") }
-        check(stray.isEmpty()) {
-            "以下实体用了 withoutRowId 但不在 roomEntitiesMain 源集, 鸿蒙构建会编不过: " +
-                stray.joinToString { it.name }
-        }
-        val outRoot = outputDirectory.get().asFile
-        outRoot.deleteRecursively()
-        val outDir = outRoot.resolve(packagePath.get())
-        outDir.mkdirs()
-        sources.files.forEach { file ->
-            val derived = file.readText()
-                .replace(Regex(""",\s*withoutRowId\s*=\s*(?:true|false)"""), "")
-                .replace(Regex("""withoutRowId\s*=\s*(?:true|false)\s*,\s*"""), "")
-            outDir.resolve(file.name).writeText(HEADER + derived)
-        }
-    }
-
-    private companion object {
-        const val HEADER = "// 由 :data:deriveOhosRoomEntities 从 commonMain 派生, 勿手改 " +
-            "(剥 @Entity 的 withoutRowId 实参; CPF fork 的 room3 无此成员)。\n"
-    }
-}
-
-abstract class DeriveOhosRoomImpl : DefaultTask() {
-    @get:InputFiles
-    @get:PathSensitive(PathSensitivity.NAME_ONLY)
-    abstract val generatedSources: ConfigurableFileCollection
-
-    @get:OutputDirectory
-    abstract val outputDirectory: DirectoryProperty
-
-    @TaskAction
-    fun derive() {
-        val sources = generatedSources.files.sortedBy { it.name }
-        check(sources.any { it.name == "AppDatabase_Impl.kt" }) {
-            "KSP 未产出 AppDatabase_Impl.kt; 本任务须在 kspKotlinOhosArm64 之后执行"
-        }
-        val outRoot = outputDirectory.get().asFile
-        outRoot.deleteRecursively()
-        val outDir = outRoot.resolve("io/legado/app/data")
-        outDir.mkdirs()
-        sources.forEach { source ->
-            val derived = source.readText()
-                .replace("override suspend fun ", "override fun ")
-                .replace("import androidx.sqlite.executeSQL", "import androidx.sqlite.execSQL")
-                .replace("connection.executeSQL(", "connection.execSQL(")
-            outDir.resolve(source.name.removeSuffix(".kt") + ".ohos.kt").writeText(HEADER + derived)
-        }
-    }
-
-    private companion object {
-        const val HEADER = "// 由 :data:deriveOhosRoomImpl 从 KSP 生成物派生, 勿手改 " +
-            "(剥 override 上的 suspend 修饰; SQL 扩展名改 fork 的 execSQL)。\n"
-    }
-}
-
-abstract class VerifyOhosRoomDerived : DefaultTask() {
-    @get:InputFiles
-    @get:PathSensitive(PathSensitivity.NAME_ONLY)
-    abstract val generatedSources: ConfigurableFileCollection
-
-    @get:InputFiles
-    @get:PathSensitive(PathSensitivity.NAME_ONLY)
-    abstract val derivedSources: ConfigurableFileCollection
-
-    @get:OutputFile
-    abstract val reportFile: RegularFileProperty
-
-    @TaskAction
-    fun verify() {
-        val generated = generatedSources.files.associateBy { it.name }
-        val derived = derivedSources.files
-            .associateBy { it.name.removeSuffix(".ohos.kt") + ".kt" }
-        val problems = mutableListOf<String>()
-        val report = mutableListOf<String>()
-        (generated.keys - derived.keys).sorted().takeIf { it.isNotEmpty() }?.let {
-            problems += "KSP 有而派生缺: $it (KSP 新增了不兼容生成物, 对齐收集/exclude 通配)"
-        }
-        (derived.keys - generated.keys).sorted().takeIf { it.isNotEmpty() }?.let {
-            problems += "派生有而 KSP 无: $it (残留旧派生件)"
-        }
-        report += "files=" + derived.keys.sorted()
-        val genImpl = generated["AppDatabase_Impl.kt"]?.readText()
-        val derImpl = derived["AppDatabase_Impl.kt"]?.readText()
-        if (genImpl == null || derImpl == null) {
-            problems += "AppDatabase_Impl 缺失 (KSP=${genImpl != null}, 派生=${derImpl != null})"
-        } else {
-            val genDaos = DAO_IMPL.findAll(genImpl).map { it.value }.toSortedSet()
-            val derDaos = DAO_IMPL.findAll(derImpl).map { it.value }.toSortedSet()
-            if (genDaos != derDaos) {
-                problems += "DAO 集不一致: KSP ${genDaos.size} 个 $genDaos, 派生 ${derDaos.size} 个 $derDaos"
-            }
-            val genVersion = DB_VERSION.find(genImpl)?.groupValues?.get(1)
-            val derVersion = DB_VERSION.find(derImpl)?.groupValues?.get(1)
-            if (genVersion != derVersion) {
-                problems += "@Database version 不一致: KSP $genVersion, 派生 $derVersion"
-            }
-            report += "version=${genVersion ?: "unknown"}"
-            report += "dao=${genDaos.size} $genDaos"
-        }
-        derived.forEach { (name, file) ->
-            val text = file.readText()
-            if (text.contains("override suspend fun")) problems += "$name 残留 override suspend fun"
-            if (text.contains("executeSQL")) problems += "$name 残留 executeSQL"
-        }
-        val out = reportFile.get().asFile
-        out.parentFile.mkdirs()
-        out.writeText(report.joinToString("\n", postfix = "\n"))
-        if (problems.isNotEmpty()) {
-            throw GradleException(
-                "鸿蒙 Room 派生产物校验失败:\n" + problems.joinToString("\n") { "  - $it" }
-            )
-        }
-    }
-
-    private companion object {
-        val DAO_IMPL = Regex("""\b\w+Dao_Impl\b""")
-        val DB_VERSION = Regex("""RoomOpenDelegate\(\s*(\d+)""")
-    }
-}
-
-val ohosRoomDerivedDir = layout.buildDirectory.dir("generated/ohosRoomDerived/kotlin")
-
-fun ohosRoomKspSources(): ConfigurableFileTree {
-    val kspDir = layout.buildDirectory
-        .dir("generated/ksp/ohosArm64/ohosArm64Main/kotlin").get().asFile
-    return fileTree(kspDir).apply {
-        include(
-            "io/legado/app/data/AppDatabase_Impl.kt",
-            "io/legado/app/data/AppDatabase_AutoMigration_*_Impl.kt",
-        )
-    }
-}
-
-val deriveOhosRoomEntities = if (enableOhosTarget) {
-    tasks.register<DeriveOhosRoomEntities>("deriveOhosRoomEntities") {
-        sources.setFrom(
-            layout.projectDirectory.dir("$ROOM_ENTITIES_SRC_DIR/$ENTITY_PACKAGE_PATH").asFileTree
-        )
-        guardedSources.setFrom(
-            layout.projectDirectory.dir("src/commonMain/kotlin/$ENTITY_PACKAGE_PATH").asFileTree
-        )
-        packagePath.set(ENTITY_PACKAGE_PATH)
-        outputDirectory.set(layout.buildDirectory.dir("ohosRoomEntities"))
-    }
-} else null
-
-val deriveOhosRoomSchemas = if (enableOhosTarget) {
-    tasks.register<DeriveOhosRoomSchemas>("deriveOhosRoomSchemas") {
-        sourceDirectory.set(layout.projectDirectory.dir("schemas"))
-        outputDirectory.set(layout.buildDirectory.dir("ohosRoomSchemas"))
-    }
-} else null
-
-val deriveOhosRoomImpl = if (enableOhosTarget) {
-    tasks.register<DeriveOhosRoomImpl>("deriveOhosRoomImpl") {
-        generatedSources.from(ohosRoomKspSources())
-        outputDirectory.set(ohosRoomDerivedDir)
-        dependsOn("kspKotlinOhosArm64")
-    }
-} else null
-
-val verifyOhosRoomDerived = if (enableOhosTarget) {
-    tasks.register<VerifyOhosRoomDerived>("verifyOhosRoomDerived") {
-        generatedSources.from(ohosRoomKspSources())
-        derivedSources.from(fileTree(ohosRoomDerivedDir))
-        reportFile.set(layout.buildDirectory.file("reports/ohosRoomDerived/summary.txt"))
-        dependsOn(deriveOhosRoomImpl!!)
-    }
-} else null
 
 // ohosArm64 只存在于 CPF 分支 KGP, 交给 build-logic 的约定插件声明。
 if (enableOhosTarget) {
@@ -397,13 +168,7 @@ kotlin {
 
     sourceSets {
         commonMain {
-            if (enableOhosTarget) {
-                kotlin.srcDir("src/ohosCompatMain/kotlin")
-                kotlin.srcDir(layout.buildDirectory.dir("ohosRoomEntities"))
-            } else {
-                kotlin.srcDir("src/nonOhosCompatMain/kotlin")
-                kotlin.srcDir(ROOM_ENTITIES_SRC_DIR)
-            }
+            kotlin.srcDir(ROOM_ENTITIES_SRC_DIR)
             dependencies {
                 implementation(libs.kotlin.stdlib)
                 api(project(":foundation"))
@@ -441,8 +206,8 @@ kotlin {
                 implementation(libs.kotlinx.atomicfu)
             }
         }
-        // 实体源码 src/roomEntitiesMain/kotlin 直接挂 commonMain (与 :shared 同款:
-        // roomEntitiesMain 只是目录约定, 非独立 KMP 源集; 鸿蒙构建换派生副本)
+        // 实体源码 src/roomEntitiesMain/kotlin 直接挂 commonMain
+        // (roomEntitiesMain 只是目录约定, 非独立 KMP 源集)
         androidMain {
             // 共享 JVM+Android 源码根 (与 :shared 同款模式)
             kotlin.srcDir("src/jvmAndAndroidMain/kotlin")
@@ -464,7 +229,7 @@ kotlin {
                 implementation(libs.kxml2)
                 implementation(libs.androidx.sqlite.bundled)
                 // EpubFilePlatform.jvm 的 Skia 图片编码 (与 :desktop 同款 skiko-awt)
-                implementation("org.jetbrains.skiko:skiko-awt:0.144.6")
+                implementation(libs.skiko.awt)
                 // TVBox 配置/站点解析用 org.json (Android 走 SDK 内置, JVM 走同名构件)
                 implementation(sharedLibs.findLibrary("json").get())
             }
@@ -479,8 +244,8 @@ kotlin {
                     // EpubParser 全链只被 nativeMain 消费: 依赖声明在此, Android/desktop
                     // 不解析; ohos 配置经 OhosTargetConventionPlugin 替换为 :modules:epub4kmp-ohos
                     implementation(libs.epub4kmp.core)
-                    // CF 挑战根 URL/host 提取复用 Ktor Url (两端各自已带同库: ios 3.5.2 /
-                    // ohos 3.3.3 fork); 禁止手写 substring 解析 (丢端口/IPv6 方括号)
+                    // CF 挑战根 URL/host 提取复用 Ktor Url (两端各自已带同库: ios 3.6.2 /
+                    // ohos 3.5.1 fork); 禁止手写 substring 解析 (丢端口/IPv6 方括号)
                     implementation(libs.ktor.client.core)
                 }
             }
@@ -540,15 +305,10 @@ kotlin {
                 // 声明在叶源集上确保进 ohosArm64 主编译 classpath (经 ohosMain 的
                 // implementation 在 K/N klib 传递中不可靠)。
                 dependencies {
-                    implementation("androidx.sqlite:sqlite-framework:2.7.0-alpha01-0.3.0")
+                    implementation(libs.androidx.sqlite.framework)
                 }
                 kotlin.srcDir(layout.buildDirectory.dir("generated/nativeInterop/ohosArm64Main"))
                 kotlin.srcDir(layout.buildDirectory.dir("generated/ksp/ohosArm64/ohosArm64Main/kotlin"))
-                kotlin.srcDir(ohosRoomDerivedDir)
-                kotlin.exclude(
-                    "io/legado/app/data/AppDatabase_Impl.kt",
-                    "io/legado/app/data/AppDatabase_AutoMigration_*_Impl.kt",
-                )
             }
         }
 
@@ -618,7 +378,7 @@ dependencies {
         add("kspIosSimulatorArm64", project(":modules:quickjs-processor"))
     }
     if (enableOhosTarget) {
-        add("kspOhosArm64", "androidx.room3:room3-compiler:3.0.0-alpha01")
+        add("kspOhosArm64", "androidx.room3:room3-compiler:3.0.2")
         add("kspOhosArm64", project(":modules:quickjs-processor"))
     }
 }
@@ -651,14 +411,5 @@ if (enableOhosTarget) {
     }.configureEach {
         stageNativeInteropForOhos?.let { dependsOn(it) }
     }
-    tasks.matching {
-        it.name == "kspKotlinOhosArm64" || it.name == "compileKotlinOhosArm64"
-    }.configureEach {
-        deriveOhosRoomSchemas?.let { dependsOn(it) }
-        deriveOhosRoomEntities?.let { dependsOn(it) }
-    }
-    tasks.matching { it.name == "compileKotlinOhosArm64" }.configureEach {
-        deriveOhosRoomImpl?.let { dependsOn(it) }
-        verifyOhosRoomDerived?.let { dependsOn(it) }
-    }
+    // 鸿蒙 KSP 直接产出当前实现, 不再挂派生/校验任务
 }
