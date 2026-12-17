@@ -124,7 +124,11 @@ kotlin {
 
     android {
         namespace = "io.legado.data"
-        compileSdk = 37
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = 24
         withJava()
         // 真机测试源集 (androidDeviceTest)。jvmAndAndroidTest 只在 JVM 上跑,

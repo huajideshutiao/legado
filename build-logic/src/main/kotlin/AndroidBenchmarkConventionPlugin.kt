@@ -21,11 +21,15 @@ class AndroidBenchmarkConventionPlugin : Plugin<Project> {
         configureAndroidJvm21Toolchain()
 
         extensions.configure<TestExtension> {
-            compileSdk = 37
+            compileSdk {
+                version = release(37) {
+                    minorApiLevel = 1
+                }
+            }
             defaultConfig {
                 // BaselineProfileRule 设备要求: Android 13 (API 33)+ 或已 root 的 Android 9 (API 28)+
                 minSdk = 28
-                targetSdk = 36
+                targetSdk = 37
                 testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
             }
             compileOptions {

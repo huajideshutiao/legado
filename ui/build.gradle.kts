@@ -60,7 +60,11 @@ kotlin {
 
     android {
         namespace = "io.legado.ui"
-        compileSdk = 37
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = 24
         // compose.resources 需要 assets 接入 (与 :shared 同款机制)
         androidResources.enable = true

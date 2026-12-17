@@ -6,7 +6,11 @@ kotlin {
     jvm()
     android {
         namespace = "com.script.quickjs.test"
-        compileSdk = 37
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = 24
     }
 
