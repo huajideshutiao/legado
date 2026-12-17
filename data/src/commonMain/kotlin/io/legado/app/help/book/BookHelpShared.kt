@@ -1,5 +1,6 @@
 package io.legado.app.help.book
 
+import com.fleeksoft.ksoup.Ksoup
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDbProviders
@@ -13,6 +14,7 @@ import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.runBlockingInScope
 import io.legado.app.help.deleteOrphanAtomicWriteTempFiles
 import io.legado.app.model.ActiveReadBookRegistry
+import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.root.BookContentKey
@@ -401,7 +403,7 @@ object BookHelpShared {
     }
 
     /**
-     * 在线 txt 章节字数统计并写库 (对照 app 端 `BookHelp.saveText` 后半段)。
+     * 在线 TXT 章节字数统计并写库 (对照 app 端 `BookHelp.saveText` 后半段)。
      *
      * 用 [runBlockingInScope]: Room KMP 禁止非 suspend 查询, 而调用方 saveText
      * 不能改 suspend (BookStorage 同步接口); 全部调用方均在 IO 协程内。
@@ -414,6 +416,22 @@ object BookHelpShared {
             AppDbProviders.get().bookChapterDao.upWordCount(
                 chapter.bookUrl, chapter.url, wordCount, book.origin,
             )
+        }
+    }
+
+    /** 阅读时按需统计本地 EPUB 章节的可见文本字数并更新目录。 */
+    fun upEpubWordCount(book: Book, chapter: BookChapter, content: String) {
+        if (!book.isEpub || chapter.isVolume || !AppConfigProviders.get().tocCountWords) return
+        if (content.startsWith(FileBook.CONTENT_ERROR_PREFIX) || !chapter.wordCount.isNullOrEmpty()) return
+        val wordCount = StringUtils.wordCountFormat(Ksoup.parse(content).text().length)
+        chapter.wordCount = wordCount
+        runBlockingInScope(EmptyCoroutineContext) {
+            BookSessionStore.withCatalogWrite(book.bookUrl) {
+                AppDbProviders.get().bookChapterDao.upWordCount(
+                    chapter.bookUrl, chapter.url, wordCount, book.origin,
+                )
+                BookSessionStore.publishChapterWordCount(book, chapter, wordCount)
+            }
         }
     }
 

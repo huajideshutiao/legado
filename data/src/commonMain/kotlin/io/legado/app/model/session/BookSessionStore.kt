@@ -149,6 +149,27 @@ object BookSessionStore {
         if (oldUrl == newUrl) withCatalogWrite(oldUrl, block)
         else withCatalogWrite(minOf(oldUrl, newUrl)) { withCatalogWrite(maxOf(oldUrl, newUrl), block) }
 
+    /** 调用方持书址目录锁；按书籍/章节身份发布字数，未入架书也能刷新当前目录。 */
+    internal fun publishChapterWordCount(book: Book, chapter: BookChapter, wordCount: String) {
+        val session = find(book.sessionKey) ?: return
+        session.update { current ->
+            if (current.key != book.sessionKey || current.inBookshelf) return@update current
+            val index = current.chapters.indexOfFirst {
+                it.bookUrl == chapter.bookUrl && it.url == chapter.url
+            }
+            if (index < 0 || current.chapters[index].wordCount == wordCount) return@update current
+            current.copy(
+                chapters = current.chapters.mapIndexed { chapterIndex, currentChapter ->
+                    if (chapterIndex != index) currentChapter else {
+                        currentChapter.copy(wordCount = wordCount).also {
+                            it.titleMD5 = currentChapter.titleMD5
+                        }
+                    }
+                },
+            )
+        }
+    }
+
     /** 调用方已在活动引擎的进度门禁内，不能反向等待目录提交。 */
     fun publishProgress(book: Book, chapterUrl: String, selectionPos: Int? = null) {
         val session = find(book.sessionKey)

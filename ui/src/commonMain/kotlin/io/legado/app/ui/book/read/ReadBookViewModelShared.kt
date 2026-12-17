@@ -1628,7 +1628,11 @@ class ReadBookViewModelShared(
             val countDeferred = startReviewCountFetchAsync(book, chapter, loadJob)
             // 正文缓存读取是同步文件 IO (JvmBookStorage.readAllBytes, MB 级), 必须切 IO 线程
             val cached = withContext(IoDispatcher) {
-                BookHelpShared.getContent(book, chapter)
+                BookHelpShared.getContent(book, chapter).also { content ->
+                    if (book.isEpub && content != null) {
+                        BookHelpShared.upEpubWordCount(book, chapter, content)
+                    }
+                }
             }
             val content = cached ?: downloadAwait(book, chapter)
             // 本次装载已被同章新任务替换 (带完成动作的跳章): 旧装载不得把内容刷进滑窗,
