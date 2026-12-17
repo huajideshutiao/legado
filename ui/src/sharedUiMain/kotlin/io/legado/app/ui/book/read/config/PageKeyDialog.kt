@@ -6,8 +6,6 @@ package io.legado.app.ui.book.read.config
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -22,12 +20,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.unit.dp
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.PreferenceProviders
-import io.legado.app.ui.compose.component.AppDialogScaffold
-import io.legado.app.ui.compose.component.AppDialogSizes
-import io.legado.app.ui.compose.component.AppTextButton
+import io.legado.app.ui.compose.component.AlertButton
+import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.component.AppUnderlineTextField
 import io.legado.app.ui.compose.platform.keyToPageKeyCode
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
@@ -95,29 +91,22 @@ fun PageKeyDialog(
     var prev by remember(keyMappings) { mutableStateOf(initialPrev) }
     var next by remember(keyMappings) { mutableStateOf(initialNext) }
 
-    AppDialogScaffold(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
-        // 不显示标题栏返回箭头；关闭仍可走系统返回、点外部与确认按钮
-        onBack = null,
         title = stringResource(Res.string.custom_page_key),
-        // 底部按钮行: 对话框标准文字按钮 (不自行切分宽度); 重置走中性靠左, 确认靠右
-        bottomBar = {
-            AppTextButton(text = stringResource(Res.string.reset)) {
-                prev = ""
-                next = ""
-            }
-            Spacer(Modifier.weight(1f))
-            AppTextButton(text = stringResource(Res.string.ok)) {
-                onConfirm(buildKeyMappings(prev, next))
-            }
+        // 重置/确认均不随点击自动关闭: 重置只清输入框, 确认仍走宿主 onConfirm 的既有关闭链
+        neutralButton = AlertButton(text = stringResource(Res.string.reset), dismissOnClick = false) {
+            prev = ""
+            next = ""
         },
-        contentPadding = PaddingValues(0.dp),
-        properties = AppDialogSizes.properties(),
+        okButton = AlertButton(text = stringResource(Res.string.ok), dismissOnClick = false) {
+            onConfirm(buildKeyMappings(prev, next))
+        },
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = DesignTokens.spacingDefault, vertical = DesignTokens.spacingDefault),
+                .padding(vertical = DesignTokens.spacingDefault),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.spacingDefault),
         ) {
             AppUnderlineTextField(
