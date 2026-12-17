@@ -40,8 +40,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -208,7 +206,6 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            currentCoroutineContext().ensureActive()
             AppLog.put("获取书籍信息失败\n${e.message}", e)
             Toasters.get().toast(getString(Res.string.error_get_book_info))
             dispatch(
@@ -271,7 +268,6 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                currentCoroutineContext().ensureActive()
                 AppLog.put("查询分组名失败\n${e.message}", e)
                 null
             }
@@ -291,7 +287,6 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            currentCoroutineContext().ensureActive()
             AppLog.put("刷新书籍信息失败\n${e.message}", e)
         }
     }
@@ -403,7 +398,6 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            currentCoroutineContext().ensureActive()
             AppLog.put("刷新目录书信息失败\n${e.message}", e)
             return false
         }
@@ -438,7 +432,6 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                currentCoroutineContext().ensureActive()
                 AppLog.put("保存封面失败\n${e.message}", e)
             }
         }
@@ -461,19 +454,14 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
                 val coverPath = FileBookProviders.get().getCoverPath(book.bookUrl)
                 val oldCover = book.coverUrl
                 if (!oldCover.isNullOrEmpty() && oldCover != coverPath) return@withContext false
-                val hadCache =
-                    oldCover == coverPath && FileBookRemoteImportShared.mediaCoverCacheExists(book)
-                if (hadCache) return@withContext false
-                if (!FileBookRemoteImportShared.upMediaDirCover(book, firstRef)) {
+                if (oldCover == coverPath && FileBookRemoteImportShared.mediaCoverCacheExists(book)) {
                     return@withContext false
                 }
-                val cacheCreated = !hadCache && FileBookRemoteImportShared.mediaCoverCacheExists(book)
-                oldCover != book.coverUrl || cacheCreated
+                FileBookRemoteImportShared.upMediaDirCover(book, firstRef)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            currentCoroutineContext().ensureActive()
             AppLog.put("刷新目录书封面失败\n${e.message}", e)
             false
         }
@@ -538,7 +526,6 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
-                        currentCoroutineContext().ensureActive()
                         AppLog.put("保存目录书封面失败\n${e.message}", e)
                     }
                     dispatch(BookInfoUiEvent.BumpCoverTick)
@@ -554,7 +541,6 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                currentCoroutineContext().ensureActive()
                 AppLog.put("获取书籍信息失败\n${e.message}", e)
                 Toasters.get().toast(getString(Res.string.error_get_book_info))
                 dispatch(
@@ -578,7 +564,6 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                currentCoroutineContext().ensureActive()
                 AppLog.put("获取书籍信息失败\n${e.message}", e)
                 Toasters.get().toast(getString(Res.string.error_get_book_info))
                 dispatch(

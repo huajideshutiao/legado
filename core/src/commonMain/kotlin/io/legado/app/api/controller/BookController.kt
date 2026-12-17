@@ -149,7 +149,6 @@ object BookController {
         return returnData
     }
 
-    /** 已接纳的快照包括“书源已删除”的 null，只有没有会话时才另查。 */
     /** 图片使用本次请求对应的书和书源，平台只负责下载和解码。 */
     suspend fun getImg(parameters: Map<String, List<String>>): ReturnData {
         val returnData = ReturnData()
@@ -301,17 +300,6 @@ object BookController {
             val processed = ContentProcessorProviders.get().getContent(
                 book, chapter, content, includeTitle = false, useReplace = true,
             ).toString()
-            val current = if (book.isNotShelf) {
-                key?.let(::preview)?.chapter(chapter.index, chapter.url) != null && db.readSnapshot {
-                    val row = bookDao.getBook(bookUrl)
-                    row == null || row.isNotShelf
-                }
-            } else db.readSnapshot {
-                val row = bookDao.getBook(bookUrl)
-                row != null && !row.isNotShelf && row.origin == book.origin &&
-                    bookChapterDao.getChapterByUrl(bookUrl, chapter.url) != null
-            }
-            if (!current) return returnData.setErrorMsg("书籍或章节已变更，请重新加载目录")
             returnData.setData(transformProxyImagesIfNeeded(processed, book, bookSource))
         } catch (e: CancellationException) {
             throw e

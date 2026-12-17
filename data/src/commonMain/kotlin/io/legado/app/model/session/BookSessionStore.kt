@@ -129,7 +129,7 @@ object BookSessionStore {
     }
     private val writers = mutableMapOf<String, Writer>()
 
-    internal suspend fun <T> withBookUrlLock(bookUrl: String, block: suspend () -> T): T {
+    suspend fun <T> withCatalogWrite(bookUrl: String, block: suspend () -> T): T {
         val writer = synchronized(lock) {
             writers.getOrPut(bookUrl) { Writer() }.also { it.users++ }
         }
@@ -142,9 +142,6 @@ object BookSessionStore {
         }
     }
 
-    suspend fun <T> withCatalogWrite(bookUrl: String, block: suspend () -> T): T =
-        withBookUrlLock(bookUrl, block)
-
     internal suspend fun <T> withCatalogChange(oldUrl: String, newUrl: String, block: suspend () -> T): T =
         if (oldUrl == newUrl) withCatalogWrite(oldUrl, block)
         else withCatalogWrite(minOf(oldUrl, newUrl)) { withCatalogWrite(maxOf(oldUrl, newUrl), block) }
@@ -153,7 +150,7 @@ object BookSessionStore {
     internal fun publishChapterWordCount(book: Book, chapter: BookChapter, wordCount: String) {
         val session = find(book.sessionKey) ?: return
         session.update { current ->
-            if (current.key != book.sessionKey || current.inBookshelf) return@update current
+            if (current.inBookshelf) return@update current
             val index = current.chapters.indexOfFirst {
                 it.bookUrl == chapter.bookUrl && it.url == chapter.url
             }

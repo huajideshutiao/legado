@@ -6,6 +6,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.help.book.BookChapterLoader
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
+import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.toast.Toasters
 import io.legado.app.exception.InvalidBooksDirException
 import io.legado.app.model.fileBook.FileBook
@@ -177,7 +178,7 @@ private suspend fun importWebFile(
     withBookSaveDir {
         val merged = withContext(IoDispatcher) { WebFileImportShared.importWebFile(book, webFile) }
         withContext(IoDispatcher) {
-            BookChapterLoader.fetchFromSource(merged, WebFileImportShared.bookSourceOf(merged))
+            BookChapterLoader.fetchFromSource(merged, SourceHelp.sourceFor(merged))
         }
         merged
     }
@@ -212,7 +213,7 @@ private suspend fun importFromArchive(
             WebFileImportShared.importBookFromArchive(archivePath, archiveEntryName, book)
         }
         withContext(IoDispatcher) {
-            BookChapterLoader.fetchFromSource(imported, WebFileImportShared.bookSourceOf(imported))
+            BookChapterLoader.fetchFromSource(imported, SourceHelp.sourceFor(imported))
         }
         imported
     }

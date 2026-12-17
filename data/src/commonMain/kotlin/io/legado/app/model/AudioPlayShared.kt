@@ -20,7 +20,6 @@ import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.book.BookLoadResult
-import io.legado.app.model.AudioPlayShared.bookSourceOf
 import io.legado.app.model.AudioPlayShared.durLrc
 import io.legado.app.model.audio.AudioPlayRequest
 import io.legado.app.model.audio.AudioPlaySession
@@ -75,7 +74,7 @@ import kotlin.coroutines.CoroutineContext
  *   抽象为 [AudioPlayCommander] 接口, app 端注册 `AudioPlayProvidersImpl` 实现
  *   (内部仍走 startService<AudioPlayService> + IntentAction + extras, 行为完全等价)。
  * - **Book 操作**: `book.saveRead()` / `book.save()` 已是 [Book] 的 commonMain 成员, 四端直接调;
- *   书源查询走 [bookSourceOf] (suspend DAO, 不用 runBlocking 的 `Book.getBookSource()` 扩展)。
+ *   书源查询走 [io.legado.app.help.source.SourceHelp.sourceFor]。
  * - **PlayMode.iconRes**: R.drawable.* 是 Android 资源 ID, enum 构造参数无法跨平台。
  *   下沉后 PlayMode 不含 iconRes, app 端通过扩展属性 `PlayMode.iconRes` 提供
  *   (见 app 端 AudioPlay.kt), 调用方 `playMode.iconRes` 语法不变 (Kotlin 扩展属性与
@@ -282,7 +281,7 @@ object AudioPlayShared {
             val changing = key != acceptedBookKey
             if (changing) {
                 savePlaybackVariables()
-                progressWriteGate.withStateBlocking {
+                progressWriteGate.withLockBlocking {
                     handoff = snapshotLocked(forHandoff = true)
                     clearPlaybackTargetLocked()
                 }
@@ -389,7 +388,7 @@ object AudioPlayShared {
     /** 清掉宿主与当前媒体写入资格; 调用方须持有 bindingLock。 */
     private fun clearPlaybackHostLocked() {
         playbackHost = null
-        progressWriteGate.withStateBlocking {
+        progressWriteGate.withLockBlocking {
             readyRequest = null
             if (directUrl == null) durPlayUrl = ""
         }
@@ -426,7 +425,7 @@ object AudioPlayShared {
     private fun onContentState(state: BookSessionState): Boolean {
         if (!state.ready || state.chapters.isEmpty()) {
             if (playbackSession()?.current !== state) return false
-            return progressWriteGate.withStateBlocking {
+            return progressWriteGate.withLockBlocking {
                 val hadMedia = acceptedBookKey != null
                 clearPlaybackTargetLocked()
                 currentBook.value = state.book.sessionCopy()
@@ -479,7 +478,7 @@ object AudioPlayShared {
 
     /** 门内撤销旧媒体的写入资格，返回是否需要在门外停引擎。 */
     private fun adopt(copy: BookLoadResult, state: BookSessionState): Boolean =
-        progressWriteGate.withStateBlocking {
+        progressWriteGate.withLockBlocking {
             val key = state.key
             val previousKey = acceptedBookKey
             val previousBook = book
@@ -503,7 +502,7 @@ object AudioPlayShared {
             if (mapped == null) {
                 resetMediaForContentLocked()
                 publishChapterTarget()
-                return@withStateBlocking previousKey != null
+                return@withLockBlocking previousKey != null
             }
             // 下载文件按书名、章序和标题命名。重排不打断在播媒体，但下次装源必须重新找副本。
             if (previousBook?.name != copy.book.name || old == null ||
@@ -570,14 +569,14 @@ object AudioPlayShared {
         state: Int,
         current: () -> Boolean,
     ): Boolean {
-        val firstReady = progressWriteGate.withStateBlocking {
-            if (!current() || !isCurrentMedia(request)) return@withStateBlocking null
+        val firstReady = progressWriteGate.withLockBlocking {
+            if (!current() || !isCurrentMedia(request)) return@withLockBlocking null
             status = state
             if (state == Status.PLAY) {
                 request.book?.let { ReadTimeRecorder.start(ReadTimeRecorder.Source.AUDIO, it.name) }
             }
             if (duration > 0 && duration.toInt() != durAudioSize) saveDurChapter(duration)
-            if (readyRequest === request) return@withStateBlocking false
+            if (readyRequest === request) return@withLockBlocking false
             readyRequest = request
             durChapterPos = positionMs
             book?.durChapterIndex = durChapterIndex
@@ -650,7 +649,7 @@ object AudioPlayShared {
         cancelProgressSync()
         // 释放绑定不进门禁: 可能取消/等待会话自身任务, 与进度写入门禁互锁
         releasePlayback()
-        progressWriteGate.withStateBlocking {
+        progressWriteGate.withLockBlocking {
             clearPlaybackTargetLocked()
             durPlayUrl = url
             directUrl = url
@@ -806,8 +805,8 @@ object AudioPlayShared {
 
     fun adjustProgress(position: Int): Boolean {
         cancelProgressSync()
-        val accepted = progressWriteGate.withStateBlocking {
-            if (directUrl == null && acceptedBookKey?.let(::isCatalogReadyFor) != true) return@withStateBlocking false
+        val accepted = progressWriteGate.withLockBlocking {
+            if (directUrl == null && acceptedBookKey?.let(::isCatalogReadyFor) != true) return@withLockBlocking false
             durChapterPos = position
             true
         }
@@ -957,13 +956,13 @@ object AudioPlayShared {
      * 选择器前固定在门内取书身份与当前章址 (本地音频书); 返回后按该身份回写。
      */
     fun freezeChapterVariableTarget(): Pair<BookContentKey, String>? =
-        progressWriteGate.withStateBlocking {
-            val currentBook = book ?: return@withStateBlocking null
-            if (!currentBook.isLocal || !currentBook.isAudio) return@withStateBlocking null
-            val key = acceptedBookKey ?: return@withStateBlocking null
-            if (!isCatalogReadyFor(key)) return@withStateBlocking null
-            val chapter = durChapter ?: return@withStateBlocking null
-            if (chapter.url.isEmpty()) return@withStateBlocking null
+        progressWriteGate.withLockBlocking {
+            val currentBook = book ?: return@withLockBlocking null
+            if (!currentBook.isLocal || !currentBook.isAudio) return@withLockBlocking null
+            val key = acceptedBookKey ?: return@withLockBlocking null
+            if (!isCatalogReadyFor(key)) return@withLockBlocking null
+            val chapter = durChapter ?: return@withLockBlocking null
+            if (chapter.url.isEmpty()) return@withLockBlocking null
             key to chapter.url
         }
 
@@ -998,8 +997,8 @@ object AudioPlayShared {
 
     /** 解析完成 (门外) 后确认仍属当前章才发布歌词。 */
     fun publishChapterLrc(target: Pair<BookContentKey, String>, lrc: Lrc?): Boolean =
-        progressWriteGate.withStateBlocking {
-            if (!isCurrentChapter(target.first, target.second)) return@withStateBlocking false
+        progressWriteGate.withLockBlocking {
+            if (!isCurrentChapter(target.first, target.second)) return@withLockBlocking false
             durLrc.value = lrc?.takeIf { it.lines.isNotEmpty() }
             true
         }
@@ -1062,9 +1061,9 @@ object AudioPlayShared {
     }
 
     private fun switchChapter(pos: Int = 0, select: () -> Int?): Boolean {
-        val accepted = progressWriteGate.withStateBlocking {
-            if (acceptedBookKey?.let(::isCatalogReadyFor) != true) return@withStateBlocking false
-            val target = select() ?: return@withStateBlocking false
+        val accepted = progressWriteGate.withLockBlocking {
+            if (acceptedBookKey?.let(::isCatalogReadyFor) != true) return@withLockBlocking false
+            val target = select() ?: return@withLockBlocking false
             setChapterTarget(target, pos)
             true
         }
@@ -1109,7 +1108,7 @@ object AudioPlayShared {
 
     /** 普通进度要求同一媒体仍在播放；交接前在门内固定旧书位置。 */
     fun progressSnapshot(forHandoff: Boolean = false): ChapterProgressSnapshot? =
-        progressWriteGate.snapshotBlocking { snapshotLocked(forHandoff) }
+        progressWriteGate.withLockBlocking { snapshotLocked(forHandoff) }
 
     private fun snapshotLocked(forHandoff: Boolean): ChapterProgressSnapshot? {
         val ready = readyRequest ?: return null
@@ -1119,7 +1118,6 @@ object AudioPlayShared {
         val chapter = chapterList?.getOrNull(durChapterIndex) ?: return null
         return ChapterProgressSnapshot(
             book = currentBook,
-            durChapterIndex = chapter.index,
             durChapterPos = durChapterPos,
             chapter = chapter,
             chapterUrl = chapterUrl,
@@ -1162,8 +1160,8 @@ object AudioPlayShared {
     private val finalSave = atomic<Job?>(null)
 
     internal fun saveFinalPosition(request: AudioPlayRequest, positionMs: Int) {
-        val last = progressWriteGate.snapshotBlocking {
-            if (readyRequest !== request || !isCurrentMedia(request)) return@snapshotBlocking null
+        val last = progressWriteGate.withLockBlocking {
+            if (readyRequest !== request || !isCurrentMedia(request)) return@withLockBlocking null
             durChapterPos = positionMs
             snapshotLocked(forHandoff = true).also { readyRequest = null }
         } ?: return
@@ -1194,8 +1192,8 @@ object AudioPlayShared {
 
     /** 位置和时长只交给实际就绪的媒体；播放器读数在取门禁前采样。 */
     internal fun playPositionChanged(request: AudioPlayRequest, position: Int, duration: Long = 0): Boolean =
-        progressWriteGate.withStateBlocking {
-            if (readyRequest !== request || !isCurrentMedia(request)) return@withStateBlocking false
+        progressWriteGate.withLockBlocking {
+            if (readyRequest !== request || !isCurrentMedia(request)) return@withLockBlocking false
             durChapterPos = position
             if (duration > 0 && duration.toInt() != durAudioSize) saveDurChapter(duration)
             true
@@ -1211,16 +1209,6 @@ object AudioPlayShared {
             AppDbProviders.get().bookChapterDao.upEnd(chapter.bookUrl, chapter.url, audioSize, book.origin)
         }
     }
-
-    /**
-     * 书籍对应书源。
-     *
-     * 不用 `Book.getBookSource()`: 那个是 runBlocking 扩展, 而调用方可能从主线程协程进入。
-     */
-    suspend fun bookSourceOf(book: Book): BookSource? = withContext(IoDispatcher) {
-        AppDbProviders.get().bookSourceDao.getBookSource(book.origin)
-    }
-
 }
 
 /**

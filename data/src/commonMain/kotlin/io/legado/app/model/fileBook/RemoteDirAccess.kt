@@ -1,19 +1,13 @@
 package io.legado.app.model.fileBook
 
 import io.legado.app.constant.BookType
-import io.legado.app.data.AppDbProviders
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.coroutine.runBlockingInScope
-import io.legado.app.lib.webdav.Authorization
 import io.legado.app.lib.webdav.WebDav
-import io.legado.app.lib.webdav.WebDavException
-import io.legado.app.lib.webdav.serverAuthProvider
-import io.legado.app.model.analyzeRule.AnalyzeUrlCore
 import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.utils.InputStream
 import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * 远程目录书的 WebDav 访问 (四端共用)。
@@ -62,23 +56,7 @@ object RemoteDirAccess {
     private fun refOf(path: String, serverId: Long?): String =
         BookType.webDavTag + CustomUrl(path).putAttribute("serverID", serverId).toString()
 
-    private suspend fun clientFor(path: String): WebDav {
-        val serverId = AnalyzeUrlCore(path).serverID
-        if (serverId != null) {
-            val config = AppDbProviders.get().serverDao.get(serverId)?.getWebDavConfig()
-                ?: throw WebDavException("Unexpected WebDav Authorization")
-            return WebDav(path, Authorization(config), serverAuthProvider(serverId))
-        }
-        // 默认服务器的凭据是进程级缓存: 冷启动直接打开远程目录书时补一次认证
-        if (AppWebDavShared.authorization == null) {
-            try {
-                AppWebDavShared.upConfig()
-            } catch (e: Throwable) {
-                if (e is CancellationException) throw e
-                // 认证失败由下方取客户端失败如实报出
-            }
-        }
-        return AppWebDavShared.webDavForDefaultConfig(path)
+    private suspend fun clientFor(path: String): WebDav =
+        AppWebDavShared.webDavForPathAwait(path)
             ?: throw NoStackTraceException("webDav没有配置")
-    }
 }

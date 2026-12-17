@@ -227,7 +227,7 @@ object CacheBookShared {
             min(end, book.lastChapterIndex)
         }
         if (start > actualEnd) {
-            cacheBook.finishEnqueue()
+            cacheBook.setLoading(false)
             val msg = "缓存范围无效: 起始章节 ${start + 1} 晚于结束章节 ${actualEnd + 1}"
             AppLog.put(msg, toast = true)
             return false
@@ -253,12 +253,13 @@ object CacheBookShared {
         var previous: CacheBookModelShared? = null
         val current = synchronized(lock) {
             val old = cacheBookMap[book.bookUrl]
-            if (old != null && old.book.origin == book.origin && old.claimQueue(bookSource, book)) {
+            if (old != null && old.book.origin == book.origin) {
+                old.bookSource = bookSource.copy()
+                old.book = book.sessionCopy()
                 old
             } else {
                 previous = old
                 val model = CacheBookModelShared(bookSource.copy(), book.sessionCopy())
-                model.claimQueue(bookSource, book, checkPool = false)
                 cacheBookMapRef.casUpdate { it + (book.bookUrl to model) }
                 model
             }
@@ -402,7 +403,6 @@ object CacheBookShared {
         private val tocJobs = mutableSetOf<Job>()
         private var isStopped = false
         private var isLoading = false
-        private var queueClaims = 0
 
         /**
          * 内存目录快照, 供下载时取下一章地址 (部分书源依赖 nextChapterUrl)。
@@ -415,55 +415,17 @@ object CacheBookShared {
         val onDownloadCount get() = onDownloadSet.size
 
         private fun isRunningLocked(): Boolean =
-            waitDownloadSet.isNotEmpty() || onDownloadSet.isNotEmpty() ||
-                isLoading || queueClaims > 0
+            waitDownloadSet.isNotEmpty() || onDownloadSet.isNotEmpty() || isLoading
 
         private fun canEvictLocked(): Boolean =
-            !isLoading && queueClaims == 0 && waitDownloadSet.isEmpty() &&
-                onDownloadSet.isEmpty()
+            !isLoading && waitDownloadSet.isEmpty() && onDownloadSet.isEmpty()
 
-        private fun removeFromPoolLocked() {
-            cacheBookMapRef.casUpdate { cur ->
-                if (cur[book.bookUrl] === this) cur - book.bookUrl else cur
+        private fun removeFromPoolLocked(): Boolean {
+            while (true) {
+                val cur = cacheBookMapRef.value
+                if (cur[book.bookUrl] !== this) return false
+                if (cacheBookMapRef.compareAndSet(cur, cur - book.bookUrl)) return true
             }
-        }
-
-        private fun releaseQueueClaimLocked() {
-            if (queueClaims > 0) queueClaims--
-        }
-
-        /**
-         * 原子建立入队占用: 取到已有模型或创建新模型后、调用方开始入队前,
-         * 模型不能被并发清理移出池。
-         */
-        internal fun claimQueue(
-            source: BookSource,
-            sourceBook: Book,
-            checkPool: Boolean = true,
-        ): Boolean = synchronized(lock) {
-            if (isStopped || (checkPool && cacheBookMap[book.bookUrl] !== this)) {
-                return@synchronized false
-            }
-            bookSource = source.copy()
-            book = sourceBook.sessionCopy()
-            queueClaims++
-            true
-        }
-
-        /**
-         * 未真正进入 [addDownload] 的入队失败路径释放占用并收敛空模型。
-         *
-         * 调用方必须仅在尚未进入 [addDownload] 的分支调用；[addDownload] 自己释放占用，
-         * 不得与本方法重复调用。
-         */
-        fun finishEnqueue() {
-            val notify = synchronized(lock) {
-                releaseQueueClaimLocked()
-                isLoading = false
-                if (canEvictLocked()) removeFromPoolLocked()
-                !isStopped
-            }
-            if (notify) postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
         }
 
         fun isRun(): Boolean = synchronized(lock) {
@@ -490,8 +452,12 @@ object CacheBookShared {
             return canEvictLocked()
         }
 
-        fun setLoading(loading: Boolean) = synchronized(lock) {
-            isLoading = loading
+        fun setLoading(loading: Boolean) {
+            val removed = synchronized(lock) {
+                isLoading = loading
+                !loading && canEvictLocked() && removeFromPoolLocked()
+            }
+            if (removed) postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
         }
 
         /**
@@ -617,7 +583,6 @@ object CacheBookShared {
                 onDownloadSet.clear()
                 batchDownloadSet.clear()
                 isLoading = false
-                queueClaims = 0
                 removeFromPoolLocked()
                 tocJobs.toList().also { tocJobs.clear() }
             }
@@ -636,17 +601,15 @@ object CacheBookShared {
          */
         fun addDownload(start: Int, end: Int): Boolean {
             val added = synchronized(lock) {
-                releaseQueueClaimLocked()
                 if (start > end || isStopped) {
                     isLoading = false
                     if (canEvictLocked()) removeFromPoolLocked()
                     return@synchronized false
                 }
-                if (cacheBookMap[book.bookUrl] !== this) {
-                    isLoading = false
-                    if (canEvictLocked()) removeFromPoolLocked()
-                    return@synchronized false
+                cacheBookMapRef.casUpdate { cur ->
+                    if (book.bookUrl in cur) cur else cur + (book.bookUrl to this)
                 }
+                if (cacheBookMap[book.bookUrl] !== this) return@synchronized false
                 for (i in start..end) {
                     batchDownloadSet.add(i)
                     if (!onDownloadSet.contains(i)) {
@@ -1017,7 +980,6 @@ object CacheBookShared {
          */
         suspend fun downloadAwait(chapter: BookChapter): String {
             val (taskBook, taskSource, nextChapterUrl) = synchronized(lock) {
-                releaseQueueClaimLocked()
                 onDownloadSet.add(chapter.index)
                 waitDownloadSet.remove(chapter.index)
                 Triple(
@@ -1065,7 +1027,6 @@ object CacheBookShared {
             // 锁内只做集合状态变更 + LAZY 任务构造并交给 tasks; 完成处理与 start() 在锁外,
             // 避免任务快速完成时同步回调重入非重入锁自死锁 (atomicfu Native 端非重入)
             val (task, bookCopy) = synchronized(lock) {
-                releaseQueueClaimLocked()
                 if (isStopped || onDownloadSet.contains(chapter.index)) {
                     if (canEvictLocked()) removeFromPoolLocked()
                     return

@@ -71,17 +71,6 @@ class SingleJobSlot(private val scope: CoroutineScope) {
     }
 
     /**
-     * 摘除当前协程并推进世代, 但不立即取消; 返回只取消本次摘下旧协程的闭包。
-     *
-     * 供持有外部门禁的调用方在门内摘槽、门外再取消, 避免在门内执行 [Job.cancel];
-     * 摘除后新 [restart] 发布的协程与返回闭包无关, 不会被旧闭包取消。
-     */
-    fun detach(): () -> Unit {
-        val (_, job) = takeSlot()
-        return { job?.cancel() }
-    }
-
-    /**
      * 先建未启动的协程、入槽、再启动; 入槽与启动之间被更晚的请求抢占 (世代已变) 时
      * 整份作废 —— 同一个槽只留最新一代, 且被取代的一代不会执行 body。
      *

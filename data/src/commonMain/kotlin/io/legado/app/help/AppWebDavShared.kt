@@ -41,6 +41,7 @@ import io.legado.app.lib.webdav.WebDavAuthProvider
 import io.legado.app.lib.webdav.WebDavException
 import io.legado.app.lib.webdav.WebDavFile
 import io.legado.app.lib.webdav.isRequestUrlInScope
+import io.legado.app.lib.webdav.serverAuthProvider
 import io.legado.app.model.analyzeRule.AnalyzeUrlCore
 import io.legado.app.model.fileBook.FileBookRemoteImportShared
 import io.legado.app.utils.AlphanumComparator
@@ -195,6 +196,24 @@ object AppWebDavShared {
     fun webDavForPath(path: String): WebDav? =
         if (AnalyzeUrlCore(path).serverID != null) WebDav.fromPath(path)
         else webDavForDefaultConfig(path)
+
+    /** 按路径取客户端；默认服务器首次访问前补一次配置认证，随后复用 [webDavForDefaultConfig]。 */
+    suspend fun webDavForPathAwait(path: String): WebDav? {
+        val serverId = AnalyzeUrlCore(path).serverID
+        if (serverId != null) {
+            val config = AppDbProviders.get().serverDao.get(serverId)?.getWebDavConfig()
+                ?: throw WebDavException("Unexpected WebDav Authorization")
+            return WebDav(path, Authorization(config), serverAuthProvider(serverId))
+        }
+        if (authorization == null) {
+            try {
+                upConfig()
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+            }
+        }
+        return webDavForDefaultConfig(path)
+    }
 
     /**
      * 一次配置快照 (账号 + 密码 + 根地址)。

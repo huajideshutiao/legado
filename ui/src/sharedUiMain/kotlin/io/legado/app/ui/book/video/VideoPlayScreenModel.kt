@@ -776,7 +776,6 @@ class VideoPlayScreenModel : ScreenModel {
             if (shared.videoUrl.value == null) return@progressSnapshot null
             ChapterProgressSnapshot(
                 book = book,
-                durChapterIndex = index,
                 durChapterPos = (if (atEnd) -1L else pos).toInt(),
                 chapter = chapter,
                 chapterUrl = chapterUrl,

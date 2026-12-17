@@ -325,7 +325,7 @@ class MangaReaderViewModelShared(
      * Session 状态订阅不在这里取消: 换书/换源由各自的绑定或观察链单独接续。
      */
     private suspend fun retireBookContentTasks(): Job? {
-        progressWriteGate.withStateBlocking {
+        progressWriteGate.withLockBlocking {
             activeChapterUrl = null
             targetChapterUrl = null
         }
@@ -342,7 +342,7 @@ class MangaReaderViewModelShared(
     }
 
     private fun resetContentForSwitch(requestedBook: Book) {
-        val detach = progressWriteGate.withStateBlocking {
+        val detach = progressWriteGate.withLockBlocking {
             _book.value = requestedBook
             _bookSource.value = null
             _chapterList.value = emptyList()
@@ -813,9 +813,9 @@ class MangaReaderViewModelShared(
 
         var windowUpdate: MangaWindowUpdate? = null
         var publish = false
-        progressWriteGate.withStateBlocking {
+        progressWriteGate.withLockBlocking {
             if (session !== s || acceptedKey != accepted || engineKey != accepted || st.key != accepted) {
-                return@withStateBlocking
+                return@withLockBlocking
             }
             if (st.chapters !== lastSessionChapters) {
                 val chapters = sessionChaptersLocked(st)
@@ -847,10 +847,10 @@ class MangaReaderViewModelShared(
         }
         var initCleanup: (() -> Unit)? = null
         var opened = false
-        progressWriteGate.withStateBlocking {
-            if (session !== s || acceptedKey != targetKey) return@withStateBlocking
+        progressWriteGate.withLockBlocking {
+            if (session !== s || acceptedKey != targetKey) return@withLockBlocking
             val chapters = sessionChaptersLocked(st)
-            if (chapters.isEmpty()) return@withStateBlocking
+            if (chapters.isEmpty()) return@withLockBlocking
             val book = mergeSessionBookLocked(st, current = null)
             _book.value = book
             _bookSource.value = st.source?.copy()
@@ -1111,7 +1111,7 @@ class MangaReaderViewModelShared(
     }
 
     fun clearMangaChapter() {
-        val detach = progressWriteGate.withStateBlocking { clearMangaChapterLocked() }
+        val detach = progressWriteGate.withLockBlocking { clearMangaChapterLocked() }
         detach()
     }
 
@@ -1154,8 +1154,8 @@ class MangaReaderViewModelShared(
 
     private fun loadContentWindow(clearBeforeLoad: Boolean) {
         var detach: (() -> Unit)? = null
-        val center = progressWriteGate.withStateBlocking {
-            val index = targetLoadIndex() ?: return@withStateBlocking null
+        val center = progressWriteGate.withLockBlocking {
+            val index = targetLoadIndex() ?: return@withLockBlocking null
             if (clearBeforeLoad) detach = clearMangaChapterLocked()
             index
         } ?: return
@@ -1599,21 +1599,20 @@ class MangaReaderViewModelShared(
 
     /** 调用时固定的进度快照 (书/章序/末图编码/已接纳章), 之后的异步保存不再回读当前状态。 */
     private fun takeProgressSnapshot(forHandoff: Boolean = false): ChapterProgressSnapshot? =
-        progressWriteGate.snapshotBlocking {
-            val book = _book.value ?: return@snapshotBlocking null
+        progressWriteGate.withLockBlocking {
+            val book = _book.value ?: return@withLockBlocking null
             // 只保存当前已生效内容: 换书半初始化/失败期间不把请求书当实际进度落库
-            if (publishedContentKey?.bookUrl != book.bookUrl) return@snapshotBlocking null
-            val chapterUrl = activeChapterUrl ?: return@snapshotBlocking null
-            val expectedChapter = curMangaChapter ?: return@snapshotBlocking null
-            if (expectedChapter.chapter.url != chapterUrl) return@snapshotBlocking null
+            if (publishedContentKey?.bookUrl != book.bookUrl) return@withLockBlocking null
+            val chapterUrl = activeChapterUrl ?: return@withLockBlocking null
+            val expectedChapter = curMangaChapter ?: return@withLockBlocking null
+            if (expectedChapter.chapter.url != chapterUrl) return@withLockBlocking null
             val index = _durChapterIndex.value
             val chapter = _chapterList.value.firstOrNull { it.url == chapterUrl }
-                ?: return@snapshotBlocking null
-            if (chapter.index != index) return@snapshotBlocking null
+                ?: return@withLockBlocking null
+            if (chapter.index != index) return@withLockBlocking null
             val snapshotPos = chapterPosFor(index)
             ChapterProgressSnapshot(
                 book = book,
-                durChapterIndex = index,
                 durChapterPos = snapshotPos,
                 chapter = chapter,
                 chapterUrl = chapterUrl,
@@ -1759,7 +1758,7 @@ class MangaReaderViewModelShared(
         val result = downloadNetworkContent(source, scope, chapter, book, semaphore)
         result.fold(
             onSuccess = { content ->
-                progressWriteGate.withStateBlocking {
+                progressWriteGate.withLockBlocking {
                     if (isSameLaunchOrigin(book, source, generation)) {
                         preDownloader.markDownloaded(chapter.index)
                     }
@@ -1767,7 +1766,7 @@ class MangaReaderViewModelShared(
                 contentLoadFinish(chapter, content, book, source, generation)
             },
             onFailure = {
-                progressWriteGate.withStateBlocking {
+                progressWriteGate.withLockBlocking {
                     if (isSameLaunchOrigin(book, source, generation)) {
                         preDownloader.markFailed(chapter.index)
                     }
@@ -1867,12 +1866,12 @@ class MangaReaderViewModelShared(
             if (targetChapterUrl != null && targetLoadIndex() == null) return false
             _loadState.value = ChapterLoadState.Loading
             if (progress.durChapterIndex == _durChapterIndex.value) {
-                progressWriteGate.withStateBlocking {
+                progressWriteGate.withLockBlocking {
                     _durChapterPos.value = progress.durChapterPos
                 }
                 upContent()
             } else {
-                progressWriteGate.withStateBlocking {
+                progressWriteGate.withLockBlocking {
                     _durChapterIndex.value = progress.durChapterIndex
                     activeChapterUrl = null
                     targetChapterUrl = _chapterList.value.getOrNull(progress.durChapterIndex)?.url
@@ -1898,12 +1897,12 @@ class MangaReaderViewModelShared(
 
     private fun openChapter(index: Int, durChapterPos: Int, expectedUrl: String?): Boolean {
         var opened = false
-        progressWriteGate.withStateBlocking {
+        progressWriteGate.withLockBlocking {
             val actualIndex = if (expectedUrl != null) {
-                if (targetChapterUrl != expectedUrl) return@withStateBlocking
-                targetLoadIndex() ?: return@withStateBlocking
+                if (targetChapterUrl != expectedUrl) return@withLockBlocking
+                targetLoadIndex() ?: return@withLockBlocking
             } else {
-                if (index !in _chapterList.value.indices) return@withStateBlocking
+                if (index !in _chapterList.value.indices) return@withLockBlocking
                 index
             }
             activeChapterUrl = null

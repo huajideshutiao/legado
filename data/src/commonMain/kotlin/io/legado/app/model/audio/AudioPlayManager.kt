@@ -308,12 +308,12 @@ class AudioPlayManager(
     /** 持有进度门禁时摘取失败播放的旧任务，取消动作由调用方在门外执行。 */
     internal fun detachFailedPlaybackLocked(): () -> Unit {
         val content = loadGuard.detachOutside(0, clearAll = true)
-        val jobs = listOf(progressSlot, coverSlot, lrcSlot).map { it.detach() }
-        val preload = preloader.detach()
         return {
             content()
-            jobs.forEach { it() }
-            preload()
+            progressSlot.cancel()
+            coverSlot.cancel()
+            lrcSlot.cancel()
+            preloader.cancel()
         }
     }
 
@@ -324,7 +324,7 @@ class AudioPlayManager(
      * 封面与歌词是显示资源, 不跟着作废。
      */
     fun cancelContentLoad() {
-        val cancel = gate.withStateBlocking { loadGuard.detachOutside(0, clearAll = true) }
+        val cancel = gate.withLockBlocking { loadGuard.detachOutside(0, clearAll = true) }
         cancel()
     }
 
@@ -376,11 +376,11 @@ class AudioPlayManager(
      * 对标 app 端 `AudioPlayService.loadPlayUrl`。
      */
     fun loadPlayUrl(failed: AudioPlayRequest? = null) {
-        val (cancel, start) = gate.withStateBlocking {
-            if (failed != null && !AudioPlayShared.isCurrentMedia(failed)) return@withStateBlocking null
+        val (cancel, start) = gate.withLockBlocking {
+            if (failed != null && !AudioPlayShared.isCurrentMedia(failed)) return@withLockBlocking null
             val index = AudioPlayShared.durChapterIndex
-            if (failed == null && loadGuard.currentJob(index) != null) return@withStateBlocking null
-            val target = AudioPlayShared.upDurChapter() ?: return@withStateBlocking null
+            if (failed == null && loadGuard.currentJob(index) != null) return@withLockBlocking null
+            val target = AudioPlayShared.upDurChapter() ?: return@withLockBlocking null
             val cancel = loadGuard.detachOutside(index, clearAll = true)
             if (failed != null) {
                 target.chapterList[index].resourceUrl = null
@@ -404,8 +404,8 @@ class AudioPlayManager(
             if (current()) AudioPlayShared.skipTo(index + 1)
             return
         }
-        val loading = gate.withStateBlocking {
-            if (!current()) return@withStateBlocking null
+        val loading = gate.withLockBlocking {
+            if (!current()) return@withLockBlocking null
             AudioPlayShared.status = Status.LOADING
             AudioPlayShared.durCoverUrl = null
             postEvent(EventBus.AUDIO_STATE, Status.LOADING)
@@ -499,8 +499,8 @@ class AudioPlayManager(
                 book.getDisplayCover()
             }
         }
-        val accepted = gate.withStateBlocking {
-            if (!AudioPlayShared.isCurrentChapter(book.sessionKey, chapter.url)) return@withStateBlocking false
+        val accepted = gate.withLockBlocking {
+            if (!AudioPlayShared.isCurrentChapter(book.sessionKey, chapter.url)) return@withLockBlocking false
             AudioPlayShared.durCoverUrl = coverUrl
             true
         }
@@ -531,7 +531,7 @@ class AudioPlayManager(
                 val raw = rule.evalJS(subContent) as? List<*> ?: return@withContext null
                 LrcParser.parse(raw)
             } ?: return@restart
-            gate.withStateBlocking {
+            gate.withLockBlocking {
                 if (AudioPlayShared.isCurrentChapter(book.sessionKey, chapter.url) &&
                     lrc.lines.isNotEmpty() && AudioPlayShared.durLrc.value?.lines != lrc.lines
                 ) AudioPlayShared.durLrc.value = lrc

@@ -21,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,7 +63,6 @@ fun OnlineImportUrlDialog(
 ) {
     val colors = AppTheme.colors
     var url by remember { mutableStateOf("") }
-    val focusRequester = remember { FocusRequester() }
     // 历史列表 (对照 app 端 cacheUrls: 读缓存逗号拆分, defaultUrl 不在列表时插首位)
     // 初值为空, 读到后回填 —— getAsString(persistent = true) 是磁盘 IO (桌面端直读文件),
     // 放 remember 里会在组合期卡主线程, 故照 HelpDialog 的 LaunchedEffect + IoDispatcher 范式
@@ -104,10 +102,9 @@ fun OnlineImportUrlDialog(
                 onValueChange = { url = it },
                 label = "url",
                 singleLine = true,
-                focusRequester = focusRequester,
+                autoFocus = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            LaunchedEffect(Unit) { focusRequester.requestFocus() }
             // 历史记录列表 (点击回填输入框, 删除按钮移除并持久化)
             Column(
                 Modifier

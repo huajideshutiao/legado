@@ -420,18 +420,16 @@ object BookHelpShared {
     }
 
     /** 阅读时按需统计本地 EPUB 章节的可见文本字数并更新目录。 */
-    fun upEpubWordCount(book: Book, chapter: BookChapter, content: String) {
+    suspend fun upEpubWordCount(book: Book, chapter: BookChapter, content: String) {
         if (!book.isEpub || chapter.isVolume || !AppConfigProviders.get().tocCountWords) return
         if (content.startsWith(FileBook.CONTENT_ERROR_PREFIX) || !chapter.wordCount.isNullOrEmpty()) return
         val wordCount = StringUtils.wordCountFormat(Ksoup.parse(content).text().length)
         chapter.wordCount = wordCount
-        runBlockingInScope(EmptyCoroutineContext) {
-            BookSessionStore.withCatalogWrite(book.bookUrl) {
-                AppDbProviders.get().bookChapterDao.upWordCount(
-                    chapter.bookUrl, chapter.url, wordCount, book.origin,
-                )
-                BookSessionStore.publishChapterWordCount(book, chapter, wordCount)
-            }
+        BookSessionStore.withCatalogWrite(book.bookUrl) {
+            AppDbProviders.get().bookChapterDao.upWordCount(
+                chapter.bookUrl, chapter.url, wordCount, book.origin,
+            )
+            BookSessionStore.publishChapterWordCount(book, chapter, wordCount)
         }
     }
 

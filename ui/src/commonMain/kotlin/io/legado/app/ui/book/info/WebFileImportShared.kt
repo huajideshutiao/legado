@@ -2,7 +2,6 @@ package io.legado.app.ui.book.info
 
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
-import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.archive.ArchiveProviders
@@ -10,6 +9,7 @@ import io.legado.app.help.book.getExportFileName
 import io.legado.app.help.http.OkHttpProxyClientProviders
 import io.legado.app.help.http.header
 import io.legado.app.help.http.newCallResponse
+import io.legado.app.help.source.SourceHelp
 import io.legado.app.model.analyzeRule.AnalyzeUrlCore
 import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.fileBook.FileBook
@@ -74,7 +74,7 @@ object WebFileImportShared {
      */
     @Throws(Exception::class)
     suspend fun importWebFile(book: Book, webFile: FileBook.WebFile): Book {
-        val source = bookSourceOf(book)
+        val source = SourceHelp.sourceFor(book)
         val fileName = book.getExportFileName(webFile.suffix)
         val savedRef = FileBookProviders.get().saveBookFile(webFile.url, fileName, source)
         val parent = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
@@ -89,7 +89,7 @@ object WebFileImportShared {
      */
     @Throws(Exception::class)
     suspend fun downloadWebFile(book: Book, webFile: FileBook.WebFile): String {
-        val source = bookSourceOf(book)
+        val source = SourceHelp.sourceFor(book)
         val fileName = book.getExportFileName(webFile.suffix)
         return FileBookProviders.get().saveBookFile(webFile.url, fileName, source)
     }
@@ -141,10 +141,6 @@ object WebFileImportShared {
         val imported = books.first()
         return FileBook.mergeBook(imported, book)
     }
-
-    /** 书源查询: 本地书无书源 (对照 app 端 `appDb.bookSourceDao.getBookSource(book.origin)` 的取用场景)。 */
-    suspend fun bookSourceOf(book: Book): BookSource? =
-        AppDbProviders.get().bookSourceDao.getBookSource(book.origin)
 
     // ---- 文件名推导 (复刻 jvmAndAndroidMain `UrlUtil.getFileName`) ----
 

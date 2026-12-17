@@ -615,7 +615,7 @@ class UpdateBookShared(
         if (start <= end) {
             cacheBook.addDownload(start, end)
         } else {
-            cacheBook.finishEnqueue()
+            cacheBook.setLoading(false)
         }
     }
 

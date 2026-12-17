@@ -177,22 +177,28 @@ object HeadlessReadAloud {
      * 创建并登记无头会话 (构造即挂朗读端口, 与阅读页同一入口), 目录/正文装载在会话作用域
      * 内完成; 排版未就绪则作废会话, 下次按下重试。
      */
-    private fun launchSession(book: Book, handoffFrom: ReadBookShared? = null) {
-        val scope = screenModelScope("无头朗读")
-        // 先登记书籍身份，接管后、目录接纳前也能收到同书的 Web 进度。
-        val readBook = ReadBookShared(handoffFrom)
-        readBook.bookValue = book
-        val created = Session(scope, readBook, ReadBookViewModelShared(readBook, scope))
+    private fun launchSession(book: Book, resume: Boolean = false) {
+        val created = newSession()
         // 独立绑定 (owner = 无头阅读对象): 直接起播没有现存会话, 由本次登记建轻量初值
         val bound = BookSessionStore.bind(created.readBook, book.toRouteRef())
         synchronized(lock) { session = created }
         ActiveReadBookRegistry.attach(created.readBook)
         armSessionWatch(created)
-        val seed = book.takeIf { handoffFrom != null }
-        scope.launch { startLoadedSession(created, bound, seed) }
+        created.scope.launch { startLoadedSession(created, bound, seedBook = book.takeIf { resume }) }
     }
 
-    /** 交接时沿用页面的播报位置，待接收的 Web 进度只限制保存。 */
+    private fun newSession(): Session {
+        val scope = screenModelScope("无头朗读")
+        val readBook = ReadBookShared()
+        val viewModel = ReadBookViewModelShared(readBook, scope)
+        return Session(scope, readBook, viewModel)
+    }
+
+    /**
+     * 会话装载与纯接纳: 目录/正文只由 BookSession 装载, 引擎接纳工作副本并挂 state 观察。
+     *
+     * @param seedBook 从阅读页接管时带的实时书 (进度优先于会话里可能落后的进度)
+     */
     private suspend fun startLoadedSession(
         created: Session,
         bound: BookSession,
@@ -208,14 +214,20 @@ object HeadlessReadAloud {
             close(created)
             return
         }
-        if (seedBook != null) {
-            loaded.book.durChapterIndex = seedBook.durChapterIndex
-            loaded.book.durChapterPos = seedBook.durChapterPos
-            loaded.book.durChapterTitle = seedBook.durChapterTitle
-            loaded.book.durChapterTime = seedBook.durChapterTime
-        }
         withContext(mainDispatcher) {
-            created.viewModel.acceptLoadedSession(bound, loaded, isContentSwitch = true)
+            created.viewModel.acceptLoadedSession(bound, loaded, isContentSwitch = seedBook != null)
+        }
+        if (seedBook != null) {
+            // 退出页面的实际进度是真实进度: 接管后覆盖会话里可能落后的进度字段
+            created.readBook.progressState {
+                created.readBook.bookValue?.let { target ->
+                    target.durChapterIndex = seedBook.durChapterIndex
+                    target.durChapterPos = seedBook.durChapterPos
+                    target.durChapterTitle = seedBook.durChapterTitle
+                }
+                created.readBook.durChapterIndexValue = seedBook.durChapterIndex
+                created.readBook.durChapterPosValue = seedBook.durChapterPos
+            }
         }
         loadAndStart(created, fromPage = seedBook != null)
     }
@@ -286,7 +298,7 @@ object HeadlessReadAloud {
             }
         } ?: return false
         synchronized(lock) { session }?.let(::close)
-        launchSession(seed, handoffFrom = source)
+        launchSession(seed, resume = true)
         return true
     }
 

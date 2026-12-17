@@ -5,19 +5,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.PinnedExplore
 import io.legado.app.data.entities.rule.ExploreKind
-import io.legado.app.help.PinnedExploreHelp
-import io.legado.app.help.coroutine.IoDispatcher
-import io.legado.app.help.source.exploreKinds
 import io.legado.app.help.toast.Toasters
 import io.legado.app.ui.compose.component.AppSelectorDialog
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.home_add_pick_explore
 import legado.ui.generated.resources.home_add_section
@@ -46,8 +42,7 @@ fun HomeSectionAddDialog(
     var categories by remember { mutableStateOf<List<ExploreKind>?>(null) }
     var pickedSource by remember { mutableStateOf<BookSource?>(null) }
     var initial by remember { mutableStateOf<HomeSectionInitialSelection?>(null) }
-    var favoriteRequest by remember { mutableStateOf<PinnedExplore?>(null) }
-    var sourceRequest by remember { mutableStateOf<BookSourcePart?>(null) }
+    val scope = rememberCoroutineScope()
 
     val addSectionText = stringResource(Res.string.home_add_section)
     val pickFavoriteText = stringResource(Res.string.home_pick_favorite)
@@ -60,62 +55,13 @@ fun HomeSectionAddDialog(
     LaunchedEffect(stage) {
         when (stage) {
             AddSectionStage.FAVORITE -> {
-                favorites = withContext(IoDispatcher) { PinnedExploreHelp.getPinnedExplores() }
+                favorites = loadPinnedExplores()
             }
             AddSectionStage.SOURCE -> {
-                sources = withContext(IoDispatcher) {
-                    AppDbProviders.get().bookSourceDao.flowExplore(enabled = true).first()
-                }
+                sources = loadEnabledExploreSources()
             }
             else -> Unit
         }
-    }
-
-    // 收藏选中后取书源并带入配置弹窗 (对照原编辑弹窗的收藏选择回调)
-    LaunchedEffect(favoriteRequest) {
-        val fav = favoriteRequest ?: return@LaunchedEffect
-        val source = withContext(IoDispatcher) {
-            AppDbProviders.get().bookSourceDao.getBookSource(fav.sourceUrl)
-        }
-        if (source == null) {
-            Toasters.get().toast(noExploreText)
-            favoriteRequest = null
-            return@LaunchedEffect
-        }
-        initial = HomeSectionInitialSelection(
-            source = source,
-            exploreUrl = fav.categoryUrl,
-            exploreName = fav.categoryName,
-            searchKey = fav.searchKey,
-            tagValues = fav.tagValues,
-            tagNames = fav.tagNames,
-        )
-        favoriteRequest = null
-        stage = AddSectionStage.CONFIG
-    }
-
-    // 书源选中后解析发现分类, 空则 toast; 非空进入分类选择层 (对照原编辑弹窗的书源/分类回调)
-    LaunchedEffect(sourceRequest) {
-        val part = sourceRequest ?: return@LaunchedEffect
-        val source = withContext(IoDispatcher) {
-            AppDbProviders.get().bookSourceDao.getBookSource(part.bookSourceUrl)
-        }
-        if (source == null) {
-            sourceRequest = null
-            return@LaunchedEffect
-        }
-        val kinds = withContext(IoDispatcher) {
-            runCatching { source.exploreKinds() }.getOrDefault(emptyList())
-        }.filter { !it.url.isNullOrBlank() }
-        if (kinds.isEmpty()) {
-            Toasters.get().toast(noExploreText)
-            sourceRequest = null
-            return@LaunchedEffect
-        }
-        pickedSource = source
-        categories = kinds
-        sourceRequest = null
-        stage = AddSectionStage.CATEGORY
     }
 
     when (stage) {
@@ -140,12 +86,24 @@ fun HomeSectionAddDialog(
                 title = pickFavoriteText,
                 items = favorites.orEmpty(),
                 label = { "${it.sourceName} · ${it.categoryName}${it.tagSuffix()}" },
-                onDismiss = {
-                    favoriteRequest = null
-                    stage = AddSectionStage.CHOICE
-                },
+                onDismiss = { stage = AddSectionStage.CHOICE },
             ) { fav ->
-                if (favoriteRequest == null) favoriteRequest = fav
+                scope.launch {
+                    val source = findBookSource(fav.sourceUrl)
+                    if (source == null) {
+                        Toasters.get().toast(noExploreText)
+                        return@launch
+                    }
+                    initial = HomeSectionInitialSelection(
+                        source = source,
+                        exploreUrl = fav.categoryUrl,
+                        exploreName = fav.categoryName,
+                        searchKey = fav.searchKey,
+                        tagValues = fav.tagValues,
+                        tagNames = fav.tagNames,
+                    )
+                    stage = AddSectionStage.CONFIG
+                }
             }
         }
         AddSectionStage.SOURCE -> {
@@ -153,12 +111,15 @@ fun HomeSectionAddDialog(
                 title = selectSourceText,
                 items = sources.orEmpty(),
                 label = { it.bookSourceName },
-                onDismiss = {
-                    sourceRequest = null
-                    stage = AddSectionStage.CHOICE
-                },
+                onDismiss = { stage = AddSectionStage.CHOICE },
             ) { part ->
-                if (sourceRequest == null) sourceRequest = part
+                scope.launch {
+                    val source = findBookSource(part.bookSourceUrl) ?: return@launch
+                    val kinds = resolveExploreKinds(source, noExploreText) ?: return@launch
+                    pickedSource = source
+                    categories = kinds
+                    stage = AddSectionStage.CATEGORY
+                }
             }
         }
         AddSectionStage.CATEGORY -> {

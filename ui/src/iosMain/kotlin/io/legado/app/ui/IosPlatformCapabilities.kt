@@ -568,10 +568,6 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
         onNeedBooksDir = { ensureBookSaveDirSelected(currentCoroutineContext()[Job]) },
         scope = scope,
         copyToSandbox = false,
-        onRelease = {
-            // 原地打开没有选择器临时副本; 释放接口保持兼容, iOS 实现为 no-op
-            files.forEach { PlatformServiceProviders.get().files.discardPickedFile(it.ref) }
-        },
     )
 
     override fun updateImportBookFilter(key: String) = NativeImportBook.updateFilter(key)

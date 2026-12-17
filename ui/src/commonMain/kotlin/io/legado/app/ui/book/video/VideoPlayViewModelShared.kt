@@ -139,7 +139,7 @@ class VideoPlayViewModelShared(
 
     fun progressGate(): ChapterProgressWriteGate = progressWriteGate
 
-    fun <T> progressSnapshot(block: () -> T): T = progressWriteGate.snapshotBlocking(block)
+    fun <T> progressSnapshot(block: () -> T): T = progressWriteGate.withLockBlocking(block)
 
     /** Session 归属: 本引擎实例。 */
     private val sessionOwner = this
@@ -614,7 +614,7 @@ class VideoPlayViewModelShared(
     private fun retireContentTasks(): Job? {
         val retired = contentScope
         val retiredJob = retired.coroutineContext[Job]
-        progressWriteGate.withStateBlocking {
+        progressWriteGate.withLockBlocking {
             playbackIdentity = null
             activeChapterUrl = null
             contentEpoch++
@@ -630,7 +630,7 @@ class VideoPlayViewModelShared(
 
     /** 清旧目标的业务状态并发布新目标的加载态 (旧章节/清晰度/错误一并清掉)。 */
     private fun resetForNewContent(direct: VideoPlayTarget.Direct?, epoch: Int) {
-        progressWriteGate.withStateBlocking {
+        progressWriteGate.withLockBlocking {
             curBook = null
             _acceptedBookRef.value = null
             curBookSource = null
@@ -975,24 +975,24 @@ class VideoPlayViewModelShared(
         // 快捷键等旁路调到这里就直接返回, 不得去读不存在的书源与章节表
         if (isDirect) return
         val epoch = expectedContentEpoch ?: contentEpoch
-        val action: (() -> Unit)? = progressWriteGate.withStateBlocking<(() -> Unit)?> {
-            if (contentEpoch != epoch) return@withStateBlocking null
-            val book = curBook ?: return@withStateBlocking null
+        val action: (() -> Unit)? = progressWriteGate.withLockBlocking<(() -> Unit)?> {
+            if (contentEpoch != epoch) return@withLockBlocking null
+            val book = curBook ?: return@withLockBlocking null
             val source = curBookSource
             val chapters = chapterList ?: run {
                 _loadState.value = ChapterLoadState.Error("章节列表未加载")
-                return@withStateBlocking null
+                return@withLockBlocking null
             }
             if (chapters.isEmpty()) {
                 _loadState.value = ChapterLoadState.Error("章节列表为空")
-                return@withStateBlocking null
+                return@withLockBlocking null
             }
             val targetIndex = if (refresh) {
                 activeTargetChapterUrl?.let { targetUrl ->
                     val found = chapters.indexOfFirst { it.url == targetUrl }
                     if (found < 0) {
                         reportPlayError("刷新失败: 章节已不在当前目录 $targetUrl")
-                        return@withStateBlocking null
+                        return@withLockBlocking null
                     }
                     found
                 } ?: index
@@ -1017,7 +1017,7 @@ class VideoPlayViewModelShared(
                     if (requested == null) "章节不存在: $targetIndex"
                     else "分组无剧集: ${requested.title}",
                 )
-                return@withStateBlocking {
+                return@withLockBlocking {
                     cancel()
                     preload.cancel()
                 }
@@ -1031,7 +1031,7 @@ class VideoPlayViewModelShared(
             val start = loadGuard.register(playable.index) {
                 loadVideoChapter(playable, persistProgress, epoch, book, source, chapters, refresh)
             }
-            return@withStateBlocking {
+            return@withLockBlocking {
                 cancel()
                 preload.cancel()
                 start()
@@ -1197,7 +1197,7 @@ class VideoPlayViewModelShared(
         if (st.key != accepted) return
 
         if (st.chapters !== lastSessionChapters) {
-            progressWriteGate.withStateBlocking {
+            progressWriteGate.withLockBlocking {
                 // 目录列表与 lastSessionChapters 在同一次门禁内提交, 不留半提交快照。
                 val chapters = sessionChaptersLocked(st)
                 if (chapters !== chapterList) {
@@ -1207,7 +1207,7 @@ class VideoPlayViewModelShared(
         }
 
         if (st.book !== lastSessionBook) {
-            progressWriteGate.withStateBlocking {
+            progressWriteGate.withLockBlocking {
                 curBook = mergeSessionBookLocked(st)
             }
             publishAcceptedBookRef()
@@ -1241,10 +1241,10 @@ class VideoPlayViewModelShared(
         var opened = false
         var seekMs = 0L
         var index = 0
-        progressWriteGate.withStateBlocking {
-            if (session !== s || acceptedBookKey != targetKey) return@withStateBlocking
+        progressWriteGate.withLockBlocking {
+            if (session !== s || acceptedBookKey != targetKey) return@withLockBlocking
             val chapters = sessionChaptersLocked(st)
-            if (chapters.isEmpty()) return@withStateBlocking
+            if (chapters.isEmpty()) return@withLockBlocking
             val book = mergeSessionBookLocked(st, current = null)
             curBook = book
             curBookSource = st.source?.copy()
@@ -1555,7 +1555,7 @@ class VideoPlayViewModelShared(
      * 由平台层播放器监听 STATE_READY 回调驱动, 内容解析成功不重置 (见 [retryOnPlayError])。
      */
     fun resetRetryOnPlayError() {
-        progressWriteGate.withStateBlocking {
+        progressWriteGate.withLockBlocking {
             if (_videoUrl.value != null) {
                 pendingSeekMs = null
                 hasRetriedOnError = false
@@ -1627,16 +1627,15 @@ class VideoPlayViewModelShared(
      * @param positionMs 视频位置 (毫秒, 转 Int 写入 durChapterPos; 默认 0 = 章节切换重置)
      */
     private suspend fun saveRead(book: Book, index: Int, positionMs: Long, chapter: BookChapter?) {
-        val snapshot = progressWriteGate.snapshotBlocking {
-            val chapterUrl = activeChapterUrl ?: return@snapshotBlocking null
-            if (chapter?.url != chapterUrl) return@snapshotBlocking null
+        val snapshot = progressWriteGate.withLockBlocking {
+            val chapterUrl = activeChapterUrl ?: return@withLockBlocking null
+            if (chapter?.url != chapterUrl) return@withLockBlocking null
             val currentChapter = chapterList?.firstOrNull { it.url == chapterUrl }
-                ?: return@snapshotBlocking null
-            if (currentChapter.index != index) return@snapshotBlocking null
-            if (_videoUrl.value == null) return@snapshotBlocking null
+                ?: return@withLockBlocking null
+            if (currentChapter.index != index) return@withLockBlocking null
+            if (_videoUrl.value == null) return@withLockBlocking null
             ChapterProgressSnapshot(
                 book = book,
-                durChapterIndex = index,
                 durChapterPos = positionMs.toInt(),
                 chapter = currentChapter,
                 chapterUrl = chapterUrl,
@@ -1707,15 +1706,14 @@ class VideoPlayViewModelShared(
         ReadTimeRecorder.flushAll()
         if (validPosition == null) return
         val (positionMs, durationMs) = validPosition
-        val snapshot = progressWriteGate.snapshotBlocking {
-            val chapterUrl = activeChapterUrl ?: return@snapshotBlocking null
+        val snapshot = progressWriteGate.withLockBlocking {
+            val chapterUrl = activeChapterUrl ?: return@withLockBlocking null
             val index = _curChapterIndex.value
             val chapter = chapterList?.firstOrNull { it.url == chapterUrl }
-                ?: return@snapshotBlocking null
-            if (chapter.index != index) return@snapshotBlocking null
+                ?: return@withLockBlocking null
+            if (chapter.index != index) return@withLockBlocking null
             ChapterProgressSnapshot(
                 book,
-                index,
                 encodedLivePosition(positionMs, durationMs),
                 chapter,
                 chapterUrl,

@@ -11,7 +11,7 @@ import type {
 import type { webReadConfig } from '@/web'
 import { toast } from '@/utils/toast'
 
-const catalogKey = (bookUrl: string, origin?: string) => `${bookUrl}\u0000${origin || ''}`
+export const catalogKey = (bookUrl: string, origin?: string) => `${bookUrl}\u0000${origin || ''}`
 const matchesShelfBook = (
   book: { bookUrl?: string; origin?: string },
   bookUrl: string,

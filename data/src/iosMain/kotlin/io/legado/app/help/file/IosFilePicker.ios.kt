@@ -96,13 +96,10 @@ suspend fun pickDocuments(
         }
         val identifiers = contentTypes.distinct()
         val types = identifiers.mapNotNull { UTType.typeWithIdentifier(it) }.toMutableList()
-        if (types.size < identifiers.size) {
+        if (types.size < identifiers.size || types.isEmpty()) {
             UTType.typeWithIdentifier("public.item")?.let { itemType ->
                 if (types.none { it == itemType }) types += itemType
             }
-        }
-        if (types.isEmpty()) {
-            UTType.typeWithIdentifier("public.item")?.let { types += it }
         }
         val picker = UIDocumentPickerViewController(
             forOpeningContentTypes = types,

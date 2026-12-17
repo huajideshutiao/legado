@@ -119,7 +119,6 @@ fun BookshelfManageScreen(
     RuleManageScaffold(
         items = state.books,
         itemKey = { it.bookUrl },
-        onMove = { _, _ -> },
         listState = listState,
         listModifier = listModifier,
         emptyText = stringResource(Res.string.empty),

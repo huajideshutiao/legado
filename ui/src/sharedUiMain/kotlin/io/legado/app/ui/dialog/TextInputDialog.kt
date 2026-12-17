@@ -2,17 +2,14 @@
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import io.legado.app.ui.compose.component.AlertButton
 import io.legado.app.ui.compose.component.AppAlertDialog
-import io.legado.app.ui.compose.component.AppUnderlineTextField
+import io.legado.app.ui.compose.component.AppTextField
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.cancel
 import legado.ui.generated.resources.ok
@@ -46,7 +43,6 @@ fun TextInputDialog(
     onDismiss: () -> Unit,
 ) {
     var text by remember { mutableStateOf(initialValue) }
-    val focusRequester = remember { FocusRequester() }
     AppAlertDialog(
         onDismissRequest = onDismiss,
         title = title,
@@ -59,12 +55,12 @@ fun TextInputDialog(
     ) {
         // 外围间距由 AppTextField 组件统一 (左右下各 4dp), 调用点不再叠加
         // 多行 (singleLine 默认 false), 对齐原版 DialogEditTextBinding 的 AutoCompleteTextView
-        AppUnderlineTextField(
+        AppTextField(
             value = text,
             onValueChange = { text = it },
             label = hint,
-            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+            modifier = Modifier.fillMaxWidth(),
+            autoFocus = true,
         )
-        LaunchedEffect(Unit) { focusRequester.requestFocus() }
     }
 }

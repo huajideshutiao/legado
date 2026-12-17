@@ -40,7 +40,6 @@ import kotlinx.coroutines.sync.withLock
  */
 data class ChapterProgressSnapshot(
     val book: Book,
-    val durChapterIndex: Int,
     val durChapterPos: Int,
     val chapter: BookChapter?,
     val chapterUrl: String,
@@ -64,14 +63,6 @@ class ChapterProgressWriteGate {
     suspend fun <T> withLock(block: suspend () -> T): T = mutex.withLock { block() }
 
     fun <T> withLockBlocking(block: () -> T): T = lockBlocking(block)
-
-    /** 同 [withLock], 用于本段会改写 owner 选择/内容状态的入口 (语义别名)。 */
-    suspend fun <T> withState(block: suspend () -> T): T = withLock(block)
-
-    fun <T> withStateBlocking(block: () -> T): T = withLockBlocking(block)
-
-    /** 在 gate 内读取状态并固定快照 (之后的落库仍持 [withLock])。 */
-    fun <T> snapshotBlocking(block: () -> T): T = lockBlocking(block)
 
     private fun <T> lockBlocking(block: () -> T): T {
         if (mutex.tryLock()) {
@@ -143,7 +134,7 @@ object ChapterProgressStore {
         chapterUrl: String,
         progress: BookProgress,
         preview: BookSession?,
-    ): AcceptedProgress? = BookSessionStore.withBookUrlLock(key.bookUrl) {
+    ): AcceptedProgress? = BookSessionStore.withCatalogWrite(key.bookUrl) {
         val appDb = AppDbProviders.get()
         var trial = false
         var outcome: AcceptedProgress? = null

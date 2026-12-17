@@ -160,7 +160,6 @@ import { useThrottleFn } from '@vueuse/shared'
 import { isNullOrBlank } from '@/utils/utils'
 import { toast } from '@/utils/toast'
 import { msgbox } from '@/utils/toast'
-import { isNavigationFailure, NavigationFailureType } from 'vue-router'
 import ComicReader from '@/components/ComicReader.vue'
 import AudioReader from '@/components/AudioReader.vue'
 import VideoReader from '@/components/VideoReader.vue'
@@ -188,7 +187,6 @@ const popCataVisible = ref(false)
 const readSettingsVisible = ref(false)
 
 const onSelectCatalogChapter = (index: number) => {
-  if (!canOperateChapter()) return
   popCataVisible.value = false
   void getContent(index)
   void queueProgress()
@@ -290,7 +288,7 @@ watchEffect(() => {
   }
 })
 const loadMore = () => {
-  if (!canOperateChapter() || !chapterData.value.length) return
+  if (!chapterData.value.length) return
   const index = chapterData.value.slice(-1)[0].index
   const nextIndex = index + 1
   if (catalog.value.length - 1 > index && catalog.value[nextIndex]?.url) {
@@ -506,7 +504,7 @@ const getContent = (index: number, reloadChapter = true, chapterPos = 0, refresh
   const chapterUrl = chapterItem.url
   const isCurrentRequest = () =>
     currentGeneration === contentGeneration &&
-    isComponentMounted && !releasedPreview &&
+    isComponentMounted &&
     bookUrl === store.readingBook.bookUrl &&
     (bookOrigin || '') === (store.readingBook.origin || '') &&
     (!reloadChapter || (index === chapterIndex.value && chapterUrl === store.readingBook.chapterUrl))
@@ -542,11 +540,7 @@ const getContent = (index: number, reloadChapter = true, chapterPos = 0, refresh
 }
 
 const reParseCurrentChapter = () => {
-  if (releasedPreview && !leavePromise && !catalogTask) {
-    void loadCatalog()
-    return
-  }
-  if (!canOperateChapter() || !catalog.value.length) return
+  if (!catalog.value.length) return
   const index = resolveCurrentPosition()
   if (index < 0) {
     toast.error('当前章节已从目录中移除，请重新选择章节')
@@ -566,7 +560,6 @@ const toChapterPos = (pos: number) => {
 }
 
 const onAudioProgress = (posSec: number, targetChapterIndex?: number) => {
-  if (!canOperateChapter()) return
   if (typeof targetChapterIndex === 'number' && targetChapterIndex !== activeChapterIndex.value) {
     return
   }
@@ -587,7 +580,6 @@ const saveBookProgressThrottle = useThrottleFn(
 )
 
 const onReadedLengthChange = (index: number, pos: number) => {
-  if (!canOperateChapter()) return
   const chapterUrl = catalog.value[index]?.url
   if (!chapterUrl) return
   saveReadingBookProgressToBrowser(index, pos, chapterUrl)
@@ -606,7 +598,7 @@ const saveReadingBookProgressToBrowser = (index: number, pos: number, chapterUrl
 }
 
 const onVisibilityChange = () => {
-  if (document.visibilityState !== 'hidden' || !canOperateChapter()) return
+  if (document.visibilityState !== 'hidden') return
   if (store.readingBook.isSeachBook === true) {
     void queueProgress()
   } else {
@@ -615,7 +607,6 @@ const onVisibilityChange = () => {
 }
 
 const toNextChapter = () => {
-  if (!canOperateChapter()) return
   const index = resolveCurrentPosition()
   if (index < 0) {
     toast.error('当前章节已从目录中移除，请重新选择章节')
@@ -632,7 +623,6 @@ const toNextChapter = () => {
   }
 }
 const toPreChapter = () => {
-  if (!canOperateChapter()) return
   const index = resolveCurrentPosition()
   if (index < 0) {
     toast.error('当前章节已从目录中移除，请重新选择章节')
@@ -650,7 +640,7 @@ const toPreChapter = () => {
 }
 let canJump = true
 const handleKeyPress = (event: KeyboardEvent) => {
-  if (!canJump || !canOperateChapter()) return
+  if (!canJump) return
   switch (event.key) {
     case 'ArrowLeft':
       event.stopPropagation()
@@ -815,13 +805,9 @@ const loadSourceJsLib = async (originUrl: string) => {
 }
 
 let catalogTask: Promise<void> | null = null
-let leavePromise: Promise<boolean> | null = null
 let progressTask: Promise<boolean> = Promise.resolve(true)
-let releasedPreview: typeof store.readingBook | null = null
-// 守卫等待期间暂停新操作，已发出的有效正文仍可显示。
-const canOperateChapter = () => isComponentMounted && !leavePromise && !releasedPreview
 const queueProgress = (): Promise<boolean> => {
-  if (!canOperateChapter()) return Promise.resolve(true)
+  if (!isComponentMounted) return Promise.resolve(true)
   const task = progressTask.then(() => store.saveBookProgress())
   progressTask = task
   return task
@@ -860,9 +846,7 @@ const openCurrentChapter = () => {
 const loadCatalog = () => {
   const task = store.loadWebCatalog(store.readingBook)
     .then(() => {
-      const restoring = releasedPreview !== null
-      releasedPreview = null
-      if (canOperateChapter() && (!restoring || !currentChapterItem.value)) openCurrentChapter()
+      if (isComponentMounted && !currentChapterItem.value) openCurrentChapter()
     }).catch(error => {
       console.error('[BookChapter] 加载目录失败:', error)
       toast.error(error instanceof Error && error.message ? error.message : '加载目录失败')
@@ -925,9 +909,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   isComponentMounted = false
-  removeAfterEach()
-  removeOnError()
-  if (releasedPreview) store.discardPreview(releasedPreview.bookUrl, releasedPreview.origin)
   jsLibGeneration++
   contentGeneration++
   cleanJsLib()
@@ -942,7 +923,7 @@ const addToBookShelfConfirm = async (): Promise<boolean> => {
   try {
     const preview = book.isSeachBook === true
     let confirmed = false
-    if (preview && !releasedPreview) {
+    if (preview) {
       confirmed = await msgbox.confirm(
         `是否将《${book.name}》放入书架？`,
         '放入书架',
@@ -951,7 +932,6 @@ const addToBookShelfConfirm = async (): Promise<boolean> => {
     }
     await catalogTask
     await progressTask
-    if (releasedPreview) return true
     if (!preview) return !store.bookProgress || store.saveBookProgress()
     if (!confirmed) {
       const resp = await API.deleteBook(book)
@@ -959,7 +939,7 @@ const addToBookShelfConfirm = async (): Promise<boolean> => {
         toast.error(resp.data.errorMsg || '清理临时书籍失败')
         return false
       }
-      releasedPreview = book
+      store.discardPreview(book.bookUrl, book.origin)
       return true
     }
     if (!(await store.saveBookProgress())) {
@@ -981,22 +961,7 @@ const addToBookShelfConfirm = async (): Promise<boolean> => {
   }
 }
 
-onBeforeRouteLeave(() => leavePromise ??= addToBookShelfConfirm())
-
-// 导航失败后仍停留在本页。已释放的试读需重新取目录，其余补开缺少正文的当前章。
-const resumeChapter = async () => {
-  if (!leavePromise) return
-  await leavePromise
-  if (!leavePromise || !isComponentMounted || router.currentRoute.value.path !== '/chapter') return
-  leavePromise = null
-  if (releasedPreview) void loadCatalog()
-  else if (!currentChapterItem.value && store.bookProgress) openCurrentChapter()
-}
-const removeAfterEach = router.afterEach((to, _from, failure) => {
-  if (isNavigationFailure(failure, NavigationFailureType.cancelled)) return
-  if (failure || to.path === '/chapter') void resumeChapter()
-})
-const removeOnError = router.onError(resumeChapter)
+onBeforeRouteLeave(() => addToBookShelfConfirm())
 </script>
 
 <style lang="scss" scoped>

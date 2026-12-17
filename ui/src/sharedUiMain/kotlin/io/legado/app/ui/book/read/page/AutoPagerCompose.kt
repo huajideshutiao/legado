@@ -5,7 +5,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.legado.app.help.config.currentEInkMode
-import io.legado.app.model.PositionOrigin
 import io.legado.app.ui.book.read.ReadBookViewModelShared
 import io.legado.app.ui.book.read.page.delegate.PageDelegateCompose
 import io.legado.app.ui.book.read.page.delegate.ScrollPageDelegateCompose
@@ -221,9 +220,8 @@ class AutoPagerCompose(
         // 避免把未装载的占位页跳过去（对照 app 端 startAutoPage 的装载守卫）
         val cur = viewModel.curTextChapter.value
         if (cur == null || cur.chapterIndex != viewModel.durChapterIndex.value) return true
-        // 自动翻页含跨页/跨章均为程序推进，不带 User 来源也不触发用户接管
-        if (viewModel.nextPage(PositionOrigin.Automatic)) return true
-        if (viewModel.moveToNextChapter(userAction = false)) return true
+        if (viewModel.nextPage()) return true
+        if (viewModel.moveToNextChapter()) return true
         // 全书末尾：复位状态再通知宿主（对照原版 fillPage 返回 false → autoPager.stop()）
         stop()
         onEnd?.invoke()

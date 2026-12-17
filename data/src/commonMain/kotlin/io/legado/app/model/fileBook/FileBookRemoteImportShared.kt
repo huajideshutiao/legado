@@ -231,13 +231,11 @@ object FileBookRemoteImportShared {
             throw NoStackTraceException("该目录没有可导入的内容")
         }
         // 漫画目录没有侧车封面时用排序第一张图当显示封面 (正文里仍是第一页)
-        val metadata = rootChildren.let {
-            RemoteDirMetadata.read(
-                dirRef,
-                firstImageFallback = dirType == LocalMediaDirType.comic,
-                rootChildren = it,
-            )
-        }
+        val metadata = RemoteDirMetadata.read(
+            dirRef,
+            firstImageFallback = dirType == LocalMediaDirType.comic,
+            rootChildren = rootChildren,
+        )
         val book = Book(
             bookUrl = dirRef,
             name = metadata?.name?.takeIf { it.isNotBlank() } ?: displayName,
@@ -258,7 +256,7 @@ object FileBookRemoteImportShared {
         requireNoDuplicateShelfBook(book)
         val coverWritten = metadata?.coverBytes?.let { writeMediaDirCoverBytes(book, it) } == true
         if (!coverWritten && dirType != LocalMediaDirType.comic) {
-            rootChildren.let { MediaDirFileBook.firstImportMediaRef(book, it) }
+            MediaDirFileBook.firstImportMediaRef(book, rootChildren)
                 ?.let { upMediaDirCover(book, it) }
         }
         return importBook(book)
@@ -563,41 +561,34 @@ object FileBookRemoteImportShared {
      * 平台没有取图入口或首文件取不到图时保持默认封面, 不影响导入/刷新。
      */
     fun upMediaDirCover(book: Book, fileRef: String): Boolean {
-        val coverPath = FileBookProviders.get().getCoverPath(book.bookUrl)
-        val destPath = resolveStoredLocalPath(coverPath)
-        return try {
-            val extracted = if (RemoteDirAccess.isRemoteRef(fileRef)) {
-                val webDav = AppWebDavShared.webDavForPath(
-                    fileRef.substring(BookType.webDavTag.length)
-                ) ?: return false
-                val url = webDav.httpUrl ?: return false
-                val headers = mapOf(webDav.authorization.name to webDav.authorization.data)
-                FileBookProviders.get().extractRemoteMediaCover(url, headers, destPath)
-            } else {
-                FileBookProviders.get().extractMediaCover(fileRef, destPath)
-            }
-            if (extracted) book.coverUrl = coverPath
-            extracted
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            false
+        if (RemoteDirAccess.isRemoteRef(fileRef)) {
+            val webDav = AppWebDavShared.webDavForPath(
+                fileRef.substring(BookType.webDavTag.length)
+            ) ?: return false
+            return extractVideoCover(book, webDav)
         }
+        val coverPath = FileBookProviders.get().getCoverPath(book.bookUrl)
+        val extracted = runCatching {
+            FileBookProviders.get().extractMediaCover(fileRef, resolveStoredLocalPath(coverPath))
+        }.getOrDefault(false)
+        if (extracted) book.coverUrl = coverPath
+        return extracted
     }
 
     /**
-     * 远端视频封面: 直链 + 当前凭据走平台媒体取图入口 (首帧, 只读所需片段), 不下载整份文件。
-     * 平台没有远端取图入口时保持无封面, 不影响导入。
+     * 远端媒体封面: 直链 + 当前凭据走平台媒体取图入口 (视频取首帧/目录首文件, 只读所需片段),
+     * 不下载整份文件。平台没有远端取图入口时保持无封面, 不影响导入。
      */
-    private fun extractVideoCover(book: Book, webDav: WebDav) {
+    private fun extractVideoCover(book: Book, webDav: WebDav): Boolean {
         val accessor = FileBookProviders.get()
-        val url = webDav.httpUrl ?: return
+        val url = webDav.httpUrl ?: return false
         val headers = mapOf(webDav.authorization.name to webDav.authorization.data)
         val coverUrl = accessor.getCoverPath(book.bookUrl)
         val extracted = runCatching {
             accessor.extractRemoteMediaCover(url, headers, resolveStoredLocalPath(coverUrl))
         }.getOrDefault(false)
         if (extracted) book.coverUrl = coverUrl
+        return extracted
     }
 
     /**

@@ -16,14 +16,12 @@ import androidx.compose.material.IconButton
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -122,7 +120,6 @@ fun MangaReposDialog(
 
     if (showAddDialog) {
         var urlText by remember { mutableStateOf("") }
-        val focusRequester = remember { FocusRequester() }
         AppAlertDialog(
             onDismissRequest = { showAddDialog = false },
             title = addRepoText,
@@ -133,10 +130,9 @@ fun MangaReposDialog(
                     label = repoUrlText,
                     placeholder = "https://",
                     maxLines = 3,
-                    focusRequester = focusRequester,
+                    autoFocus = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                LaunchedEffect(Unit) { focusRequester.requestFocus() }
             },
             okButton = AlertButton(
                 text = confirmText,

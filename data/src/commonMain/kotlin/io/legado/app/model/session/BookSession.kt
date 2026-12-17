@@ -407,7 +407,7 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
             postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
         }?.await()
         val result = checkNotNull(accepted)
-        return BookSessionState(result.book, result.source, result.chapterList).workingCopy()
+        return result.sessionState().workingCopy()
     }
 
     /** 只改指定元数据，避免保存页面旧快照时覆盖进度、目录和其他编辑。 */

@@ -186,9 +186,9 @@
 <script setup lang="ts">
 defineOptions({ name: 'BookInfo' })
 
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute, onBeforeRouteLeave } from 'vue-router'
-import { useBookStore } from '@/store'
+import { useBookStore, catalogKey } from '@/store'
 import API from '@api'
 import { toast } from '@/utils/toast'
 import { isLegadoUrl } from '@/utils/utils'
@@ -202,21 +202,16 @@ const store = useBookStore()
 const isNight = computed(() => store.isNight)
 
 const book = ref<Book | SeachBook | null>(null)
-const inBookshelf = ref<boolean | null>(null)
 // 目录回执优先，未确认时仅允许用同址同源的正式实体移出书架。
 const formalBook = ref<Book | null>(null)
-let previewReleased = false
-const catalogKey = (bookUrl: string, origin?: string) => `${bookUrl}\u0000${origin || ''}`
 const originOf = (value: Book | SeachBook) => ('origin' in value ? value.origin : '') || 'loc_book'
 const acceptBook = (formal?: Book) => {
   formalBook.value = formal ?? null
-  previewReleased = false
   if (formal) {
     book.value = formal
     store.setDetailBook(formal)
     store.updateShelfBooks(formal, () => formal)
   }
-  inBookshelf.value = Boolean(formal)
 }
 const catalog = computed<BookChapter[]>(() => {
   const current = book.value
@@ -327,7 +322,7 @@ const latestChapterText = computed(() => {
 
 // 当前阅读进度章节
 const durChapterIndex = computed(() => {
-  if (inBookshelf.value === true && book.value && 'durChapterIndex' in book.value) {
+  if (formalBook.value && book.value && 'durChapterIndex' in book.value) {
     return (book.value as Book).durChapterIndex ?? 0
   }
   return 0
@@ -335,7 +330,7 @@ const durChapterIndex = computed(() => {
 
 const durChapterText = computed(() => {
   if (
-    inBookshelf.value === true &&
+    formalBook.value &&
     book.value &&
     'durChapterTitle' in book.value &&
     (book.value as Book).durChapterTitle
@@ -350,7 +345,7 @@ const durChapterText = computed(() => {
 
 const currentCatalogIndex = computed(() => {
   const target = book.value
-  if (inBookshelf.value === false && target) {
+  if (!formalBook.value && target) {
     const reading = store.readingBook
     if (
       reading.isSeachBook === true &&
@@ -424,32 +419,25 @@ const goBack = () => {
 }
 
 // 加载目录
-let unmounted = false
 let previewCleanup: Promise<boolean> | null = null
 let catalogRequest: {
-  key: string
   refresh: boolean
   promise: Promise<BookChapter[] | null>
 } | null = null
 const loadCatalog = (refresh = false): Promise<BookChapter[] | null> => {
   const target = book.value
-  if (!target?.bookUrl || unmounted || previewCleanup) return Promise.resolve(null)
+  if (!target?.bookUrl || previewCleanup) return Promise.resolve(null)
   const bookUrl = target.bookUrl
   const origin = originOf(target)
-  const key = catalogKey(bookUrl, origin)
   const active = catalogRequest
-  if (active && active.key === key && (active.refresh || !refresh)) {
-    return active.promise
-  }
-  const previous = active && active.key === key ? active.promise : null
+  if (active && (active.refresh || !refresh)) return active.promise
+  const previous = active?.promise
   const catalogBook = { ...target, origin }
   const run = (async (): Promise<BookChapter[] | null> => {
     try {
       if (previous) await previous
-      if (unmounted) return null
       const resp = await (refresh ? API.refreshToc(catalogBook) : API.getChapterList(catalogBook))
       const { isSuccess, data, errorMsg, shelfBook } = resp.data
-      if (unmounted) return null
       if (!isSuccess || !Array.isArray(data)) {
         toast.error(errorMsg || (refresh ? '刷新失败' : '加载目录失败'))
         return null
@@ -457,13 +445,12 @@ const loadCatalog = (refresh = false): Promise<BookChapter[] | null> => {
       acceptBook(shelfBook)
       return store.acceptCatalog(bookUrl, origin, data)
     } catch (e: unknown) {
-      if (unmounted) return null
       console.error('[BookInfo] 获取目录异常:', e)
       toast.error(e instanceof Error && e.message ? e.message : (refresh ? '刷新失败' : '加载目录失败'))
       return null
     }
   })()
-  const request = { key, refresh, promise: run }
+  const request = { refresh, promise: run }
   catalogRequest = request
   void run.finally(() => {
     if (catalogRequest === request) {
@@ -472,11 +459,10 @@ const loadCatalog = (refresh = false): Promise<BookChapter[] | null> => {
   })
   return run
 }
-// 导航取消后页面仍在，已释放的试读到下一次阅读或收藏时再取目录。
 const ensureCatalog = async () => {
-  if (previewCleanup || unmounted) return null
+  if (previewCleanup) return null
   if (catalogRequest) return catalogRequest.promise
-  if (!previewReleased && inBookshelf.value !== null && catalog.value.length) return catalog.value
+  if (catalog.value.length) return catalog.value
   return loadCatalog()
 }
 
@@ -489,8 +475,8 @@ const refreshBookInfo = async () => {
   try {
     const data = await loadCatalog(true)
     const current = book.value
-    if (unmounted || !data || !current) return
-    if (!inBookshelf.value && data.length > 0) {
+    if (!data || !current) return
+    if (!formalBook.value && data.length > 0) {
       const lastChap = data[data.length - 1]
       book.value = {
         ...current,
@@ -574,7 +560,7 @@ const toggleShelf = async () => {
   try {
     if (formalBook.value) {
       if (catalogRequest) await catalogRequest.promise
-      if (unmounted || !formalBook.value) return
+      if (!formalBook.value) return
       const removedBook = formalBook.value
       const resp = await API.deleteBook(removedBook)
       if (!resp.data.isSuccess) throw new Error(resp.data.errorMsg || '移出书架失败')
@@ -586,7 +572,7 @@ const toggleShelf = async () => {
       return
     }
     const chapters = await ensureCatalog()
-    if (!chapters || unmounted || inBookshelf.value !== false) return
+    if (!chapters || formalBook.value) return
     const current = book.value
     if (!current) return
     const resp = await API.saveBook({ ...current, isSeachBook: true } as BaseBook)
@@ -628,10 +614,10 @@ const startReading = async (targetIndex?: number) => {
     ? previous.chapterUrl
     : undefined
   const chapters = await ensureCatalog()
-  if (!chapters || unmounted || previewCleanup || previewReleased) return
+  if (!chapters || previewCleanup) return
   const accepted = book.value
-  const formal = inBookshelf.value
-  if (!accepted || formal === null) return
+  const formal = formalBook.value != null
+  if (!accepted) return
 
   const savedIndex = formal ? ((accepted as Book).durChapterIndex ?? 0) : 0
   const savedPos = formal ? Math.abs((accepted as Book).durChapterPos ?? 0) : 0
@@ -692,7 +678,7 @@ const cleanupPreview = (): Promise<boolean> => {
   const cleanup = (async () => {
     const pending = catalogRequest?.promise
     if (pending) await pending
-    if (inBookshelf.value === true || previewReleased) return true
+    if (formalBook.value) return true
     const target = book.value
     if (!target) return true
     try {
@@ -701,7 +687,7 @@ const cleanupPreview = (): Promise<boolean> => {
         toast.error(resp.data.errorMsg || '释放临时预览失败')
         return false
       }
-      previewReleased = true
+      store.discardPreview(target.bookUrl, originOf(target))
       return true
     } catch (e: unknown) {
       console.error('[BookInfo] 释放临时预览失败:', e)
@@ -719,13 +705,6 @@ onBeforeRouteLeave(async to => {
   if (isOperatingShelf.value) return false
   if (to.path !== '/chapter') return cleanupPreview()
   if (previewCleanup && !(await previewCleanup)) return false
-  if (previewReleased) return Boolean(await loadCatalog())
-})
-
-onUnmounted(() => {
-  unmounted = true
-  const target = book.value
-  if (previewReleased && target) store.discardPreview(target.bookUrl, originOf(target))
 })
 
 onMounted(() => {

@@ -219,7 +219,7 @@ class VideoGestureController(
             speedBoosted = false
         }
         when (gestureMode) {
-            VideoGestureMode.PROGRESS -> if (durationMs() > 0L) {
+            VideoGestureMode.PROGRESS -> {
                 seekTo(position)
                 // 仅原在播才续播 (用户拍板 2026-08; 拖动前已暂停则不强制播放)
                 if (wasPlayingAtDown && !isPlaying()) onPlayPause()

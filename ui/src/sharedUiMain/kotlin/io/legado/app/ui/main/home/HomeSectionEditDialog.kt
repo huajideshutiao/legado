@@ -30,8 +30,10 @@ import androidx.compose.ui.unit.sp
 import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.HomeSection
 import io.legado.app.data.entities.PinnedExplore
+import io.legado.app.data.entities.rule.ExploreKind
 import io.legado.app.data.entities.tagFilterSuffix
 import io.legado.app.help.HomeTabHelpShared
 import io.legado.app.help.PinnedExploreHelp
@@ -91,6 +93,30 @@ data class HomeSectionInitialSelection(
     val tagNames: List<String> = emptyList(),
 )
 
+/** 加载主页栏目选择的收藏列表 */
+internal suspend fun loadPinnedExplores(): List<PinnedExplore> =
+    withContext(IoDispatcher) { PinnedExploreHelp.getPinnedExplores() }
+
+/** 按书源地址查询书源 */
+internal suspend fun findBookSource(sourceUrl: String): BookSource? =
+    withContext(IoDispatcher) { AppDbProviders.get().bookSourceDao.getBookSource(sourceUrl) }
+
+/** 加载已启用发现的全部书源分片 */
+internal suspend fun loadEnabledExploreSources(): List<BookSourcePart> =
+    withContext(IoDispatcher) { AppDbProviders.get().bookSourceDao.flowExplore(enabled = true).first() }
+
+/** 解析书源的有效发现分类 (过滤无 url 项); 空结果时 toast [emptyHint] 并返回 null */
+internal suspend fun resolveExploreKinds(source: BookSource, emptyHint: String): List<ExploreKind>? {
+    val kinds = withContext(IoDispatcher) {
+        runCatching { source.exploreKinds() }.getOrDefault(emptyList())
+    }.filter { !it.url.isNullOrBlank() }
+    if (kinds.isEmpty()) {
+        Toasters.get().toast(emptyHint)
+        return null
+    }
+    return kinds
+}
+
 /**
  * 主页展示项新增/编辑对话框，下沉自 app 端同名 DialogFragment (dialog_home_section_edit.xml)。
  * 三级联动：收藏 → 直接落 源+分类；书源 → 清空分类；分类 → 需先选书源。
@@ -145,11 +171,9 @@ fun HomeSectionEditDialog(
 
     // 对照原版 loadData: 拉收藏列表 + 按 sourceUrl 回填已选书源
     LaunchedEffect(editing) {
-        pinnedExplores = withContext(IoDispatcher) { PinnedExploreHelp.getPinnedExplores() }
+        pinnedExplores = loadPinnedExplores()
         editing?.let { section ->
-            selectedSource = withContext(IoDispatcher) {
-                AppDbProviders.get().bookSourceDao.getBookSource(section.sourceUrl)
-            }
+            selectedSource = findBookSource(section.sourceUrl)
         }
     }
 
@@ -249,9 +273,7 @@ fun HomeSectionEditDialog(
     /** 对照 pickSource: 拉启用发现的书源分片列表, 空则 toast */
     fun pickSource() {
         scope.launch {
-            val parts = withContext(IoDispatcher) {
-                AppDbProviders.get().bookSourceDao.flowExplore(enabled = true).first()
-            }
+            val parts = loadEnabledExploreSources()
             if (parts.isEmpty()) {
                 Toasters.get().toast(exploreEmptyText)
                 return@launch
@@ -267,13 +289,7 @@ fun HomeSectionEditDialog(
             return
         }
         scope.launch {
-            val kinds = withContext(IoDispatcher) {
-                runCatching { source.exploreKinds() }.getOrDefault(emptyList())
-            }.filter { !it.url.isNullOrBlank() }
-            if (kinds.isEmpty()) {
-                Toasters.get().toast(noExploreText)
-                return@launch
-            }
+            val kinds = resolveExploreKinds(source, noExploreText) ?: return@launch
             categoryOptions = kinds.map { CategoryLabel(it.title, it.url.orEmpty()) }
         }
     }
@@ -401,9 +417,7 @@ fun HomeSectionEditDialog(
         ) { fav ->
             favoriteOptions = null
             scope.launch {
-                val source = withContext(IoDispatcher) {
-                    AppDbProviders.get().bookSourceDao.getBookSource(fav.sourceUrl)
-                }
+                val source = findBookSource(fav.sourceUrl)
                 if (source == null) {
                     Toasters.get().toast(noExploreText)
                     return@launch
@@ -426,9 +440,7 @@ fun HomeSectionEditDialog(
         ) { part ->
             sourceOptions = null
             scope.launch {
-                val source = withContext(IoDispatcher) {
-                    AppDbProviders.get().bookSourceDao.getBookSource(part.url)
-                } ?: return@launch
+                val source = findBookSource(part.url) ?: return@launch
                 selectedSource = source
                 // 换源后分类必须重选 (对照原版 pickSource 清空 exploreUrl/Name)
                 selectedExploreUrl = null

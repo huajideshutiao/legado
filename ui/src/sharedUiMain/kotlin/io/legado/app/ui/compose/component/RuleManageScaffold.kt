@@ -95,7 +95,7 @@ const val GridIndexHeader: Int = -1
 fun <T> RuleManageScaffold(
     items: List<T>,
     itemKey: (T) -> Any,
-    onMove: (fromIndex: Int, toIndex: Int) -> Unit,
+    onMove: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     titleBar: @Composable () -> Unit = {},
     actionBar: @Composable () -> Unit = {},

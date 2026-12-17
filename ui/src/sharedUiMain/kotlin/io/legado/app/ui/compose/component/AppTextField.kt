@@ -28,6 +28,7 @@ import androidx.compose.material.TextFieldDefaults
 import androidx.compose.material.TextFieldDefaults.indicatorLine
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -53,6 +54,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.takeOrElse
+import io.legado.app.constant.AppLog
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 
@@ -94,7 +96,7 @@ fun AppTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     textStyle: TextStyle = LocalTextStyle.current.copy(fontSize = 16.sp),
-    focusRequester: FocusRequester? = null,
+    autoFocus: Boolean = false,
 ) {
     AppTextFieldVisual(
         state = rememberSyncedTextFieldState(value, onValueChange, StringFieldAdapter),
@@ -116,7 +118,7 @@ fun AppTextField(
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
         textStyle = textStyle,
-        focusRequester = focusRequester,
+        autoFocus = autoFocus,
     )
 }
 
@@ -145,7 +147,7 @@ fun AppTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     textStyle: TextStyle = LocalTextStyle.current.copy(fontSize = 16.sp),
-    focusRequester: FocusRequester? = null,
+    autoFocus: Boolean = false,
 ) {
     AppTextFieldVisual(
         state = state,
@@ -167,7 +169,7 @@ fun AppTextField(
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
         textStyle = textStyle,
-        focusRequester = focusRequester,
+        autoFocus = autoFocus,
     )
 }
 
@@ -196,7 +198,7 @@ fun AppTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     textStyle: TextStyle = LocalTextStyle.current.copy(fontSize = 16.sp),
-    focusRequester: FocusRequester? = null,
+    autoFocus: Boolean = false,
 ) {
     AppTextFieldVisual(
         state = rememberSyncedTextFieldState(value, onValueChange, TextFieldValueFieldAdapter),
@@ -218,7 +220,7 @@ fun AppTextField(
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
         textStyle = textStyle,
-        focusRequester = focusRequester,
+        autoFocus = autoFocus,
     )
 }
 
@@ -248,8 +250,16 @@ private fun AppTextFieldVisual(
     keyboardOptions: KeyboardOptions,
     keyboardActions: KeyboardActions,
     textStyle: TextStyle,
-    focusRequester: FocusRequester?,
+    autoFocus: Boolean,
 ) {
+    val focusRequester = remember { FocusRequester() }
+    if (autoFocus) {
+        LaunchedEffect(Unit) {
+            // 不静默吞: 节点未挂载时 requestFocus 会抛, 吞掉就表现为"自动聚焦偶尔不生效"无法定位
+            runCatching { focusRequester.requestFocus() }
+                .onFailure { AppLog.put("输入框自动聚焦失败", it) }
+        }
+    }
     AppTextFieldImpl(
         modifier = modifier.padding(
             start = DesignTokens.spacingXs,
@@ -284,7 +294,7 @@ private fun AppTextFieldVisual(
             state = state,
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .focusRequester(focusRequester)
                 .singleLineVerticalKeyGuard(singleLine)
                 .indicatorLine(enabled, isError, interactionSource, colors)
                 // 最小高度内容推导 (对齐 CodeTextField): 单行字段贴合内容, 消除 56dp 死区

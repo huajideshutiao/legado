@@ -114,10 +114,4 @@ class ResourceUrlPreloader(private val scope: CoroutineScope) {
     fun cancel() {
         round.cancel()
     }
-
-    /**
-     * 摘除当前预解析轮次并推进槽世代, 返回仅在门外取消被摘旧轮次的闭包。
-     * 摘除动作本身不取消协程, 之后新启动的轮次不受返回闭包影响。
-     */
-    internal fun detach(): () -> Unit = round.detach()
 }

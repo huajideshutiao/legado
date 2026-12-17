@@ -415,8 +415,8 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         if (request == null) {
             ensureRunning()
             val idle = host.controller.playbackState == AudioPlayController.STATE_IDLE
-            val repeated = !idle && gate.withStateBlocking {
-                val current = currentRequest ?: return@withStateBlocking false
+            val repeated = !idle && gate.withLockBlocking {
+                val current = currentRequest ?: return@withLockBlocking false
                 val targetUrl = AudioPlayShared.durPlayUrl
                 targetUrl.isNotEmpty() && current.url == targetUrl &&
                     AudioPlayShared.isCurrentMedia(current) &&
@@ -430,8 +430,8 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
 
     /** 失败资格、会话状态和旧任务在同一次门禁提交；门外只清理已摘取的对象。 */
     internal fun stopFailedPlayback(valid: () -> Boolean): Boolean {
-        val cleanup = gate.withStateBlocking {
-            if (!isRunning || !valid()) return@withStateBlocking null
+        val cleanup = gate.withLockBlocking {
+            if (!isRunning || !valid()) return@withLockBlocking null
             detachFailedPlaybackLocked()
         } ?: return false
         cleanup()
@@ -443,7 +443,6 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         isPaused = true
         ReadTimeRecorder.end(ReadTimeRecorder.Source.AUDIO)
         AudioPlayShared.savePlaybackVariables()
-        val cancelPlay = playSlot.detach()
         val cancelResources = manager.detachFailedPlaybackLocked()
         val retiredId = retireRequestLocked()
         manager.clearPendingSeek()
@@ -451,7 +450,7 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         AudioPlayShared.status = Status.STOP
         postEvent(EventBus.AUDIO_STATE, Status.STOP)
         return {
-            cancelPlay()
+            playSlot.cancel()
             cancelResources()
             if (retiredId != 0L) {
                 host.onRetirePlayback(retiredId)
@@ -463,9 +462,9 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
     /** 清掉当前请求失败起播的直链并请求宿主停止；过期失败不修改现行播放。 */
     internal fun abortPlayback(request: AudioPlayRequest) {
         val cleanup = AudioPlayShared.withBindingLock {
-            val cleanup = gate.withStateBlocking {
+            val cleanup = gate.withLockBlocking {
                 if (!isRunning || currentRequest !== request || !AudioPlayShared.isCurrentMedia(request)) {
-                    return@withStateBlocking null
+                    return@withLockBlocking null
                 }
                 url = ""
                 hasRefreshedOnPlayError = false
@@ -486,7 +485,7 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
     }
 
     /** 先让迟到回调与心跳失去写入资格，再在门外撤平台源。 */
-    private fun retireRequest(): Long = gate.withStateBlocking { retireRequestLocked() }
+    private fun retireRequest(): Long = gate.withLockBlocking { retireRequestLocked() }
 
     private fun retireRequestLocked(): Long {
         val request = currentRequest ?: return 0L
@@ -520,10 +519,10 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
     private suspend fun triggerPlay(resolved: AudioPlayRequest?, onSelected: (AudioPlayRequest) -> Unit) {
         if (resolved == null && !AudioPlayShared.ensurePlaybackBinding()) return
         if (!isRunning || !AudioPlayShared.takePlayback(this)) return
-        val request = gate.withStateBlocking {
+        val request = gate.withLockBlocking {
             val input = resolved ?: AudioPlayShared.playRequest()
-            if (!isRunning || !AudioPlayShared.isCurrentMedia(input)) return@withStateBlocking null
-            if (input.url != AudioPlayShared.durPlayUrl) return@withStateBlocking null
+            if (!isRunning || !AudioPlayShared.isCurrentMedia(input)) return@withLockBlocking null
+            if (input.url != AudioPlayShared.durPlayUrl) return@withLockBlocking null
             input
         } ?: return
         onSelected(request)
@@ -536,11 +535,11 @@ class AudioPlaySession(private val host: AudioPlaySessionHost) :
         host.controller.stopForAttempt(retiredId)
         manager.cancelProgressJob()
         val installed = AudioPlayShared.withBindingLock {
-            gate.withStateBlocking {
+            gate.withLockBlocking {
                 if (!isRunning || !AudioPlayShared.isCurrentMedia(request) ||
                     request.url != AudioPlayShared.durPlayUrl
-                ) return@withStateBlocking false
-                if (!AudioPlayShared.takePlaybackLocked(this)) return@withStateBlocking false
+                ) return@withLockBlocking false
+                if (!AudioPlayShared.takePlaybackLocked(this)) return@withLockBlocking false
                 currentRequest = request
                 isPaused = false
                 position = request.positionMs
