@@ -804,7 +804,7 @@ const loadSourceJsLib = async (originUrl: string) => {
   }
 }
 
-let catalogTask: Promise<void> | null = null
+let catalogTask: Promise<unknown> | null = null
 let progressTask: Promise<boolean> = Promise.resolve(true)
 const queueProgress = (): Promise<boolean> => {
   if (!isComponentMounted) return Promise.resolve(true)

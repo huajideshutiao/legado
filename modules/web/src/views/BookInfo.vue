@@ -575,7 +575,7 @@ const toggleShelf = async () => {
     if (!chapters || formalBook.value) return
     const current = book.value
     if (!current) return
-    const resp = await API.saveBook({ ...current, isSeachBook: true } as BaseBook)
+    const resp = await API.saveBook({ ...current, isSeachBook: true } as unknown as BaseBook)
     if (!resp.data.isSuccess) throw new Error(resp.data.errorMsg || '放入书架失败')
     const savedBook = resp.data.shelfBook
     if (!savedBook) throw new Error('未获取到正式书籍信息')
@@ -682,7 +682,7 @@ const cleanupPreview = (): Promise<boolean> => {
     const target = book.value
     if (!target) return true
     try {
-      const resp = await API.deleteBook({ ...target, isSeachBook: true } as BaseBook)
+      const resp = await API.deleteBook({ ...target, isSeachBook: true } as unknown as BaseBook)
       if (!resp.data.isSuccess) {
         toast.error(resp.data.errorMsg || '释放临时预览失败')
         return false
