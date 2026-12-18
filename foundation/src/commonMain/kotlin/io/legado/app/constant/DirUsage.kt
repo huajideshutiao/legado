@@ -1,5 +1,7 @@
 package io.legado.app.constant
 
+import kotlinx.serialization.Serializable
+
 /**
  * 用户选目录时的用途。
  *
@@ -10,6 +12,7 @@ package io.legado.app.constant
  * 安卓的系统权限按树 URI 授予、本身没有用途维度, 由应用侧按用途登记选定目录 (AndroidDirAuthorizations)
  * 并在本地书文件访问前校验归属; 桌面为普通文件路径、选定目录不产生系统授权, 无此维度。
  */
+@Serializable
 enum class DirUsage {
     /** 书籍目录 / 书籍保存位置 / 导入根目录: 本地书文件、备份 zip、导出书籍与日志的读写。 */
     BookTree,
