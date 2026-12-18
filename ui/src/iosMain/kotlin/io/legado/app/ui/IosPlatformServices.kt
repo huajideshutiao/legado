@@ -389,7 +389,7 @@ private object IosWindowController : WindowController {
             OrientationPolicy.Sensor -> appSupportedOrientationMask()
             OrientationPolicy.ReversePortrait -> UIInterfaceOrientationMaskPortraitUpsideDown
         }
-        requestSceneOrientation(mask, "阅读页方向")
+        requestSceneOrientation(mask, "窗口方向")
     }
 
     override fun setSystemBars(policy: SystemBarsPolicy) {

@@ -11,7 +11,7 @@ language = Objective-C
 // 本端最低支持 iOS 14, 而方向偏好对象与请求方法都从 iOS 16 起才有, 故不能留在 Kotlin 里。
 //
 // clang 按 API_AVAILABLE 把该类的引用做成弱引用, @available 在运行时挡住旧系统;
-// 旧系统上返回 NO (未发起请求), 由调用方落日志。
+// 旧系统上返回 NO (未发起请求)。
 static inline BOOL lg_request_scene_orientation(
     UIWindowScene * _Nonnull scene,
     UIInterfaceOrientationMask orientations,

@@ -86,6 +86,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import platform.Foundation.NSBundle
 import platform.Foundation.NSDate
+import platform.Foundation.NSProcessInfo
 import platform.Foundation.NSURL
 import platform.AVKit.AVPictureInPictureController
 import platform.Foundation.dateWithTimeIntervalSince1970
@@ -624,6 +625,12 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
 
     override fun getAppVersionName(): String? =
         NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String
+
+    // iOS 16 起才有 requestSceneOrientation 使用的 scene geometry 方向请求通道;
+    // iPad 多任务方向由系统控制, 不接受应用方向设置, 不展示无效方向选项
+    override fun hasScreenOrientation(): Boolean =
+        NSProcessInfo.processInfo.operatingSystemVersion.useContents { majorVersion >= 16 } &&
+            !isTablet()
 
     // 当前是否横屏: UIScreen.bounds 随界面方向变化 (nativeBounds 恒竖屏基准, 不能用)
     override fun isLandscape(): Boolean =

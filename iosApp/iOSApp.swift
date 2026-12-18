@@ -205,8 +205,8 @@ private enum ShortcutIngress {
     }
 }
 
-/// UIWindowSceneDelegate 适配器: 只补 SwiftUI 生命周期没有等价入口的两件事
-/// (主屏快捷项 + 场景 URL 投递), 场景本体仍由 SwiftUI 托管。
+/// UIWindowSceneDelegate 适配器: 补 SwiftUI 生命周期没有等价入口的场景能力
+/// (主屏快捷项、场景 URL 投递与 iOS 27+ 场景方向集合), 场景本体仍由 SwiftUI 托管。
 /// 由 [AppDelegate.application(_:configurationForConnecting:options:)] 关联。
 final class LegadoSceneDelegate: NSObject, UIWindowSceneDelegate {
 
@@ -239,6 +239,19 @@ final class LegadoSceneDelegate: NSObject, UIWindowSceneDelegate {
             ExternalUriIngress.handle(context.url)
         }
     }
+
+    /// iOS 27+ 场景方向集合: iPad 与 Info.plist 一致返回全方向; iPhone 读取 AppDelegate
+    /// 共用的动态 mask, 未收到策略前回落默认 iPhone 方向。
+    @available(iOS 27.0, *)
+    @objc(supportedInterfaceOrientationsForWindowScene:)
+    func supportedInterfaceOrientations(
+        for windowScene: UIWindowScene
+    ) -> UIInterfaceOrientationMask {
+        if windowScene.traitCollection.userInterfaceIdiom == .pad {
+            return .all
+        }
+        return AppDelegate.orientationMask ?? .allButUpsideDown
+    }
 }
 
 /// UIApplicationDelegate 适配器。
@@ -248,11 +261,30 @@ final class LegadoSceneDelegate: NSObject, UIWindowSceneDelegate {
 ///
 /// 本类**不**实现 `UNUserNotificationCenterDelegate`: 通知点击回调完整归 Kotlin
 /// (`IosNotificationDelegate`), Swift 侧只负责在对的时机把它装上 (见下)。
+/// iPhone + iOS 16+ 经 `application(_:supportedInterfaceOrientationsFor:)` 持续采用 Kotlin
+/// 方向策略; iOS 27+ 同时由 `LegadoSceneDelegate.supportedInterfaceOrientations(for:)`
+/// 按场景返回同一口径。iPad 多任务与 iOS 14/15 返回默认方向。
 class AppDelegate: NSObject, UIApplicationDelegate {
+    private static let supportedOrientationsNotification =
+        Notification.Name("legado.supportedInterfaceOrientations")
+    private static let orientationMaskKey = "mask"
+
+    /// iPhone + iOS 16+ 当前约束 mask; iPad 与 iOS 14/15 不保存/不应用。
+    /// iOS 27+ 场景回调读取同一份, 不另存副本。
+    fileprivate static var orientationMask: UIInterfaceOrientationMask?
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        // 观察者随 AppDelegate 存活, 须早于 SwiftUI/Compose 内容创建; 通知由 Kotlin 保证在
+        // 主线程发出 (后台调用切主线程), selector 观察者同步执行, mask 更新先于几何请求。
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applySupportedInterfaceOrientations(_:)),
+            name: Self.supportedOrientationsNotification,
+            object: nil
+        )
         // commonMain 业务 provider 注册 (数据库/prefs/HTTP/JS 引擎等) + 缓存书籍后台续跑
         // 注册 (退后台收尾窗口 + BGProcessingTask 链式续约, 见 core iosMain
         // help/service/IosBackgroundTasks.kt), 进程级一次。对照 Android App.onCreate /
@@ -266,6 +298,19 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         // MainViewController() 里那次同槽位重复赋值是保底, 无副作用。
         IosPlatformServicesKt.installIosNotificationDelegate()
         return true
+    }
+
+    /// 应用级方向集合: iPhone + iOS 16+ 返回 Kotlin 下发的当前约束; iPad 多任务返回与
+    /// Info.plist 一致的全方向, iOS 14/15 返回默认 iPhone 方向。系统再与根控制器取交集。
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        if #available(iOS 16.0, *), UIDevice.current.userInterfaceIdiom != .pad,
+           let mask = Self.orientationMask {
+            return mask
+        }
+        return UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown
     }
 
     /// 关联 [LegadoSceneDelegate]: 只填 `delegateClass` (不填 sceneClass/storyboard),
@@ -292,6 +337,28 @@ class AppDelegate: NSObject, UIApplicationDelegate {
             ShortcutIngress.handle(shortcutItem, coldStart: true)
         }
         return configuration
+    }
+
+    /// Kotlin 方向通知 (主线程同步到达): 仅 iPhone + iOS 16+ 更新 mask 并刷新当前场景
+    /// 根控制器; iPad 多任务不保存动态 mask, iOS 14/15 直接忽略。
+    @objc private func applySupportedInterfaceOrientations(_ note: Notification) {
+        if #available(iOS 16.0, *) {
+            guard UIDevice.current.userInterfaceIdiom != .pad else { return }
+            guard let number = note.userInfo?[Self.orientationMaskKey] as? NSNumber else {
+                return
+            }
+            let next = UIInterfaceOrientationMask(rawValue: number.uintValue)
+            // 与 Info.plist 中 iPhone 声明集合取交集, 保证 supportedInterfaceOrientations 交集非空
+            let effective = next.intersection(.allButUpsideDown)
+            guard !effective.isEmpty else { return }
+            if Self.orientationMask == effective { return }
+            Self.orientationMask = effective
+            for case let windowScene as UIWindowScene in UIApplication.shared.connectedScenes {
+                for window in windowScene.windows {
+                    window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                }
+            }
+        }
     }
 }
 

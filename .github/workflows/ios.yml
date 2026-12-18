@@ -35,7 +35,8 @@ permissions:
 
 jobs:
   ios:
-    runs-on: macos-latest
+    # 采用已 GA 的 xcode-27 runner (默认 Xcode 27.1 + iOS 27.1 SDK) 以提供 iOS 27 SDK
+    runs-on: xcode-27
     permissions:
       contents: read
     steps:
