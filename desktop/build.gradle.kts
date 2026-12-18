@@ -387,21 +387,6 @@ tasks.matching { it.name == "createRuntimeImage" }.configureEach {
     // -Xshare:auto 全程空转 —— 注释里宣称的“启动期类加载时间降 20~40%”从未落地。
     // 代价: 产物 runtime 多 3 个 launcher —— 实测 java.exe 50296 + javaw.exe 50296 +
     // keytool.exe 24696 = 125,288B (0.12MB, 不是此前注释写的"量级 MB", 那数字夸大约 10 倍)。
-    // 刻意不用上方 compressionLevel 的 runCatching 静默降级: 拿不到这个属性 = CDS 又会静默失效,
-    // 必须当场构建失败。
-    run {
-        val getter = javaClass.methods.firstOrNull { it.name.startsWith("getStripNativeCommands") }
-            ?: error(
-                "AbstractJLinkTask.stripNativeCommands 不存在 (插件版本差异): CDS 归档将无法生成, " +
-                    "请同步更新本配置, 不得静默跳过"
-            )
-        @Suppress("UNCHECKED_CAST") // 同 compressionLevel: 运行期擦除后 cast 为 Property<Any>
-        val stripProp = getter.invoke(this) as Property<Any>
-        stripProp.set(false)
-        logger.lifecycle(
-            "[legado-desktop] jlink --strip-native-commands=false 已启用 (为 CDS 归档保留 bin/java)"
-        )
-    }
 }
 
 // KP6: 把 legado_quickjs native 库纳入 jpackage 产物 (便携版 / MSI 安装版)
@@ -1068,6 +1053,26 @@ afterEvaluate {
 // 本机实测: java -Xshare:dump 产出 runtime/bin/server/{classes.jsa, classes_nocoops.jsa},
 // 且 -Xlog:cds 确认“Opened archive ...”; java -version 中位耗时 218ms → 193ms (-Xshare:auto)。
 val cdsRuntimeImageDir = layout.buildDirectory.dir("compose/tmp/main/runtime").get().asFile
+
+// 【CMP 1.13 起 strip 设置必须放 afterEvaluate】(2026-12-18 实测): 插件 configurePackagingTasks
+// 在注册 createRuntimeImage 时会按 aot.mode 主动 set(stripNativeCommands), 覆盖 configureEach
+// 里的 set(false) —— 旧位置虽打印"已启用", 实际 jlink args 仍带 --strip-native-commands,
+// runtime/bin 没有 java.exe, CDS dump 必失败。afterEvaluate 在插件配置之后执行, 用 named
+// 追加配置 action 才能真正覆盖; 拿不到属性仍当场失败, 不静默降级。
+afterEvaluate {
+    tasks.named("createRuntimeImage") {
+        val getter = javaClass.methods.firstOrNull { it.name.startsWith("getStripNativeCommands") }
+            ?: error(
+                "AbstractJLinkTask.stripNativeCommands 不存在 (插件版本差异): CDS 归档将无法生成, " +
+                    "请同步更新本配置, 不得静默跳过"
+            )
+        @Suppress("UNCHECKED_CAST") // internal 属性 getter 擦除后 cast 为 Property<Any>
+        (getter.invoke(this) as Property<Any>).set(false)
+        logger.lifecycle(
+            "[legado-desktop] jlink --strip-native-commands=false 已启用 (为 CDS 归档保留 bin/java)"
+        )
+    }
+}
 
 val dumpCdsArchive = tasks.register("dumpCdsArchive") {
     group = "compose desktop distribution"
