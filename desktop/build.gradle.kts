@@ -809,7 +809,7 @@ compose.desktop {
         // 上根本不存在, 无意义。
         // native 库加载改走: appResourcesRootDir 纳入产物 + Main.kt 设
         // legado.quickjs.lib 系统属性 + Platform.kt 候选1 System.load 加载。
-        // 开发期 :desktop:run 通过 legado.quickjs.lib 指向按 os-arch 分层的 native 输出。
+        // 开发期 :desktop:run 由 Main.kt 从 resources.dir 定位, 无 dll 时回落 Platform.kt 候选3 找构建产物。
         jvmArgs += listOf(
             // 堆上限护栏: Xmx 只是上限不预占, 零常驻代价, 作用是防止长时运行堆无界膨胀
             "-Xmx768m",
@@ -998,15 +998,6 @@ afterEvaluate {
         // 开发期 run 注入 debug 标志: 让 shared printStackTraceOnDebug 对齐 Android 的
         // BuildConfig.DEBUG 语义 (仅开发打栈); 打包产物不带该属性 = 静默
         if (this is JavaExec) {
-            val quickjsLibraryName = when {
-                OperatingSystem.current().isWindows -> "legado_quickjs.dll"
-                OperatingSystem.current().isMacOsX -> "liblegado_quickjs.dylib"
-                else -> "liblegado_quickjs.so"
-            }
-            systemProperty(
-                "legado.quickjs.lib",
-                quickjsNativeDir.resolve(quickjsLibraryName).absolutePath
-            )
             systemProperty("legado.debug", "true")
             // AppLog 的 write/debugPrint 走 desktopDebug 门控 (registerDesktopAppLogHost),
             // 开发期 run 一并打开, 否则 shared/desktop 的 AppLog.put 全部静默 (排查时误判"无异常")

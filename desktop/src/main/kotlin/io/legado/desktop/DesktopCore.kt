@@ -168,12 +168,6 @@ object DesktopCore {
         // 2. native 库定位: 有文件即设属性, 让 quickjs 模块 Platform.kt 候选1 System.load 加载
         if (quickjsLibFile != null && quickjsLibFile.isFile) {
             System.setProperty("legado.quickjs.lib", quickjsLibFile.absolutePath)
-            AppLog.put("quickjs native 库已定位: ${quickjsLibFile.absolutePath}", tag = TAG)
-        } else {
-            AppLog.put(
-                "quickjs native 库未定位 (${quickjsLibFile ?: "未提供"}), 回落 Platform.kt 候选路径",
-                tag = TAG,
-            )
         }
     }
 
