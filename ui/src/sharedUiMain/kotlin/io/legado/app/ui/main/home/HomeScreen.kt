@@ -1,7 +1,7 @@
 package io.legado.app.ui.main.home
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -167,6 +167,8 @@ interface HomeUiActions {
     fun openManageSection()
     /** 打开"分组管理"对话框 */
     fun openManageTab()
+    /** 长按 tab 打开该分组的编辑对话框 (重命名/删除) */
+    fun openEditTab(title: String)
     /** 下拉刷新该 tab */
     fun refreshTab(tabTitle: String)
     /** 触底加载更多 (对照原 onScrolled 距末 4 项) */
@@ -320,6 +322,7 @@ private fun HomeTopBar(
                         title = tabs[index].title,
                         selected = index == selected,
                         onClick = { onSelectTab(index) },
+                        onLongClick = { actions.openEditTab(tabs[index].title) },
                     )
                 }
             } else {
@@ -372,13 +375,13 @@ private fun HomeTopBar(
 }
 
 @Composable
-private fun HomeTabItem(title: String, selected: Boolean, onClick: () -> Unit) {
+private fun HomeTabItem(title: String, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val colors = AppTheme.colors
     Box(
         Modifier
             // 48dp 对照原版 TabLayout 默认高 (DEFAULT_HEIGHT), 8dp 对照 tabPaddingStart/End
             .heightIn(min = DesignTokens.viewHeightXl)
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = DesignTokens.spacingDefault),
         contentAlignment = Alignment.Center,
     ) {

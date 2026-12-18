@@ -68,6 +68,10 @@ class HomeScreenModel : ScreenModel, HomeUiActions {
     private val _manageTab = MutableStateFlow(false)
     val manageTab: StateFlow<Boolean> = _manageTab.asStateFlow()
 
+    /** 长按 tab 编辑的目标分组标题 (非 null 即显示); 由 MainRoute 弹 shared 对话框 */
+    private val _editTab = MutableStateFlow<String?>(null)
+    val editTab: StateFlow<String?> = _editTab.asStateFlow()
+
     init {
         observeViewModelShared()
         observeHomeEvents()
@@ -256,6 +260,11 @@ class HomeScreenModel : ScreenModel, HomeUiActions {
         _manageTab.value = true
     }
 
+    /** 长按 tab: 打开该分组的编辑对话框 (重命名/删除) */
+    override fun openEditTab(title: String) {
+        _editTab.value = title
+    }
+
     /** 关闭"添加栏目"流程对话框 */
     fun closeAddSection() {
         _addSectionOf.value = null
@@ -269,6 +278,11 @@ class HomeScreenModel : ScreenModel, HomeUiActions {
     /** 关闭"分组管理"对话框 */
     fun closeManageTab() {
         _manageTab.value = false
+    }
+
+    /** 关闭长按编辑对话框 */
+    fun closeEditTab() {
+        _editTab.value = null
     }
 
     /** 下拉刷新该 tab (对照 HomeTabState.refreshTab) */

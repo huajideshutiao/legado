@@ -110,6 +110,7 @@ import io.legado.app.ui.main.home.HomeScreen
 import io.legado.app.ui.main.home.HomeScreenModel
 import io.legado.app.ui.main.home.HomeSectionAddDialog
 import io.legado.app.ui.main.home.HomeSectionManageDialog
+import io.legado.app.ui.main.home.HomeTabEditDialog
 import io.legado.app.ui.main.home.HomeTabManageDialog
 import io.legado.app.ui.main.home.SectionCoverRow
 import io.legado.app.ui.main.home.SectionTitleRow
@@ -477,6 +478,7 @@ private fun HomeTabContent(
     val addSectionOf by screenModel.addSectionOf.collectAsState()
     val manageSectionOf by screenModel.manageSectionOf.collectAsState()
     val manageTab by screenModel.manageTab.collectAsState()
+    val editTab by screenModel.editTab.collectAsState()
 
     // 对照 HomeTabFragment.sectionCallback.onBookClick 的分流
     // sharedToken: 被点封面自签的页转场配对 token (只有进详情/音频页时才交给导航)
@@ -562,6 +564,13 @@ private fun HomeTabContent(
     // 顶栏"分组管理" (对照 main_home 菜单 menu_manage_tab)
     if (manageTab) {
         HomeTabManageDialog(onDismiss = { screenModel.closeManageTab() })
+    }
+    // 长按分组 tab → 编辑该分组 (重命名/删除)
+    editTab?.let { tabTitle ->
+        HomeTabEditDialog(
+            oldTitle = tabTitle,
+            onDismiss = { screenModel.closeEditTab() },
+        )
     }
 }
 
