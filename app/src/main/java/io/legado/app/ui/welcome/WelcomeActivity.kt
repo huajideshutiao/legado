@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.base.BaseComposeActivity
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.Theme
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ThemeConfig
@@ -47,6 +48,7 @@ import io.legado.app.utils.edgeToEdge
 import io.legado.app.utils.realScreenSize
 import io.legado.app.utils.setStatusBarColorAuto
 import io.legado.app.utils.startActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -148,7 +150,7 @@ open class WelcomeActivity : BaseComposeActivity() {
     }
 
     override fun upBackgroundImage() {
-        kotlin.runCatching {
+        try {
             // pref 存原图裸文件名引用 (<字节数>.<ext>), 解析为绝对路径 (旧数据绝对路径兼容)
             val path = resolveImagePath(when (ThemeConfig.getTheme()) {
                 Theme.Dark -> AppConfig.welcomeImageDark
@@ -173,6 +175,10 @@ open class WelcomeActivity : BaseComposeActivity() {
                 }
                 return
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("欢迎页背景图加载失败", e)
         }
     }
 

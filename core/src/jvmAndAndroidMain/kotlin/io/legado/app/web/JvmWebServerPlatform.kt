@@ -3,6 +3,7 @@ package io.legado.app.web
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.utils.NetworkUtils
+import io.legado.app.utils.ignoreError
 import io.legado.app.web.WebServerPlatform
 import java.io.IOException
 
@@ -49,8 +50,8 @@ abstract class JvmWebServerPlatform : WebServerPlatform {
             // 对齐 app 端 upWebServer catch(IOException): 异常信息回传给平台壳 toast
             AppLog.put("startServers failed: ${e.localizedMessage}", e)
             // 清理半启动状态
-            runCatching { httpServer.stop() }
-            runCatching { webSocketServer.stop() }
+            ignoreError { httpServer.stop() }
+            ignoreError { webSocketServer.stop() }
             this.httpServer = null
             this.webSocketServer = null
             WebServerStartResult(errorMsg = e.localizedMessage ?: "")

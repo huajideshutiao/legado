@@ -19,6 +19,7 @@ import io.legado.app.ui.book.read.page.ReaderBackgroundImageCache.version
 import io.legado.app.utils.systemCurrentTimeMillis
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -87,7 +88,7 @@ object ReaderBackgroundImageCache {
                     while (bitmaps.size > MAX_ENTRIES) {
                         bitmaps.entries.iterator().apply {
                             if (hasNext()) {
-                                next()
+                                next().let { }
                                 remove()
                             }
                         }
@@ -97,12 +98,16 @@ object ReaderBackgroundImageCache {
                     // 代表色写回 (对照原版 getRepresentativeColor + 各通道 +3 钳制), 并刷新一次样式:
                     // (菜单顶/底栏取色增强 2026-08-06 已移除, 控制层回落主题色)
                     // 仅当该源仍是当前生效背景时才写回, 避免快速切换时旧图覆盖新配置。
-                    runCatching {
+                    try {
                         val cfg = ReadBookConfigProviders.get().config
                         if (source == cfg.curBgImageSource()) {
                             cfg.bgMeanColor = bitmap.regionMeanColor(0.8f, 1f)
                             ReadBookEvents.postConfig(ReadConfigChange.BG)
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        AppLog.put("阅读背景取色失败 $source\n${e.message}", e)
                     }
                 }
                 // 即使失败也刷新一次，让 Canvas 从 loading 状态转为稳定的底色占位。

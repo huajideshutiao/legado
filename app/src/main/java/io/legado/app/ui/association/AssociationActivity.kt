@@ -27,7 +27,10 @@ import io.legado.app.ui.file.registerHandleFile
 import io.legado.app.ui.root.PlatformCapabilities
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.widget.dialog.WaitDialog
+import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.startActivity
+import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
 
 /**
  * legado:// / yuedu:// deep link + 文件关联透明壳 Activity (对照 master AssociationActivity):
@@ -65,22 +68,32 @@ class AssociationActivity : BaseComposeActivity(theme = Theme.Transparent, image
                 override fun exitApplication() = finish()
 
                 override fun openExternalUrl(url: String) {
-                    runCatching {
+                    try {
                         startActivity(
                             Intent(Intent.ACTION_VIEW, url.toUri()).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                         )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        this@AssociationActivity.toastOnUi(e.localizedMessage ?: "open url error")
+                        e.printOnDebug()
                     }
                 }
 
                 override fun shareText(text: String) {
-                    runCatching {
+                    try {
                         val intent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, text)
                         }
                         startActivity(Intent.createChooser(intent, null))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        this@AssociationActivity.toastOnUi(e.localizedMessage ?: "share error")
+                        e.printOnDebug()
                     }
                 }
             }
@@ -118,18 +131,23 @@ class AssociationActivity : BaseComposeActivity(theme = Theme.Transparent, image
 
             override fun openExternalUrl(url: String) {
                 val context = LifecycleHelp.currentActivity ?: return
-                runCatching {
+                try {
                     context.startActivity(
                         Intent(Intent.ACTION_VIEW, url.toUri()).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                     )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    context.toastOnUi(e.localizedMessage ?: "open url error")
+                    e.printOnDebug()
                 }
             }
 
             override fun shareText(text: String) {
                 val context = LifecycleHelp.currentActivity ?: return
-                runCatching {
+                try {
                     context.startActivity(
                         Intent.createChooser(
                             Intent(Intent.ACTION_SEND).apply {
@@ -139,6 +157,11 @@ class AssociationActivity : BaseComposeActivity(theme = Theme.Transparent, image
                             null
                         )
                     )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    context.toastOnUi(e.localizedMessage ?: "share error")
+                    e.printOnDebug()
                 }
             }
         }

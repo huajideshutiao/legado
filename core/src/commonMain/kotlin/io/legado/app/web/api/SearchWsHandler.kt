@@ -1,5 +1,6 @@
 package io.legado.app.web.api
 
+import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
@@ -12,6 +13,7 @@ import io.legado.app.utils.isJson
 import io.legado.app.utils.toJson
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -56,7 +58,7 @@ class SearchWsHandler(
     }
 
     private suspend fun handleMessage(text: String) {
-        kotlin.runCatching {
+        try {
             if (!text.isJson()) {
                 markClosing()
                 session.send("数据必须为Json格式")
@@ -93,6 +95,10 @@ class SearchWsHandler(
                 searchModel.cancelSearch()
                 searchModel.search(round)
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("搜索WS消息处理失败: ${e.message}", e)
         }
     }
 

@@ -31,6 +31,7 @@ import androidx.compose.ui.window.rememberWindowState
 import com.sun.jna.Platform
 import io.legado.app.api.controller.ImageControllerProviders
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.LocalReadConfigProviders
 import io.legado.app.help.config.PreferenceProviders
@@ -160,6 +161,7 @@ import io.legado.desktop.ui.tray.DesktopMediaTray
 import io.legado.desktop.ui.tray.DesktopTaskbarMedia
 import io.legado.desktop.ui.tray.DesktopTrayTaskNotifications
 import io.legado.desktop.ui.tray.ReadAloudTrayBinding
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
@@ -232,11 +234,15 @@ fun main(args: Array<String>) {
     // MPV_ERROR_LOADING_FAILED), 拿不到 mpv 自己那行原因 (HTTP 状态 / Failed to recognize
     // file format / 解码器缺失)。sink 汇总 mpv 事件、JNI 层与 mediamp Kotlin 三处日志,
     // 只收 error 级 (mpv 的级数越小越严重), 免得把 verbose 灌进日志界面。
-    runCatching {
+    try {
         MPVHandle.setLogHandler { msg ->
             if (msg.isError) AppLog.put("mpv: $msg")
         }
-    }.onFailure { AppLog.put("mpv 日志接入失败: ${it.message}", it) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        AppLog.put("mpv 日志接入失败: ${e.message}", e)
+    }
     // 重启场景: 先等旧进程退出 (旧进程退出时 shutdown hook 才释放单实例锁),
     // 避免新进程把启动参数转发给正在退出的旧进程后自杀 (表现为“应用直接消失”)
     val effectiveArgs = waitForOldProcessIfRestart(args)
@@ -254,8 +260,13 @@ fun main(args: Array<String>) {
     //   2) AWT 字体环境 —— 首次枚举系统字体只在主线程发生时会压在闪屏构造与首帧排版前面。
     DesktopCore.warmUpNativeDependencies()
     Thread({
-        runCatching { probeSystemNightMode() }
-            .onFailure { AppLog.put("系统深色模式预热失败 (不影响功能, 阶段0 会再读一次)", it) }
+        try {
+            probeSystemNightMode()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("系统深色模式预热失败 (不影响功能, 阶段0 会再读一次)", e)
+        }
     }, "jna-warm").apply {
         isDaemon = true
         start()
@@ -266,7 +277,7 @@ fun main(args: Array<String>) {
     // SingleInstanceGuard.awaitPrimaryDecision() 之后 (那里才是"本进程就是首实例"的确切点)。
     // macOS: legado:// 经 Apple Event (OpenURIHandler) 送达而非 argv, 注册 handler 承接;
     // Windows/Linux 的 Desktop.Action.APP_OPEN_URI isSupported=false, 静默跳过
-    runCatching {
+    ignoreError {
         if (Desktop.isDesktopSupported() &&
             Desktop.getDesktop().isSupported(Desktop.Action.APP_OPEN_URI)
         ) {
@@ -277,7 +288,7 @@ fun main(args: Array<String>) {
     }
     // macOS: 关联文件同样经 Apple Event (OpenFilesHandler) 送达; Windows/Linux 走 argv,
     // APP_OPEN_FILE isSupported=false 静默跳过
-    runCatching {
+    ignoreError {
         if (Desktop.isDesktopSupported() &&
             Desktop.getDesktop().isSupported(Desktop.Action.APP_OPEN_FILE)
         ) {
@@ -468,8 +479,13 @@ private fun runDesktopApp() = application {
         // getString 路径里没有 withContext(Main), 不会构成"后台持 lazy 锁等 EDT + EDT 等锁"。
         // 起在 applyDesktopLanguagePref (阶段0 已跑完) 之后: 预热与最终语言一致, 不会白跑一份错 locale。
         Thread({
-            runCatching { syncGetString("app_name") }
-                .onFailure { AppLog.put("预热 app_name 失败", it) }
+            try {
+                syncGetString("app_name")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("预热 app_name 失败", e)
+            }
         }, "string-res-warm").apply {
             isDaemon = true
             start()
@@ -520,21 +536,33 @@ private fun runDesktopApp() = application {
                 // 结束应用必定走到: 重入闸门已置位, 这里任一步抛错都会让进程再也退不掉
                 // (之后关闭按钮与托盘"退出"全成空操作, 只能靠任务管理器杀), 故用 finally 兜底
                 try {
-                    runCatching { DesktopReadAloudHost.stop() }
+                    ignoreError { DesktopReadAloudHost.stop() }
                     // 只在会话真在跑时才停: 未注册实现时 get() 会直接报错, 不能靠异常当分支
                     if (AudioPlayCommanders.getOrNull()?.isServiceRunning == true) {
                         AudioPlayShared.stop()
                     }
                     // 托盘先停止、随后退出时，也要等同一笔最终保存。
                     AudioPlayShared.saveReadAwait()
-                    runCatching { ActiveReadBookRegistry.current?.saveReadAwait() }
+                    try {
+                        ActiveReadBookRegistry.current?.saveReadAwait()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        AppLog.put("退出前保存阅读进度失败", e)
+                    }
                     // 缓存下载 / 书源校验 / 导出先停再退: 进程在导出写到一半时结束会留下半截文件
-                    runCatching { DesktopPlatformCapabilities.stopBackgroundTasksAwait() }
+                    ignoreError { DesktopPlatformCapabilities.stopBackgroundTasksAwait() }
                     // 屏幕常亮由常驻子进程压住系统息屏 (macOS caffeinate / Linux systemd-inhibit):
                     // 进程退出不会带走它, 必须在这里显式撤下
-                    runCatching { DesktopKeepAwake.setWindowVisible(false) }
+                    ignoreError { DesktopKeepAwake.setWindowVisible(false) }
                     // 备份要等它落完盘: 发起即返回会被退出截断成半成品
-                    runCatching { BackupShared.autoBackAwait() }
+                    try {
+                        BackupShared.autoBackAwait()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        AppLog.put("退出前自动备份失败", e)
+                    }
                 } finally {
                     // 结束应用改到 EDT: 原先这个动作可能在托盘菜单的协程线程上跑
                     SwingUtilities.invokeLater { exitApplication() }
@@ -582,7 +610,7 @@ private fun runDesktopApp() = application {
             val playing = !DesktopReadAloudHost.isPause ||
                 AudioPlayCommanders.getOrNull()?.isServiceRunning == true
             if (playing && DesktopMediaTray.traySupported() && hideToTray()) {
-                Unit
+                // 已收起到托盘, 不退出
             } else if (playing) {
                 exitProgram()
             } else {

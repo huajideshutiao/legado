@@ -249,7 +249,7 @@ private class DesktopShareService : ShareService {
 
 /** 跨平台打开文件管理器并选中文件 (Windows: explorer /select; macOS: open -R; Linux: xdg-open)。 */
 internal fun revealInFileManager(file: File) {
-    runCatching {
+    try {
         val absolutePath = file.absolutePath
         val osName = System.getProperty("os.name").lowercase()
         when {
@@ -262,8 +262,10 @@ internal fun revealInFileManager(file: File) {
             else ->
                 Runtime.getRuntime().exec(arrayOf("xdg-open", file.parentFile.absolutePath))
         }
-    }.onFailure {
-        AppLog.put("revealInFileManager: 打开文件位置失败: " + it.localizedMessage)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        AppLog.put("revealInFileManager: 打开文件位置失败: " + e.localizedMessage, e)
     }
 }
 

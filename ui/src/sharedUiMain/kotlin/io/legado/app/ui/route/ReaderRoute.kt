@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.constant.AppConst
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.PageAnim
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
@@ -117,6 +118,8 @@ import io.legado.app.ui.root.RouteResults
 import io.legado.app.ui.root.ScreenModelStore
 import io.legado.app.ui.root.toRouteRef
 import io.legado.app.ui.widget.dialog.HelpDialog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.add_to_bookshelf
@@ -398,9 +401,7 @@ fun ReaderRoute(
     val keyFocusRequester = remember { FocusRequester() }
     LaunchedEffect(entry.id) {
         navigator.backStack.collect { stack ->
-            if (stack.lastOrNull()?.id == entry.id) {
-                runCatching { keyFocusRequester.requestFocus() }
-            }
+            if (stack.lastOrNull()?.id == entry.id) ignoreError { keyFocusRequester.requestFocus() }
         }
     }
     // 菜单按钮是 clickable，非触摸输入模式下点击会夺焦；收起菜单后要把焦点收回。
@@ -416,7 +417,7 @@ fun ReaderRoute(
                 screenModel.underlineBubble != null,
             )
         }.collect { (_, visible, bubbleVisible) ->
-            if (!visible && !bubbleVisible) runCatching { keyFocusRequester.requestFocus() }
+            if (!visible && !bubbleVisible) ignoreError { keyFocusRequester.requestFocus() }
         }
     }
 
@@ -929,8 +930,13 @@ fun ReaderRoute(
                 showDelete = false,
                 onConfirm = { updated ->
                     scope.launch {
-                        runCatching {
+                        try {
                             AppDbProviders.get().bookmarkDao.insert(updated)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            AppLog.put("保存书签失败\n${e.message}", e)
+                            Toasters.get().toast("保存书签失败: ${e.message ?: e}")
                         }
                     }
                     closeDialog()

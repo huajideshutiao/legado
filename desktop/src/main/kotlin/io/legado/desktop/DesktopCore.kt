@@ -86,6 +86,7 @@ import io.legado.desktop.model.DesktopCacheBook
 import io.legado.desktop.model.registerDesktopReadBookPlatform
 import io.legado.desktop.model.webBook.registerDesktopWebBookProviders
 import io.legado.desktop.tts.DesktopHttpTtsPlayer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -190,9 +191,13 @@ object DesktopCore {
      */
     fun warmUpNativeDependencies() {
         Thread({
-            runCatching {
+            try {
                 java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().allFonts
-            }.onFailure { AppLog.put("AWT 字体环境预热失败 (不影响功能)", it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("AWT 字体环境预热失败 (不影响功能)", e)
+            }
         }, "native-dep-warm").apply {
             isDaemon = true
             start()
@@ -349,13 +354,17 @@ object DesktopCore {
         // 不用 Coroutine.async: 它的 executeContext 是 mainDispatcher, 启动期 EDT 正忙首帧。
         // 失败不阻断启动 (首帧会再触发同一条路径), 但必须落日志。
         Thread({
-            runCatching {
+            try {
                 kotlinx.coroutines.runBlocking {
                     val db = AppDbProviders.get()
                     db.bookGroupDao.flowShow().first()
                     db.bookDao.flowByGroup(io.legado.app.data.entities.BookGroup.IdAll).first()
                 }
-            }.onFailure { AppLog.put("Room 开库预热失败 (不影响功能, 首帧会重新触发开库)", it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("Room 开库预热失败 (不影响功能, 首帧会重新触发开库)", e)
+            }
         }, "room-open-warm").apply {
             isDaemon = true
             start()
@@ -495,13 +504,13 @@ object DesktopCore {
      * 改存 oldCovers/ 相对引用。
      */
     private suspend fun repairLegacyStoredCoverRefs() {
-        runCatching {
+        try {
             val coversDir = File(desktopAppRootDir(), "covers")
             // 早退两条判据都比下面的 all() 全表读便宜: covers 目录不存在时同名封面文件必不存在
             // (candidate.isFile 全假), 书架 0 行时无行可修; 空库/全新用户启动不再物化全部 Book 实体
-            if (!coversDir.isDirectory) return@runCatching
+            if (!coversDir.isDirectory) return
             val bookDao = AppDbProviders.get().bookDao
-            if (bookDao.allBookCount() == 0) return@runCatching
+            if (bookDao.allBookCount() == 0) return
             bookDao.all().forEach { book ->
                 val coverUrl = book.coverUrl ?: return@forEach
                 // 仅旧格式 (file: URI / 绝对路径); 相对引用与网络 URL 跳过
@@ -514,7 +523,11 @@ object DesktopCore {
                 book.coverUrl = "$OLD_COVERS_REF_SEGMENT/${candidate.name}"
                 bookDao.update(book)
             }
-        }.onFailure { AppLog.put("封面引用修复失败\n${it.message}", it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("封面引用修复失败\n${e.message}", e)
+        }
     }
 }
 

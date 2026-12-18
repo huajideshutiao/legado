@@ -120,6 +120,7 @@ import io.legado.app.utils.externalCache
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.find
 import io.legado.app.utils.getClipText
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.inputStream
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.isContentScheme
@@ -463,16 +464,18 @@ class AndroidPlatformCapabilities(
      * 无浏览器/无应用响应属于设备环境条件 (非本端不变量被破坏), 故 toast 提示而非崩阅读页。
      */
     override fun searchWeb(text: String) {
-        runCatching {
+        try {
             val intent = if (text.isAbsUrl()) {
                 Intent(Intent.ACTION_VIEW).apply { data = text.toUri() }
             } else {
                 Intent(Intent.ACTION_WEB_SEARCH).apply { putExtra(SearchManager.QUERY, text) }
             }
             activity.startActivity(intent)
-        }.onFailure {
-            it.printOnDebug()
-            activity.toastOnUi(it.localizedMessage ?: "ERROR")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            e.printOnDebug()
+            activity.toastOnUi(e.localizedMessage ?: "ERROR")
         }
     }
 
@@ -499,15 +502,17 @@ class AndroidPlatformCapabilities(
         onResult: (String?) -> Unit
     ) {
         activity.lifecycleScope.launch(IO) {
-            runCatching {
+            val url = try {
                 DirectLinkUpload.upLoad(fileName, file, contentType)
-            }.onSuccess { url ->
-                withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(url) }
-            }.onFailure { error ->
-                AppLog.put("上传文件失败\n${error.localizedMessage}", error)
-                activity.toastOnUi(error.localizedMessage ?: error.toString())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("上传文件失败\n${e.localizedMessage}", e)
+                activity.toastOnUi(e.localizedMessage ?: e.toString())
                 withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(null) }
+                return@launch
             }
+            withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(url) }
         }
     }
 
@@ -517,15 +522,17 @@ class AndroidPlatformCapabilities(
         onError: (String) -> Unit,
     ) {
         activity.lifecycleScope.launch(IO) {
-            runCatching {
+            val result = try {
                 DirectLinkUpload.upLoad("test.json", "{}", "application/json", rule)
-            }.onSuccess { result ->
-                withContext(kotlinx.coroutines.Dispatchers.Main) { onSuccess(result) }
-            }.onFailure { error ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    onError(error.localizedMessage ?: error.toString())
+                    onError(e.localizedMessage ?: e.toString())
                 }
+                return@launch
             }
+            withContext(kotlinx.coroutines.Dispatchers.Main) { onSuccess(result) }
         }
     }
 
@@ -581,7 +588,7 @@ class AndroidPlatformCapabilities(
         val items = arrayListOf<FontItem>()
         val fontPath = AppConfig.fontFolder
         if (!fontPath.isNullOrBlank()) {
-            runCatching {
+            try {
                 if (fontPath.isContentScheme()) {
                     // 选定的字体目录是 SAF 树引用: 一律用已授权的系统列举 (对照原版 loadFontFiles
                     // 的 FileDoc.list 分支), 不转文件系统路径 —— 只有主存储卷转得出真实路径,
@@ -594,8 +601,10 @@ class AndroidPlatformCapabilities(
                 } else {
                     scanFontDir(items, File(fontPath), fontRegex)
                 }
-            }.onFailure {
-                AppLog.put("字体目录读取失败, 本次只用内置字体目录: $fontPath\n${it.message}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("字体目录读取失败, 本次只用内置字体目录: $fontPath\n${e.message}")
             }
         }
         // 对照 getLocalFonts: externalFiles/font
@@ -847,12 +856,16 @@ class AndroidPlatformCapabilities(
             // 与 desktop/iOS/ohos 一致, 避免各端维护多份拷贝
             // onComplete 里调用方要做 pop/dispatch 等 UI 操作, 回主线程 (对照 delBook)
             scope.launch(IO) {
-                runCatching { book.toggleBookshelfCore(false, chapters) }
-                    .onSuccess { activity.runOnUiThread { onComplete(it) } }
-                    .onFailure {
-                        reportBookshelfFailure(book, it, deleting = false)
-                        activity.runOnUiThread { onComplete(false) }
-                    }
+                val result = try {
+                    book.toggleBookshelfCore(false, chapters)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    reportBookshelfFailure(book, e, deleting = false)
+                    activity.runOnUiThread { onComplete(false) }
+                    return@launch
+                }
+                activity.runOnUiThread { onComplete(result) }
             }
         }
     }
@@ -875,21 +888,24 @@ class AndroidPlatformCapabilities(
     // 对照 BookInfoViewModel.delBook (BaseReadViewModel): 删章节/DB + 清缓存 + 本地书删原文件
     private fun delBook(book: Book, deleteOriginal: Boolean, onComplete: (Boolean?) -> Unit) {
         activity.lifecycleScope.launch(IO) {
-            runCatching {
+            try {
                 // 删章节/删书/标记 notShelf/本地源文件走 shared 统一核心 delBookCore
                 book.delBookCore(deleteOriginal)
                 // 正文缓存
                 BookHelp.clearCache(book)
                 // 封面缓存 (对照 BaseReadViewModel.delBook; MultiDiskCache.remove 传裸 url 即双区双删)
-                runCatching {
+                ignoreError {
                     val cache = coil3.SingletonImageLoader.get(activity).diskCache
                     book.coverUrl?.let { cache?.remove(it) }
                 }
-            }.onSuccess { activity.runOnUiThread { onComplete(null) } }
-                .onFailure { e ->
-                    reportBookshelfFailure(book, e, deleting = true)
-                    activity.runOnUiThread { onComplete(false) }
-                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                reportBookshelfFailure(book, e, deleting = true)
+                activity.runOnUiThread { onComplete(false) }
+                return@launch
+            }
+            activity.runOnUiThread { onComplete(null) }
         }
     }
 

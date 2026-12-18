@@ -17,6 +17,7 @@ import io.legado.app.model.tvbox.TvBoxSourceDelegateImpl
 import io.legado.app.model.tvbox.TvBoxSourceMapper
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.book.video.parseVideoSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import okhttp3.Request
 import org.json.JSONObject
@@ -135,14 +136,18 @@ class TvBoxBiliPlayInstrumentedTest {
     }
 
     private fun fetchAndPrint(url: String, headers: Map<String, String>, tag: String) {
-        runCatching {
+        try {
             val body = httpGet(url, headers)
             println("[BiliProbe2] [$tag] body head=" + body.take(500).replace("\n", "\\n"))
-        }.onFailure { println("[BiliProbe2] [$tag] 失败: ${it.message}") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            println("[BiliProbe2] [$tag] 失败: ${e.message}")
+        }
     }
 
     private fun fetchStatus(url: String, headers: Map<String, String>, tag: String) {
-        runCatching {
+        try {
             val req = Request.Builder().url(url)
                 .header("Range", "bytes=0-1023")
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
@@ -150,7 +155,11 @@ class TvBoxBiliPlayInstrumentedTest {
             com.github.catvod.net.OkHttp.client().newCall(req).execute().use { resp ->
                 println("[BiliProbe2] [$tag] -> ${resp.code} ${resp.header("Content-Type")}")
             }
-        }.onFailure { println("[BiliProbe2] [$tag] 异常: ${it.message}") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            println("[BiliProbe2] [$tag] 异常: ${e.message}")
+        }
     }
 
     private fun playWithExo(

@@ -1,6 +1,7 @@
 package io.legado.desktop.help
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.app.help.file.desktopAppRootDir
 import java.io.File
 import java.io.RandomAccessFile
@@ -68,10 +69,10 @@ object DataRootLock {
     fun release() {
         if (!isHeld) return
         isHeld = false
-        runCatching { lock?.release() }
-        runCatching { lockFile?.close() }
+        ignoreError { lock?.release() }
+        ignoreError { lockFile?.close() }
         lock = null
         lockFile = null
-        runCatching { File(desktopAppRootDir(), LOCK_FILE_NAME).delete() }
+        ignoreError { File(desktopAppRootDir(), LOCK_FILE_NAME).delete() }
     }
 }

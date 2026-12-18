@@ -7,6 +7,7 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.toKString
+import io.legado.app.utils.ignoreError
 import platform.posix.getcwd
 
 /**
@@ -54,7 +55,7 @@ private const val PATH_MAX = 4096
 internal actual fun nativeCrashHomeDir(): String = currentWorkingDir()
 
 internal actual fun nativeCrashPlatformParams(): Map<String, String> = buildMap {
-    runCatching {
+    ignoreError {
         put("KOTLIN_OS_FAMILY", kotlin.native.Platform.osFamily.name)
         put("ARCH", kotlin.native.Platform.cpuArchitecture.name)
         put("PROCESSOR_COUNT", kotlin.native.Platform.getAvailableProcessors().toString())

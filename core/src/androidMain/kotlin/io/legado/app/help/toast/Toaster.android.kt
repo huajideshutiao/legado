@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import io.legado.app.utils.ignoreError
 
 /**
  * [Toaster] 的 Android actual 实现。
@@ -43,7 +44,7 @@ class AndroidToaster(
     /** 在 UI 线程显示 Toast, 取消上一个避免堆叠。 */
     private fun showOnUiThread(message: String, duration: Int) {
         mainHandler.post {
-            kotlin.runCatching {
+            ignoreError {
                 current?.cancel()
                 val toast = Toast.makeText(context, message, duration)
                 current = toast

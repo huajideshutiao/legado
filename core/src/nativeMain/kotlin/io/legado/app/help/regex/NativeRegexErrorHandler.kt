@@ -5,6 +5,7 @@ import io.legado.app.help.crash.NativeCrashLogWriter
 import io.legado.app.help.toast.Toasters
 import io.legado.app.utils.RegexErrorHandler
 import io.legado.app.utils.RegexErrorHandlers
+import io.legado.app.utils.ignoreError
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
@@ -35,13 +36,13 @@ private object NativeRegexErrorHandler : RegexErrorHandler {
 
     override fun onTimeoutToast(message: String) {
         // Toaster 未注册时 (极早期) 不能因提示失败再抛异常, 与 NativeVerificationUiProvider 同款 runCatching
-        runCatching { Toasters.get().toastLong(message) }
+        ignoreError { Toasters.get().toastLong(message) }
     }
 
     override fun saveCrashInfo(exception: Throwable) {
         // 落盘走崩溃日志目录 (与 CrashHandler.saveCrashInfo2File 同目的地:
         // {filesDir}/log, 用户可经系统"文件"App 取出), 同时进 AppLog 内存通道
-        runCatching {
+        ignoreError {
             NativeCrashLogWriter.writeException(
                 kind = "regex-timeout",
                 detail = exception.stackTraceToString(),
@@ -57,13 +58,11 @@ private object NativeRegexErrorHandler : RegexErrorHandler {
         val first = synchronized(notifyLock) {
             if (runawayNotified) false else { runawayNotified = true; true }
         }
-        if (first) {
-            runCatching {
-                Toasters.get().toastLong(
-                    "有替换规则/书源正则陷入回溯死循环, 本次替换已中止且该规则已被禁用。" +
-                        "该后台线程无法中止, 请手动重启应用以释放 CPU。"
-                )
-            }
+        if (first) ignoreError {
+            Toasters.get().toastLong(
+                "有替换规则/书源正则陷入回溯死循环, 本次替换已中止且该规则已被禁用。" +
+                    "该后台线程无法中止, 请手动重启应用以释放 CPU。"
+            )
         }
     }
 }

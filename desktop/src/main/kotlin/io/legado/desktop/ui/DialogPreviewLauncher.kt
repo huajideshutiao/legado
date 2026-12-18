@@ -10,6 +10,7 @@ import io.legado.desktop.startupArgs
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -194,9 +195,13 @@ private fun copyDirectory(source: File, target: File) {
         if (file.isDirectory) {
             destination.mkdirs()
         } else if (file.isFile) {
-            runCatching {
+            try {
                 Files.copy(file.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }.onFailure { AppLog.put("预览复制文件失败: ${file.absolutePath}", it, tag = TAG) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("预览复制文件失败: ${file.absolutePath}", e, tag = TAG)
+            }
         }
     }
 }

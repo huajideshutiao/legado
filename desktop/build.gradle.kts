@@ -359,7 +359,7 @@ val desktopJavaHome = javaToolchains.launcherFor {
 // 注: 必须用 tasks.matching (惰性) —— compose 的 createRuntimeImage 在
 // compose.desktop.application{} 求值后才注册, tasks.named() 在此处会抛 Task not found。
 tasks.matching { it.name == "createRuntimeImage" }.configureEach {
-    runCatching {
+    try {
         val taskClass = javaClass
         // Kotlin internal 属性 getter 带模块名后缀 ($compose), 用前缀匹配兼容
         val getter = taskClass.methods.firstOrNull { it.name.startsWith("getCompressionLevel") }
@@ -376,8 +376,8 @@ tasks.matching { it.name == "createRuntimeImage" }.configureEach {
         // Property<*> 的 set 签名是 set(Nothing?) 无法传值, 按运行期擦除 cast 为 Property<Any>
         prop.set(zip)
         logger.lifecycle("[legado-desktop] jlink --compress=2 (zip) 已启用")
-    }.onFailure {
-        logger.warn("[legado-desktop] jlink --compress 设置失败(插件版本差异), 跳过: ${it.message}")
+    } catch (e: Throwable) {
+        logger.warn("[legado-desktop] jlink --compress 设置失败(插件版本差异), 跳过: ${e.message}")
     }
 
     // CDS 前置条件: jlink 必须保留 bin/java.exe。
@@ -554,22 +554,23 @@ private fun registerNativeBridgeTask(
             "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=" + outputDir.absolutePath,
         )
         logger.lifecycle("[$tag] cmake configure: ${configureCmd.joinToString(" ")}")
-        runCatching {
+        try {
             val cfg = ProcessBuilder(configureCmd).withToolchainPath().start()
             cfg.inputStream.bufferedReader().forEachLine { logger.lifecycle(it) }
             cfg.waitFor()
-            if (cfg.exitValue() != 0) return@runCatching
-            val build = ProcessBuilder(
-                listOf(cmake, "--build", buildDir.absolutePath, "--config", "Release")
-            ).withToolchainPath().start()
-            build.inputStream.bufferedReader().forEachLine { logger.lifecycle(it) }
-            build.waitFor()
-            if (build.exitValue() != 0) {
-                logger.warn("[$tag] cmake build failed (exit=${build.exitValue()}).")
-                outputDir.listFiles()?.forEach { it.delete() }
+            if (cfg.exitValue() == 0) {
+                val build = ProcessBuilder(
+                    listOf(cmake, "--build", buildDir.absolutePath, "--config", "Release")
+                ).withToolchainPath().start()
+                build.inputStream.bufferedReader().forEachLine { logger.lifecycle(it) }
+                build.waitFor()
+                if (build.exitValue() != 0) {
+                    logger.warn("[$tag] cmake build failed (exit=${build.exitValue()}).")
+                    outputDir.listFiles()?.forEach { it.delete() }
+                }
             }
-        }.onFailure {
-            logger.warn("[$tag] native build failed: ${it.message}")
+        } catch (e: Throwable) {
+            logger.warn("[$tag] native build failed: ${e.message}")
         }
     }
 }

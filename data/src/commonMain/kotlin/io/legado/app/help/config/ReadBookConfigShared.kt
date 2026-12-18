@@ -238,6 +238,8 @@ class ReadBookConfigShared(private val prefs: PreferenceProvider) {
                     BackupFileOps.readText(shareConfigFilePath)
                 ).getOrThrow()
             }
+        }.onFailure {
+            AppLog.put("读取分享排版配置文件出错", it)
         }
         internalShareConfig = (c ?: internalConfigList.getOrNull(5) ?: ReadStyleConfig())
             .also { it.migrateLegacyBuiltInBg() }

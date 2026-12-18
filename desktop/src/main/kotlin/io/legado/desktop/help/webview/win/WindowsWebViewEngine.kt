@@ -4,6 +4,8 @@ import eu.kanade.tachiyomi.network.interceptor.COOKIE_CLEARANCE
 import eu.kanade.tachiyomi.network.interceptor.clearanceValue
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.getUserAgent
 import io.legado.app.help.toast.Toasters
@@ -249,7 +251,7 @@ private class WebView2WindowHandle(
             delay(NAV_TIMEOUT_MS)
             if (!closedOnce.get()) {
                 created.toolbar?.setLoading(false)
-                runCatching { Toasters.get().toast("页面加载超时") }
+                ignoreError { Toasters.get().toast("页面加载超时") }
             }
         }
     }
@@ -295,7 +297,7 @@ private class WebView2WindowHandle(
             navTimeoutJob?.cancel()
             created.toolbar?.setLoading(false)
             AppLog.put("WebView2 页面加载失败: $url")
-            runCatching { Toasters.get().toast("页面加载失败") }
+            ignoreError { Toasters.get().toast("页面加载失败") }
         }
         created.onNavigationCompleted = { url ->
             navTimeoutJob?.cancel()
@@ -304,7 +306,7 @@ private class WebView2WindowHandle(
                 harvestWindowCookies(url, request.cookieTag) {
                     created.cookies(url, DesktopWebViewEngineBase.COOKIE_TIMEOUT_MS)
                 }
-                runCatching { request.onNavigated(url) }
+                ignoreError { request.onNavigated(url) }
                 val toolbar = created.toolbar
                 toolbar?.setLoading(false)
                 if (isLoginChecking()) {
@@ -410,11 +412,15 @@ private class WebView2WindowHandle(
             // 复制当前页 URL (对照原版 menu_copy_url → sendToClip)
             ToolbarAction.COPY_URL -> {
                 val url = currentUrl ?: request.url
-                runCatching {
+                try {
                     java.awt.Toolkit.getDefaultToolkit().systemClipboard
                         .setContents(java.awt.datatransfer.StringSelection(url), null)
                     Toasters.get().toast("已复制 URL")
-                }.onFailure { AppLog.put("复制 URL 失败", it) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("复制 URL 失败", e)
+                }
             }
 
             // 系统浏览器打开当前页 (对照原版 menu_open_in_browser → openUrl)

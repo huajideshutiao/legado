@@ -11,6 +11,7 @@ import com.sun.jna.platform.win32.Guid
 import com.sun.jna.platform.win32.Ole32
 import com.sun.jna.ptr.PointerByReference
 import com.sun.jna.win32.StdCallLibrary.StdCallCallback
+import io.legado.app.utils.ignoreError
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -40,7 +41,7 @@ internal fun vtbl(target: Pointer, index: Int, vararg args: Any?): Int {
 /** IUnknown::Release, 所有 COM 对象通用 (序号 2)。 */
 internal fun comRelease(target: Pointer?) {
     target ?: return
-    runCatching { vtbl(target, 2) }
+    ignoreError { vtbl(target, 2) }
 }
 
 /** IUnknown::QueryInterface, 失败返回 null。 */

@@ -4,6 +4,7 @@ import com.sun.jna.Platform
 import com.sun.jna.platform.win32.Advapi32Util
 import com.sun.jna.platform.win32.WinReg
 import io.legado.app.constant.AppLog
+import kotlinx.coroutines.CancellationException
 import io.legado.app.constant.AppPattern
 import java.io.File
 
@@ -208,7 +209,7 @@ object DesktopUrlProtocol {
 
     /** 运行外部命令, 只记失败日志 (xdg-utils 可能缺失/非零退出, 不阻塞启动)。 */
     private fun runQuiet(vararg cmd: String) {
-        runCatching {
+        try {
             val result = DesktopCommandRunner.run(cmd.toList(), 10_000L)
             val cmdText = cmd.joinToString(" ")
             when {
@@ -218,8 +219,10 @@ object DesktopUrlProtocol {
                 result.exitCode != 0 ->
                     AppLog.put("命令退出码 ${result.exitCode}: $cmdText", tag = TAG)
             }
-        }.onFailure {
-            AppLog.put("命令执行失败: ${cmd.joinToString(" ")}", it, tag = TAG)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("命令执行失败: ${cmd.joinToString(" ")}", e, tag = TAG)
         }
     }
 }

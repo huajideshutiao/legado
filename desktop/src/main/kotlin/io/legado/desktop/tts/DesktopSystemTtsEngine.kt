@@ -1,6 +1,7 @@
 package io.legado.desktop.tts
 
 import io.legado.app.help.tts.SystemTtsEngine
+import io.legado.app.utils.ignoreError
 import io.legado.app.help.tts.TtsProgressListener
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -53,7 +54,7 @@ class DesktopSystemTtsEngine : SystemTtsEngine {
      * 由桌面端启动阶段3 (首屏窗口显示后) 异步调用, 避免首屏前阻塞或唤醒系统 COM 组件。
      */
     fun warmUpAsync() {
-        Thread({ runCatching { backend() } }, "desktop-tts-warmup").apply {
+        Thread({ ignoreError { backend() } }, "desktop-tts-warmup").apply {
             isDaemon = true
             start()
         }

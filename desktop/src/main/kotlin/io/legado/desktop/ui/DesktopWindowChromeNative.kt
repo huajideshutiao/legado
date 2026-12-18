@@ -7,6 +7,8 @@ import com.sun.jna.Native
 import com.sun.jna.Platform
 import com.sun.jna.Pointer
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import io.legado.desktop.ui.DesktopWindowChromeNative.addMessageHandler
 import io.legado.desktop.ui.DesktopWindowChromeNative.attach
 import java.awt.Canvas
@@ -126,14 +128,16 @@ internal object DesktopWindowChromeNative {
     private val actionCallback = object : LegadoWndChrome.ActionCallback {
         override fun onAction(button: Int, x: Int, y: Int) {
             // native 窗口线程直接调用: 只分派不做重活, 异常绝不能穿回 native 栈
-            runCatching {
+            try {
                 when (button) {
                     LGC_BTN_THEME -> themeToggleAction?.invoke(x, y)
                     LGC_BTN_MENU -> menuAction?.invoke(x, y)
                     LGC_BTN_NONE -> captionPressAction?.invoke()
                 }
-            }.onFailure {
-                AppLog.put("窗口控制条按钮回调失败 button=$button", it)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("窗口控制条按钮回调失败 button=$button", e)
             }
         }
     }
@@ -141,7 +145,7 @@ internal object DesktopWindowChromeNative {
     /** C 回调对象强引用; Kotlin 侧不依赖 metrics 做布局, 仅记诊断日志。 */
     private val metricsCallback = object : LegadoWndChrome.MetricsCallback {
         override fun onMetrics(dpi: Int, captionBtnW: Int, maximized: Int) {
-            runCatching {
+            ignoreError {
                 AppLog.putDebug(
                     "窗口控制条 metrics: dpi=$dpi captionBtnW=$captionBtnW maximized=$maximized"
                 )
@@ -238,11 +242,13 @@ internal object DesktopWindowChromeNative {
     /** 卸载 (幂等; 卸载后可再 [attach])。 */
     fun detach() {
         val lib = bridge ?: return
-        runCatching {
+        try {
             lib.lgchrome_detach()
             lib.lgchrome_set_callbacks(null, null)
-        }.onFailure {
-            AppLog.put("窗口控制条卸载失败", it)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("窗口控制条卸载失败", e)
         }
         attached = false
         themeToggleAction = null
@@ -253,21 +259,28 @@ internal object DesktopWindowChromeNative {
     /** 控制条高度 (物理像素; 调用方用 40dp * density 换算)。 */
     fun setCaptionHeightPx(px: Int) {
         val lib = lib() ?: return
-        runCatching { lib.lgchrome_set_caption_height(px) }
-            .onFailure { AppLog.put("窗口控制条设置高度失败", it) }
+        try {
+            lib.lgchrome_set_caption_height(px)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("窗口控制条设置高度失败", e)
+        }
     }
 
     /** 应用名。 */
     fun setTitle(text: String) {
         val lib = lib() ?: return
-        runCatching {
+        try {
             // 手工编码 UTF-16LE + 结尾 0: 契约是 `const unsigned short*`, 用 Memory 明确按
             // 16 位单元编码 (WString 会走 wchar_t, 宽度随平台变), 且能自己控制缓冲生命周期
             val buffer = utf16z(text)
             titleBuffer = buffer
             lib.lgchrome_set_title(buffer)
-        }.onFailure {
-            AppLog.put("窗口控制条设置标题失败", it)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("窗口控制条设置标题失败", e)
         }
     }
 
@@ -278,17 +291,19 @@ internal object DesktopWindowChromeNative {
             AppLog.putDebug("窗口控制条: 未知位图 slot=$slot")
             return
         }
-        runCatching {
+        try {
             if (image == null || image.width <= 0 || image.height <= 0) {
                 bitmapBuffers[slot] = null
                 lib.lgchrome_set_bitmap(slot, null, 0, 0)
-                return@runCatching
+                return
             }
             val buffer = premultipliedBgra(image)
             bitmapBuffers[slot] = buffer
             lib.lgchrome_set_bitmap(slot, buffer, image.width, image.height)
-        }.onFailure {
-            AppLog.put("窗口控制条设置图标失败 slot=$slot", it)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("窗口控制条设置图标失败 slot=$slot", e)
         }
     }
 
@@ -298,18 +313,25 @@ internal object DesktopWindowChromeNative {
      */
     fun setTheme(bg: Int, fg: Int, dark: Boolean, inactiveAlpha: Int = 153) {
         val lib = lib() ?: return
-        runCatching {
+        try {
             lib.lgchrome_set_theme(bg, fg, if (dark) 1 else 0, inactiveAlpha)
-        }.onFailure {
-            AppLog.put("窗口控制条设置配色失败", it)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("窗口控制条设置配色失败", e)
         }
     }
 
     /** 全屏挂起 (改窗口样式之前置 true, 还原样式之后置 false)。 */
     fun setFullscreen(enabled: Boolean) {
         val lib = lib() ?: return
-        runCatching { lib.lgchrome_set_fullscreen(if (enabled) 1 else 0) }
-            .onFailure { AppLog.put("窗口控制条切换全屏失败", it) }
+        try {
+            lib.lgchrome_set_fullscreen(if (enabled) 1 else 0)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("窗口控制条切换全屏失败", e)
+        }
     }
 
     // ==================== 白名单窗口消息 (本桥是唯一子类化持有者) ====================
@@ -354,10 +376,14 @@ internal object DesktopWindowChromeNative {
         messageHandlers.remove(handler)
         if (messageHandlers.isNotEmpty() || !messageHookArmed) return
         val lib = bridge ?: return
-        runCatching {
+        try {
             lib.lgchrome_set_message_hook(null)
             messageHookArmed = false
-        }.onFailure { AppLog.put("窗口消息钩子摘除失败", it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("窗口消息钩子摘除失败", e)
+        }
     }
 
     /**
@@ -471,7 +497,7 @@ internal object DesktopWindowChromeNative {
         System.getProperty("legado.wndchrome.lib")?.takeIf { File(it).exists() }?.let { return it }
         System.getenv("LEGADO_WNDCHROME_LIB")?.takeIf { File(it).exists() }?.let { return it }
         // 构建产物: 工作目录可能是模块目录也可能是仓库根, 两种相对位置都试
-        runCatching {
+        ignoreError {
             val candidates = listOf(
                 "build/libs/wndchrome/native",
                 "desktop/build/libs/wndchrome/native",
@@ -486,7 +512,7 @@ internal object DesktopWindowChromeNative {
             }
         }
         // 打包资源目录 (jpackage app/{packageName}/ 下, Main.kt 注入的 resources.dir)
-        runCatching {
+        ignoreError {
             val resDir = System.getProperty("compose.application.resources.dir")
             if (!resDir.isNullOrBlank()) {
                 val file = File(resDir, name)

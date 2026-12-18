@@ -72,6 +72,7 @@ import io.legado.app.ui.widget.dialog.WaitDialogHandle
 import io.legado.app.utils.File
 import io.legado.app.utils.KS_JSON
 import io.legado.app.utils.ScreenInfoProviders
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.utils.toExportJsonText
 import io.legado.app.web.WebServerManager
@@ -920,9 +921,7 @@ object OhosPlatformCapabilities : NativePlatformCapabilities {
             AppLog.put(message, e)
             Toasters.get().toast(message)
         } finally {
-            if (!channelClosed) {
-                runCatching { dir.deleteRecursively() }
-            }
+            if (!channelClosed) ignoreError { dir.deleteRecursively() }
         }
     }
 

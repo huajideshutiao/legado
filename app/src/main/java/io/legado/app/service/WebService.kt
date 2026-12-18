@@ -11,6 +11,7 @@ import io.legado.app.App
 import io.legado.app.R
 import io.legado.app.base.BaseService
 import io.legado.app.constant.AppConst
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.IntentAction
 import io.legado.app.constant.NotificationId
 import io.legado.app.help.config.AppConfig
@@ -27,6 +28,7 @@ import io.legado.app.utils.stopService
 import io.legado.app.utils.toastOnUi
 import io.legado.app.web.WebServerManager
 import io.legado.app.wifiManager
+import kotlinx.coroutines.CancellationException
 
 /**
  * Web 服务 Android Service 壳。
@@ -185,7 +187,7 @@ class WebService : BaseService() {
     @SuppressLint("ObsoleteSdkInt")
     private fun upTile(active: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            kotlin.runCatching {
+            try {
                 startService<WebTileService> {
                     action = if (active) {
                         IntentAction.start
@@ -193,6 +195,10 @@ class WebService : BaseService() {
                         IntentAction.stop
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("更新 Web 磁贴服务失败", e)
             }
 
         }

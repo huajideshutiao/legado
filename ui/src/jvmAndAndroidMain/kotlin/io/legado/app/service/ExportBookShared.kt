@@ -11,6 +11,7 @@ import io.legado.app.lib.epublib.domain.Author
 import io.legado.app.lib.epublib.domain.Date
 import io.legado.app.lib.epublib.domain.EpubBook
 import io.legado.app.lib.epublib.domain.Metadata
+import io.legado.app.utils.ignoreError
 import java.io.OutputStream
 import java.nio.charset.Charset
 
@@ -97,7 +98,7 @@ class ExportBookShared(private val deps: ExportBookDeps) {
                 deps.exportToWebDav(handle.uri, filename)
             }
         } catch (e: Throwable) {
-            runCatching { deps.deleteExportUri(handle.uri) }
+            ignoreError { deps.deleteExportUri(handle.uri) }
             throw e
         }
     }

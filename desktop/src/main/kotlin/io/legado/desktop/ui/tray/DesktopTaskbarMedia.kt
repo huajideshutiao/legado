@@ -14,6 +14,8 @@ import com.sun.jna.platform.win32.WinGDI
 import com.sun.jna.platform.win32.WinUser
 import com.sun.jna.ptr.PointerByReference
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import io.legado.app.constant.NotificationId
 import io.legado.app.constant.Status
 import io.legado.app.help.media.RemoteMediaCommand
@@ -242,9 +244,13 @@ internal object DesktopTaskbarMedia {
      * (runCatching 只挡异常, 返回 false 也要上报)。
      */
     private inline fun releaseChecked(what: String, block: () -> Any?) {
-        runCatching(block)
-            .onSuccess { if (it == false) AppLog.put("$what 返回 false (句柄泄漏)") }
-            .onFailure { AppLog.put("$what 释放异常", it) }
+        try {
+            if (block() == false) AppLog.put("$what 返回 false (句柄泄漏)")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("$what 释放异常", e)
+        }
     }
 
     // ==================== 生命周期 ====================
@@ -584,7 +590,13 @@ internal object DesktopTaskbarMedia {
     /** 命令切出消息线程执行 (播放命令内部会落库/起协程, 不该压在窗口过程/消息循环上)。 */
     private fun runCommand(action: () -> Unit) {
         commandExecutor.execute {
-            runCatching { action() }.onFailure { AppLog.put("任务栏命令执行失败", it) }
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("任务栏命令执行失败", e)
+            }
         }
     }
 
@@ -637,7 +649,13 @@ internal object DesktopTaskbarMedia {
      */
     private fun runOnPump(action: () -> Unit): Boolean {
         if (Thread.currentThread() === pumpThread) {
-            runCatching { action() }.onFailure { AppLog.put("任务栏 COM 操作失败", it) }
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("任务栏 COM 操作失败", e)
+            }
             return true
         }
         startPumpIfDead()
@@ -652,7 +670,13 @@ internal object DesktopTaskbarMedia {
     private fun drainComTasks() {
         while (true) {
             val task = comTasks.poll() ?: return
-            runCatching { task() }.onFailure { AppLog.put("任务栏 COM 操作失败", it) }
+            try {
+                task()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("任务栏 COM 操作失败", e)
+            }
         }
     }
 
@@ -734,7 +758,7 @@ internal object DesktopTaskbarMedia {
         } finally {
             // 本代套间随线程结束 (泵会按需重建, 不能留到进程退出才释放)
             if (comReady) {
-                runCatching { Ole32.INSTANCE.CoUninitialize() }
+                ignoreError { Ole32.INSTANCE.CoUninitialize() }
             }
         }
     }
@@ -1107,12 +1131,16 @@ internal object DesktopTaskbarMedia {
     private fun setProgress(state: Int, completed: Long, total: Long) {
         val list = taskbarList() ?: return
         val hwnd = mainHwnd ?: return
-        runCatching {
+        try {
             vtbl(list, SLOT_SET_PROGRESS_STATE, hwnd, state)
             if (state != TBPF_NOPROGRESS) {
                 vtbl(list, SLOT_SET_PROGRESS_VALUE, hwnd, completed, total)
             }
-        }.onFailure { AppLog.put("任务栏进度更新失败", it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("任务栏进度更新失败", e)
+        }
     }
 
     // ==================== HWND 获取 ====================

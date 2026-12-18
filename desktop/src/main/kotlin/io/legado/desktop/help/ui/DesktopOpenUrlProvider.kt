@@ -1,6 +1,7 @@
 package io.legado.desktop.help.ui
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.app.help.toast.Toasters
 import io.legado.app.help.ui.OpenUrlProvider
 import io.legado.app.help.ui.OpenUrlProviders
@@ -40,7 +41,7 @@ object DesktopOpenUrlProviderImpl : OpenUrlProvider {
         // 失败不再静默: 之前异常只写 AppLog, 用户看不到任何反馈 (书源 URL 未编码时
         // 单参 URI 构造抛 URISyntaxException, 表现就是"点了没反应")
         if (!browseUrl(url)) {
-            runCatching {
+            ignoreError {
                 Toasters.get().toastLong("无法打开链接: $url")
             }
             AppLog.put("打开链接失败: $url")

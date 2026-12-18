@@ -23,6 +23,7 @@ import io.legado.app.model.fileBook.FileBook
 import io.legado.app.utils.FileUtilsBase
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.cnCompare
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.mapAsync
 import io.legado.app.utils.mapAsyncIndexed
 import io.legado.app.utils.normalizeFileName
@@ -93,7 +94,7 @@ class ExportBookEpubShared(
                 deps.exportToWebDav(handle.uri, filename)
             }
         } catch (e: Throwable) {
-            runCatching { deps.deleteExportUri(handle.uri) }
+            ignoreError { deps.deleteExportUri(handle.uri) }
             throw e
         }
     }
@@ -142,7 +143,7 @@ class ExportBookEpubShared(
                 deps.exportToWebDav(handle.uri, filename)
             }
         } catch (e: Throwable) {
-            runCatching { deps.deleteExportUri(handle.uri) }
+            ignoreError { deps.deleteExportUri(handle.uri) }
             throw e
         }
     }
@@ -388,7 +389,7 @@ class ExportBookEpubShared(
                 deps.exportToWebDav(handle.uri, filename)
             }
         } catch (e: Throwable) {
-            runCatching { deps.deleteExportUri(handle.uri) }
+            ignoreError { deps.deleteExportUri(handle.uri) }
             throw e
         }
     }

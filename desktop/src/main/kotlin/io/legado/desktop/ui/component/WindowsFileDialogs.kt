@@ -1,6 +1,7 @@
 package io.legado.desktop.ui.component
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import com.sun.jna.Function
 import com.sun.jna.Memory
 import com.sun.jna.Native
@@ -70,7 +71,7 @@ internal object WindowsFileDialogs {
         token.cancelled = true
         if (token.closerStarted.compareAndSet(false, true)) {
             Thread({
-                runCatching { token.showStarted.await() }
+                ignoreError { token.showStarted.await() }
                 closeMarshaled(token)
             }, "win-file-dialog-close").apply {
                 isDaemon = true
@@ -256,7 +257,7 @@ internal object WindowsFileDialogs {
     private fun restoreOwner(ownerHwnd: Pointer?) {
         if (ownerHwnd == null) return
         // jna-platform 的 User32 没声明 EnableWindow, 直接按符号取 (ALT_CONVENTION = stdcall)
-        runCatching {
+        ignoreError {
             if (user32("IsWindowEnabled").invokeInt(arrayOf(ownerHwnd)) == 0) {
                 user32("EnableWindow").invokeInt(arrayOf(ownerHwnd, 1))
             }

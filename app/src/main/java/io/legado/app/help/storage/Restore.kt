@@ -16,6 +16,7 @@ import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.openInputStream
 import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -88,7 +89,7 @@ object Restore {
         val xmlFile = File(dirPath, "config.xml")
         if (!xmlFile.exists()) return null
         val configMap = mutableMapOf<String, Any?>()
-        kotlin.runCatching {
+        try {
             val factory = XmlPullParserFactory.newInstance()
             val parser = factory.newPullParser()
             parser.setInput(xmlFile.inputStream(), "UTF-8")
@@ -129,8 +130,10 @@ object Restore {
                 }
                 eventType = parser.next()
             }
-        }.onFailure {
-            it.printOnDebug()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            e.printOnDebug()
         }
         return configMap
     }

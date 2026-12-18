@@ -18,6 +18,7 @@ import io.legado.app.utils.LogUtils
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
 
 /**
  * 本地朗读
@@ -37,10 +38,12 @@ class TTSReadAloudService : BaseReadAloudService() {
 
     override fun onCreate() {
         super.onCreate()
-        runCatching {
+        try {
             initEngine()
-        }.onFailure {
-            AppLog.put("${androidAppString("tts_init_failed")}\n$it", it, true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("${androidAppString("tts_init_failed")}\n$e", e, true)
         }
     }
 

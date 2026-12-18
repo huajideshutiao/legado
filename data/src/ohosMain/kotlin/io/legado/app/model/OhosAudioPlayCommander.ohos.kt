@@ -27,6 +27,7 @@ import io.legado.app.model.audio.LyricPublisher
 import io.legado.app.model.audio.NowPlayingSessionHost
 import io.legado.app.napi.OhosNativeBridge
 import io.legado.app.utils.File
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.KS_JSON
 import io.legado.app.utils.canonicalizeUri
 import kotlin.concurrent.Volatile
@@ -332,14 +333,14 @@ class OhosAudioPlayCommander : NowPlayingSessionHost() {
     private fun swapCacheFile(file: File) {
         val old = cacheFile
         if (old != null && old.path != file.path) {
-            runCatching { if (old.exists()) old.delete() }
+            ignoreError { if (old.exists()) old.delete() }
         }
         cacheFile = file
     }
 
     private fun deleteCacheFile() {
         cacheFile?.let { file ->
-            runCatching { if (file.exists()) file.delete() }
+            ignoreError { if (file.exists()) file.delete() }
             cacheFile = null
         }
     }

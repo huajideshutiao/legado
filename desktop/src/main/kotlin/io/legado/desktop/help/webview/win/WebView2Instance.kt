@@ -10,6 +10,7 @@ import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.PointerByReference
 import com.sun.jna.win32.StdCallLibrary
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.app.help.RssToolbarActions
 import io.legado.app.help.file.AppFilesDirs
 import kotlinx.coroutines.CompletableDeferred
@@ -610,7 +611,7 @@ internal class WebView2Instance private constructor(
         WebView2Loop.post {
             // 与 DestroyWindow 同一任务: dispose 后队列残留任务见句柄为 null 直接跳过
             tb?.dispose()
-            runCatching { vtbl(controller, Wv2.CTRL_CLOSE) }
+            ignoreError { vtbl(controller, Wv2.CTRL_CLOSE) }
             // get_CoreWebView2 出参是 AddRef 过的; 少这次 Release 会让 CoreWebView2
             // 连同它持有的事件 handler 永不回收
             comRelease(webview)
@@ -632,8 +633,8 @@ internal class WebView2Instance private constructor(
                         .value != 0
                 } ?: true
                 val url = readSource().orEmpty()
-                if (!success) runCatching { onNavigationFailed?.invoke(url) }
-                runCatching { onNavigationCompleted?.invoke(url) }
+                if (!success) ignoreError { onNavigationFailed?.invoke(url) }
+                ignoreError { onNavigationCompleted?.invoke(url) }
                 return S_OK
             }
         })
@@ -660,7 +661,7 @@ internal class WebView2Instance private constructor(
 
         val windowCloseRequested = ComHandler(object : ComInvokeEventCb {
             override fun callback(self: Pointer, sender: Pointer?, args: Pointer?): Int {
-                runCatching { onWindowCloseRequested?.invoke() }
+                ignoreError { onWindowCloseRequested?.invoke() }
                 return S_OK
             }
         })
@@ -997,7 +998,7 @@ internal class WebView2Instance private constructor(
 
                                             // 关闭统一走 onWindowClose -> close(), 不让 DefWindowProc 直接销毁
                                             WinUser.WM_CLOSE -> {
-                                                runCatching { onWindowClose?.invoke() }
+                                                ignoreError { onWindowClose?.invoke() }
                                                 true
                                             }
 

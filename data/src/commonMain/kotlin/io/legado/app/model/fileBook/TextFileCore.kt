@@ -510,13 +510,13 @@ internal class TextFileCore(var book: Book) {
 /** The fixed-size detection block may end inside a UTF-8 character. */
 internal fun completeTxtEncodingSample(bytes: ByteArray): ByteArray {
     try {
-        bytes.decodeToString(throwOnInvalidSequence = true)
+        bytes.decodeToString(throwOnInvalidSequence = true).let { }
         return bytes
     } catch (_: CharacterCodingException) {
         for (trim in 1..3) {
             if (bytes.size <= trim) break
             try {
-                bytes.decodeToString(endIndex = bytes.size - trim, throwOnInvalidSequence = true)
+                bytes.decodeToString(endIndex = bytes.size - trim, throwOnInvalidSequence = true).let { }
                 return bytes.copyOf(bytes.size - trim)
             } catch (_: CharacterCodingException) {
                 // Only a valid UTF-8 prefix is trimmed; other encodings stay intact.

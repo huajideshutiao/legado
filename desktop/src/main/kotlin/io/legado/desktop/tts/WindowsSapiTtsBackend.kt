@@ -12,6 +12,8 @@ import com.sun.jna.platform.win32.Variant
 import com.sun.jna.platform.win32.Variant.VARIANT
 import com.sun.jna.platform.win32.WinDef
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -63,12 +65,18 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
         try {
             while (alive.get()) {
                 val task = tasks.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                runCatching { task.run() }
+                try {
+                    task.run()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("SAPI COM 任务执行失败", e)
+                }
             }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         } finally {
-            runCatching { voice?.release() }
+            ignoreError { voice?.release() }
             voice = null
             Ole32.INSTANCE.CoUninitialize()
         }
@@ -120,8 +128,12 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
             if (sp == null) {
                 onFailed()
             } else {
-                runCatching { block(sp) }.onFailure {
-                    AppLog.put("SAPI 朗读任务执行失败", it)
+                try {
+                    block(sp)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("SAPI 朗读任务执行失败", e)
                     onFailed()
                 }
             }
@@ -131,7 +143,7 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
     /** 不等结果地派发 (用于 stop/pause 这类要求低延迟的路径)。 */
     private fun postCom(block: (SpVoice) -> Unit) {
         if (!alive.get()) return
-        tasks.offer(Runnable { voice?.let { runCatching { block(it) } } })
+        tasks.offer(Runnable { voice?.let { ignoreError { block(it) } } })
     }
 
     /** 探测: COM 对象能建出来就算可用 (建不出来不记死, 下次调用再试)。 */
@@ -259,7 +271,7 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
     override fun shutdown() {
         if (!alive.compareAndSet(true, false)) return
         generation.incrementAndGet()
-        tasks.offer(Runnable { voice?.let { runCatching { it.purge() } } })
+        tasks.offer(Runnable { voice?.let { ignoreError { it.purge() } } })
         comThread.interrupt()
     }
 
@@ -300,7 +312,7 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
             return try {
                 cur.str("Id")
             } finally {
-                runCatching { cur.release() }
+                ignoreError { cur.release() }
             }
         }
 
@@ -324,7 +336,7 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
                     currentStream = w.int("CurrentStreamNumber"),
                 )
             } finally {
-                runCatching { w.release() }
+                ignoreError { w.release() }
             }
         }
 
@@ -345,11 +357,11 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
                             }.getOrNull()?.let { lcidToLocale(it) },
                         )
                     } finally {
-                        runCatching { tok.release() }
+                        ignoreError { tok.release() }
                     }
                 }
             } finally {
-                runCatching { col.release() }
+                ignoreError { col.release() }
             }
         }
 
@@ -362,14 +374,14 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
                     val matched = runCatching { tok.str("Id") }.getOrNull() == voiceId
                     if (matched) {
                         val hr = putRefVoice(tok.dispatch)
-                        runCatching { tok.release() }
+                        ignoreError { tok.release() }
                         return hr
                     }
-                    runCatching { tok.release() }
+                    ignoreError { tok.release() }
                 }
                 false
             } finally {
-                runCatching { col.release() }
+                ignoreError { col.release() }
             }
         }
 

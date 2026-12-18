@@ -12,6 +12,7 @@ import io.legado.app.model.tvbox.TvBoxSourceMapper
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.help.source.exploreKinds
 import io.legado.app.help.tvbox.TvBoxSite
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
@@ -257,36 +258,61 @@ class TvBoxFtySweepInstrumentedTest {
         // 搜索面: searchable 站点走真实用户路径 (WebBook → 委派 → spider.searchContent);
         // 空结果补第二关键词重试, 区分「站点搜索坏」与「关键词在该站无命中」
         if (site.searchable) {
-            runCatching { runBlocking { WebBook.getBookListAwait(bookSource, SEARCH_KEY, 1) } }
-                .onSuccess { item.put("searchCount", it.books.size) }
-                .onFailure { item.put("searchErr", describe(it).take(200)) }
+            try {
+                val result = runBlocking { WebBook.getBookListAwait(bookSource, SEARCH_KEY, 1) }
+                item.put("searchCount", result.books.size)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                item.put("searchErr", describe(e).take(200))
+            }
             if (item.optInt("searchCount", -1) == 0) {
-                runCatching { runBlocking { WebBook.getBookListAwait(bookSource, SEARCH_KEY_ALT, 1) } }
-                    .onSuccess { if (it.books.isNotEmpty()) item.put("searchCountAlt", it.books.size) }
-                    .onFailure { if (!item.has("searchErr")) item.put("searchErrAlt", describe(it).take(200)) }
+                try {
+                    val result = runBlocking { WebBook.getBookListAwait(bookSource, SEARCH_KEY_ALT, 1) }
+                    if (result.books.isNotEmpty()) item.put("searchCountAlt", result.books.size)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (!item.has("searchErr")) item.put("searchErrAlt", describe(e).take(200))
+                }
             }
         }
         // 发现面: 真实用户发现页入口 "推荐"(popular) → homeVideoContent/homeContent
-        runCatching { runBlocking { TvBoxSourceDelegateImpl.getExploreAwait(bookSource, "popular", 1) } }
-            .onSuccess { item.put("popularCount", it.books.size) }
-            .onFailure { item.put("popularErr", describe(it).take(200)) }
+        try {
+            val result = runBlocking {
+                TvBoxSourceDelegateImpl.getExploreAwait(bookSource, "popular", 1)
+            }
+            item.put("popularCount", result.books.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            item.put("popularErr", describe(e).take(200))
+        }
         // 分类面·app 层: exploreKinds() 走取数委派惰性枚举 + 既有磁盘缓存 (与发现页同源);
         // 分类 kind 段走委派 (与用户点分类卡同路径)
-        runCatching { runBlocking { bookSource.exploreKinds() } }
-            .onSuccess { kinds ->
-                item.put("kindCount", kinds.size)
-                val classKind = kinds.firstOrNull { !it.url.isNullOrBlank() && it.url != "popular" }
-                if (classKind != null) {
-                    runCatching {
-                        runBlocking { TvBoxSourceDelegateImpl.getExploreAwait(bookSource, classKind.url!!, 1) }
+        try {
+            val kinds = runBlocking { bookSource.exploreKinds() }
+            item.put("kindCount", kinds.size)
+            val classKind = kinds.firstOrNull { !it.url.isNullOrBlank() && it.url != "popular" }
+            if (classKind != null) {
+                try {
+                    val result = runBlocking {
+                        TvBoxSourceDelegateImpl.getExploreAwait(bookSource, classKind.url!!, 1)
                     }
-                        .onSuccess { item.put("classExploreCount", it.books.size) }
-                        .onFailure { item.put("classExploreErr", describe(it).take(200)) }
+                    item.put("classExploreCount", result.books.size)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    item.put("classExploreErr", describe(e).take(200))
                 }
             }
-            .onFailure { item.put("kindErr", describe(it).take(200)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            item.put("kindErr", describe(e).take(200))
+        }
         // 分类面: spider 层分类数与首个分类页条目数 (定位「有分类无推荐」的站点)
-        runCatching {
+        try {
             val spider = runBlocking {
                 TvBoxManager.spiderFor(site, TvBoxManager.config?.spider.orEmpty()).second
             }
@@ -300,7 +326,11 @@ class TvBoxFtySweepInstrumentedTest {
                 }.getOrNull()
                 item.put("firstClassCount", list?.length() ?: 0)
             }
-        }.onFailure { item.put("classErr", describe(it).take(200)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            item.put("classErr", describe(e).take(200))
+        }
         return item
     }
 

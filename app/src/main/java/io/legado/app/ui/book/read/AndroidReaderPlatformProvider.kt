@@ -51,6 +51,7 @@ import io.legado.app.ui.reader.ReaderTextActions
 import io.legado.app.ui.reader.ReaderTextSelectionRequest
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.AppRoute
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.openUrl
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Dispatchers.IO
@@ -188,7 +189,7 @@ class AndroidReaderPlatformProvider(
     override fun onEnter(screenModel: ReaderScreenModel) {
         // 幂等: 重复进入时先注销旧注册 (上一轮异常路径可能未走 onExit),
         // 否则旧 receiver 永不注销, ACTION_TIME_TICK/ACTION_BATTERY_CHANGED 按泄漏份数重复触发
-        batteryReceiver?.let { runCatching { activity.unregisterReceiver(it) } }
+        batteryReceiver?.let { ignoreError { activity.unregisterReceiver(it) } }
         batteryReceiver = null
         lifecycleObserver?.let { activity.lifecycle.removeObserver(it) }
         lifecycleObserver = null
@@ -275,8 +276,8 @@ class AndroidReaderPlatformProvider(
         }
         readerAutoPageActive = false
         activity.exitReaderWindow()
-        // 与 onEnter 的幂等注销一致包 runCatching: receiver 已被别的路径注销时 unregister 会抛异常
-        batteryReceiver?.let { runCatching { activity.unregisterReceiver(it) } }
+        // 与 onEnter 的幂等注销一致包 ignoreError: receiver 已被别的路径注销时 unregister 会抛异常
+        batteryReceiver?.let { ignoreError { activity.unregisterReceiver(it) } }
         batteryReceiver = null
         lifecycleObserver?.let { activity.lifecycle.removeObserver(it) }
         lifecycleObserver = null

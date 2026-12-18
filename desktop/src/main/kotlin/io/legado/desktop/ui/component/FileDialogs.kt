@@ -1,6 +1,7 @@
 package io.legado.desktop.ui.component
 
 import com.sun.jna.Platform
+import io.legado.app.utils.ignoreError
 import java.awt.Dialog
 import java.awt.EventQueue
 import java.awt.FileDialog
@@ -42,10 +43,10 @@ object FileDialogs {
         handle.cancelled = true
         handle.windowsToken?.let { WindowsFileDialogs.closeActive(it) }
         handle.awtDialog?.let { dialog ->
-            EventQueue.invokeLater { runCatching { dialog.dispose() } }
+            EventQueue.invokeLater { ignoreError { dialog.dispose() } }
         }
         handle.awtChooser?.let { chooser ->
-            EventQueue.invokeLater { runCatching { chooser.cancelSelection() } }
+            EventQueue.invokeLater { ignoreError { chooser.cancelSelection() } }
         }
     }
 
@@ -182,7 +183,7 @@ object FileDialogs {
         // JFileChooser 跟随全局 LAF, 默认的 Metal 与桌面观感差太远 (Linux 下系统 LAF 即 GTK)
         val system = UIManager.getSystemLookAndFeelClassName()
         if (UIManager.getLookAndFeel()?.javaClass?.name != system) {
-            runCatching { UIManager.setLookAndFeel(system) }
+            ignoreError { UIManager.setLookAndFeel(system) }
         }
         val chooser = JFileChooser().apply {
             fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
@@ -192,7 +193,7 @@ object FileDialogs {
         }
         handle?.let { h ->
             h.awtChooser = chooser
-            if (h.cancelled) EventQueue.invokeLater { runCatching { chooser.cancelSelection() } }
+            if (h.cancelled) EventQueue.invokeLater { ignoreError { chooser.cancelSelection() } }
         }
         return try {
             // 前置取消: 不进入 showOpenDialog; 已显示后的取消仍由 cancelSelection 回执收尾
@@ -273,7 +274,7 @@ object FileDialogs {
             }
         } finally {
             handle?.awtDialog = null
-            runCatching { dialog.dispose() }
+            ignoreError { dialog.dispose() }
             temp?.dispose()
         }
     } ?: emptyList()

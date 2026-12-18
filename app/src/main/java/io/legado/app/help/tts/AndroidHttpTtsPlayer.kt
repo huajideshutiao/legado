@@ -13,6 +13,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.legado.app.App
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.utils.ensureParentDirectory
 import java.io.File
@@ -252,7 +253,7 @@ class AndroidHttpTtsPlayer : HttpTtsPlayer {
     private fun releasePlayer() {
         exoPlayer?.let { p ->
             exoPlayer = null
-            runCatching {
+            ignoreError {
                 p.stop()
                 p.release()
             }

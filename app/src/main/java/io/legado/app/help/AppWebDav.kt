@@ -19,6 +19,7 @@ import io.legado.app.lib.webdav.upload
 import io.legado.app.model.remote.RemoteBookWebDav
 import io.legado.app.utils.isNetworkAvailable
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
@@ -94,15 +95,16 @@ object AppWebDav {
     suspend fun upConfig() {
         // 先清空 Android 专属状态 (与原实现一致)
         defaultBookWebDav = null
-        kotlin.runCatching {
+        try {
             // 委托 shared 完成 WebDav 认证 + 目录创建
             AppWebDavShared.upConfig()
-        }.onFailure {
-            currentCoroutineContext().ensureActive()
-            if (it is WebDavException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (e is WebDavException) {
                 App.instance.toastOnUi(androidAppString("webdav_application_authorization_error"))
             }
-            AppLog.put("WebDav upConfig 失败\n${it.localizedMessage}", it)
+            AppLog.put("WebDav upConfig 失败\n${e.localizedMessage}", e)
         }
         // shared 成功后, 若有认证信息则初始化 RemoteBookWebDav (Android 专属)
         AppWebDavShared.authorization?.let { auth ->

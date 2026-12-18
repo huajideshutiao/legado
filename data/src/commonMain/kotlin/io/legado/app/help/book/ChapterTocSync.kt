@@ -4,6 +4,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
 
 /**
  * 目录事务边界由当前内容所有者给出的活动章。
@@ -78,7 +79,10 @@ object ChapterTocSync {
         // 缓存迁移是尽力项: 自身异常不得拦住目录落库 (失败已按阶段语义回滚/降级并记日志)。
         // 调用方负责把本段与紧随其后的目录事务放入同一不可取消提交段。
         runCatching { migrateChapterCache(book, plan.pairs, newChapters) }
-            .onFailure { AppLog.put("章节缓存迁移异常\n${it.message}", it) }
+            .onFailure {
+                if (it is CancellationException) throw it
+                AppLog.put("章节缓存迁移异常\n${it.message}", it)
+            }
     }
 
     /**

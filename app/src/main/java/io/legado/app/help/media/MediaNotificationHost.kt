@@ -31,6 +31,7 @@ class MediaNotificationHost(
 
     private var lastKey: List<Any?>? = null
     private var job: Coroutine<*>? = null
+    private var foregroundJob: Coroutine<*>? = null
 
     /** 内容或封面变了才重建通知; 重建按"后一次取代前一次"串行, 不并发下发。 */
     fun refresh() {
@@ -49,9 +50,9 @@ class MediaNotificationHost(
         }
     }
 
-    /** 以本通知挂前台服务 (失败即走调用方给的收场逻辑)。 */
+    /** 以本通知挂前台服务 (失败即走调用方给的收场逻辑; 独立于 [refresh] 不被刷新取消)。 */
     fun startForeground(service: Service) {
-        async {
+        foregroundJob = async {
             try {
                 service.startForeground(notificationId, build().build())
             } catch (e: Exception) {
@@ -63,8 +64,8 @@ class MediaNotificationHost(
 
     /** 服务销毁时: 等在飞的通知任务收尾后撤掉通知。 */
     fun cancelOnDestroy() {
-        job?.invokeOnCompletion {
-            NotificationManagerCompat.from(context).cancel(notificationId)
-        }
+        val cancel = { NotificationManagerCompat.from(context).cancel(notificationId) }
+        foregroundJob?.invokeOnCompletion { cancel() }
+        job?.invokeOnCompletion { cancel() }
     }
 }

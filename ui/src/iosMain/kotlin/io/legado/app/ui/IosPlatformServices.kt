@@ -43,6 +43,7 @@ import io.legado.app.ui.root.WindowController
 import io.legado.app.ui.root.SavedRef
 import io.legado.app.utils.IosSecurityScopedStorage
 import io.legado.app.utils.canonicalizeUri
+import io.legado.app.utils.ignoreError
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.runBlocking
 import platform.AVFoundation.AVAuthorizationStatusAuthorized
@@ -315,7 +316,7 @@ private object IosPermissionService : PermissionService {
     }
 
     private fun refreshNotificationStatus() {
-        runCatching {
+        ignoreError {
             UNUserNotificationCenter.currentNotificationCenter()
                 .getNotificationSettingsWithCompletionHandler { settings ->
                     val status = settings?.authorizationStatus

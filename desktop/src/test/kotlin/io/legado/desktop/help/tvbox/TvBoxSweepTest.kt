@@ -29,6 +29,7 @@ import io.legado.app.model.tvbox.TvBoxSourceDelegateImpl
 import io.legado.app.model.tvbox.TvBoxSourceMapper
 import io.legado.app.model.webBook.WebBook
 import io.legado.desktop.TestNetwork
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -274,32 +275,52 @@ class TvBoxSweepTest {
         if (site.searchable && searchKeys.isNotEmpty()) {
             for ((i, key) in searchKeys.withIndex()) {
                 val field = if (i == 0) "searchCount" else "searchCount${i + 1}"
-                runCatching { runBlocking { WebBook.getBookListAwait(bookSource, key, 1) } }
-                    .onSuccess { item.put(field, it.books.size) }
-                    .onFailure { item.put(if (i == 0) "searchErr" else "searchErr${i + 1}", describe(it).take(200)) }
+                try {
+                    val result = runBlocking { WebBook.getBookListAwait(bookSource, key, 1) }
+                    item.put(field, result.books.size)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    item.put(if (i == 0) "searchErr" else "searchErr${i + 1}", describe(e).take(200))
+                }
                 if (item.optInt(field, -1) > 0) break
             }
         }
         // 发现面: 真实用户发现页入口 "推荐"(popular) → homeVideoContent/homeContent
-        runCatching { runBlocking { TvBoxSourceDelegateImpl.getExploreAwait(bookSource, "popular", 1) } }
-            .onSuccess { item.put("popularCount", it.books.size) }
-            .onFailure { item.put("popularErr", describe(it).take(200)) }
+        try {
+            val result = runBlocking {
+                TvBoxSourceDelegateImpl.getExploreAwait(bookSource, "popular", 1)
+            }
+            item.put("popularCount", result.books.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            item.put("popularErr", describe(e).take(200))
+        }
         // 分类面·app 层: exploreKinds() 走取数委派惰性枚举 + 既有磁盘缓存 (与发现页同源)
-        runCatching { runBlocking { bookSource.exploreKinds() } }
-            .onSuccess { kinds ->
-                item.put("kindCount", kinds.size)
-                val classKind = kinds.firstOrNull { !it.url.isNullOrBlank() && it.url != "popular" }
-                if (classKind != null) {
-                    runCatching {
-                        runBlocking { TvBoxSourceDelegateImpl.getExploreAwait(bookSource, classKind.url!!, 1) }
+        try {
+            val kinds = runBlocking { bookSource.exploreKinds() }
+            item.put("kindCount", kinds.size)
+            val classKind = kinds.firstOrNull { !it.url.isNullOrBlank() && it.url != "popular" }
+            if (classKind != null) {
+                try {
+                    val result = runBlocking {
+                        TvBoxSourceDelegateImpl.getExploreAwait(bookSource, classKind.url!!, 1)
                     }
-                        .onSuccess { item.put("classExploreCount", it.books.size) }
-                        .onFailure { item.put("classExploreErr", describe(it).take(200)) }
+                    item.put("classExploreCount", result.books.size)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    item.put("classExploreErr", describe(e).take(200))
                 }
             }
-            .onFailure { item.put("kindErr", describe(it).take(200)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            item.put("kindErr", describe(e).take(200))
+        }
         // 分类面: spider 层分类数与首个分类页条目数 (定位「有分类无推荐」的站点)
-        runCatching {
+        try {
             val spider = runBlocking {
                 TvBoxManager.spiderFor(site, TvBoxManager.config?.spider.orEmpty()).second
             }
@@ -313,7 +334,11 @@ class TvBoxSweepTest {
                 }.getOrNull()
                 item.put("firstClassCount", list?.length() ?: 0)
             }
-        }.onFailure { item.put("classErr", describe(it).take(200)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            item.put("classErr", describe(e).take(200))
+        }
         return item
     }
 

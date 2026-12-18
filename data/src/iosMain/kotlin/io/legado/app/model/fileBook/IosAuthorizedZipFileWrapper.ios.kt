@@ -9,6 +9,7 @@ import io.legado.app.utils.File
 import io.legado.app.utils.InputStream
 import io.legado.app.utils.IosSecurityScopedStorage
 import io.legado.app.utils.toInputStream
+import io.legado.app.utils.ignoreError
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import okio.FileSystem
@@ -58,7 +59,7 @@ internal class IosAuthorizedZipFileWrapper(private val path: String) : ZipFileWr
     override fun displayName(entry: ZipEntry): String? = meta()[entry.name]?.entry?.displayName
 
     override fun close() {
-        synchronized(lock) { runCatching { core.close() } }
+        synchronized(lock) { ignoreError { core.close() } }
     }
 
     private fun meta() = synchronized(lock) { core.ensureMeta() }

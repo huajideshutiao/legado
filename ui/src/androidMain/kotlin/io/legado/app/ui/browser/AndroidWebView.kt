@@ -54,6 +54,7 @@ import io.legado.app.ui.root.PlatformServiceProviders
 import io.legado.app.ui.root.imageSaveFileName
 import io.legado.app.utils.EscapeUtils
 import io.legado.app.utils.NetworkUtils
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.splitNotBlank
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -534,5 +535,5 @@ fun configureWebViewStartUpMode(context: Context) {
         else -> return
     }
     // apply 全进程一次, WebView 已加载或重复调用抛 IllegalStateException
-    runCatching { ProcessGlobalConfig.apply(config) }
+    ignoreError { ProcessGlobalConfig.apply(config) }
 }

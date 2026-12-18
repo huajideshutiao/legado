@@ -12,6 +12,7 @@ import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.ui.platform.sharedAppContext
 import io.legado.app.utils.FileUtilsBase
 import io.legado.app.utils.atomicWriteTempPath
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.isContentScheme
 import java.io.File
 
@@ -242,7 +243,7 @@ private fun discardCopiesOfOtherFontFolder(dir: File) {
     if (runCatching { marker.readText() }.getOrNull() == fontFolder) return
     dir.deleteRecursively()
     dir.mkdirs()
-    runCatching { marker.writeText(fontFolder) }
+    ignoreError { marker.writeText(fontFolder) }
 }
 
 /** 源字体文件的 (大小, 修改时间) 身份; 提供方不给这两列时返回 null。 */

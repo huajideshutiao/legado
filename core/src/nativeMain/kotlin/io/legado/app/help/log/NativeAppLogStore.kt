@@ -4,6 +4,7 @@ import io.legado.app.constant.LOG_DIR_NAME
 import io.legado.app.help.crash.NativeCrashLogWriter
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.utils.File
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.systemCurrentTimeMillis
 import kotlin.concurrent.Volatile
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -32,7 +33,7 @@ object NativeAppLogStore {
     /** 追加一条日志并落盘; 失败静默 (日志写入不应影响业务链路)。 */
     fun append(tag: String, message: String) {
         synchronized(lock) {
-            runCatching {
+            ignoreError {
                 val file = currentFile()
                 buffer.append("[${systemCurrentTimeMillis()}] [$tag] $message\n")
                 file.writeText(buffer.toString())

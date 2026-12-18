@@ -52,6 +52,7 @@ import io.legado.app.ui.video.VideoDirect
 import io.legado.app.utils.File
 import io.legado.app.utils.KS_JSON
 import io.legado.app.utils.ColorUtils
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.systemCurrentTimeMillis
 import androidx.compose.ui.graphics.toArgb
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -605,7 +606,7 @@ private object OhosFilePickerService : FilePickerService {
     override fun discardPickedFile(path: String) {
         val requestDir = File(path).parentFile ?: return
         if (requestDir.parentFile?.absolutePath == File(pickedFileRoot()).absolutePath) {
-            runCatching { requestDir.deleteRecursively() }
+            ignoreError { requestDir.deleteRecursively() }
         }
     }
 
@@ -644,16 +645,16 @@ private object OhosFilePickerService : FilePickerService {
             )
             // 复制已终结: 此时才允许按取消/失败清理本请求独占目录
             if (!currentCoroutineContext().isActive) {
-                runCatching { dir.deleteRecursively() }
+                ignoreError { dir.deleteRecursively() }
                 currentCoroutineContext().ensureActive()
             }
             if (!copied) {
-                runCatching { dir.deleteRecursively() }
+                ignoreError { dir.deleteRecursively() }
                 return null
             }
             target.path
         } catch (e: CancellationException) {
-            runCatching { dir.deleteRecursively() }
+            ignoreError { dir.deleteRecursively() }
             throw e
         } catch (e: OhosFilePickerException) {
             if (e.channelClosed) {
@@ -662,13 +663,13 @@ private object OhosFilePickerService : FilePickerService {
                 releasePickedDir(dir.path, target.path)
                 throw e
             }
-            runCatching { dir.deleteRecursively() }
+            ignoreError { dir.deleteRecursively() }
             val message = "无法保存 $name 的导入副本: ${e.message}"
             AppLog.put(message, e)
             Toasters.get().toast(message)
             null
         } catch (e: Exception) {
-            runCatching { dir.deleteRecursively() }
+            ignoreError { dir.deleteRecursively() }
             val message = "无法保存 $name 的导入副本: ${e.message}"
             AppLog.put(message, e)
             Toasters.get().toast(message)

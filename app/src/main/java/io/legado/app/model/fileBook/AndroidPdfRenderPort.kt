@@ -12,6 +12,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookImageStorageProviders
 import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.utils.SystemUtils
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.parseToUri
 import io.legado.app.utils.printOnDebug
@@ -47,7 +48,7 @@ object AndroidPdfRenderPort : PdfRenderPort {
         }
         val renderer = runCatching { PdfRenderer(descriptor) }.getOrElse { e ->
             // 渲染器建不起来时描述符不能留; 两个字段都没发布, 仍停在未打开状态
-            runCatching { descriptor.close() }
+            ignoreError { descriptor.close() }
             e.printOnDebug()
             return false
         }
@@ -57,8 +58,8 @@ object AndroidPdfRenderPort : PdfRenderPort {
     }
 
     override fun closeDocument() {
-        runCatching { pdfRenderer?.close() }
-        runCatching { fileDescriptor?.close() }
+        ignoreError { pdfRenderer?.close() }
+        ignoreError { fileDescriptor?.close() }
         pdfRenderer = null
         fileDescriptor = null
     }

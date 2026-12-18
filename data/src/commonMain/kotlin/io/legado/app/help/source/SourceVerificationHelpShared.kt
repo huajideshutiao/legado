@@ -197,7 +197,7 @@ object SourceVerificationHelpShared {
             getVerificationResultKey(sourceKey), waitTime, 0L, "等待返回验证结果..."
         )!!
         clearResult(sourceKey)
-        result.ifBlank {
+        if (result.isBlank()) {
             throw NoStackTraceException("验证结果为空")
         }
         return result

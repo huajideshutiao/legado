@@ -11,6 +11,7 @@ import com.sun.jna.platform.win32.Guid
 import com.sun.jna.platform.win32.Ole32
 import com.sun.jna.ptr.PointerByReference
 import io.legado.app.constant.AppLog
+import kotlinx.coroutines.CancellationException
 import io.legado.app.help.file.desktopAppRootDir
 import io.legado.app.ui.compose.platform.syncGetString
 import io.legado.app.utils.FileUtilsBase
@@ -106,7 +107,7 @@ internal object DesktopAppUserModelId {
         if (!Platform.isWindows()) return
         if (resolvedAppId != null) return
         var current: String? = null
-        runCatching {
+        try {
             val ref = PointerByReference()
             if (ShellAppId.INSTANCE.GetCurrentProcessExplicitAppUserModelID(ref) == 0) {
                 val p = ref.value
@@ -118,16 +119,20 @@ internal object DesktopAppUserModelId {
                     }
                 }
             }
-        }.onFailure {
-            AppLog.put("读取进程 AppUserModelID 失败", it)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("读取进程 AppUserModelID 失败", e)
         }
         val appId = current ?: DEFAULT_AUMID
         resolvedAppId = appId
         if (current == null) {
-            runCatching {
+            try {
                 ShellAppId.INSTANCE.SetCurrentProcessExplicitAppUserModelID(WString(appId))
-            }.onFailure {
-                AppLog.put("设置进程 AppUserModelID 失败", it)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("设置进程 AppUserModelID 失败", e)
             }
             // 启动器未注册身份 (java -jar / :desktop:run): 按 MSDN 文档
             // (enable-desktop-toast-with-appusermodelid) 自建开始菜单快捷方式注册,

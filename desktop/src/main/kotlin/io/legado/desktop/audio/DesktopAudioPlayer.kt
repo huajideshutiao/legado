@@ -1,6 +1,7 @@
 package io.legado.desktop.audio
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.app.model.AudioPlayShared
 import io.legado.app.model.audio.AudioEnergyMeter
 import io.legado.app.model.audio.AudioPlayController
@@ -343,7 +344,7 @@ class DesktopAudioPlayer {
         sourceIdentity = null
         released = true
         engine?.let { e ->
-            closeScope.launch { runCatching { e.close() } }
+            closeScope.launch { ignoreError { e.close() } }
         }
         controlScope.cancel()
     }
@@ -514,7 +515,13 @@ class DesktopAudioPlayer {
     }
 
     private fun applySpeed(engine: MediampPlayer) {
-        runCatching { engine.features[PlaybackSpeed.Key]?.set(speed) }
+        try {
+            engine.features[PlaybackSpeed.Key]?.set(speed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("设置播放速度失败: $speed", e)
+        }
     }
 
     private companion object {

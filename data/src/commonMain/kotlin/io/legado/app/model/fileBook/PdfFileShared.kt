@@ -7,6 +7,7 @@ import io.legado.app.help.writeBytesAtomically
 import io.legado.app.utils.File
 import io.legado.app.utils.InputStream
 import io.legado.app.utils.toInputStream
+import io.legado.app.utils.ignoreError
 import kotlin.concurrent.Volatile
 import kotlin.math.ceil
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -102,7 +103,7 @@ class PdfBookFile(internal var book: Book) {
 
     /** 关闭pdf文件 */
     fun closePdf() {
-        runCatching { port.closeDocument() }
+        ignoreError { port.closeDocument() }
         open = false
     }
 

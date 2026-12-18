@@ -6,6 +6,7 @@ import android.os.BatteryManager
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import io.legado.app.App
+import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
@@ -15,6 +16,7 @@ import io.legado.app.ui.book.manga.entities.MangaCellState
 import io.legado.app.ui.book.manga.render.MangaCoilImage
 import io.legado.app.ui.book.manga.render.preloadMangaImageAndroid
 import io.legado.app.ui.root.PlatformServiceProviders
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -32,7 +34,13 @@ object AndroidMangaReaderPlatform : MangaReaderScreenModel.Platform {
     // 预载到内存缓存: 实现体在 shared (preloadMangaImageAndroid), 与 MangaCoilImage 显示请求
     // 同 key 同参, 翻到预载区间即秒显
     override suspend fun preloadImage(url: String, book: Book, source: BookSource?) {
-        runCatching { preloadMangaImageAndroid(App.instance, url, book, source) }
+        try {
+            preloadMangaImageAndroid(App.instance, url, book, source)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("漫画图片预加载失败: $url", e)
+        }
     }
 
     override fun flowImages(

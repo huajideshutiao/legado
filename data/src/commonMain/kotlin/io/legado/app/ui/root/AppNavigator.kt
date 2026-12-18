@@ -221,7 +221,7 @@ class AppNavigator(
             reuseIntents.remove(removedEntry.id)?.close()
             refreshHandlers.remove(removedEntry.id)
         }
-        targetedResults.getOrPut(result.entryId) { Channel(Channel.UNLIMITED) }
+        if (result.entryId !in targetedResults) targetedResults[result.entryId] = Channel(Channel.UNLIMITED)
         return result.entryId
     }
 

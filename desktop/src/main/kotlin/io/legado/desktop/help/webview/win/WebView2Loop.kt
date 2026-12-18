@@ -8,6 +8,8 @@ import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinUser
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import io.legado.desktop.help.win.createHiddenMessageWindow
 import io.legado.desktop.help.win.registerMessageWindowClass
 import kotlinx.coroutines.CompletableDeferred
@@ -171,7 +173,7 @@ internal object WebView2Loop {
         }.isSuccess
         ready.countDown()
         if (!created) {
-            runCatching { Ole32.INSTANCE.CoUninitialize() }
+            ignoreError { Ole32.INSTANCE.CoUninitialize() }
             return
         }
         val msg = WinUser.MSG()
@@ -181,13 +183,19 @@ internal object WebView2Loop {
             // PostThreadMessage 之外的路径也顺手清一次, 避免任务卡到下一条消息
             drainTasks()
         }
-        runCatching { Ole32.INSTANCE.CoUninitialize() }
+        ignoreError { Ole32.INSTANCE.CoUninitialize() }
     }
 
     private fun drainTasks() {
         while (true) {
             val task = tasks.poll() ?: return
-            runCatching { task() }.onFailure { AppLog.put("WebView2 任务执行失败", it) }
+            try {
+                task()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("WebView2 任务执行失败", e)
+            }
         }
     }
 

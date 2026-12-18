@@ -1,6 +1,7 @@
 package io.legado.desktop.config
 
 import io.legado.app.constant.AppLog
+import kotlinx.coroutines.CancellationException
 import io.legado.app.help.config.PreferenceChangeNotifier
 import io.legado.app.help.config.PreferenceProvider
 import io.legado.app.help.storage.FilesJsonStore
@@ -166,10 +167,13 @@ class DesktopPreferenceProvider : PreferenceProvider {
 
     /** 整份回写键值 JSON (调用方已持 [lock]; 失败由 FilesJsonStore 记日志, 此处不再抛)。 */
     private fun persistLocked() {
-        runCatching { FilesJsonStore.writeText(PREF_CONFIG_FILE_NAME, encodeAnyMap(cachedValues)) }
-            .onFailure {
-                AppLog.put("配置写入失败: $PREF_CONFIG_FILE_NAME\n${it.message}", it)
-            }
+        try {
+            FilesJsonStore.writeText(PREF_CONFIG_FILE_NAME, encodeAnyMap(cachedValues))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("配置写入失败: $PREF_CONFIG_FILE_NAME\n${e.message}", e)
+        }
     }
 
     companion object {

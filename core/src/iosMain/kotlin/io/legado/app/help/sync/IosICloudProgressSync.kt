@@ -9,6 +9,7 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.toJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -132,6 +133,7 @@ object IosICloudProgressSync {
                 applyRemoteProgress(book.bookUrl, getBookProgress(book))
             }
         }.onFailure {
+            if (it is CancellationException) throw it
             AppLog.put("iCloud 进度变更处理失败\n${it.message}", it)
         }
     }

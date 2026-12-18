@@ -32,13 +32,13 @@ class AnalyzeByXPath(doc: Any) {
         if (html1.endsWith("</tr>") || html1.endsWith("</tbody>")) {
             html1 = "<table>${html1}</table>"
         }
-        kotlin.runCatching {
-            // 跳过首部空白匹配 XML 声明, 不为判定复制整串
-            var start = 0
-            while (start < html1.length && html1[start].isWhitespace()) start++
-            if (html1.regionMatches(start, "<?xml", 0, 5, true)) {
-                return Ksoup.parse(html1, parser = Parser.xmlParser())
-            }
+        // 跳过首部空白匹配 XML 声明, 不为判定复制整串
+        var start = 0
+        while (start < html1.length && html1[start].isWhitespace()) start++
+        if (html1.regionMatches(start, "<?xml", 0, 5, true)) {
+            runCatching {
+                Ksoup.parse(html1, parser = Parser.xmlParser())
+            }.getOrNull()?.let { return it }
         }
         return Ksoup.parse(html1)
     }
@@ -93,7 +93,7 @@ class AnalyzeByXPath(doc: Any) {
         val rules = ruleAnalyzes.splitRule("&&", "||", "%%")
 
         if (rules.size == 1) {
-            getResult(xPath)?.map {
+            getResult(xPath)?.forEach {
                 result.add(getNodeText(it))
             }
             return result

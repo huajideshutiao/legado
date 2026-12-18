@@ -220,7 +220,7 @@ fun PreferenceScope.switchPreference(
     val pref = PreferenceProviders.get()
     var internalChecked by rememberPrefState(prefKey) { it.getBoolean(prefKey, defaultValue) }
     val isChecked = checked ?: internalChecked
-    val toggle = {
+    fun toggle() {
         val v = !isChecked
         internalChecked = v
         // 替代 context.putPrefBoolean: 走 PreferenceProviders 单例

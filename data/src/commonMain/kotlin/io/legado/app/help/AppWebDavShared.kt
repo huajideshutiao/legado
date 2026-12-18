@@ -50,6 +50,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.isJson
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.isNetworkAvailable
 import io.legado.app.utils.normalizeFileName
 import io.legado.app.utils.replaceReservedChar
@@ -531,7 +532,7 @@ object AppWebDavShared {
         if (!isNetworkAvailable()) return
         // app 端 AppWebDav 在 init 块里 upConfig, 本对象无 init, 首次导出时补一次认证
         if (authorization == null) {
-            runCatching { upConfig() }
+            ignoreError { upConfig() }
             currentCoroutineContext().ensureActive()
         }
         val auth = authorization ?: return

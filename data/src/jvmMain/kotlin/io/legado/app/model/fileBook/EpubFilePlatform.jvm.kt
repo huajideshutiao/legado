@@ -4,6 +4,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.help.file.desktopResolveStoredRef
 import io.legado.app.help.writeBytesAtomically
+import io.legado.app.utils.ignoreError
 import io.legado.app.lib.epublib.epub.EpubReader
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
@@ -68,7 +69,7 @@ actual class LocalEpubResource actual constructor(book: Book) {
 
     /** 释放底层 ZipFile, 幂等。 */
     actual fun close() {
-        zipFile?.let { runCatching { it.close() } }
+        zipFile?.let { ignoreError { it.close() } }
         zipFile = null
     }
 }

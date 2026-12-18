@@ -3,6 +3,7 @@
 package io.legado.app.help.file
 
 import io.legado.app.utils.systemCurrentTimeMillis
+import io.legado.app.utils.ignoreError
 import kotlinx.atomicfu.atomic
 
 import io.legado.app.help.topMostViewController
@@ -117,7 +118,7 @@ suspend fun pickDocuments(
                 block.resume(urls) { _, value, _ ->
                     if (asCopy) {
                         value.forEach { url ->
-                            runCatching { NSFileManager.defaultManager.removeItemAtURL(url, null) }
+                            ignoreError { NSFileManager.defaultManager.removeItemAtURL(url, null) }
                         }
                     }
                 }
@@ -277,7 +278,7 @@ suspend fun exportToUser(fileName: String, write: (File) -> Unit): String? {
         write(tmpFile)
     }.getOrElse { e ->
         // 准备阶段失败: 未送平台, 可立即清本次目录并释放占用后如实抛错
-        runCatching { tmpDir.deleteRecursively() }
+        ignoreError { tmpDir.deleteRecursively() }
         lease.release()
         throw IOException("准备导出文件失败: ${e.message}", e)
     }
@@ -286,7 +287,7 @@ suspend fun exportToUser(fileName: String, write: (File) -> Unit): String? {
     try {
         currentCoroutineContext().ensureActive()
     } catch (e: Throwable) {
-        runCatching { tmpDir.deleteRecursively() }
+        ignoreError { tmpDir.deleteRecursively() }
         lease.release()
         throw e
     }
@@ -294,7 +295,7 @@ suspend fun exportToUser(fileName: String, write: (File) -> Unit): String? {
     // 2. 弹系统保存器 (结构照抄 pickDocuments: 主线程 present + activeDelegates 强引用 + 取消 dismiss)
     var handedOff = false
     fun cleanupPrepared() {
-        if (!handedOff) runCatching { tmpDir.deleteRecursively() }
+        if (!handedOff) ignoreError { tmpDir.deleteRecursively() }
     }
     val saved = suspendCancellableCoroutine<String?> { block ->
         var pickerRef: UIDocumentPickerViewController? = null
@@ -325,7 +326,7 @@ suspend fun exportToUser(fileName: String, write: (File) -> Unit): String? {
                     holder.firstOrNull()?.let { activeDelegates.remove(it) }
                     // 成功回执: 系统已完成拷贝; 即使 resume 被取消丢弃, 本次准备目录也可立即清
                     handedOff = true
-                    runCatching { tmpDir.deleteRecursively() }
+                    ignoreError { tmpDir.deleteRecursively() }
                     lease.release()
                     if (block.isActive) block.resume(urls.firstOrNull()?.absoluteString)
                 },
@@ -361,7 +362,7 @@ suspend fun exportToUser(fileName: String, write: (File) -> Unit): String? {
     // 3. didPick 成功回执: 系统已把副本放到目标位置 (官方文档), 本次准备件可清;
     //    取消/dismiss 不是完成回执, 来源留给系统临时目录清理
     if (saved != null) {
-        runCatching { tmpDir.deleteRecursively() }
+        ignoreError { tmpDir.deleteRecursively() }
     }
     return saved
 }

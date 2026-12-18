@@ -7,6 +7,7 @@ import io.legado.app.constant.LOG_DIR_NAME
 import io.legado.app.constant.fileNameFormat
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.utils.File
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.systemCurrentTimeMillis
 import kotlin.native.Platform
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -76,7 +77,7 @@ object NativeCrashLogWriter {
     fun writeException(kind: String, detail: String): String? = runCatching {
         // 异常退出标记: 下次启动提示用户查看崩溃日志 (对照 app 端 CrashHandler.handleException
         // 的 LocalConfig.appCrash = true)
-        runCatching { CrashMarkerProviders.get().mark() }
+        ignoreError { CrashMarkerProviders.get().mark() }
         val dir = File(crashDir)
         dir.mkdirs()
         cleanupExpired()
@@ -128,7 +129,7 @@ object NativeCrashLogWriter {
 
     /** 删除 7 天前的崩溃日志 (对齐 app 端 exceedMillis 清理); 覆盖全部候选目录。 */
     private fun cleanupExpired() {
-        runCatching {
+        ignoreError {
             val exceed = systemCurrentTimeMillis() - KEEP_DAYS * DAY_MILLIS
             crashCandidateDirs().forEach { path ->
                 File(path).listFiles { it.isFile && it.name.startsWith(FILE_PREFIX) }
@@ -151,9 +152,7 @@ object NativeCrashLogWriter {
     fun crashCandidateDirs(): List<String> = currentCrashPaths()
 
     /** 当前候选落盘路径 (真实 filesDir 优先, 回退目录兜底; 去重保持稳定顺序)。 */
-    private fun currentCrashPaths(): List<String> =
-        runCatching { listOf(crashDir, fallbackDir).distinct() }
-            .getOrDefault(listOf(fallbackDir))
+    private fun currentCrashPaths(): List<String> = listOf(crashDir, fallbackDir).distinct()
 
     // region 文本组装
 
@@ -178,7 +177,7 @@ object NativeCrashLogWriter {
     }
 
     private fun runtimeParams(): Map<String, String> = buildMap {
-        runCatching {
+        ignoreError {
             put("TIME", AppConst.fileNameFormat.format(systemCurrentTimeMillis()))
             put("APP_VERSION", nativeCrashAppVersionName())
             put("APP_BUILD", nativeCrashAppBuildNumber())

@@ -1,8 +1,10 @@
 package io.legado.desktop.help.webview
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.toast.Toasters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -136,9 +138,15 @@ internal abstract class DesktopWebViewWindowHandleBase(
         val current = request
         val key = current.cookieTag ?: return
         scope.launch {
-            runCatching { SourceHelp.enableSource(key, current.sourceType, false) }
-                .onSuccess { close() }
-                .onFailure { AppLog.put("禁用书源失败: $key", it) }
+            try {
+                SourceHelp.enableSource(key, current.sourceType, false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("禁用书源失败: $key", e)
+                return@launch
+            }
+            close()
         }
     }
 
@@ -149,9 +157,15 @@ internal abstract class DesktopWebViewWindowHandleBase(
         val name = current.sourceName.ifBlank { key }
         if (!confirm("是否确认删除？\n$name")) return
         scope.launch {
-            runCatching { SourceHelp.deleteSource(key, current.sourceType) }
-                .onSuccess { close() }
-                .onFailure { AppLog.put("删除书源失败: $key", it) }
+            try {
+                SourceHelp.deleteSource(key, current.sourceType)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("删除书源失败: $key", e)
+                return@launch
+            }
+            close()
         }
     }
 
@@ -163,7 +177,7 @@ internal abstract class DesktopWebViewWindowHandleBase(
         when {
             request.isLogin -> {
                 if (checking.compareAndSet(false, true)) {
-                    runCatching { Toasters.get().toast(CHECK_HOST_COOKIE_TEXT) }
+                    ignoreError { Toasters.get().toast(CHECK_HOST_COOKIE_TEXT) }
                     reloadForCheck()
                 }
             }
@@ -184,7 +198,7 @@ internal abstract class DesktopWebViewWindowHandleBase(
     final override fun close() {
         if (!closedOnce.compareAndSet(false, true)) return
         destroySession()
-        runCatching { request.onClosed() }
+        ignoreError { request.onClosed() }
     }
 
     /** 关窗时销毁平台会话 (基类保证只调一次, 之后再回调 onClosed)。 */

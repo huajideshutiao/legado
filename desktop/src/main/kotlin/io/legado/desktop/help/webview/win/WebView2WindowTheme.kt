@@ -5,6 +5,7 @@ import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.win32.StdCallLibrary
 import com.sun.jna.win32.W32APIOptions
 import io.legado.app.constant.AppLog
+import kotlinx.coroutines.CancellationException
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.lib.theme.ThemeStorePrefKeys
@@ -59,7 +60,7 @@ internal object WebView2WindowTheme {
     fun apply(hwnd: WinDef.HWND) {
         if (DwmApi.dwmapi == null) return
         val dark = isDarkTheme()
-        runCatching {
+        try {
             // Win10 不认 35/36 返回 E_INVALIDARG 是预期失败, 走 putDebug 不刷普通日志
             DwmApi.setAttributeChecked(
                 hwnd, DwmApi.DWMWA_USE_IMMERSIVE_DARK_MODE, if (dark) 1 else 0, TAG
@@ -73,8 +74,10 @@ internal object WebView2WindowTheme {
                     hwnd, DwmApi.DWMWA_TEXT_COLOR, DwmApi.argbToColorRef(fg), TAG
                 )
             }
-        }.onFailure {
-            AppLog.put("$TAG: DWM 主题同步失败", it)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("$TAG: DWM 主题同步失败", e)
         }
         applyDarkControls(hwnd, dark)
     }
@@ -82,10 +85,12 @@ internal object WebView2WindowTheme {
     /** 工具栏标准控件深色 (对窗口/每个 BUTTON 子窗口调用)。 */
     fun applyDarkControls(hwnd: WinDef.HWND, dark: Boolean) {
         val theme = uxTheme ?: return
-        runCatching {
+        try {
             theme.SetWindowTheme(hwnd, if (dark) "DarkMode_Explorer" else null, null)
-        }.onFailure {
-            AppLog.put("$TAG: SetWindowTheme 失败", it)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("$TAG: SetWindowTheme 失败", e)
         }
     }
 }

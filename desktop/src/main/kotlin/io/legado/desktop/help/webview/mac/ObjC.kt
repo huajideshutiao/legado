@@ -9,6 +9,7 @@ import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
 import com.sun.jna.Structure
 import io.legado.app.constant.AppLog
+import kotlinx.coroutines.CancellationException
 import io.legado.desktop.help.webview.mac.ObjC.ObjCBlock.Companion.live
 import io.legado.desktop.help.webview.mac.ObjC.newDelegateClass
 import java.util.Collections
@@ -281,8 +282,13 @@ internal object ObjC {
                     c: Pointer?
                 ): Pointer? {
                     val args = listOfNotNull(a, b, c)
-                    runCatching { impl(name, self, args) }
-                        .onFailure { AppLog.put("ObjC delegate 回调异常 ($name)", it) }
+                    try {
+                        impl(name, self, args)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        AppLog.put("ObjC delegate 回调异常 ($name)", e)
+                    }
                     return null
                 }
             }

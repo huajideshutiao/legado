@@ -1,6 +1,9 @@
 package io.legado.desktop.tts
 
+import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.desktop.help.DesktopCommandRunner
+import kotlinx.coroutines.CancellationException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -79,15 +82,19 @@ abstract class CommandLineTtsBackend : DesktopTtsBackend {
             }
             activeProcess.set(process)
             if (textViaStdin) {
-                runCatching {
+                try {
                     process.outputStream.bufferedWriter().use { it.write(text) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("命令行 TTS 写入文本失败", e)
                 }
             } else {
-                runCatching { process.outputStream.close() }
+                ignoreError { process.outputStream.close() }
             }
             // 消耗 stdout 防缓冲塞满 (合并了 stderr, 诊断信息可能不少)
             val drain = Thread({
-                runCatching {
+                ignoreError {
                     process.inputStream.bufferedReader().useLines { lines -> lines.forEach { } }
                 }
             }, "tts-drain-$utteranceId").apply {
@@ -101,7 +108,7 @@ abstract class CommandLineTtsBackend : DesktopTtsBackend {
                 return@Thread
             }
             activeProcess.compareAndSet(process, null)
-            runCatching { drain.join(300) }
+            ignoreError { drain.join(300) }
             // 已被 stop 或被新的 speak 顶掉: 不报完成也不报错
             if (generation.get() != gen) return@Thread
             if (exit == 0) listener.onDone(utteranceId) else listener.onError(utteranceId, exit)
@@ -118,7 +125,7 @@ abstract class CommandLineTtsBackend : DesktopTtsBackend {
     override fun stop() {
         generation.incrementAndGet()
         killActive()
-        runCatching { onStop() }
+        ignoreError { onStop() }
     }
 
     override fun shutdown() {
@@ -128,8 +135,8 @@ abstract class CommandLineTtsBackend : DesktopTtsBackend {
     private fun killActive() {
         val proc = activeProcess.getAndSet(null) ?: return
         if (!proc.isAlive) return
-        runCatching { proc.destroy() }
-        runCatching {
+        ignoreError { proc.destroy() }
+        ignoreError {
             if (!proc.waitFor(120, TimeUnit.MILLISECONDS)) proc.destroyForcibly()
         }
     }

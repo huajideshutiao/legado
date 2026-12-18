@@ -95,6 +95,7 @@ internal class PluginVirtualBookSourceTable<SRC>(
                 }
             }
         }.onFailure {
+            if (it is CancellationException) throw it
             AppLog.put("$logTag 虚拟书源同步失败", it)
         }
     }
@@ -107,6 +108,7 @@ internal class PluginVirtualBookSourceTable<SRC>(
                 .filter { it.bookSourceType == bookSourceType }
             if (rows.isNotEmpty()) dao.deleteIn(rows.map { it.bookSourceUrl })
         }.onFailure {
+            if (it is CancellationException) throw it
             AppLog.put("$logTag 虚拟书源清理失败", it)
         }
     }

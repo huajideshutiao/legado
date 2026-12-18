@@ -2,6 +2,7 @@ package io.legado.app.help.crash
 
 import io.legado.app.help.config.LocalConfigKeys
 import io.legado.app.help.config.LocalConfigProviders
+import io.legado.app.utils.ignoreError
 import kotlin.concurrent.Volatile
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -89,7 +90,7 @@ class LocalConfigCrashMarkerProvider(
 ) : CrashMarkerProvider {
 
     override fun mark() {
-        runCatching {
+        ignoreError {
             LocalConfigProviders.get().putBoolean(LocalConfigKeys.appCrash, true)
         }
     }
@@ -113,7 +114,7 @@ class LocalConfigCrashMarkerProvider(
 private object LocalConfigCrashMarker : CrashMarkerProvider {
 
     override fun mark() {
-        runCatching {
+        ignoreError {
             LocalConfigProviders.get().putBoolean(LocalConfigKeys.appCrash, true)
         }
     }

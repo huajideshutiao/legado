@@ -5,6 +5,7 @@ import android.speech.tts.UtteranceProgressListener
 import io.legado.app.App
 import io.legado.app.help.i18n.androidAppString
 import io.legado.app.utils.buildMainHandler
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.toastOnUi
 
 /**
@@ -110,7 +111,7 @@ class TextToSpeechEngine(private val engineName: String? = null) {
 
     @Synchronized
     fun shutdown() {
-        runCatching {
+        ignoreError {
             tts?.stop()
             tts?.shutdown()
         }

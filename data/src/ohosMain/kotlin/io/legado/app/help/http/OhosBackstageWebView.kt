@@ -1,6 +1,7 @@
 package io.legado.app.help.http
 
 import io.legado.app.constant.AppConst
+import io.legado.app.constant.AppLog
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.getUserAgent
 import io.legado.app.help.coroutine.IoDispatcher
@@ -150,6 +151,7 @@ private class OhosBackstageWebViewHandle(
                     val cookieTag = tag?.takeIf { it.isNotBlank() }
                     if (cookieTag != null) {
                         runCatching { CookieStoreProviders.get()?.setCookie(cookieTag, cookie) }
+                            .onFailure { AppLog.put("鸿蒙后台WebView cookie回写失败", it) }
                     }
                 }
                 // 数据面: 源码/命中 URL 裸字符串 (失败路径已提前抛异常, 成功时非空)

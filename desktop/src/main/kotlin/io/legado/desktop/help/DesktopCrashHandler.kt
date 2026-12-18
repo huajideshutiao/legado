@@ -1,6 +1,7 @@
 package io.legado.desktop.help
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.app.constant.LOG_DIR_NAME
 import io.legado.app.help.book.bookLogDirOrNull
 import io.legado.app.help.crash.CrashLogWriter
@@ -137,10 +138,8 @@ object DesktopCrashHandler {
     private val paramsMap: Map<String, String> by lazy {
         buildMap {
             putAll(CrashLogWriter.jvmRuntimeParams())
-            runCatching {
-                put("versionName", DesktopAppInfo.versionName)
-                put("versionCode", DesktopAppInfo.versionCode.toString())
-            }
+            put("versionName", DesktopAppInfo.versionName)
+            put("versionCode", DesktopAppInfo.versionCode.toString())
         }
     }
 
@@ -163,18 +162,18 @@ object DesktopCrashHandler {
     fun handleCrash(ex: Throwable, source: String) {
         // 对照 app 端 CrashHandler.uncaughtException 先 ReadAloud.stop(context);
         // isRun 判空后再调, 避免为一次崩溃反而触发朗读宿主的惰性初始化
-        runCatching { if (DesktopReadAloudHost.isRun) DesktopReadAloudHost.stop() }
+        ignoreError { if (DesktopReadAloudHost.isRun) DesktopReadAloudHost.stop() }
         // 异常退出标记: 下次启动提示用户查看崩溃日志 (对照 app 端 CrashHandler.handleException
         // 的 LocalConfig.appCrash = true)。写偏好存储无需 async-signal-safe, 可正常分配
-        runCatching { CrashMarkerProviders.get().mark() }
+        ignoreError { CrashMarkerProviders.get().mark() }
         val files = runCatching {
             CrashLogWriter.save(ex, paramsMap, DesktopCrashLogDirs.writeDirs())
         }.getOrDefault(emptyList())
-        runCatching {
+        ignoreError {
             val where = files.firstOrNull()?.absolutePath ?: "(落盘失败)"
             AppLog.put("$source, 崩溃日志: $where", ex)
         }
-        runCatching { flushLogHandlers() }
+        ignoreError { flushLogHandlers() }
     }
 
     /**
@@ -182,7 +181,7 @@ object DesktopCrashHandler {
      * (globalExecutor 异步写), 进程立刻退出时最后几条日志还在队列里, 崩溃现场最关键的那几条最容易丢。
      */
     private fun flushLogHandlers() {
-        runCatching {
+        ignoreError {
             LogManager.getLogManager().getLogger("Legado")?.handlers?.forEach { it.flush() }
         }
     }

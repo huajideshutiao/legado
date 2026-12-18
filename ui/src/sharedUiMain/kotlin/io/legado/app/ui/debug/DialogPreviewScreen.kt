@@ -35,6 +35,7 @@ import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.PlatformCapabilityProviders
+import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.withContext
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.copied_to_clipboard
@@ -100,7 +101,7 @@ fun DialogPreviewScreen(navigator: AppNavigator) {
                         hint = stringResource(Res.string.search),
                         textFieldModifier = Modifier.focusRequester(searchFocus),
                     )
-                    LaunchedEffect(Unit) { runCatching { searchFocus.requestFocus() } }
+                    LaunchedEffect(Unit) { ignoreError { searchFocus.requestFocus() } }
                 }
                 searchField
             } else {

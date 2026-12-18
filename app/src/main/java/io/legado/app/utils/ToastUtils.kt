@@ -15,7 +15,7 @@ fun Context.toastOnUi(message: Int, duration: Int = Toast.LENGTH_SHORT) {
 
 fun Context.toastOnUi(message: CharSequence?, duration: Int = Toast.LENGTH_SHORT) {
     runOnUI {
-        kotlin.runCatching {
+        ignoreError {
             toast?.cancel()
             // Arco: 迁移到标准 Toast，避免自定义 view 的 deprecated API
             toast = Toast.makeText(this, message, duration)
@@ -34,7 +34,7 @@ fun Context.longToastOnUi(message: CharSequence?) {
 
 fun Context.longToastOnUiLegacy(message: CharSequence) {
     runOnUI {
-        kotlin.runCatching {
+        ignoreError {
             if (toastLegacy == null || BuildConfig.DEBUG || AppConfig.recordLog) {
                 toastLegacy = Toast.makeText(this, message, Toast.LENGTH_LONG)
             } else {

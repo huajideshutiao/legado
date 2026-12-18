@@ -1,6 +1,8 @@
 package io.legado.desktop.help
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import io.legado.app.help.file.desktopAppRootDir
 import io.legado.app.ui.association.LegadoDeepLink
 import io.legado.app.ui.association.LegadoDeepLinkHandler
@@ -227,7 +229,7 @@ object SingleInstanceGuard {
         }
         serverSocket = server
         if (!writeLock(lockFile, InstanceLock(server.localPort, token, currentPid()))) {
-            runCatching { server.close() }
+            ignoreError { server.close() }
             serverSocket = null
             return
         }
@@ -247,9 +249,14 @@ object SingleInstanceGuard {
                     if (!server.isClosed) AppLog.put("单实例监听 accept 异常, 监听退出", it, tag = TAG)
                 }
                 .getOrElse { return }
-            runCatching { handleConnection(socket, token) }
-                .onFailure { AppLog.put("处理转发连接异常", it, tag = TAG) }
-            runCatching { socket.close() }
+            try {
+                handleConnection(socket, token)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("处理转发连接异常", e, tag = TAG)
+            }
+            ignoreError { socket.close() }
         }
     }
 
@@ -295,7 +302,7 @@ object SingleInstanceGuard {
         DesktopWindowChrome.restoreWindow()
         val window = mainWindow ?: return
         SwingUtilities.invokeLater {
-            runCatching {
+            ignoreError {
                 (window as? Frame)?.let { frame ->
                     if (frame.extendedState and Frame.ICONIFIED != 0) {
                         frame.extendedState = frame.extendedState and Frame.ICONIFIED.inv()
@@ -348,12 +355,14 @@ object SingleInstanceGuard {
         lockFile.parentFile?.mkdirs()
         val tmp = File.createTempFile("instance", ".lock.tmp", lockFile.parentFile)
         tmp.writeText(json.encodeToString(lock), StandardCharsets.UTF_8)
-        runCatching {
+        try {
             Files.move(
                 tmp.toPath(), lockFile.toPath(),
                 StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE
             )
-        }.getOrElse {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
             // 个别文件系统不支持原子移动, 退化为普通替换
             Files.move(tmp.toPath(), lockFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
@@ -365,10 +374,10 @@ object SingleInstanceGuard {
 
     /** 退出清理: 关监听 + 删 lock, 且只删还属于自己的那份 (token 比对)。 */
     private fun releaseLock(lockFile: File, token: String) {
-        runCatching { serverSocket?.close() }
+        ignoreError { serverSocket?.close() }
         serverSocket = null
         if (readLock(lockFile)?.token == token) {
-            runCatching { lockFile.delete() }
+            ignoreError { lockFile.delete() }
         }
     }
 

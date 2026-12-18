@@ -558,7 +558,7 @@ class HomeViewModelShared(
             val committed = synchronized(state.stateLock) {
                 if (state.infiniteGeneration != generation) return@synchronized false
                 val prevSize = state.infiniteBookMap.size
-                result.books.forEach { b -> state.infiniteBookMap.getOrPut(b.bookUrl) { b } }
+                result.books.forEach { b -> if (b.bookUrl !in state.infiniteBookMap) state.infiniteBookMap[b.bookUrl] = b }
                 state.infinitePager.advance(result, prevSize, state.infiniteBookMap.size)
                 state.sectionBooksMap[id] = state.infiniteBookMap.values.toList()
                 state.sectionInvalidated.remove(id)

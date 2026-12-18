@@ -5,6 +5,7 @@ import kotlin.concurrent.Volatile
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import io.legado.app.utils.File
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.inputStream
 
 /**
@@ -115,7 +116,7 @@ open class NativeLocalBookLocator : LocalBookLocator {
         val file = File(path)
         if (!file.isFile) return false
         val stream = runCatching { file.inputStream() }.getOrNull() ?: return false
-        runCatching { stream.close() }
+        ignoreError { stream.close() }
         return true
     }
 

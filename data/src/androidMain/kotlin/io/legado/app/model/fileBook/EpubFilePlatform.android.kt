@@ -23,6 +23,7 @@ import io.legado.app.lib.epublib.epub.EpubReader
 import io.legado.app.lib.epublib.util.zip.AndroidZipFile
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavException
+import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -112,7 +113,7 @@ actual class LocalEpubResource actual constructor(book: Book) {
 
     /** 释放底层 AndroidZipFile (内部关闭 pfd), 幂等。 */
     actual fun close() {
-        zipFile?.let { runCatching { it.close() } }
+        zipFile?.let { ignoreError { it.close() } }
         zipFile = null
     }
 }

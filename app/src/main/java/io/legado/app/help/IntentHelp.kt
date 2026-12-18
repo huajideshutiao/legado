@@ -7,6 +7,7 @@ import androidx.core.net.toUri
 import io.legado.app.App
 import io.legado.app.help.i18n.androidAppString
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
 
 @Suppress("unused")
 object IntentHelp {
@@ -27,12 +28,14 @@ object IntentHelp {
 
     fun openTTSSetting() {
         //跳转到文字转语音设置界面
-        kotlin.runCatching {
+        try {
             val intent = Intent()
             intent.action = "com.android.settings.TTS_SETTINGS"
             intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
             App.instance.startActivity(intent)
-        }.onFailure {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
             App.instance.toastOnUi(androidAppString("tip_cannot_jump_setting_page"))
         }
     }
@@ -43,12 +46,14 @@ object IntentHelp {
      * 原版既有本方法, 且原版自身无消费方 (仅本处定义); 保留以对齐原版公开 API。
      */
     fun toInstallUnknown(context: Context) {
-        kotlin.runCatching {
+        try {
             val intent = Intent()
             intent.action = "android.settings.MANAGE_UNKNOWN_APP_SOURCES"
             intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
             context.startActivity(intent)
-        }.onFailure {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
             context.toastOnUi("无法打开设置")
         }
     }

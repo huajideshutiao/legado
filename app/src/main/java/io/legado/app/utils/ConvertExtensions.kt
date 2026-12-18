@@ -24,21 +24,19 @@ import android.graphics.drawable.Drawable
  */
 @JvmOverloads
 fun ConvertUtils.toBitmap(bytes: ByteArray, width: Int = -1, height: Int = -1): Bitmap? {
-    var bitmap: Bitmap? = null
-    if (bytes.isNotEmpty()) {
-        kotlin.runCatching {
-            val options = BitmapFactory.Options()
-            // 设置让解码器以最佳方式解码
-            options.inPreferredConfig = null
-            if (width > 0 && height > 0) {
-                options.outWidth = width
-                options.outHeight = height
-            }
-            bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-            bitmap!!.density = 96// 96 dpi
-        }
+    if (bytes.isEmpty()) return null
+    val options = BitmapFactory.Options()
+    // 设置让解码器以最佳方式解码
+    options.inPreferredConfig = null
+    if (width > 0 && height > 0) {
+        options.outWidth = width
+        options.outHeight = height
     }
-    return bitmap
+    return runCatching {
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.also {
+            it.density = 96// 96 dpi
+        }
+    }.getOrNull()
 }
 
 private fun toDrawable(bitmap: Bitmap?): Drawable? {

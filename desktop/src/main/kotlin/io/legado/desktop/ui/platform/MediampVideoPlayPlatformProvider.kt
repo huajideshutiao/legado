@@ -309,10 +309,14 @@ class MediampVideoPlayerController(
         scheduleVolume { readVolumeIntoCache() }
         // 倍速是独立特性流, 单独订阅回显 (含手势/键盘改速)
         scope.launch {
-            runCatching {
+            try {
                 player.features[PlaybackSpeed.Key]?.valueFlow?.collect { speed ->
                     _playback.update { it.copy(speed = speed) }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("读取播放倍速状态失败", e)
             }
         }
     }
@@ -443,7 +447,16 @@ class MediampVideoPlayerController(
         }
         val screenshots = player.features[Screenshots.Key] ?: return
         coverFile.parentFile?.mkdirs()
-        runCatching { screenshots.takeScreenshot(coverFile.absolutePath) }.onSuccess {
+        val screenshotTaken = try {
+            screenshots.takeScreenshot(coverFile.absolutePath)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("生成视频封面失败: ${coverFile.absolutePath}", e)
+            false
+        }
+        if (screenshotTaken) {
             book.coverUrl = coverRef
             AppDbProviders.get().bookDao.update(book)
         }
@@ -499,8 +512,13 @@ class MediampVideoPlayerController(
         // 停止也是一次媒体命令: 在途装载的失败处理随之作废
         ++mediaSeq
         scope.launch {
-            runCatching { player.stopPlayback() }
-                .onFailure { AppLog.put("mediamp 停止播放失败: ${it.message}", it) }
+            try {
+                player.stopPlayback()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("mediamp 停止播放失败: ${e.message}", e)
+            }
         }
     }
 
@@ -531,8 +549,13 @@ class MediampVideoPlayerController(
         // 在途装载的失败处理作废: 否则它会在这次重装后清掉守卫、再触发一轮重试
         ++mediaSeq
         scope.launch {
-            runCatching { player.stopPlayback() }
-                .onFailure { AppLog.putDebug("mediamp 重载前停止播放失败: ${it.message}") }
+            try {
+                player.stopPlayback()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.putDebug("mediamp 重载前停止播放失败: ${e.message}")
+            }
             startPlayback(url, headers, screenModel.shared.startPositionMs.value, source)
         }
     }
@@ -540,8 +563,13 @@ class MediampVideoPlayerController(
     override fun seekTo(positionMs: Long) = player.seekTo(positionMs)
     override fun seekBy(deltaMs: Long) = player.skip(deltaMs)
     override fun setSpeed(speed: Float) {
-        runCatching { player.features[PlaybackSpeed.Key]?.set(speed) }
-            .onFailure { AppLog.putDebug("mediamp 倍速设置失败: ${it.message}") }
+        try {
+            player.features[PlaybackSpeed.Key]?.set(speed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.putDebug("mediamp 倍速设置失败: ${e.message}")
+        }
     }
 
     override fun seekBack() = seekBy(-10000)
@@ -580,8 +608,13 @@ class MediampVideoPlayerController(
         while (true) {
             val target = pendingBrightness.getAndSet(-1)
             if (target < 0) return
-            runCatching { DesktopScreenBrightness.set(target) }
-                .onFailure { AppLog.putDebug("亮度设置失败: ${it.message}") }
+            try {
+                DesktopScreenBrightness.set(target)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.putDebug("亮度设置失败: ${e.message}")
+            }
         }
     }
 
@@ -601,12 +634,16 @@ class MediampVideoPlayerController(
     }
 
     private fun readBrightnessIntoCache() {
-        runCatching {
+        try {
             DesktopScreenBrightness.get()?.let {
                 cachedBrightness = it / 100f
                 brightnessReadable = true
             }
-        }.onFailure { AppLog.putDebug("亮度读取失败: ${it.message}") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.putDebug("亮度读取失败: ${e.message}")
+        }
     }
 
     /**
@@ -655,14 +692,24 @@ class MediampVideoPlayerController(
     private fun applyVolume(value: Float) {
         val ok = runCatching { DesktopSystemVolume.setVolume(value) }.getOrDefault(false)
         if (!ok) {
-            runCatching { appVolume?.setVolume(value) }
-                .onFailure { AppLog.putDebug("应用内音量回落失败: ${it.message}") }
+            try {
+                appVolume?.setVolume(value)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.putDebug("应用内音量回落失败: ${e.message}")
+            }
         }
     }
 
     private fun readVolumeIntoCache() {
-        runCatching { DesktopSystemVolume.getVolume()?.let { cachedVolume = it } }
-            .onFailure { AppLog.putDebug("音量读取失败: ${it.message}") }
+        try {
+            DesktopSystemVolume.getVolume()?.let { cachedVolume = it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.putDebug("音量读取失败: ${e.message}")
+        }
     }
 
     override fun release() {
@@ -689,8 +736,13 @@ class MediampVideoPlayerController(
     private fun closePlayer() {
         if (surfaceInComposition) return
         closeScope.launch {
-            runCatching { player.close() }
-                .onFailure { AppLog.put("mediamp 播放器关闭失败", it) }
+            try {
+                player.close()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("mediamp 播放器关闭失败", e)
+            }
         }
     }
 }

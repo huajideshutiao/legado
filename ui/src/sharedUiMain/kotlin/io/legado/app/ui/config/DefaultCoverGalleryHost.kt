@@ -56,6 +56,7 @@ import io.legado.app.ui.root.FileFilter
 import io.legado.app.ui.root.PlatformServiceProviders
 import io.legado.app.ui.root.normalizeImageSuffix
 import io.legado.app.utils.FlowBus
+import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import legado.ui.generated.resources.Res
@@ -306,7 +307,7 @@ private suspend fun removeDefaultCover(prefKey: String, entry: DefaultCoverEntry
     val stillUsed = BookCoverShared.listDefaultCovers(prefs, otherKey).any { it.id == removed.id }
     if (!stillUsed) {
         withContext(IoDispatcher) {
-            runCatching {
+            ignoreError {
                 if (removed.ninePatch) {
                     FileUtilsCommon.delete(
                         FileUtilsCommon.getPath(coverOriginalDir(), "${removed.id}.9.png")

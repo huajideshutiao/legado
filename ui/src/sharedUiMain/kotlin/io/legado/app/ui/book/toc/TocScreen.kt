@@ -73,6 +73,7 @@ import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.compose.theme.LocalEInk
 import io.legado.app.utils.ColorUtils
+import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.bookmark
@@ -211,7 +212,7 @@ fun TocScreen(
                         modifier = Modifier.focusRequester(focusRequester),
                     )
                     LaunchedEffect(Unit) {
-                        runCatching { focusRequester.requestFocus() }
+                        ignoreError { focusRequester.requestFocus() }
                     }
                 } else {
                     Row(

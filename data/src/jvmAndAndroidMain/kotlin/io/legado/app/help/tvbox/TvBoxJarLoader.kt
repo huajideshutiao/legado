@@ -11,6 +11,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.help.compat.CatVodRuntimeHosts
 import io.legado.app.utils.FileUtilsBase
 import io.legado.app.utils.atomicWriteTempPath
+import io.legado.app.utils.ignoreError
 import okhttp3.Request
 import java.io.File
 import java.lang.reflect.Method
@@ -131,7 +132,7 @@ internal object TvBoxJarLoader {
 
     /** 销毁全部 Spider 并清缓存 (换配置/退出场景)。 */
     fun clear() {
-        spiders.values.forEach { runCatching { releaseSpider(it) } }
+        spiders.values.forEach { ignoreError { releaseSpider(it) } }
         spiders.clear()
         loaders.clear()
         methods.clear()

@@ -7,6 +7,7 @@ import io.legado.app.help.config.resolveImagePath
 import io.legado.app.help.image.decodeBytesSampled
 import io.legado.app.model.bakedImagePath
 import io.legado.app.model.ensureBakedImage
+import io.legado.app.utils.ignoreError
 import io.legado.desktop.desktopAppClassLoader
 import io.legado.app.ui.compose.platform.DesktopThemeStoreProvider
 import java.awt.Color
@@ -174,10 +175,10 @@ class DesktopSplashScreen(
         if (bgImagePath != null && bakedFile == null) {
             // 冷路径 (缓存被清/跨端同步首启): 后台重烘焙 + 解码, 不卡首帧
             Thread({
-                runCatching {
+                ignoreError {
                     val baked = ensureBakedImage(bgImagePath, screen.width, screen.height) ?: bgImagePath
-                    val file = java.io.File(baked).takeIf { it.exists() } ?: return@runCatching
-                    val image = decodeBytesSampled(file.readBytes(), 0)?.toAwtImage() ?: return@runCatching
+                    val file = java.io.File(baked).takeIf { it.exists() } ?: return@ignoreError
+                    val image = decodeBytesSampled(file.readBytes(), 0)?.toAwtImage() ?: return@ignoreError
                     SwingUtilities.invokeLater {
                         if (splashWindow === window) {
                             content.bgImage = image

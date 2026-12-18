@@ -17,6 +17,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import io.legado.app.ui.compose.theme.AppTheme
+import io.legado.app.utils.ignoreError
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.close
 import legado.ui.generated.resources.ic_baseline_close
@@ -107,7 +108,7 @@ fun AppPickDialog(
                     modifier = Modifier.weight(1f),
                     textFieldModifier = Modifier.focusRequester(focusRequester),
                 )
-                LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
+                LaunchedEffect(Unit) { ignoreError { focusRequester.requestFocus() } }
             }
         } else null,
         // 返回箭头: 关闭对话框 (退出搜索态由右侧大叉承担)

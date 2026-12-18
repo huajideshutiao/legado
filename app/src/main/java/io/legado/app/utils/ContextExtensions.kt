@@ -33,6 +33,7 @@ import io.legado.app.constant.authority
 import io.legado.app.help.IntentHelp
 import io.legado.app.help.i18n.androidAppString
 import io.legado.app.uiModeManager
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import kotlin.system.exitProcess
 
@@ -191,13 +192,18 @@ val Context.navigationBarHeight: Int
     }
 
 fun Context.share(text: String, title: String = androidAppString("share")) {
-    kotlin.runCatching {
+    try {
         val intent = Intent(Intent.ACTION_SEND)
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         intent.putExtra(Intent.EXTRA_SUBJECT, title)
         intent.putExtra(Intent.EXTRA_TEXT, text)
         intent.type = "text/plain"
         startActivity(Intent.createChooser(intent, title))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        toastOnUi(e.localizedMessage ?: "share error")
+        e.printOnDebug()
     }
 }
 
@@ -207,13 +213,18 @@ fun Context.share(file: File, type: String = "text/*", title: String = androidAp
 }
 
 fun Context.share(uri: Uri, type: String = "text/*", title: String = androidAppString("share")) {
-    kotlin.runCatching {
+    try {
         val intent = Intent(Intent.ACTION_SEND)
         intent.type = type
         intent.putExtra(Intent.EXTRA_STREAM, uri)
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         startActivity(Intent.createChooser(intent, title))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        toastOnUi(e.localizedMessage ?: "share error")
+        e.printOnDebug()
     }
 }
 

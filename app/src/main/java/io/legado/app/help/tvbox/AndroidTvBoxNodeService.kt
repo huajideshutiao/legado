@@ -17,6 +17,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
 import java.net.Proxy
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
@@ -82,7 +83,7 @@ open class AndroidTvBoxNodeService : Service() {
         val token = intent.getStringExtra("token") ?: return
         if (port <= 0) return
         Task.execute {
-            runCatching {
+            try {
                 val options = JSONObject().put("token", token).put("message", message)
                 val body = JSONObject().put("action", "nodeError").put("opt", options).toString()
                     .toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -100,7 +101,11 @@ open class AndroidTvBoxNodeService : Service() {
                     .newCall(request)
                     .execute()
                     .close()
-            }.onFailure { SpiderDebug.log(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                SpiderDebug.log(e)
+            }
         }
     }
 

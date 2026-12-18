@@ -70,7 +70,7 @@ class OhosTargetConventionPlugin : Plugin<Project> {
         }
 
         extensions.configure<KotlinMultiplatformExtension> {
-            ohosArm64 {}
+            ohosArm64()
         }
     }
 }

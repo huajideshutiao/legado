@@ -22,6 +22,7 @@ import io.legado.app.utils.createFileIfNotExist
 import io.legado.app.utils.createFolderReplace
 import io.legado.app.utils.externalCache
 import io.legado.app.utils.getFile
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.longToastOnUiLegacy
 import io.legado.app.utils.stackTraceStr
 import io.legado.app.utils.writeText
@@ -90,27 +91,25 @@ class CrashHandler(val context: Context) : Thread.UncaughtExceptionHandler {
          */
         private val paramsMap by lazy {
             val map = LinkedHashMap<String, String>()
-            kotlin.runCatching {
-                //获取系统信息
-                map["MANUFACTURER"] = Build.MANUFACTURER
-                map["BRAND"] = Build.BRAND
-                map["MODEL"] = Build.MODEL
-                map["SDK_INT"] = Build.VERSION.SDK_INT.toString()
-                map["RELEASE"] = Build.VERSION.RELEASE
-                map["WebViewPackage"] = try {
-                    WebViewCompat.getCurrentWebViewPackage(App.instance)?.let {
-                        "${it.packageName} ${it.versionName}"
-                    } ?: "null"
-                } catch (e: Throwable) {
-                    e.toString()
-                }
-                map["packageName"] = App.instance.packageName
-                map["heapSize"] = Runtime.getRuntime().maxMemory().toString()
-                //获取app版本信息
-                AppConst.appInfo.let {
-                    map["versionName"] = it.versionName
-                    map["versionCode"] = it.versionCode.toString()
-                }
+            //获取系统信息
+            map["MANUFACTURER"] = Build.MANUFACTURER
+            map["BRAND"] = Build.BRAND
+            map["MODEL"] = Build.MODEL
+            map["SDK_INT"] = Build.VERSION.SDK_INT.toString()
+            map["RELEASE"] = Build.VERSION.RELEASE
+            map["WebViewPackage"] = try {
+                WebViewCompat.getCurrentWebViewPackage(App.instance)?.let {
+                    "${it.packageName} ${it.versionName}"
+                } ?: "null"
+            } catch (e: Throwable) {
+                e.toString()
+            }
+            map["packageName"] = App.instance.packageName
+            map["heapSize"] = Runtime.getRuntime().maxMemory().toString()
+            //获取app版本信息
+            AppConst.appInfo.let {
+                map["versionName"] = it.versionName
+                map["versionCode"] = it.versionCode.toString()
             }
             map
         }
@@ -132,7 +131,7 @@ class CrashHandler(val context: Context) : Thread.UncaughtExceptionHandler {
                     .writeText(snapshot.text)
             } catch (_: Exception) {
             }
-            kotlin.runCatching {
+            ignoreError {
                 App.instance.externalCacheDir?.let { rootFile ->
                     CrashLogWriter.save(snapshot, listOf(File(rootFile, LOG_DIR_NAME)))
                 }

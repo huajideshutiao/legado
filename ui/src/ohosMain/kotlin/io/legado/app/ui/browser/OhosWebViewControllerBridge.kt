@@ -12,6 +12,7 @@ import kotlin.concurrent.Volatile
 import io.legado.app.constant.AppLog
 import io.legado.app.napi.OhosNativeBridge
 import io.legado.app.utils.KS_JSON
+import io.legado.app.utils.ignoreError
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.cinterop.ByteVar
@@ -263,7 +264,7 @@ object OhosVisibleWebViewBridge {
 
     /** 安全调用监听器 (ArkTS 主线程直推; Compose 状态更新即在该线程, 与平台事件通道同口径)。 */
     private fun invokeListenerSafely(block: () -> Unit) {
-        runCatching(block)
+        ignoreError(block)
     }
 
     /** 显示并加载前台 Web (含 headers/html/宽视口/登录标记; 命令带实例身份)。 */

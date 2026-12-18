@@ -11,6 +11,7 @@ import androidx.media.AudioFocusRequestCompat
 import androidx.media.AudioManagerCompat
 import io.legado.app.R
 import io.legado.app.audioManager
+import io.legado.app.utils.ignoreError
 
 object MediaHelp {
 
@@ -62,7 +63,7 @@ object MediaHelp {
      * 播放静音音频,用来获取音频焦点
      */
     fun playSilentSound(mContext: Context) {
-        kotlin.runCatching {
+        ignoreError {
             // Stupid Android 8 "Oreo" hack to make media buttons work
             val mMediaPlayer = MediaPlayer.create(mContext, R.raw.silent_sound)
             mMediaPlayer.setOnCompletionListener { mMediaPlayer.release() }

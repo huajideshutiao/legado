@@ -4,9 +4,8 @@ import android.net.Uri
 import io.legado.app.App
 import io.legado.app.constant.AppLog
 import io.legado.app.utils.inputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -22,15 +21,16 @@ import kotlinx.coroutines.withContext
  */
 @Throws(WebDavException::class)
 suspend fun WebDav.upload(uri: Uri, contentType: String = "application/octet-stream") {
-    kotlin.runCatching {
+    try {
         withContext(IO) {
             val byteArray = uri.inputStream(App.instance).getOrThrow().use { it.readBytes() }
             upload(byteArray, contentType)
         }
-    }.onFailure {
-        currentCoroutineContext().ensureActive()
-        AppLog.put("WebDav上传失败\n${it.localizedMessage}", it)
-        throw WebDavException("WebDav上传失败\n${it.localizedMessage}")
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        AppLog.put("WebDav上传失败\n${e.localizedMessage}", e)
+        throw WebDavException("WebDav上传失败\n${e.localizedMessage}")
     }
 }
 

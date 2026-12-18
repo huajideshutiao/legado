@@ -4,6 +4,7 @@ import com.sun.jna.Native
 import com.sun.jna.Platform
 import com.sun.jna.win32.StdCallLibrary
 import io.legado.app.constant.AppLog
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.SwingUtilities
 
@@ -79,14 +80,16 @@ object DesktopKeepAwake {
     }
 
     private fun applyNative(on: Boolean) {
-        runCatching {
+        try {
             when {
                 Platform.isWindows() -> setWindows(on)
                 else -> setUnix(on)
             }
-        }.onFailure {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
             enabled = !on
-            AppLog.put("设置屏幕常亮失败: ${it.localizedMessage}", it)
+            AppLog.put("设置屏幕常亮失败: ${e.localizedMessage}", e)
         }
     }
 

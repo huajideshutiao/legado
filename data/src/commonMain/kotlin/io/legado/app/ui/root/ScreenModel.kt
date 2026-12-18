@@ -1,6 +1,7 @@
 package io.legado.app.ui.root
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -44,7 +45,7 @@ fun screenModelExceptionHandler(
     // 正常取消不算错误（root coroutine 的 CancellationException 本不会到这里，防御性放行）
     if (e is CancellationException) return@CoroutineExceptionHandler
     AppLog.put("$name 出错\n${e.message}", e)
-    onError?.let { cb -> runCatching { cb(e) } }
+    onError?.let { cb -> ignoreError { cb(e) } }
 }
 
 /**

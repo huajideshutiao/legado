@@ -10,6 +10,7 @@ import platform.Foundation.NSHomeDirectory
 import platform.Foundation.NSProcessInfo
 import platform.Foundation.NSSetUncaughtExceptionHandler
 import platform.Foundation.NSThread
+import io.legado.app.utils.ignoreError
 import platform.UIKit.UIDevice
 
 /**
@@ -81,7 +82,7 @@ private fun currentThreadName(): String =
 internal actual fun nativeCrashHomeDir(): String = NSHomeDirectory() + "/Documents"
 
 internal actual fun nativeCrashPlatformParams(): Map<String, String> = buildMap {
-    runCatching {
+    ignoreError {
         val device = UIDevice.currentDevice
         put("SYSTEM", device.systemName + " " + device.systemVersion)
         put("MODEL", device.model)

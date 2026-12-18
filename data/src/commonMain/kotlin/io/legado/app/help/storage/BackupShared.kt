@@ -172,7 +172,10 @@ object BackupShared {
         // (没存账号密码时 upConfig 直接返回, 不产生网络往返; 失败不影响本地出口)。
         if (!AppWebDavShared.isOk) {
             runCatching { AppWebDavShared.upConfig() }
-                .onFailure { AppLog.put("自动备份前刷新 WebDav 配置失败\n${it.message}", it, tag = TAG) }
+                .onFailure {
+                    currentCoroutineContext().ensureActive()
+                    AppLog.put("自动备份前刷新 WebDav 配置失败\n${it.message}", it, tag = TAG)
+                }
         }
         // 本地目录与网盘至少一个可用才值得跑: 两个都没有 (或网盘是唯一出口但当前断网) 时
         // 不会产出备份包, 跳过且不推进上次备份时间, 下次退出再试; 未设保存位置时设置页

@@ -2,6 +2,8 @@ package io.legado.desktop.ui.tray
 
 import androidx.compose.ui.graphics.toAwtImage
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import io.legado.app.constant.EventBus
 import io.legado.desktop.desktopAppClassLoader
 import io.legado.app.constant.Status
@@ -324,13 +326,13 @@ object DesktopMediaTray {
         DesktopTrayNotifier.sender = null
         DesktopTaskbarMedia.uninstall()
         trayIcon?.let { icon ->
-            runCatching { SystemTray.getSystemTray().remove(icon) }
+            ignoreError { SystemTray.getSystemTray().remove(icon) }
         }
         trayIcon = null
         val dialog = anchorDialog
         anchorDialog = null
         activeMenu = null
-        if (dialog != null) SwingUtilities.invokeLater { runCatching { dialog.dispose() } }
+        if (dialog != null) SwingUtilities.invokeLater { ignoreError { dialog.dispose() } }
         windowProvider = null
         exitAction = null
     }
@@ -452,8 +454,11 @@ object DesktopMediaTray {
         val icon = trayIcon ?: return
         DesktopTrayNotifier.sender = null
         dismissMenu()
-        runCatching { SystemTray.getSystemTray().remove(icon) }
-            .onFailure { AppLog.put("系统托盘图标移除失败", it) }
+        try {
+            SystemTray.getSystemTray().remove(icon)
+        } catch (e: Throwable) {
+            AppLog.put("系统托盘图标移除失败", e)
+        }
         trayIcon = null
     }
 
@@ -480,8 +485,13 @@ object DesktopMediaTray {
             aloudState == ReadAloudState.PLAYING || aloudState == ReadAloudState.PAUSED || aloudState == ReadAloudState.WAITING
         val tooltip = buildTooltip(audioStatus, audioActive, aloud, aloudState, aloudActive)
         SwingUtilities.invokeLater {
-            runCatching { icon.toolTip = tooltip }
-                .onFailure { AppLog.put("托盘提示刷新失败", it) }
+            try {
+                icon.toolTip = tooltip
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("托盘提示刷新失败", e)
+            }
         }
     }
 
@@ -611,8 +621,13 @@ object DesktopMediaTray {
             else -> null
         }
         if (route != null) {
-            runCatching { navigator.push(route) }
-                .onFailure { AppLog.put("托盘跳转书籍失败", it) }
+            try {
+                navigator.push(route)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("托盘跳转书籍失败", e)
+            }
         }
     }
 
@@ -628,7 +643,13 @@ object DesktopMediaTray {
         val y = pointer?.y ?: e.y
         // Swing JPopupMenu 非模态 (轻量组件, show 后 EDT 继续), 可直接调用;
         // 菜单打开时再次右键由 Swing 自行处理 (点击外部关闭), 无队列阻塞问题
-        runCatching { showMenu(x, y) }.onFailure { AppLog.put("托盘菜单弹出失败", it) }
+        try {
+            showMenu(x, y)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("托盘菜单弹出失败", e)
+        }
     }
 
     /**
@@ -687,7 +708,7 @@ object DesktopMediaTray {
     private fun ensureNativeLookAndFeel() {
         if (lookAndFeelReady) return
         lookAndFeelReady = true
-        runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
+        ignoreError { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
         UIManager.put("MenuItem.minimumTextOffset", 0)
         UIManager.put("MenuItem.checkIcon", emptyIcon)
     }
@@ -858,7 +879,13 @@ object DesktopMediaTray {
     private fun runCommand(action: () -> Unit) {
         val s = monitorScope ?: return
         s.launch {
-            runCatching { action() }.onFailure { AppLog.put("托盘菜单命令执行失败", it) }
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("托盘菜单命令执行失败", e)
+            }
         }
     }
 
@@ -871,7 +898,7 @@ object DesktopMediaTray {
         DesktopWindowChrome.restoreWindow()
         val window = windowProvider?.invoke() ?: return
         SwingUtilities.invokeLater {
-            runCatching {
+            ignoreError {
                 (window as? Frame)?.let { frame ->
                     if (frame.extendedState and Frame.ICONIFIED != 0) {
                         frame.extendedState = frame.extendedState and Frame.ICONIFIED.inv()

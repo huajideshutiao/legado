@@ -12,6 +12,7 @@ import io.legado.app.data.entities.VideoSource
 import io.legado.app.data.entities.rule.ExploreKind
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.toast.Toasters
+import io.legado.app.utils.ignoreError
 import io.legado.app.help.tvbox.TvBoxParse
 import io.legado.app.help.tvbox.TvBoxSite
 import io.legado.app.help.tvbox.TvBoxSniffer
@@ -162,7 +163,7 @@ object TvBoxSourceDelegateImpl : PluginSourceDelegate {
         val root = parseResultOrNull(json)
         if (root != null && root.optInt("code", 0) == 0) {
             val msg = root.optString("msg").trim()
-            if (msg.isNotEmpty()) runCatching { Toasters.get().toast(msg) }
+            if (msg.isNotEmpty()) ignoreError { Toasters.get().toast(msg) }
         }
         return BookListPage(ArrayList(), false)
     }

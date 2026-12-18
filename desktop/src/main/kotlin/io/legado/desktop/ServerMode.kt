@@ -1,6 +1,7 @@
 package io.legado.desktop
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.app.data.AppDatabaseProviders
 import io.legado.app.help.coroutine.registerJvmDebugState
 import io.legado.app.help.crash.CrashMarkerProviders
@@ -13,6 +14,7 @@ import io.legado.desktop.help.DataRootLock
 import io.legado.desktop.help.DesktopCrashHandler
 import io.legado.desktop.help.DesktopCrashLogDirs
 import io.legado.desktop.ui.DesktopWindowHandle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CountDownLatch
 import kotlin.system.exitProcess
@@ -50,7 +52,13 @@ fun runServerMode(args: Array<String>) {
         exitProcess(2)
     }
     if (DesktopCrashLogDirs.collectJvmFatalErrorLogs()) {
-        runCatching { CrashMarkerProviders.get().mark() }
+        try {
+            CrashMarkerProviders.get().mark()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("标记异常退出状态失败", e)
+        }
         println("已收集上次运行的 JVM 致命错误现场")
     }
     DesktopCore.registerEarlyProviders()
@@ -71,11 +79,16 @@ fun runServerMode(args: Array<String>) {
     println("legado server ready: ${result.addresses.joinToString(", ")}")
     Runtime.getRuntime().addShutdownHook(
         Thread({
-            runCatching { WebServerManager.stop() }
+            ignoreError { WebServerManager.stop() }
             // 桌面 GUI 的退出链 (exitProgram) 不关库, 命令行模式必须显式收尾:
             // 被 SIGTERM 打断时 Room 的 -wal 需要正常关闭才会合并
-            runCatching { AppDatabaseProviders.get().appDb.close() }
-                .onFailure { AppLog.put("数据库关闭失败: ${it.message}", it) }
+            try {
+                AppDatabaseProviders.get().appDb.close()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("数据库关闭失败: ${e.message}", e)
+            }
             DataRootLock.release()
             println("legado server stopped")
         }, "legado-server-shutdown")

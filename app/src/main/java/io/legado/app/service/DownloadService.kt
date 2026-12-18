@@ -14,8 +14,10 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.IntentAction
 import io.legado.app.downloadManager
 import io.legado.app.utils.FileUtils
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.openFileUri
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
 
 /**
  * 下载文件，监听下载完成后自动打开
@@ -43,7 +45,7 @@ class DownloadService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        kotlin.runCatching { unregisterReceiver(downloadReceiver) }
+        ignoreError { unregisterReceiver(downloadReceiver) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -66,7 +68,7 @@ class DownloadService : Service() {
             if (downloads.isEmpty()) stopSelf()
             return
         }
-        kotlin.runCatching {
+        try {
             val request = DownloadManager.Request(url.toUri())
             request.setNotificationVisibility(
                 DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
@@ -80,14 +82,16 @@ class DownloadService : Service() {
             )
             val downloadId = downloadManager.enqueue(request)
             downloads[downloadId] = fileName
-        }.onFailure {
-            it.printStackTrace()
-            val msg = when (it) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            e.printStackTrace()
+            val msg = when (e) {
                 is SecurityException -> "下载出错,没有存储权限"
-                else -> "下载出错,${it.localizedMessage}"
+                else -> "下载出错,${e.localizedMessage}"
             }
             toastOnUi(msg)
-            AppLog.put(msg, it)
+            AppLog.put(msg, e)
         }
     }
 

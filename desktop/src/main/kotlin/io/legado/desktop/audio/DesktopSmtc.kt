@@ -7,6 +7,8 @@ import com.sun.jna.Platform
 import com.sun.jna.Pointer
 import com.sun.jna.WString
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import io.legado.app.help.media.NowPlayingInfo
 import io.legado.app.help.media.NowPlayingSink
 import io.legado.app.help.media.RemoteMediaCommand
@@ -107,8 +109,12 @@ internal object DesktopSmtc : NowPlayingSink {
         override fun onCommand(cmd: Int, arg: Long) {
             // C 桥在系统线程触发: 只读参数后投递回 executor 执行命令 (对照旧实现)
             executor.execute {
-                runCatching { dispatchButton(cmd, arg) }.onFailure {
-                    AppLog.put("SMTC 按钮命令执行失败", it)
+                try {
+                    dispatchButton(cmd, arg)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("SMTC 按钮命令执行失败", e)
                 }
             }
         }
@@ -161,7 +167,7 @@ internal object DesktopSmtc : NowPlayingSink {
         if (!ENABLE_SMTC) return
         executor.execute {
             val lib = ensureSession() ?: return@execute
-            runCatching {
+            try {
                 // 朗读无时长/倍速概念: C 桥按 dur<=0 不推 timeline、rate<=0 不写 PlaybackRate
                 lib.lgsmtc_update(
                     WString(info.title),
@@ -176,8 +182,10 @@ internal object DesktopSmtc : NowPlayingSink {
                     if (info.isAudioBook) info.durationMs else -1L,
                     if (info.isAudioBook) info.playbackRate.toDouble() else 0.0,
                 )
-            }.onFailure {
-                AppLog.put("SMTC 状态更新失败", it)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("SMTC 状态更新失败", e)
             }
         }
     }
@@ -195,11 +203,13 @@ internal object DesktopSmtc : NowPlayingSink {
         if (!Platform.isWindows()) return
         if (!ENABLE_SMTC) return
         executor.execute {
-            runCatching {
+            try {
                 bridge?.lgsmtc_release()
                 initialized = false
-            }.onFailure {
-                AppLog.put("SMTC 释放失败", it)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("SMTC 释放失败", e)
             }
         }
     }
@@ -218,7 +228,7 @@ internal object DesktopSmtc : NowPlayingSink {
         System.getProperty("legado.smtc.lib")?.takeIf { File(it).exists() }?.let { return it }
         System.getenv("LEGADO_SMTC_LIB")?.takeIf { File(it).exists() }?.let { return it }
         // 构建产物: 从工作目录向上递归找 build/libs/smtc/native (照 quickjs Platform.kt 候选3)
-        runCatching {
+        ignoreError {
             var dir = File(System.getProperty("user.dir") ?: "")
             while (dir.parentFile != null) {
                 val f = File(dir, "build/libs/smtc/native/$name")
@@ -227,7 +237,7 @@ internal object DesktopSmtc : NowPlayingSink {
             }
         }
         // 打包资源目录 (jpackage app/{packageName}/ 下, Main.kt 注入的 resources.dir)
-        runCatching {
+        ignoreError {
             val resDir = System.getProperty("compose.application.resources.dir")
             if (!resDir.isNullOrBlank()) {
                 val f = File(resDir, name)

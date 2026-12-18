@@ -113,14 +113,14 @@ data class SearchScope(private var scope: String) {
         // 不用 HashSet —— BookSource 字段是 var 且结构 hashCode 会随 respondTime 等回写漂移
         val list = LinkedHashMap<String, BookSource>()
         fun addAll(sources: Iterable<BookSource>) =
-            sources.forEach { s -> list.getOrPut(s.bookSourceUrl) { s } }
+            sources.forEach { s -> if (s.bookSourceUrl !in list) list[s.bookSourceUrl] = s }
         if (scope.isEmpty()) {
             addAll(AppDbProviders.get().bookSourceDao.allEnabled())
         } else {
             if (scope.contains("::")) {
                 scope.substringAfter("::").let {
                     AppDbProviders.get().bookSourceDao.getBookSource(it)?.let { source ->
-                        list.getOrPut(source.bookSourceUrl) { source }
+                        if (source.bookSourceUrl !in list) list[source.bookSourceUrl] = source
                     }
                 }
             } else {

@@ -27,6 +27,7 @@ import io.legado.app.model.session.sessionCopy
 import io.legado.app.model.session.sessionKey
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.encodeStringMap
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.normalizeFileName
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -180,7 +181,7 @@ suspend fun resolveWebDavPlayable(originUrl: String): Pair<String, Map<String, S
         // 默认服务器: 进程级缓存可能因启动那次认证失败而为空, 按需补一次
         // (与 exportWebDav / syncBookProgressOnStartup 同一写法: 取消要重抛, 不得吞掉)
         if (AppWebDavShared.authorization == null) {
-            runCatching { AppWebDavShared.upConfig() }
+            ignoreError { AppWebDavShared.upConfig() }
             currentCoroutineContext().ensureActive()
         }
         AppWebDavShared.authorization

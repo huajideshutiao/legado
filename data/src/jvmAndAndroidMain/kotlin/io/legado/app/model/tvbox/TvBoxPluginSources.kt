@@ -9,6 +9,7 @@ import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.help.tvbox.TvBoxConfig
 import io.legado.app.help.tvbox.TvBoxSite
 import io.legado.app.utils.GSON
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 
@@ -93,6 +94,10 @@ object TvBoxPluginSources {
                     }
                     // 分类枚举结果有磁盘缓存: 配置重导入即重置, 下次进发现页重新枚举
                     runCatching { (old ?: fresh).clearExploreKindsCache() }
+                        .onFailure {
+                            if (it is CancellationException) throw it
+                            AppLog.put("TVBox 虚拟书源发现分类缓存清理失败", it)
+                        }
                 }
         }
 
@@ -104,6 +109,7 @@ object TvBoxPluginSources {
                 .filter { it.bookSourceType == BookSourceType.video }
             if (rows.isNotEmpty()) dao.deleteIn(rows.map { it.bookSourceUrl })
         }.onFailure {
+            if (it is CancellationException) throw it
             AppLog.put("TVBox 虚拟书源清理失败", it)
         }
     }

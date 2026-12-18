@@ -13,6 +13,7 @@ import io.legado.app.help.writeBytesAtomically
 import io.legado.app.napi.OhosNativeBridge
 import io.legado.app.utils.KS_JSON
 import io.legado.app.utils.MD5Utils
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.isAtomicWriteTempName
 import io.legado.app.utils.isOrphanAtomicWriteTemp
 import kotlinx.coroutines.CancellationException
@@ -364,7 +365,7 @@ class OhosHttpTtsPlayer : HttpTtsPlayer, OhosNativeBridge.MediaEventListener {
      * 正在写的那份刚创建不会被删 —— 删掉它会让本次写入的改名失败, 下载随即被判失败 (朗读被暂停)。
      */
     private fun cleanupAgedCache() {
-        runCatching {
+        ignoreError {
             val cacheDir = File("${DataStorageProviders.get().chapterCacheDir}/$TTS_CACHE_DIR")
             if (!cacheDir.exists()) return
             val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
@@ -372,12 +373,12 @@ class OhosHttpTtsPlayer : HttpTtsPlayer, OhosNativeBridge.MediaEventListener {
                 if (!file.isFile) return@forEach
                 if (isAtomicWriteTempName(file.name)) {
                     if (isOrphanAtomicWriteTemp(file.name, file.lastModified(), now)) {
-                        runCatching { file.delete() }
+                        file.delete()
                     }
                     return@forEach
                 }
                 if (now - file.lastModified() > 600000L) {
-                    runCatching { file.delete() }
+                    file.delete()
                 }
             }
         }
@@ -385,9 +386,7 @@ class OhosHttpTtsPlayer : HttpTtsPlayer, OhosNativeBridge.MediaEventListener {
 
     /** 释放 ArkTS 侧 AVPlayer (发 "release" 命令, 桥接未就绪时 no-op)。 */
     private fun releaseArkTsPlayer() {
-        if (OhosNativeBridge.isMediaBridgeReady()) {
-            runCatching { sendMedia("release") }
-        }
+        if (OhosNativeBridge.isMediaBridgeReady()) ignoreError { sendMedia("release") }
     }
 
     /** 发 media 命令, 统一带上本播放器的固定 playerId。 */

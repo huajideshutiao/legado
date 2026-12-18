@@ -78,7 +78,7 @@ class OhosAppFilesDir : AppFilesDir {
         val base = "."
         val path = if (base.endsWith("/")) "$base$relative" else "$base/$relative"
         // 启动时确保目录存在 (与 iOS 沙盒保证 Documents/Caches 存在行为对齐)
-        runCatching { File(path).mkdirs() }
+        File(path).mkdirs()
         return path
     }
 }

@@ -10,6 +10,7 @@ import io.legado.app.utils.FileDoc
 import io.legado.app.utils.exists
 import io.legado.app.utils.find
 import io.legado.app.utils.inputStream
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.isUri
 import io.legado.app.utils.parseToUri
@@ -81,7 +82,7 @@ class AndroidLocalBookLocator : LocalBookLocator {
         val uri = ref.parseToUri()
         if (!isRegularFile(uri)) return false
         val stream = uri.inputStream(App.instance).getOrNull() ?: return false
-        runCatching { stream.close() }
+        ignoreError { stream.close() }
         return true
     }
 

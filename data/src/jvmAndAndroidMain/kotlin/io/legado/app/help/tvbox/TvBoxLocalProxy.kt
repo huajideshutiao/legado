@@ -3,6 +3,7 @@ package io.legado.app.help.tvbox
 import com.github.catvod.Proxy
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import java.io.File
 import java.io.InputStream
 
@@ -62,7 +63,7 @@ object TvBoxLocalProxy {
     /** 停本地代理并复位端口接线 (配置清除场景; 未起时静默)。 */
     @Synchronized
     fun stop() {
-        nano?.let { runCatching { it.stop() } }
+        nano?.let { ignoreError { it.stop() } }
         nano = null
         Proxy.set(-1)
         TvBoxJsProxy.port = 0
@@ -138,7 +139,7 @@ object TvBoxLocalProxy {
                 response
             } catch (t: Throwable) {
                 // jar 交来的响应流在形态异常时无人接管: 不关会每次请求泄漏一个 fd
-                runCatching { (rs[2] as? InputStream)?.close() }
+                ignoreError { (rs[2] as? InputStream)?.close() }
                 throw t
             }
         }

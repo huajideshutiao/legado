@@ -170,8 +170,13 @@ fun DesktopDialogHost() {
             // 而本端 Authorization 只有 syncBookProgressOnStartup / 备份页调过 upConfig 后才有
             // (这里与启动任务并发, 不先补一次就可能拿到 null 而恒判无新备份)
             if (AppWebDavShared.authorization == null) {
-                runCatching { AppWebDavShared.upConfig() }
-                    .onFailure { AppLog.put("启动期 WebDav 认证失败\n${it.message}", it) }
+                try {
+                    AppWebDavShared.upConfig()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("启动期 WebDav 认证失败\n${e.message}", e)
+                }
             }
             StartupMaintenanceShared.checkNewWebDavBackup()
         }

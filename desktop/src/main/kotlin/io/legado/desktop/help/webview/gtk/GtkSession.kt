@@ -3,6 +3,8 @@ package io.legado.desktop.help.webview.gtk
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.getUserAgent
 import io.legado.desktop.help.webview.WebViewFetchRequest
@@ -180,33 +182,39 @@ internal class GtkSession private constructor(
                 }
             }
         }
-        runCatching { soup.soup_message_headers_foreach(headers, cb, null) }
+        try {
+            soup.soup_message_headers_foreach(headers, cb, null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("GTK 读取请求头失败", e)
+        }
         return result
     }
 
     private val closeCb = object : GtkLibs.WebViewCloseCallback {
         override fun invoke(view: Pointer, userData: Pointer?): Int {
-            runCatching { onPageCloseRequested?.invoke() ?: onClosed?.invoke() }
+            ignoreError { onPageCloseRequested?.invoke() ?: onClosed?.invoke() }
             return 0
         }
     }
 
     private val deleteEventCb = object : GtkLibs.DeleteEventCallback {
         override fun invoke(widget: Pointer, event: Pointer, userData: Pointer?): Int {
-            runCatching { onClosed?.invoke() }
+            ignoreError { onClosed?.invoke() }
             return 0 // FALSE: 允许 GTK 默认销毁, destroy 信号兜底清理
         }
     }
 
     private val destroyCb = object : GtkLibs.NotifyCallback {
         override fun invoke(obj: Pointer, pspec: Pointer, userData: Pointer?) {
-            runCatching { onClosed?.invoke() }
+            ignoreError { onClosed?.invoke() }
         }
     }
 
     private val fullscreenChangedCb = object : GtkLibs.FullscreenChangedCallback {
         override fun invoke(view: Pointer, fullscreen: Int, userData: Pointer?) {
-            runCatching { onFullscreenChanged?.invoke(fullscreen != 0) }
+            ignoreError { onFullscreenChanged?.invoke(fullscreen != 0) }
         }
     }
 
@@ -265,7 +273,7 @@ internal class GtkSession private constructor(
                 null
             )
             // 证书错误放行 (等价 Android SslErrorHandler.proceed); 旧版无此信号时无害
-            runCatching {
+            ignoreError {
                 GtkLibs.gobject.g_signal_connect(
                     view, "load-failed-with-tls-errors", session.tlsErrorCb, null
                 )
@@ -288,8 +296,13 @@ internal class GtkSession private constructor(
 
         /** 兼容 2.38 (get_web_context) 与 2.42+ (get_context) 的符号名。 */
         private fun getWebContext(view: Pointer): Pointer? {
-            runCatching { return GtkLibs.webkit.webkit_web_view_get_context(view) }
-                .onFailure { /* 老版本无此符号 */ }
+            try {
+                return GtkLibs.webkit.webkit_web_view_get_context(view)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // 老版本无此符号
+            }
             return runCatching { GtkLibs.webkit.webkit_web_view_get_web_context(view) }.getOrNull()
         }
     }
@@ -303,7 +316,7 @@ internal class GtkSession private constructor(
 
     /** 销毁窗口 (级联销毁 WebView, 幂等由 closedOnce 保证; GTK 线程)。 */
     fun destroy() {
-        window?.let { runCatching { GtkLibs.gtk.gtk_widget_destroy(it) } }
+        window?.let { ignoreError { GtkLibs.gtk.gtk_widget_destroy(it) } }
     }
 
     // ==================== 加载 ====================
@@ -327,10 +340,10 @@ internal class GtkSession private constructor(
      */
     fun applySnifferSettings() {
         val settings = GtkLibs.webkit.webkit_web_view_get_settings(view)
-        runCatching {
+        ignoreError {
             GtkLibs.webkit.webkit_settings_set_media_playback_requires_user_gesture(settings, 0)
         }
-        runCatching { GtkLibs.webkit.webkit_settings_set_auto_load_images(settings, 0) }
+        ignoreError { GtkLibs.webkit.webkit_settings_set_auto_load_images(settings, 0) }
     }
 
     /** 对应 app 端 load(): html 优先, 否则加载 url (带 headerMap); UA 用 [userAgent]。 */
@@ -374,12 +387,18 @@ internal class GtkSession private constructor(
                 return
             }
             headers.forEach { (name, value) ->
-                runCatching { soup.soup_message_headers_replace(messageHeaders, name, value) }
+                try {
+                    soup.soup_message_headers_replace(messageHeaders, name, value)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("GTK 设置请求头失败: $name", e)
+                }
             }
             GtkLibs.webkit.webkit_web_view_load_request(view, request)
         } finally {
             // load_request 不接管 request 所有权 (transfer none), 自己 unref
-            runCatching { GtkLibs.gobject.g_object_unref(request) }
+            ignoreError { GtkLibs.gobject.g_object_unref(request) }
         }
     }
 

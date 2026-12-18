@@ -6,6 +6,7 @@ import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.toast.Toasters
 import io.legado.app.service.defaultTtsEngineConfig
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.splitNotBlank
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -135,7 +136,7 @@ class OneShotTts(
             val current = httpPlayer
             httpPlayer = null
             if (current != null) {
-                runCatching {
+                ignoreError {
                     current.stop()
                     current.release()
                 }
@@ -150,7 +151,7 @@ class OneShotTts(
         val runGeneration = synchronized(httpLock) {
             httpPlayer?.let { old ->
                 httpPlayer = null
-                runCatching {
+                ignoreError {
                     old.stop()
                     old.release()
                 }
@@ -201,7 +202,7 @@ class OneShotTts(
             if (httpGeneration != runGeneration || httpPlayer !== player) return
             httpPlayer = null
         }
-        runCatching { player.release() }
+        ignoreError { player.release() }
     }
 
     /** 系统通道: 按换行拆段提交 (队列平台一次入队, 非平台逐段推进), 语速在 init 就绪后按下发口径生效。 */

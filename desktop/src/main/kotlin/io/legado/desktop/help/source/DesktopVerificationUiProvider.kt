@@ -1,6 +1,7 @@
 package io.legado.desktop.help.source
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.BaseSource
@@ -112,7 +113,7 @@ object DesktopVerificationUiProvider : VerificationUiProvider {
             }
         }.onFailure {
             // 对照原 WebViewModel.initData 的 execute.onError: 提示错误后继续 (原版文案 error\n...)
-            runCatching { Toasters.get().toast("error\n${it.localizedMessage}") }
+            ignoreError { Toasters.get().toast("error\n${it.localizedMessage}") }
             AppLog.put("浏览器窗口加载参数解析失败", it)
         }.getOrNull()
         val headerMap = loadSpec?.headerMap
@@ -122,7 +123,7 @@ object DesktopVerificationUiProvider : VerificationUiProvider {
             if (html != null) {
                 // 内容不是地址: 系统浏览器无法承载 (顶级 data: 导航被浏览器拦截), 只提示;
                 // 验证场景立即回填空结果, 不让等待线程挂到超时
-                runCatching {
+                ignoreError {
                     Toasters.get().toastLong("内置浏览器不可用, 无法显示该内容: $title")
                 }
                 if (verification) {
@@ -137,7 +138,7 @@ object DesktopVerificationUiProvider : VerificationUiProvider {
             browseUrl(loadSpec?.baseUrl ?: url)
             if (verification) {
                 val msg = "已在系统浏览器打开验证页($title), 请完成验证; 稍后自动获取结果"
-                runCatching { Toasters.get().toastLong(msg) }
+                ignoreError { Toasters.get().toastLong(msg) }
                 scope.launch {
                     // 给用户留出在浏览器内完成验证的时间; 完成后 setResult+unpark 唤醒等待线程
                     delay(FALLBACK_VERIFY_WAIT_MS)
@@ -151,7 +152,7 @@ object DesktopVerificationUiProvider : VerificationUiProvider {
                 }
             } else {
                 val msg = "内置浏览器不可用, 已用系统浏览器打开: $title"
-                runCatching { Toasters.get().toastLong(msg) }
+                ignoreError { Toasters.get().toastLong(msg) }
             }
             return
         }
@@ -239,13 +240,13 @@ object DesktopVerificationUiProvider : VerificationUiProvider {
         if (handle == null) {
             if (verification) {
                 val msg = "内置浏览器窗口打开失败: $title"
-                runCatching { Toasters.get().toastLong(msg) }
+                ignoreError { Toasters.get().toastLong(msg) }
                 throw NoStackTraceException(msg)
             }
             // 纯浏览路径无等待线程, 降级系统浏览器即可 (原版语义不丢)
             browseUrl(url)
             val msg = "内置浏览器窗口打开失败, 已用系统浏览器打开: $title"
-            runCatching { Toasters.get().toastLong(msg) }
+            ignoreError { Toasters.get().toastLong(msg) }
         }
     }
 

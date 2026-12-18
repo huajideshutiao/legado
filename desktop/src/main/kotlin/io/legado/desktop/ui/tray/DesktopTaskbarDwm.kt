@@ -8,6 +8,7 @@ import com.sun.jna.platform.win32.WinGDI
 import com.sun.jna.platform.win32.WinUser
 import com.sun.jna.ptr.PointerByReference
 import io.legado.app.constant.AppLog
+import kotlinx.coroutines.CancellationException
 import io.legado.app.constant.Status
 import io.legado.app.model.AudioPlayCommanders
 import io.legado.app.model.AudioPlayShared
@@ -350,8 +351,13 @@ internal object DesktopTaskbarDwm {
                 // 执行时再取缓存，才能覆盖主题变更前已经在队列中的渲染结果。
                 liveCache.getAndSet(null)?.bitmap?.close()
                 if (hwnd != null && mainHwnd?.pointer == hwnd.pointer && iconicEnabled) {
-                    runCatching { doRender(live = true) }
-                        .onFailure { AppLog.put("DWM 实时预览渲染失败", it) }
+                    try {
+                        doRender(live = true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        AppLog.put("DWM 实时预览渲染失败", e)
+                    }
                 }
             }
             if (hwnd != null && iconicEnabled) invalidateIconicBitmaps(hwnd)
@@ -389,10 +395,14 @@ internal object DesktopTaskbarDwm {
 
     private fun enqueueRender(live: Boolean, thumbnailSize: Pair<Int, Int>? = null) {
         renderExecutor.execute {
-            runCatching { doRender(live, thumbnailSize) }.onFailure {
+            try {
+                doRender(live, thumbnailSize)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 AppLog.put(
                     if (live) "DWM 实时预览渲染失败" else "DWM 缩略图渲染失败",
-                    it,
+                    e,
                 )
             }
         }
@@ -935,9 +945,15 @@ internal object DesktopTaskbarDwm {
      * 不能静默吃: runCatching 只挡异常, 返回 false 也要上报。
      */
     private fun deleteObjectChecked(hbm: WinDef.HBITMAP) {
-        runCatching { GDI32.INSTANCE.DeleteObject(hbm) }
-            .onSuccess { if (!it) AppLog.put("DWM 卡片位图 DeleteObject 返回 false (GDI 句柄泄漏)") }
-            .onFailure { AppLog.put("DWM 卡片位图 DeleteObject 异常", it) }
+        try {
+            if (!GDI32.INSTANCE.DeleteObject(hbm)) {
+                AppLog.put("DWM 卡片位图 DeleteObject 返回 false (GDI 句柄泄漏)")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("DWM 卡片位图 DeleteObject 异常", e)
+        }
     }
 
     // ==================== 封面加载 ====================
@@ -949,7 +965,7 @@ internal object DesktopTaskbarDwm {
             loader.loadCoverOrNull(url, AudioPlayShared.book?.origin)
         } ?: return onCoverLoadFailed(url)
 
-        runCatching {
+        try {
             val skiaImage = Image.makeFromBitmap(imageBitmap.asSkiaBitmap())
             var previousCover: Image? = null
             val accepted = synchronized(coverStateLock) {
@@ -965,18 +981,25 @@ internal object DesktopTaskbarDwm {
             }
             if (!accepted) {
                 skiaImage.close()
-                return@runCatching
+                return
             }
             renderExecutor.execute {
                 previousCover?.close()
                 if (lastCoverUrl == url && mainHwnd?.pointer == hwnd.pointer && iconicEnabled) {
-                    runCatching { doRender(live = true) }
-                        .onFailure { AppLog.put("DWM 实时预览渲染失败", it) }
+                    try {
+                        doRender(live = true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        AppLog.put("DWM 实时预览渲染失败", e)
+                    }
                 }
             }
             invalidateIconicBitmaps(hwnd)
-        }.onFailure {
-            AppLog.put("DWM 卡片封面转换失败", it)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("DWM 卡片封面转换失败", e)
         }
     }
 
@@ -1048,11 +1071,15 @@ internal object DesktopTaskbarDwm {
         val last = lastInvalidateAt.get()
         if (now - last < INVALIDATE_MIN_INTERVAL_MS) return
         if (!lastInvalidateAt.compareAndSet(last, now)) return
-        runCatching {
-            val hr = DwmApi.dwmapi?.DwmInvalidateIconicBitmaps(hwnd) ?: return@runCatching
+        try {
+            val hr = DwmApi.dwmapi?.DwmInvalidateIconicBitmaps(hwnd) ?: return
             if (hr != 0) {
                 AppLog.put("DWM 缓存失效返回失败 hr=0x${hr.toUInt().toString(16)}")
             }
-        }.onFailure { AppLog.put("DWM 缓存失效失败", it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("DWM 缓存失效失败", e)
+        }
     }
 }

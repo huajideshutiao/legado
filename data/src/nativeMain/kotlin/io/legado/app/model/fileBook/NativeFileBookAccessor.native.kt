@@ -26,6 +26,7 @@ import io.legado.app.utils.File
 import io.legado.app.utils.InputStream
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.atomicWriteTempPath
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.inputStream
 import io.legado.app.utils.toInputStream
 import kotlinx.coroutines.Job
@@ -320,7 +321,7 @@ open class NativeFileBookAccessor : FileBookAccessor {
     override fun deleteBook(book: Book, deleteOriginal: Boolean) {
         // 与 app/desktop 同一口径: 章节缓存与封面在应用私有区, 删不掉不影响用户的源文件,
         // 尽力而为即可; 源文件删不掉则抛出原因, 由上层如实提示 (见 [deleteLocalFile])。
-        runCatching {
+        ignoreError {
             BookStorageProviders.get().clearCache(book)
             book.coverUrl?.takeIf { it.isNotBlank() }?.let { File(it).delete() }
         }
@@ -403,7 +404,7 @@ open class NativeFileBookAccessor : FileBookAccessor {
             parent?.ensureActive()
             BackupFileOps.copyFile(tempPath, file.path, parent)
         } finally {
-            runCatching { temp.delete() }
+            ignoreError { temp.delete() }
         }
         return "file://" + file.absolutePath
     }

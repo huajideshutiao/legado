@@ -22,10 +22,10 @@ class AnalyzeByJSoup(doc: Any) {
         if (doc is Node) {
             return Ksoup.parse(doc.toString())
         }
-        kotlin.runCatching {
-            if (doc.toString().startsWith("<?xml", true)) {
-                return Ksoup.parse(doc.toString(), parser = Parser.xmlParser())
-            }
+        if (doc.toString().startsWith("<?xml", true)) {
+            runCatching {
+                Ksoup.parse(doc.toString(), parser = Parser.xmlParser())
+            }.getOrNull()?.let { return it }
         }
         return Ksoup.parse(doc.toString())
     }

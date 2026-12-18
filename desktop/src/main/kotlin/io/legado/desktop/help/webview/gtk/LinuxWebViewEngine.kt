@@ -2,6 +2,8 @@ package io.legado.desktop.help.webview.gtk
 
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.toast.Toasters
 import io.legado.app.utils.browseUrl
@@ -313,7 +315,7 @@ private class GtkWindowHandle(
                             // 只在导航完成时回调: LOAD_COMMITTED 也命中本分支, 提前回调会在
                             // DOM 就绪前多执行一次; 与 Windows/macOS 引擎的同名回调语义对齐
                             if (event == WEBKIT_LOAD_FINISHED) {
-                                runCatching { request.onNavigated(url) }
+                                ignoreError { request.onNavigated(url) }
                             }
                             val toolbar = created.toolbar
                             toolbar?.setLoading(false)
@@ -376,11 +378,15 @@ private class GtkWindowHandle(
             // 复制当前页 URL (对照原版 menu_copy_url, 与 Windows 引擎行为一致)
             ToolbarAction.COPY_URL -> {
                 val url = currentUrl ?: request.url
-                runCatching {
+                try {
                     java.awt.Toolkit.getDefaultToolkit().systemClipboard
                         .setContents(java.awt.datatransfer.StringSelection(url), null)
                     Toasters.get().toast("已复制 URL")
-                }.onFailure { AppLog.put("复制 URL 失败", it) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("复制 URL 失败", e)
+                }
             }
 
             // 系统浏览器打开当前页 (对照原版 menu_open_in_browser)

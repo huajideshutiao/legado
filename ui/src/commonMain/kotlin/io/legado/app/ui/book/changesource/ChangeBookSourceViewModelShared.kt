@@ -473,8 +473,8 @@ class ChangeBookSourceViewModelShared(
     private fun search() {
         task = scope.launch(searchPool!!) {
             flow {
-                bookSources.map {
-                    emit(it)
+                for (source in bookSources) {
+                    emit(source)
                 }
             }.onStart {
                 _searchState.value = true

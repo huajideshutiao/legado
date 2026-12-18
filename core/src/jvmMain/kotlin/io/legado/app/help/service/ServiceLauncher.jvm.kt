@@ -8,6 +8,7 @@ import io.legado.app.help.file.desktopAppRootDir
 import io.legado.app.help.notification.NotificationProgresses
 import io.legado.app.help.toast.Toasters
 import io.legado.app.model.CacheBookShared
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.openFileWithSystem
 import io.legado.app.utils.postEvent
 import kotlinx.coroutines.CoroutineScope
@@ -110,10 +111,10 @@ object DesktopUpdateBookCallback : UpdateBookCallback {
 
     override fun onProgressUpdate(active: Boolean, title: String, content: String, count: Int, total: Int) {
         if (!active) {
-            runCatching { NotificationProgresses.get().cancel(NotificationId.UpdateBookService) }
+            ignoreError { NotificationProgresses.get().cancel(NotificationId.UpdateBookService) }
             return
         }
-        runCatching {
+        ignoreError {
             NotificationProgresses.get().showProgress(
                 NotificationId.UpdateBookService, title, content, count, total,
             )
@@ -121,19 +122,19 @@ object DesktopUpdateBookCallback : UpdateBookCallback {
     }
 
     override fun onProgressCancel() {
-        runCatching { NotificationProgresses.get().cancel(NotificationId.UpdateBookService) }
+        ignoreError { NotificationProgresses.get().cancel(NotificationId.UpdateBookService) }
     }
 
     override fun toastForceRefreshBusy() {
-        runCatching { Toasters.get().toast("正在刷新中, 请稍后再试") }
+        ignoreError { Toasters.get().toast("正在刷新中, 请稍后再试") }
     }
 
     override fun toastForceRefreshStart(count: Int) {
-        runCatching { Toasters.get().toast("开始强制刷新 $count 本") }
+        ignoreError { Toasters.get().toast("开始强制刷新 $count 本") }
     }
 
     override fun toastForceRefreshDone() {
-        runCatching { Toasters.get().toast("刷新完成") }
+        ignoreError { Toasters.get().toast("刷新完成") }
     }
 }
 

@@ -32,6 +32,7 @@ import io.legado.app.ui.requestSceneOrientation
 import io.legado.app.utils.IosSecurityScopedStorage
 import io.legado.app.utils.canonicalizeUri
 import io.legado.app.utils.hasPlayableScheme
+import io.legado.app.utils.ignoreError
 import io.legado.app.ui.toLocalFilePath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -553,7 +554,7 @@ class IosVideoPlayerController(
         // 卸载/换源/释放即配对关闭; 授权失效直接报错 (重试拿到的还是同一条失效授权)
         // 换到非本地源: 旧稳定副本不再使用, 立即回收
         if (!url.startsWith("file://", true)) {
-            stableCopyPath?.let { runCatching { FileSystem.SYSTEM.delete(it.toPath()) } }
+            stableCopyPath?.let { ignoreError { FileSystem.SYSTEM.delete(it.toPath()) } }
             stableCopyPath = null
         }
         // 沙盒外本地视频: 先用协调把内容复制成稳定副本, 播放期间不再依赖授权租约
@@ -644,18 +645,18 @@ class IosVideoPlayerController(
                 // 新副本就绪后再删旧副本 (旧播放此时已卸载)
                 val previous = stableCopyPath
                 stableCopyPath = localPath
-                previous?.let { runCatching { FileSystem.SYSTEM.delete(it.toPath()) } }
+                previous?.let { ignoreError { FileSystem.SYSTEM.delete(it.toPath()) } }
                 // 副本地址只交给 AVPlayer 读取; loadedUrl/loadedHeaders 仍是共享层原址与有效请求头。
                 // 是否起播由 loadMedia 直接读当前的 playWhenReady (复制期间的 pause 已落下)。
                 loadMedia("file://$localPath", headers)
             } catch (e: CancellationException) {
                 copiedPath?.takeIf { it != stableCopyPath }?.let {
-                    runCatching { FileSystem.SYSTEM.delete(it.toPath()) }
+                    ignoreError { FileSystem.SYSTEM.delete(it.toPath()) }
                 }
                 throw e
             } catch (e: Throwable) {
                 copiedPath?.takeIf { it != stableCopyPath }?.let {
-                    runCatching { FileSystem.SYSTEM.delete(it.toPath()) }
+                    ignoreError { FileSystem.SYSTEM.delete(it.toPath()) }
                 }
                 rejectUnsupportedAddress("无法读取视频文件: ${e.message ?: e}")
             }
@@ -791,7 +792,7 @@ class IosVideoPlayerController(
         // 页面销毁: 连 AVPlayer 本体一起放掉 (stop 不放, 见 [unloadMedia] 注释)
         player = null
         // 稳定副本归本控制器所有: 播放器放掉后清理
-        stableCopyPath?.let { runCatching { FileSystem.SYSTEM.delete(it.toPath()) } }
+        stableCopyPath?.let { ignoreError { FileSystem.SYSTEM.delete(it.toPath()) } }
         stableCopyPath = null
         publishPlayback()
     }

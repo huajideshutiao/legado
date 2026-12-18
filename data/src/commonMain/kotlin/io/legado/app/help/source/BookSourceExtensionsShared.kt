@@ -18,6 +18,7 @@ import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.toJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -164,6 +165,7 @@ suspend fun BookSource.exploreKinds(): List<ExploreKind> {
                     }
                 }
             }.onFailure {
+                if (it is CancellationException) throw it
                 kinds.add(ExploreKind("ERROR:${it.message}", url = it.stackTraceToString()))
                 it.printStackTraceOnDebug()
             }

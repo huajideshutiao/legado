@@ -1,7 +1,9 @@
 package io.legado.app.help
 
+import io.legado.app.constant.AppLog
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.utils.File
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.systemCurrentTimeMillis
 
 /**
@@ -54,7 +56,7 @@ class NativeFileCacheProvider : FileCacheProvider {
 
     private fun resolveRoot(base: String): String {
         val root = if (base.endsWith("/")) "${base}file_cache" else "$base/file_cache"
-        runCatching { File(root).mkdirs() }
+        File(root).mkdirs()
         deleteOrphanAtomicWriteTempFiles(root)
         return root
     }
@@ -87,13 +89,15 @@ class NativeFileCacheProvider : FileCacheProvider {
     }
 
     override fun remove(key: String, persistent: Boolean) {
-        runCatching { file(key, persistent).delete() }
+        ignoreError { file(key, persistent).delete() }
     }
 
     private fun putBytes(key: String, data: ByteArray, persistent: Boolean) {
         // 整份落盘 (同目录临时件 + 改名就位): 读方按同一路径整读条目, 直接覆盖写会在写完之前
-        // 把条目截断, 并发读方会把半截内容当成完整值; 落盘失败静默 (下次读取未命中重算)
-        runCatching { writeBytesAtomically(file(key, persistent).path, data) }
+        // 把条目截断, 并发读方会把半截内容当成完整值; 落盘失败只记日志 (下次读取未命中重算)
+        val path = file(key, persistent).path
+        runCatching { writeBytesAtomically(path, data) }
+            .onFailure { AppLog.put("写入文件缓存失败: $path", it) }
     }
 
     /** 读取原始字节 (含日期头), 不存在/已过期/读取失败返回 null。 */
@@ -103,7 +107,7 @@ class NativeFileCacheProvider : FileCacheProvider {
         return try {
             val bytes = file.readBytes()
             if (isDue(bytes)) {
-                runCatching { file.delete() }
+                ignoreError { file.delete() }
                 null
             } else {
                 bytes

@@ -21,6 +21,7 @@ import io.legado.app.utils.readAllAndClose
 import io.legado.app.utils.File
 import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.utils.toInputStream
+import io.legado.app.utils.ignoreError
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.fileBook.FileBook.isBookFile
@@ -278,7 +279,7 @@ object FileBookRemoteImportShared {
                 .map { (entry, name) -> ArchiveBookFile(entry.name, name) }
         } finally {
             result.wrapper.close()
-            runCatching { result.closeable?.close() }
+            ignoreError { result.closeable?.close() }
         }
     }
 
@@ -333,7 +334,7 @@ object FileBookRemoteImportShared {
             )
         } finally {
             result.wrapper.close()
-            runCatching { result.closeable?.close() }
+            ignoreError { result.closeable?.close() }
         }
     }
 

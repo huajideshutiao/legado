@@ -57,6 +57,7 @@ import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.compose.theme.LocalEInk
 import io.legado.app.utils.ColorUtils
+import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.ic_stop_black_24dp
@@ -223,9 +224,7 @@ private fun SearchField(state: SearchContentUiState, actions: SearchContentUiAct
     // 无既有结果进入 / 点击底栏计数时聚焦搜索框 (对照原版 requestFocus; 键盘由
     // Compose 焦点机制自行请求, 见 KeyboardController 注释)
     LaunchedEffect(state.focusEpoch) {
-        if (state.focusEpoch > 0) runCatching {
-            focusRequester.requestFocus()
-        }
+        if (state.focusEpoch > 0) ignoreError { focusRequester.requestFocus() }
     }
     AppSearchField(
         value = state.query,

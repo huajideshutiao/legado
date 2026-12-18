@@ -1,6 +1,7 @@
 package io.legado.desktop.ui
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.BookType
 import io.legado.app.constant.PreferKey
@@ -252,7 +253,7 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
         val engine = DesktopWebViewEngines.get(forceRefresh = true)
         if (engine == null) {
             browseUrl(url)
-            runCatching {
+            ignoreError {
                 Toasters.get().toastLong("内置浏览器不可用, 已用系统浏览器打开登录页")
             }
             // 系统浏览器无关窗回调, 直接放行等在 showLoginDialog() 上的 JS 线程
@@ -279,7 +280,7 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
         )
         if (handle == null) {
             browseUrl(url)
-            runCatching {
+            ignoreError {
                 Toasters.get().toastLong("内置浏览器窗口打开失败, 已用系统浏览器打开登录页")
             }
             SourceVerificationHelpShared.notifyLoginFinished(sourceKey)
@@ -308,7 +309,7 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
         val engine = DesktopWebViewEngines.get(forceRefresh = true)
         if (engine == null) {
             browseUrl(target)
-            runCatching {
+            ignoreError {
                 Toasters.get().toastLong("内置浏览器不可用, 已用系统浏览器打开: ${book.name}")
             }
             return true
@@ -366,7 +367,7 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
         handle = engine.openWindow(windowRequest)
         if (handle == null) {
             browseUrl(target)
-            runCatching {
+            ignoreError {
                 Toasters.get().toastLong("内置浏览器窗口打开失败, 已用系统浏览器打开: ${book.name}")
             }
         } else if (detached.get()) {
@@ -420,7 +421,7 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
 
     override fun copyToClipboard(text: String) {
         shareText(text)
-        runCatching { Toasters.get().toast(syncGetString("copy_complete")) }
+        ignoreError { Toasters.get().toast(syncGetString("copy_complete")) }
     }
 
     override fun getClipboardText(): String? = runCatching {
@@ -435,12 +436,17 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
         onError: (String) -> Unit,
     ) {
         scope.launch {
-            runCatching {
+            val result = try {
                 io.legado.desktop.help.DesktopDirectLinkUpload.upLoad(
                     "test.json", "{}", "application/json", rule,
                 )
-            }.onSuccess { onSuccess(it) }
-                .onFailure { onError(it.localizedMessage ?: it.toString()) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                onError(e.localizedMessage ?: e.toString())
+                return@launch
+            }
+            onSuccess(result)
         }
     }
 
@@ -451,17 +457,19 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
         onResult: (String?) -> Unit
     ) {
         scope.launch {
-            runCatching {
+            val url = try {
                 io.legado.desktop.help.DesktopDirectLinkUpload.upLoad(
                     fileName, file, contentType
                 )
-            }.onSuccess { url ->
-                withContext(Dispatchers.Main) { onResult(url) }
-            }.onFailure { error ->
-                AppLog.put("上传文件失败\n${error.message}", error)
-                Toasters.get().toast("上传文件失败\n${error.message}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("上传文件失败\n${e.message}", e)
+                Toasters.get().toast("上传文件失败\n${e.message}")
                 withContext(Dispatchers.Main) { onResult(null) }
+                return@launch
             }
+            withContext(Dispatchers.Main) { onResult(url) }
         }
     }
 
@@ -507,16 +515,20 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
     // 落书籍保存位置下的 log 目录 (与崩溃日志同处, 书籍直接放根); 未设置保存位置则提示中止
     override fun saveLog() {
         scope.launch {
-            runCatching { saveLogInternal() }
-                .onSuccess { Toasters.get().toast("已保存至 $it") }
-                .onFailure { error ->
-                    if (error is InvalidBooksDirException) {
-                        Toasters.get().toast(error.message ?: "未设置书籍保存位置")
-                    } else {
-                        AppLog.put("保存日志出错\n${error.localizedMessage}", error)
-                        Toasters.get().toast("保存日志出错\n${error.message}")
-                    }
+            val saved = try {
+                saveLogInternal()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (e is InvalidBooksDirException) {
+                    Toasters.get().toast(e.message ?: "未设置书籍保存位置")
+                } else {
+                    AppLog.put("保存日志出错\n${e.localizedMessage}", e)
+                    Toasters.get().toast("保存日志出错\n${e.message}")
                 }
+                return@launch
+            }
+            Toasters.get().toast("已保存至 $saved")
         }
     }
 
@@ -524,12 +536,16 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
     override fun createHeapDump() {
         scope.launch {
             Toasters.get().toast("开始创建堆转储")
-            runCatching { createHeapDumpInternal() }
-                .onSuccess { Toasters.get().toast("堆转储已保存至 ${it.absolutePath}") }
-                .onFailure {
-                    AppLog.put("保存堆转储失败\n${it.localizedMessage}", it)
-                    Toasters.get().toast("保存堆转储失败\n${it.message}")
-                }
+            val file = try {
+                createHeapDumpInternal()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("保存堆转储失败\n${e.localizedMessage}", e)
+                Toasters.get().toast("保存堆转储失败\n${e.message}")
+                return@launch
+            }
+            Toasters.get().toast("堆转储已保存至 ${file.absolutePath}")
         }
     }
 
@@ -959,23 +975,26 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
             val json = selectedSourcesJson(selection, allCount, sortAscending, sort) ?: return@launch
             val dir = File(DataStorageProviders.get().userExportDir).apply { mkdirs() }
             val file = File(dir, "shareBookSource.json")
-            runCatching {
+            val written = try {
                 // 整份落盘: 覆盖写被中断会在用户目录留下半截 JSON, 分享出去的是一份打不开的文件
                 check(writeTextAtomically(file.path, json)) { "写入失败: ${file.path}" }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                withContext(mainDispatcher) {
+                    Toasters.get().toast("导出失败\n${e.message}")
+                }
+                false
             }
-                .onSuccess {
-                    // 分享与提示是界面动作, 回主线程; 能力作用域是 IO。
-                    withContext(mainDispatcher) {
-                        PlatformServiceProviders.get().sharing
-                            .shareFile(file.absolutePath, "application/json")
-                        Toasters.get().toast("已导出到 ${file.absolutePath}")
-                    }
+            if (written) {
+                // 分享与提示是界面动作, 回主线程; 能力作用域是 IO。
+                withContext(mainDispatcher) {
+                    PlatformServiceProviders.get().sharing
+                        .shareFile(file.absolutePath, "application/json")
+                    Toasters.get().toast("已导出到 ${file.absolutePath}")
                 }
-                .onFailure { error ->
-                    withContext(mainDispatcher) {
-                        Toasters.get().toast("导出失败\n${error.message}")
-                    }
-                }
+            }
         }
     }
 
@@ -1004,8 +1023,8 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
      * 退不掉比丢失半本导出更严重 (进程已不再响应任何退出操作)。
      */
     internal suspend fun stopBackgroundTasksAwait() {
-        runCatching { ServiceLaunchers.get().stopCacheBookService() }
-        runCatching { cancelCheckSource() }
+        ignoreError { ServiceLaunchers.get().stopCacheBookService() }
+        ignoreError { cancelCheckSource() }
         val exportJob = exportBooksJob ?: return
         exportJob.cancel()
         withTimeoutOrNull(EXIT_EXPORT_GRACE_MS) { exportJob.join() }
@@ -1227,8 +1246,12 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
             unsupported("系统 TTS 设置")
             return
         }
-        runCatching { ProcessBuilder(command).start() }.onFailure {
-            AppLog.put("打开系统 TTS 设置失败: ${it.message}", it)
+        try {
+            ProcessBuilder(command).start()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("打开系统 TTS 设置失败: ${e.message}", e)
             unsupported("系统 TTS 设置")
         }
     }

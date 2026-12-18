@@ -31,6 +31,7 @@ import io.legado.app.help.extension.model.MangaExtension
 import io.legado.app.help.extension.requireValidExtensionPackageName
 import io.legado.app.help.extension.trust.TrustHelper
 import io.legado.app.utils.FileUtilsBase
+import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -226,7 +227,7 @@ internal object ExtensionLoader {
         runCatching { readIconPngBytes(context, pkgName) }
             .getOrElse { e ->
                 // 落日志自身也要写文件, 再套一层: 日志失败同样不能让异常漏出本方法
-                runCatching { AppLog.put("扩展图标读取失败: $pkgName", e) }
+                ignoreError { AppLog.put("扩展图标读取失败: $pkgName", e) }
                 null
             }
 
@@ -251,7 +252,7 @@ internal object ExtensionLoader {
      */
     private fun declaredIconTooLarge(resources: Resources, resId: Int): Boolean {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        runCatching { BitmapFactory.decodeResource(resources, resId, options) }
+        ignoreError { BitmapFactory.decodeResource(resources, resId, options) }
         return options.outWidth > EXTENSION_ICON_MAX_PIXEL_SIZE ||
             options.outHeight > EXTENSION_ICON_MAX_PIXEL_SIZE
     }

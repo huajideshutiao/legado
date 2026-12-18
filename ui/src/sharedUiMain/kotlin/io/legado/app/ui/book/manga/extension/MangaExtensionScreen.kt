@@ -49,6 +49,7 @@ import io.legado.app.ui.compose.platform.AppBackHandler
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.root.PlatformCapabilityProviders
+import io.legado.app.utils.ignoreError
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.all
 import legado.ui.generated.resources.browser
@@ -197,7 +198,7 @@ fun MangaExtensionScreen(
                         modifier = Modifier.focusRequester(focusRequester),
                     )
                     LaunchedEffect(Unit) {
-                        runCatching { focusRequester.requestFocus() }
+                        ignoreError { focusRequester.requestFocus() }
                     }
                 }
             } else {

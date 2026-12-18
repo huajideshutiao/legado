@@ -134,7 +134,10 @@ object StartupMaintenanceShared {
             // 对照 app 端 "where not exists" 语义: 已存在的分组保留用户改动, 不覆盖
             val missing = presets.filter { dao.getByID(it.groupId) == null }
             if (missing.isNotEmpty()) dao.insert(*missing.toTypedArray())
-        }.onFailure { AppLog.put("补齐预置书架分组失败", it) }
+        }.onFailure {
+            if (it is CancellationException) throw it
+            AppLog.put("补齐预置书架分组失败", it)
+        }
     }
 
     /**
@@ -148,7 +151,10 @@ object StartupMaintenanceShared {
             val existing = dao.all().map { it.type to it.key }.toSet()
             val missing = DefaultDataShared.keyboardAssists.filter { (it.type to it.key) !in existing }
             if (missing.isNotEmpty()) dao.insert(*missing.toTypedArray())
-        }.onFailure { AppLog.put("补齐默认键盘助手失败", it) }
+        }.onFailure {
+            if (it is CancellationException) throw it
+            AppLog.put("补齐默认键盘助手失败", it)
+        }
     }
 
     /**
@@ -179,6 +185,7 @@ object StartupMaintenanceShared {
             )
             if (isLast) return
             runCatching { import() }.onFailure {
+                if (it is CancellationException) throw it
                 // isLastVersion 内已写回版本 key, 与原版一致: 这一版不再重试
                 AppLog.put("$what 失败 (资源版本号已推进, 与原版一致不重试)", it)
             }
@@ -234,6 +241,7 @@ object StartupMaintenanceShared {
         }.onSuccess {
             prefs.putLong(LocalConfigKeys.lastCacheCleanup, systemCurrentTimeMillis())
         }.onFailure {
+            if (it is CancellationException) throw it
             AppLog.put("启动期缓存清理失败\n${it.message}", it)
         }
     }

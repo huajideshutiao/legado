@@ -97,11 +97,9 @@ object CrashLogWriter {
 
     /** 删除 [dir] 下 7 天前的崩溃日志 (对齐 app 端 exceedTimeMillis 清理)。 */
     private fun cleanupExpired(dir: File) {
-        runCatching {
-            val exceedTimeMillis = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(KEEP_DAYS)
-            dir.listFiles()?.forEach {
-                if (it.isFile && it.lastModified() < exceedTimeMillis) it.delete()
-            }
+        val exceedTimeMillis = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(KEEP_DAYS)
+        dir.listFiles()?.forEach {
+            if (it.isFile && it.lastModified() < exceedTimeMillis) it.delete()
         }
     }
 
@@ -110,16 +108,14 @@ object CrashLogWriter {
      * 桌面端另行补 versionName/versionCode。
      */
     fun jvmRuntimeParams(): Map<String, String> = buildMap {
-        runCatching {
-            put("OS", System.getProperty("os.name").orEmpty())
-            put("OS_VERSION", System.getProperty("os.version").orEmpty())
-            put("ARCH", System.getProperty("os.arch").orEmpty())
-            put("JAVA_VERSION", System.getProperty("java.version").orEmpty())
-            put("JAVA_VENDOR", System.getProperty("java.vendor").orEmpty())
-            val runtime = Runtime.getRuntime()
-            put("heapSize", runtime.maxMemory().toString())
-            put("heapUsed", (runtime.totalMemory() - runtime.freeMemory()).toString())
-            put("processors", runtime.availableProcessors().toString())
-        }
+        put("OS", System.getProperty("os.name").orEmpty())
+        put("OS_VERSION", System.getProperty("os.version").orEmpty())
+        put("ARCH", System.getProperty("os.arch").orEmpty())
+        put("JAVA_VERSION", System.getProperty("java.version").orEmpty())
+        put("JAVA_VENDOR", System.getProperty("java.vendor").orEmpty())
+        val runtime = Runtime.getRuntime()
+        put("heapSize", runtime.maxMemory().toString())
+        put("heapUsed", (runtime.totalMemory() - runtime.freeMemory()).toString())
+        put("processors", runtime.availableProcessors().toString())
     }
 }

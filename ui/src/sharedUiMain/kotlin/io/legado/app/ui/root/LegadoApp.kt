@@ -112,6 +112,7 @@ import io.legado.app.ui.widget.dialog.PhotoViewOverlayDialog
 import io.legado.app.ui.widget.dialog.decodePhotoOverlayPayload
 import io.legado.app.ui.widget.dialog.photoOverlayTextColor
 import io.legado.app.ui.widget.keyboard.KeyboardAssistsConfigOverlayContent
+import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
@@ -314,7 +315,7 @@ fun LegadoApp(
         // 阅读页隐藏状态栏/导航栏开关在对话框里切换后重应用系统栏策略 (原版 SharedPreference
         // 监听 → upSystemUiVisibility); 用 rememberUpdatedState 取最新路由
         val currentRouteState = rememberUpdatedState(currentRoute)
-        val applyCurrentPolicy = {
+        fun applyCurrentPolicy() {
             val route = currentRouteState.value
             val policy = if (route is AppRoute.Reader) {
                 WindowPolicies.Reader.copy(
@@ -330,9 +331,14 @@ fun LegadoApp(
             } else {
                 route?.let { WindowPolicies.forRoute(it) } ?: WindowPolicies.Default
             }
-            runCatching { applyWindowPolicy(policy) }
-                .onSuccess { appliedPolicy = policy }
-                .onFailure { AppLog.put("应用窗口策略失败", it) }
+            try {
+                applyWindowPolicy(policy)
+                appliedPolicy = policy
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("应用窗口策略失败", e)
+            }
         }
         LaunchedEffect(Unit) {
             ReadBookEvents.configChange.collect { changes ->
@@ -386,7 +392,7 @@ fun LegadoApp(
         val rootFocusRequester = remember { FocusRequester() }
         val focusManager = LocalFocusManager.current
         var rootFocusOwner by remember { mutableStateOf("none") } // none|root|descendant
-        LaunchedEffect(Unit) { runCatching { rootFocusRequester.requestFocus() } }
+        LaunchedEffect(Unit) { ignoreError { rootFocusRequester.requestFocus() } }
         CompositionLocalProvider(
             LocalPhotoSharedState provides photoShared,
             LocalSharedTransitionEnabled provides sharedTransitionEnabled,
@@ -412,7 +418,7 @@ fun LegadoApp(
                         rootFocusOwner == "root" -> "descendant"
                         rootFocusOwner == "descendant" -> {
                             // 后代焦点被清 (ActiveParent→Inactive): 收回根焦点保 ESC 可用
-                            runCatching { rootFocusRequester.requestFocus() }
+                            ignoreError { rootFocusRequester.requestFocus() }
                             "root"
                         }
 

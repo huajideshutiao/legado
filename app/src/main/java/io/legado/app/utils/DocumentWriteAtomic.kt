@@ -415,6 +415,11 @@ private fun Uri.writeContent(context: Context, writeContent: (OutputStream) -> U
 
 /** 删掉写入中间留下的文档 (失败只记调试级日志: 中间件不影响目标)。 */
 private fun deleteDocument(resolver: ContentResolver, documentUri: Uri) {
-    runCatching { DocumentsContract.deleteDocument(resolver, documentUri) }
-        .onFailure { AppLog.putDebug("SAF 清理中间文档失败: $documentUri\n${it.localizedMessage}") }
+    try {
+        DocumentsContract.deleteDocument(resolver, documentUri)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        AppLog.putDebug("SAF 清理中间文档失败: $documentUri\n${e.localizedMessage}")
+    }
 }

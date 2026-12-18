@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.Bookmark
@@ -30,6 +31,7 @@ import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.originKey
 import io.legado.app.ui.root.screenModelScope
 import io.legado.app.utils.systemCurrentTimeMillis
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
@@ -1186,7 +1188,13 @@ class VideoPlayScreenModel : ScreenModel {
         // 对照原版 VideoPlayActivity.onDestroy: 立即结束阅读计时 (不等 end 的延迟结算)
         ReadTimeRecorder.endImmediately(ReadTimeRecorder.Source.VIDEO)
         // 先保存进度 (controller 释放前取真实位置): 画中画窗口期播放的进度只在这次兜底落库
-        runCatching { onExit(force = true) }
+        try {
+            onExit(force = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("视频退出保存进度失败\n${e.message}", e)
+        }
         // Session 绑定随页面释放: 自动摘除本引擎的活动章提供者 (不隐式落库)
         shared.releaseSession()
         // 再释放播放器 (对照 app onDestroy: player.release)

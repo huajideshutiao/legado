@@ -2,6 +2,7 @@ package io.legado.app.help.book
 
 import io.legado.app.data.entities.Book
 import io.legado.app.help.file.desktopResolveStoredRef
+import io.legado.app.utils.ignoreError
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -62,7 +63,7 @@ class JvmLocalBookLocator : LocalBookLocator {
         val file = File(path)
         if (!file.isFile) return false
         val stream = runCatching { file.inputStream() }.getOrNull() ?: return false
-        runCatching { stream.close() }
+        ignoreError { stream.close() }
         return true
     }
 

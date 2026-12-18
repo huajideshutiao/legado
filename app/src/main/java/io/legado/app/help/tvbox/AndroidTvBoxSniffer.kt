@@ -13,6 +13,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import io.legado.app.App
 import io.legado.app.help.config.AppConfig
+import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -87,7 +88,7 @@ object AndroidTvBoxSniffer : TvBoxSniffPlatform {
                 webView = null
                 if (view != null) {
                     mainHandler.post {
-                        runCatching {
+                        ignoreError {
                             view.stopLoading()
                             view.loadUrl(BLANK)
                             view.destroy()

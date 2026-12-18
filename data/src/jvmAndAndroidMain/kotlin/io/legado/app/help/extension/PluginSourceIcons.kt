@@ -9,6 +9,7 @@ import io.legado.app.model.manga.MangaSourceMapper
 import io.legado.app.model.plugin.pluginInstalledOf
 import io.legado.app.utils.FileUtilsBase
 import io.legado.app.utils.atomicWriteTempPath
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.isAtomicWriteTempName
 import io.legado.app.utils.systemCurrentTimeMillis
 import java.io.File
@@ -63,7 +64,7 @@ object PluginSourceIcons {
         runCatching { resolveIconPath(bookSourceUrl) }
             .getOrElse { e ->
                 // 落日志自身也要写文件, 再套一层: 日志失败同样不能让异常漏出本方法
-                runCatching { AppLog.put("插件源图标读取出错: $bookSourceUrl", e) }
+                ignoreError { AppLog.put("插件源图标读取出错: $bookSourceUrl", e) }
                 null
             }
 

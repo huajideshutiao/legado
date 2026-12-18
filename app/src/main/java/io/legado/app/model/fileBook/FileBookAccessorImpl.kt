@@ -46,6 +46,7 @@ import io.legado.app.utils.delete
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.find
 import io.legado.app.utils.getFile
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.inputStream
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.list
@@ -303,7 +304,7 @@ object FileBookAccessorImpl : FileBookAccessor {
             }
         }
         } finally {
-            runCatching { File(workPath).deleteRecursively() }
+            ignoreError { File(workPath).deleteRecursively() }
         }
     }
 
@@ -345,7 +346,7 @@ object FileBookAccessorImpl : FileBookAccessor {
      * 源文件本就不在时删除意图已达成, 不抛。
      */
     override fun deleteBook(book: Book, deleteOriginal: Boolean) {
-        kotlin.runCatching {
+        ignoreError {
             BookHelp.clearCache(book)
             if (!book.coverUrl.isNullOrEmpty()) {
                 FileUtils.delete(book.coverUrl!!)
@@ -575,7 +576,7 @@ object FileBookAccessorImpl : FileBookAccessor {
             webDav.downloadTo(tempFile.absolutePath, true)
             return saveBookFile(tempFile.inputStream(), fileName, currentCoroutineContext()[Job])
         } finally {
-            kotlin.runCatching { tempFile.delete() }
+            ignoreError { tempFile.delete() }
         }
     }
 
@@ -663,7 +664,7 @@ object FileBookAccessorImpl : FileBookAccessor {
         } catch (e: Exception) {
             false
         } finally {
-            runCatching { retriever.release() }
+            ignoreError { retriever.release() }
             bitmap?.recycle()
         }
     }

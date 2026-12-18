@@ -2,9 +2,12 @@
 
 package io.legado.app.help.storage
 
+import io.legado.app.constant.AppLog
 import io.legado.app.help.book.bookSaveSubDir
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.toast.Toasters
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import kotlin.time.Clock
 
 /**
@@ -25,9 +28,13 @@ private object NativeBackupRestoreHook : BackupRestoreHook {
     private const val KEY_LAST_BACKUP = "lastBackup"
 
     private fun markBackupTime() {
-        runCatching {
+        try {
             PreferenceProviders.get()
                 .putLong(KEY_LAST_BACKUP, Clock.System.now().toEpochMilliseconds())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("记录最近备份时间失败", e)
         }
     }
 
@@ -48,7 +55,7 @@ private object NativeBackupRestoreHook : BackupRestoreHook {
     override fun onRestoreFromZipFinished() = markBackupTime()
 
     override suspend fun onRestoreFinished() {
-        runCatching { Toasters.get().toast("恢复完成") }
+        ignoreError { Toasters.get().toast("恢复完成") }
         applyRestoredLauncherIcon()
     }
 }

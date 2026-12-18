@@ -2,6 +2,7 @@ package io.legado.app.help.config
 
 import kotlin.concurrent.Volatile
 
+import io.legado.app.constant.AppLog
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.help.writeTextAtomically
 import kotlinx.serialization.json.Json
@@ -71,7 +72,7 @@ class OhosPreferenceProvider(
                 file.path,
                 json.encodeToString(JsonObject.serializer(), cache),
             )
-        }
+        }.onFailure { AppLog.put("鸿蒙偏好配置写入失败", it) }
     }
 
     private fun getPrim(key: String): JsonPrimitive? =

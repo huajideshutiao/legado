@@ -10,6 +10,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import io.legado.app.utils.ignoreError
 import java.io.IOException
 
 /**
@@ -41,7 +42,7 @@ class NanoWsSession(
 
     override fun onOpen() {
         launch(IO) {
-            kotlin.runCatching {
+            ignoreError {
                 while (isOpen) {
                     ping("ping".toByteArray())
                     delay(30000)

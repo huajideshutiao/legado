@@ -14,6 +14,7 @@ import io.legado.app.help.deleteOrphanAtomicWriteTempFiles
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.help.writeTextAtomically
 import io.legado.app.utils.NetworkUtils
+import io.legado.app.utils.ignoreError
 import org.json.JSONArray
 import org.json.JSONObject
 import okhttp3.Request
@@ -69,7 +70,7 @@ class TvBoxJsSpiderLoader {
     }
 
     fun destroyAll() {
-        spiders.values.forEach { runCatching { it.destroy() } }
+        spiders.values.forEach { ignoreError { it.destroy() } }
         spiders.clear()
         locks.clear()
     }
@@ -194,7 +195,7 @@ class TvBoxJsSpider internal constructor(
                 evaluate("__M.setHost(__hostBridge__); __M.setBase(__hostBaseUrl);")
                 spiderExpr = resolveSpiderExpr(site.api)
             } catch (t: Throwable) {
-                runCatching { scope.close() }
+                ignoreError { scope.close() }
                 throw t
             }
         }
@@ -304,8 +305,8 @@ class TvBoxJsSpider internal constructor(
     }
 
     override fun destroy() {
-        runCatching { runSerial { call("destroy") } }
-        runCatching { runSerial { scope.close() } }
+        ignoreError { runSerial { call("destroy") } }
+        ignoreError { runSerial { scope.close() } }
         jsExecutor.shutdown()
     }
 
@@ -452,6 +453,7 @@ class TvBoxJsSpider internal constructor(
         // js 缓存目录没有别的清点方 (只有下载新模块时写一次): 在此顺带回收孤儿临时件
         cached.parent?.let { deleteOrphanAtomicWriteTempFiles(it) }
         runCatching { writeTextAtomically(cached.path, body) }
+            .onFailure { AppLog.put("写入TVBox模块缓存失败: ${cached.path}", it) }
     }
 
     /**

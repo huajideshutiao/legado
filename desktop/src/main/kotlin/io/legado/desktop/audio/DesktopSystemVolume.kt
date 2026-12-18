@@ -10,6 +10,8 @@ import com.sun.jna.ptr.FloatByReference
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.PointerByReference
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import io.legado.desktop.help.DesktopCommandRunner
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -125,7 +127,7 @@ internal object DesktopSystemVolume {
 
     /** 设置静音 (失败仅日志)。 */
     fun setMute(mute: Boolean) {
-        runCatching {
+        try {
             when {
                 Platform.isWindows() -> submit {
                     endpointVolume()?.let { writeMute(it, mute) }
@@ -135,6 +137,10 @@ internal object DesktopSystemVolume {
                 Platform.isMac() -> writeMacMute(mute)
                 Platform.isLinux() -> writeLinuxMute(mute)
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("设置系统静音失败", e)
         }
     }
 
@@ -143,7 +149,7 @@ internal object DesktopSystemVolume {
         if (!Platform.isWindows()) return
         submit {
             listOfNotNull(endpointVolume, endpoint, enumerator).forEach {
-                runCatching { vtbl(it, SLOT_RELEASE) }
+                ignoreError { vtbl(it, SLOT_RELEASE) }
             }
             endpointVolume = null
             endpoint = null
@@ -364,8 +370,8 @@ internal object DesktopSystemVolume {
                 volumeRef.value
             } catch (e: Throwable) {
                 // 失败释放已取得的引用 (枚举器 + 可能已激活的端点), 不留残余供下次重试
-                runCatching { endpoint?.let { vtbl(it, SLOT_RELEASE) } }
-                runCatching { vtbl(enumRef.value, SLOT_RELEASE) }
+                ignoreError { endpoint?.let { vtbl(it, SLOT_RELEASE) } }
+                ignoreError { vtbl(enumRef.value, SLOT_RELEASE) }
                 endpointVolume = null
                 endpoint = null
                 enumerator = null

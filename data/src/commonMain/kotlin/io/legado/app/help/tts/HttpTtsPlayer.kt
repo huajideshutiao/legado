@@ -13,6 +13,7 @@ import io.legado.app.model.analyzeRule.AnalyzeUrlFactories
 import io.legado.app.model.script.JsEngines
 import io.legado.app.utils.InputStream
 import io.legado.app.utils.MD5Utils
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.isAtomicWriteTempName
 import io.legado.app.utils.isOrphanAtomicWriteTemp
 import io.legado.app.utils.isRetryableNetworkError
@@ -228,7 +229,7 @@ class HttpTtsDownloadScheduler(
         try {
             copyToFileAtomically(getSpeakFilePath(name), inputStream)
         } finally {
-            runCatching { inputStream.close() }
+            ignoreError { inputStream.close() }
         }
     }
 
@@ -385,7 +386,7 @@ class HttpTtsDownloadScheduler(
                     }
                 }.onFailure {
                     when (it) {
-                        is CancellationException -> Unit
+                        is CancellationException -> throw it
                         else -> callback.onPauseReadAloud()
                     }
                     return
@@ -422,13 +423,17 @@ class HttpTtsDownloadScheduler(
             if (speakText.isEmpty()) {
                 createSilentSound(fileName)
             } else if (!hasSpeakFile(fileName)) {
-                runCatching {
+                try {
                     val inputStream = getSpeakStream(httpTts, speakText, coroutineContext)
                     if (inputStream != null) {
                         createSpeakFile(fileName, inputStream)
                     } else {
                         createSilentSound(fileName)
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("预下载TTS音频失败: $fileName\n${e.message}", e)
                 }
             }
         }

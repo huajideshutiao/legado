@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import io.legado.app.constant.AppLog
 import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.utils.KS_JSON
+import io.legado.app.utils.ignoreError
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -1190,7 +1191,7 @@ object OhosNativeBridge {
 
     private fun sendWebViewCancel(requestId: Long) {
         val tsfn = synchronized(lock) { webViewTsfn } ?: return
-        runCatching {
+        ignoreError {
             tsfn(
                 KS_JSON.encodeToString(
                     WebViewBridgeRequest(requestId = requestId, action = "cancel", payload = "{\"requestId\":$requestId}")
@@ -1398,7 +1399,7 @@ object OhosNativeBridge {
     fun sendWindowCommand(commandJson: String) {
         val (dispatch, epoch) = synchronized(lock) { windowDispatchGen to dialogChannelEpoch }
         if (dispatch == null) return
-        runCatching { dispatch(commandJson, epoch, 0L) }
+        ignoreError { dispatch(commandJson, epoch, 0L) }
     }
 
     /** 切换保持屏幕常亮 (对照 @ohos.window setWindowKeepScreenOn)。 */
@@ -1875,7 +1876,7 @@ object OhosNativeBridge {
                     awaitCancellation()
                 } finally {
                     if (!delivered) {
-                        runCatching {
+                        ignoreError {
                             val (cancelDispatch, cancelEpoch) = synchronized(lock) {
                                 filePickerDispatchGen to filePickerChannelEpoch
                             }

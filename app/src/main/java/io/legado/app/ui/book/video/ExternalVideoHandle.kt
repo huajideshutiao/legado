@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import androidx.core.net.toUri
+import io.legado.app.utils.ignoreError
 import java.io.FileDescriptor
 
 /**
@@ -39,7 +40,7 @@ internal object ExternalVideoHandle {
 
     /** 释放持有的句柄。 */
     fun release() {
-        runCatching { held?.close() }
+        ignoreError { held?.close() }
         held = null
         heldUri = null
     }

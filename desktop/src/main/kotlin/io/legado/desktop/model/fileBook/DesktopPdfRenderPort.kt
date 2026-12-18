@@ -1,6 +1,8 @@
 package io.legado.desktop.model.fileBook
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import io.legado.app.data.entities.Book
 import io.legado.app.help.book.BookImageStorageProviders
 import io.legado.app.help.book.LocalBookLocators
@@ -61,7 +63,7 @@ object DesktopPdfRenderPort : PdfRenderPort {
             val doc = Loader.loadPDF(resolvePdfFile(book))
             val pdfRenderer = runCatching { PDFRenderer(doc) }.getOrElse { e ->
                 // 渲染器建不起来时文档不能留 (document 未发布, 关的是本地句柄)
-                runCatching { doc.close() }
+                ignoreError { doc.close() }
                 throw e
             }
             document = doc
@@ -72,7 +74,7 @@ object DesktopPdfRenderPort : PdfRenderPort {
     }
 
     override fun closeDocument() {
-        runCatching { document?.close() }
+        ignoreError { document?.close() }
         document = null
         renderer = null
     }
@@ -114,7 +116,13 @@ object DesktopPdfRenderPort : PdfRenderPort {
         val chapter = placeholderImageChapter(index.toString(), book.bookUrl)
         // key 用最近一次成功渲染实际采用的宽, 编码期间屏宽切换不会串 key
         val cacheKey = "pdf_${index}_${checkNotNull(lastRenderWidth)}.jpg"
-        runCatching { storage.saveImage(book, chapter, cacheKey, bytes) }
+        try {
+            storage.saveImage(book, chapter, cacheKey, bytes)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("PDF 缓存写入失败", e)
+        }
     }
 
     override fun coverFilePath(book: Book): String? =

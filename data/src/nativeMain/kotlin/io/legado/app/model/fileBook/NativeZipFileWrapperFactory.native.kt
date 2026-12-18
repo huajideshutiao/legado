@@ -11,6 +11,7 @@ import io.legado.app.lib.webdav.WebDavException
 import io.legado.app.utils.File
 import io.legado.app.utils.InputStream
 import io.legado.app.utils.toInputStream
+import io.legado.app.utils.ignoreError
 import io.legado.app.help.coroutine.runBlockingInScope
 import okio.Buffer
 import okio.FileHandle
@@ -74,10 +75,10 @@ internal class NativeZipFileWrapper(private val filePath: String) : ZipFileWrapp
 
     override fun close() {
         synchronized(lock) {
-            runCatching { core.close() }
+            ignoreError { core.close() }
             handle?.let { h ->
                 handle = null
-                runCatching { runBlockingInScope(EmptyCoroutineContext) { h.close() } }
+                ignoreError { runBlockingInScope(EmptyCoroutineContext) { h.close() } }
             }
         }
     }

@@ -17,6 +17,7 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.head
 import io.ktor.server.routing.options
+import io.legado.app.utils.ignoreError
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.util.toMap
@@ -115,7 +116,7 @@ private suspend fun handleApiCall(call: ApplicationCall, assetsWeb: AssetsWeb) {
                         }
                     }
                 } finally {
-                    runCatching { apiResponse.inputStream.close() }
+                    ignoreError { apiResponse.inputStream.close() }
                 }
             }
             is WebApiResponse.Bytes -> {
@@ -144,7 +145,7 @@ private suspend fun handleApiCall(call: ApplicationCall, assetsWeb: AssetsWeb) {
         )
     } finally {
         // 对齐 NanoHTTPD tempFileManager 请求结束即清理 multipart 临时文件
-        tempFiles.forEach { runCatching { File(it).delete() } }
+        tempFiles.forEach { ignoreError { File(it).delete() } }
     }
 }
 

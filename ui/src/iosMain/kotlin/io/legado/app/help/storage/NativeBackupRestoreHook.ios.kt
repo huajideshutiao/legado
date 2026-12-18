@@ -5,10 +5,11 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.ui.IosPlatformCapabilities
 import io.legado.app.utils.IosSecurityScopedStorage
+import io.legado.app.utils.ignoreError
 
 /** iOS: 恢复 launcherIcon 偏好后经 setAlternateIconName 同步切换桌面图标。 */
 internal actual fun applyRestoredLauncherIcon() {
-    runCatching {
+    ignoreError {
         val icon = PreferenceProviders.get().getString(PreferKey.launcherIcon, "ic_launcher")
         IosPlatformCapabilities.changeLauncherIcon(icon)
     }

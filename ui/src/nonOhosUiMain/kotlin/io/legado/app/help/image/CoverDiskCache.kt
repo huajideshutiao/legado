@@ -2,6 +2,7 @@ package io.legado.app.help.image
 
 import coil3.disk.DiskCache
 import io.legado.app.help.storage.DataStorageProviders
+import io.legado.app.utils.ignoreError
 import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
@@ -72,7 +73,7 @@ class MultiDiskCache(
                     editor.commit()
                     true
                 } catch (e: Exception) {
-                    runCatching { editor.abort() }
+                    ignoreError { editor.abort() }
                     false
                 }
             }
@@ -83,7 +84,7 @@ class MultiDiskCache(
         }
         if (!promoted) return temporary.openSnapshot(plainKey)
         // 提升成功后抹掉临时区副本: 否则同一图仍占两份 (原缺陷的另一半)
-        runCatching { temporary.remove(plainKey) }
+        ignoreError { temporary.remove(plainKey) }
         return covers.openSnapshot(coverKey)
     }
 

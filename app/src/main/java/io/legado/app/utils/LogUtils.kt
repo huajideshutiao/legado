@@ -46,7 +46,7 @@ object LogUtils {
     @JvmStatic
     fun d(tag: String, msg: String) {
         if (!AppConfig.recordLog) return
-        runCatching {
+        ignoreError {
             if (fileHandlerOrNull() != null) {
                 logger.log(Level.INFO, "$tag $msg")
             }
@@ -62,7 +62,7 @@ object LogUtils {
     @JvmStatic
     fun e(tag: String, msg: String) {
         if (!AppConfig.recordLog) return
-        runCatching {
+        ignoreError {
             if (fileHandlerOrNull() != null) {
                 logger.log(Level.WARNING, "$tag $msg")
             }
@@ -123,28 +123,26 @@ object LogUtils {
     fun logDeviceInfo() {
         d("DeviceInfo") {
             buildString {
-                kotlin.runCatching {
-                    //获取系统信息
-                    append("MANUFACTURER=").append(Build.MANUFACTURER).append("\n")
-                    append("BRAND=").append(Build.BRAND).append("\n")
-                    append("MODEL=").append(Build.MODEL).append("\n")
-                    append("SDK_INT=").append(Build.VERSION.SDK_INT).append("\n")
-                    append("RELEASE=").append(Build.VERSION.RELEASE).append("\n")
-                    val webViewVersion = try {
-                        WebViewCompat.getCurrentWebViewPackage(App.instance)?.let {
-                            "${it.packageName} ${it.versionName}"
-                        } ?: "null"
-                    } catch (e: Throwable) {
-                        e.toString()
-                    }
-                    append("WebViewPackage=").append(webViewVersion).append("\n")
-                    append("packageName=").append(App.instance.packageName).append("\n")
-                    append("heapSize=").append(Runtime.getRuntime().maxMemory()).append("\n")
-                    //获取app版本信息
-                    AppConst.appInfo.let {
-                        append("versionName=").append(it.versionName).append("\n")
-                        append("versionCode=").append(it.versionCode).append("\n")
-                    }
+                //获取系统信息
+                append("MANUFACTURER=").append(Build.MANUFACTURER).append("\n")
+                append("BRAND=").append(Build.BRAND).append("\n")
+                append("MODEL=").append(Build.MODEL).append("\n")
+                append("SDK_INT=").append(Build.VERSION.SDK_INT).append("\n")
+                append("RELEASE=").append(Build.VERSION.RELEASE).append("\n")
+                val webViewVersion = try {
+                    WebViewCompat.getCurrentWebViewPackage(App.instance)?.let {
+                        "${it.packageName} ${it.versionName}"
+                    } ?: "null"
+                } catch (e: Throwable) {
+                    e.toString()
+                }
+                append("WebViewPackage=").append(webViewVersion).append("\n")
+                append("packageName=").append(App.instance.packageName).append("\n")
+                append("heapSize=").append(Runtime.getRuntime().maxMemory()).append("\n")
+                //获取app版本信息
+                AppConst.appInfo.let {
+                    append("versionName=").append(it.versionName).append("\n")
+                    append("versionCode=").append(it.versionCode).append("\n")
                 }
             }
         }

@@ -50,6 +50,7 @@ import io.legado.app.ui.compose.component.code.insertAtCursor
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.replace.edit.ReplaceEditViewModelShared
+import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import legado.ui.generated.resources.Res
@@ -134,9 +135,9 @@ fun ReplaceEditScreen(
     // 根节点持焦: 进入即请求焦点 (无字段持焦时键盘事件被焦点系统直接丢弃, ESC 无响应;
     // 聚焦路径含根 handleBackKey, 持焦后 ESC/快捷键立即可用, 对照 BookSourceEditScreen)
     val rootFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { rootFocusRequester.requestFocus() } }
+    LaunchedEffect(Unit) { ignoreError { rootFocusRequester.requestFocus() } }
     LaunchedEffect(requestFocusSignal) {
-        requestFocusSignal.collect { runCatching { rootFocusRequester.requestFocus() } }
+        requestFocusSignal.collect { ignoreError { rootFocusRequester.requestFocus() } }
     }
 
     // 规则加载完成后回填表单 (对齐 app 端 upReplaceView)

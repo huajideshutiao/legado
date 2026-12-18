@@ -2,6 +2,7 @@ package io.legado.desktop.help.log
 
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppLogHost
+import io.legado.app.utils.ignoreError
 import io.legado.app.constant.LOG_DIR_NAME
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.PreferenceProviders
@@ -119,7 +120,7 @@ private val desktopAppLogHost = object : AppLogHost {
         // 不在此处 debugLog: [debugPrint] 已把同一条消息打到 stdout, 两处都打会让
         // 开发期日志逐条重复 (安卓端 write→文件 / debugPrint→logcat 两个 sink 不重复)
         if (!recordLog) return
-        runCatching {
+        ignoreError {
             if (fileHandlerOrNull() != null) logger.log(Level.INFO, "$tag $message")
         }
     }

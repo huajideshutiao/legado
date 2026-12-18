@@ -12,6 +12,7 @@ import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.AppDatabaseProvider
 import io.legado.app.data.AppDatabaseProviders
 import io.legado.app.model.session.BookSessionStore
+import io.legado.app.utils.ignoreError
 import io.legado.app.ui.root.toRouteRef
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -57,7 +58,7 @@ class BookChapterLoaderReconcileTest {
         AppDatabaseProviders.reset()
         driver.close()
         AppDbProviders.unregister()
-        listOf(dbPath, "$dbPath-wal", "$dbPath-shm").forEach { runCatching { File(it).delete() } }
+        listOf(dbPath, "$dbPath-wal", "$dbPath-shm").forEach { ignoreError { File(it).delete() } }
     }
 
     // ---------------- 用例 ----------------

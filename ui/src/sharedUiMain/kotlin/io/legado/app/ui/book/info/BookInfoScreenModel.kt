@@ -300,7 +300,7 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
             // 封面重载只由真换了封面驱动 (BumpCoverTick / getDisplayCover 变化后 remember 重启),
             // 否则每次刷新都销毁封面子树 → 首帧退回默认封面
             is BookInfoUiEvent.ShowBook -> {
-                bookVersion.incrementAndFetch()
+                bookVersion.incrementAndFetch().let { }
                 _state.update {
                     it.copy(
                         book = event.book,

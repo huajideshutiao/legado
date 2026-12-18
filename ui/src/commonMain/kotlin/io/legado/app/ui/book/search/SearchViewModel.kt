@@ -27,6 +27,7 @@ import io.legado.app.model.webBook.pluginFilterSessionOf
 import io.legado.app.ui.root.screenModelScope
 import io.legado.app.utils.concurrent.newConcurrentMap
 import io.legado.app.utils.concurrent.newConcurrentSet
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.utils.throttleLatest
 import kotlinx.atomicfu.atomic
@@ -471,7 +472,7 @@ class SearchViewModel {
                 _isSearching.value = false
                 _searchFinishEmpty.tryEmit(isEmpty)
                 if (filteredCount > 0) {
-                    runCatching {
+                    ignoreError {
                         Toasters.get().toast(
                             syncGetString("source_filter_rule_filtered_count", filteredCount)
                         )
@@ -489,7 +490,7 @@ class SearchViewModel {
             withCurrentRound(request) {
                 _isSearching.value = false
                 exception?.let {
-                    runCatching { Toasters.get().toast(it.message ?: "") }
+                    ignoreError { Toasters.get().toast(it.message ?: "") }
                 }
             }
         }
@@ -509,19 +510,19 @@ class SearchViewModel {
 
         override fun onSearchOptionsInvalidated(request: SearchRequest, sourceUrl: String) {
             withCurrentRound(request) {
-                runCatching { Toasters.get().toast("参数选择已失效，请重新选择") }
+                ignoreError { Toasters.get().toast("参数选择已失效，请重新选择") }
             }
         }
 
         override fun onSearchOptionsRefreshed(request: SearchRequest, sourceUrl: String) {
             withCurrentRound(request) {
-                runCatching { Toasters.get().toast("参数选择已失效，已按默认值刷新") }
+                ignoreError { Toasters.get().toast("参数选择已失效，已按默认值刷新") }
             }
         }
 
         override fun onSearchSourceError(request: SearchRequest, sourceUrl: String, error: Throwable) {
             withCurrentRound(request) {
-                runCatching { Toasters.get().toast(error.message ?: "书源搜索出错") }
+                ignoreError { Toasters.get().toast(error.message ?: "书源搜索出错") }
             }
         }
 

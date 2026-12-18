@@ -191,7 +191,7 @@ fun visibleImageSourceFlow(
     pages: () -> List<TextPage?>,
     contentOffset: () -> Float,
 ): Flow<Set<String>> = snapshotFlow {
-    renderVersion()
+    renderVersion().let { }
     visibleImageSources(pages(), contentOffset())
 }
 

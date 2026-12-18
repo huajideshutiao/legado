@@ -1,6 +1,7 @@
 package io.legado.desktop.extension
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.extension.ExtensionApkInfo
@@ -94,7 +95,7 @@ class DesktopMangaExtensionHost(
         // 已卸载扩展: 关闭并移除装载缓存 (classloader/dex2jar 产物随之可回收)
         loadCache.keys.filter { it !in seen }.forEach { pkg ->
             loadCache.remove(pkg)?.loaded?.classLoader?.let { loader ->
-                runCatching { loader.close() }
+                ignoreError { loader.close() }
             }
         }
         results
@@ -144,7 +145,7 @@ class DesktopMangaExtensionHost(
         when (jvm) {
             is JvmExtension.Loaded -> {
                 loadCache.remove(pkgName)?.loaded?.classLoader?.let { loader ->
-                    runCatching { loader.close() }
+                    ignoreError { loader.close() }
                 }
                 loadCache[pkgName] = CachedLoad(apk.lastModified(), apk.length(), jvm)
                 return jvm.toMangaExtension()
@@ -246,7 +247,7 @@ class DesktopMangaExtensionHost(
         val file = File(extDir, "${extension.pkgName}.$APK_EXTENSION")
         if (file.isFile && FileUtilsBase.deleteWithReplaceBackup(file)) {
             loadCache.remove(extension.pkgName)?.loaded?.classLoader?.let { loader ->
-                runCatching { loader.close() }
+                ignoreError { loader.close() }
             }
             MangaExtensionManager.reloadExtensions()
         }
@@ -271,7 +272,7 @@ class DesktopMangaExtensionHost(
         runCatching { readIconPngBytes(pkgName) }
             .getOrElse { e ->
                 // 落日志自身也要写文件, 再套一层: 日志失败同样不能让异常漏出本方法
-                runCatching { AppLog.put("扩展图标读取失败: $pkgName", e) }
+                ignoreError { AppLog.put("扩展图标读取失败: $pkgName", e) }
                 null
             }
 

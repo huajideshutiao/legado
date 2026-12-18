@@ -63,7 +63,7 @@ fun InputStream.readAllAndClose(): ByteArray {
         }
         return buffer.copyOf(size)
     } finally {
-        runCatching { close() }
+        ignoreError { close() }
     }
 }
 

@@ -28,6 +28,7 @@ import io.legado.app.model.webBook.WebBook.getBookListAwait
 import io.legado.app.model.webBook.mergeExploreOptionDefinitions
 import io.legado.app.model.webBook.pluginFilterSessionOf
 import io.legado.app.utils.concurrent.newConcurrentSet
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.stackTraceStr
 import io.legado.app.utils.throttleLatest
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -699,7 +700,7 @@ class ExploreShowViewModelShared(
             synchronized(stateLock) {
                 if (requestId != request.id) return
                 val prevSize = books.size
-                items.forEach { b -> books.getOrPut(b.bookUrl) { b } }
+                items.forEach { b -> if (b.bookUrl !in books) books[b.bookUrl] = b }
                 pager.advance(pageResult, prevSize, books.size)
                 _pageState.value = ExplorePageState(
                     requestId = request.id,
@@ -715,7 +716,7 @@ class ExploreShowViewModelShared(
                 )
             }
             if (filteredCount > 0) {
-                runCatching {
+                ignoreError {
                     Toasters.get().toast(
                         syncGetString("source_filter_rule_filtered_count", filteredCount)
                     )

@@ -125,10 +125,16 @@ class ChapterLoadingGuard(
      *
      * 装载标记的生命周期与任务一致: 登记时清掉上一轮的标记, 任务收尾时清掉自己的。
      */
-    fun launch(index: Int, block: suspend CoroutineScope.() -> Unit): Job = register(index, block)()
+    fun launch(index: Int, block: suspend CoroutineScope.() -> Unit): Job = registerJob(index, block)()
 
-    /** 登记时替换旧任务，返回的启动动作须在调用方的进度锁外执行。 */
-    fun register(index: Int, block: suspend CoroutineScope.() -> Unit): () -> Job {
+    /** 登记时替换旧任务，返回无返回值的启动动作须在调用方的进度锁外执行。 */
+    fun register(index: Int, block: suspend CoroutineScope.() -> Unit): () -> Unit {
+        val startJob = registerJob(index, block)
+        return { startJob().let { } }
+    }
+
+    /** 登记时替换旧任务，返回的启动动作须在调用方的进度锁外执行；仅 [launch] 消费返回的 Job。 */
+    private fun registerJob(index: Int, block: suspend CoroutineScope.() -> Unit): () -> Job {
         // 先建 LAZY 任务并登记, 再取消旧任务, 最后启动: 旧任务的 finally 无论何时跑,
         // 看到的 jobs[index] 都已是新任务, [release] 的身份校验就能拦住它 —— 先 cancel
         // 后登记会留一个窗口: 新任务已 tryAdd 而旧任务的 finally 看到空表, 把新标记清掉。
@@ -200,8 +206,7 @@ class ChapterLoadingGuard(
         }
         return {
             expiredJobs.forEach { it.cancel() }
-            onExpired?.invoke(expiredIndices, clearAll)
-            Unit
+            if (onExpired != null) onExpired(expiredIndices, clearAll)
         }
     }
 

@@ -16,6 +16,7 @@ import io.legado.app.utils.EncodingDetect
 import io.legado.app.utils.File
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.readAllAndClose
 import io.legado.app.utils.textCharsetCodec
 import io.legado.app.utils.toJson
@@ -171,6 +172,8 @@ class CbzFile(var book: Book) {
         )
         runCatching {
             FileUtilsCommon.writeBytes(cachePath, GSON.toJson(newCache).encodeToByteArray())
+        }.onFailure {
+            AppLog.put("写入Cbz图片缓存失败\n${it.message}", it)
         }
     }
 
@@ -193,7 +196,7 @@ class CbzFile(var book: Book) {
 
     fun close() = synchronized(instanceLock) {
         zipFile?.close()
-        runCatching { closeable?.close() }
+        ignoreError { closeable?.close() }
         zipFile = null
         closeable = null
         imageEntries = null
@@ -241,8 +244,10 @@ class CbzFile(var book: Book) {
                 try {
                     BitmapProviders.get().decodeStreamAndCompressToJpeg(input, File(coverPath), 90)
                 } finally {
-                    runCatching { input.close() }
+                    ignoreError { input.close() }
                 }
+            }.onFailure {
+                AppLog.put("提取Cbz封面失败\n${it.message}", it)
             }
         }
     }
@@ -281,7 +286,7 @@ class CbzFile(var book: Book) {
             val xml = try {
                 input.readAllAndClose().decodeToString()
             } finally {
-                runCatching { input.close() }
+                ignoreError { input.close() }
             }
             applyComicInfoXml(book, xml)
         }.onFailure { AppLog.put("解析ComicInfo.xml失败\n${it.message}", it) }

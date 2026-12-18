@@ -119,7 +119,10 @@ object TvBoxManager {
                 TvBoxPluginSources.sync(parsed, disabledSitesCache)
             }
             config = parsed
-        }.onFailure { AppLog.put("TVBox 配置重载失败", it) }
+        }.onFailure {
+            currentCoroutineContext().ensureActive()
+            AppLog.put("TVBox 配置重载失败", it)
+        }
     }
 
     /**

@@ -6,6 +6,7 @@ import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinUser
 import io.legado.app.help.RssToolbarActions
+import io.legado.app.utils.ignoreError
 import io.legado.desktop.help.webview.BrowserToolbar
 import io.legado.desktop.help.webview.ToolbarAction
 import io.legado.desktop.help.win.ComCtl32
@@ -214,7 +215,7 @@ internal class WebView2Toolbar(
     }
 
     private fun fire(action: ToolbarAction) {
-        runCatching { onAction?.invoke(action) }
+        ignoreError { onAction?.invoke(action) }
     }
 
     /** 溢出菜单 (loop 线程): 按钮下方弹出, 浏览器打开/拷贝 URL (2026-08-07: 无刷新项)

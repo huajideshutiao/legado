@@ -4,6 +4,7 @@ import com.sun.jna.Function
 import com.sun.jna.Platform
 import com.sun.jna.ptr.FloatByReference
 import io.legado.app.constant.AppLog
+import kotlinx.coroutines.CancellationException
 import io.legado.desktop.audio.DesktopScreenBrightness.get
 import io.legado.desktop.audio.DesktopScreenBrightness.pendingLock
 import io.legado.desktop.audio.DesktopScreenBrightness.set
@@ -97,7 +98,7 @@ internal object DesktopScreenBrightness {
                 pendingValue = null
                 cur
             }
-            runCatching {
+            try {
                 when {
                     Platform.isWindows() -> {
                         runPowerShell(
@@ -113,8 +114,10 @@ internal object DesktopScreenBrightness {
                         LinuxScreenBrightness.setBrightness(v)
                     }
                 }
-            }.onFailure {
-                AppLog.putDebug("屏幕亮度设置失败: ${it.message}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.putDebug("屏幕亮度设置失败: ${e.message}")
             }
         }
     }

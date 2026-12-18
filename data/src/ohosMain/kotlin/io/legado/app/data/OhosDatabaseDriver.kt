@@ -58,9 +58,9 @@ class OhosDatabaseDriver(
         if (parentDir.isNotEmpty()) {
             val parent = File(parentDir)
             if (!parent.exists()) {
-                // mkdirs 失败静默 (与 OhosPreferenceProvider.persist 同模式: 退化路径可能无写权限,
-                // 不阻断构造流程, 后续 Room.databaseBuilder.build() 时再报错更易定位)
-                runCatching { parent.mkdirs() }
+                // mkdirs 失败静默 (退化路径可能无写权限, 不阻断构造流程,
+                // 后续 Room.databaseBuilder.build() 时再报错更易定位)
+                parent.mkdirs()
             }
         }
     }

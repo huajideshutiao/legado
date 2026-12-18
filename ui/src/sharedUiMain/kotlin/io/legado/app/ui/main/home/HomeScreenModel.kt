@@ -8,6 +8,7 @@ import io.legado.app.model.webBook.ExploreOptionUiState
 import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.screenModelScope
 import io.legado.app.utils.FlowBus
+import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -167,7 +168,7 @@ class HomeScreenModel : ScreenModel, HomeUiActions {
 
     private fun observeSectionNotice() = scope.launch {
         viewModelShared.sectionNoticeFlow.collect {
-            runCatching { Toasters.get().toast("参数选择已失效，已按默认值刷新") }
+            ignoreError { Toasters.get().toast("参数选择已失效，已按默认值刷新") }
         }
     }
 

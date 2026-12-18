@@ -10,6 +10,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import io.legado.app.base.AppContextWrapper
 import io.legado.app.constant.AppConst
@@ -364,13 +365,15 @@ class App : Application() {
             if (AppConfig.isCronet) {
                 Cronet.preDownload(null)
                 // 尝试初始化 GMS Cronet Provider
-                runCatching {
+                try {
                     val installer =
                         Class.forName("com.google.android.gms.net.CronetProviderInstaller")
                     installer.getMethod("installWithSharedLibrary", Context::class.java)
                         .invoke(null, this@App)
-                }.onFailure {
-                    LogUtils.d("App", "GMS Cronet not available: ${it.message}")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    LogUtils.d("App", "GMS Cronet not available: ${e.message}")
                 }
             }
             // 注册 CookieStoreProvider / CookieJarBridge 已上移 onCreate 同步段 (见前文)
@@ -515,10 +518,12 @@ class App : Application() {
 
     private fun initQuickJs() {
         // 触发 JS 引擎初始化, 提前加载 native 动态库并预编译 bootstrap bytecode
-        runCatching {
+        try {
             JsEngines.get().createStandaloneScope().close()
-        }.onFailure {
-            LogUtils.d("App", "initQuickJs prewarm failed: ${it.message}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            LogUtils.d("App", "initQuickJs prewarm failed: ${e.message}")
         }
         // 原生崩溃捕获 (NDK/JNI 信号的 POSIX 信号): native 库已在上方加载完毕, 此刻装才安全。
         // 与 Java 异常捕获 (CrashHandler) 落同一日志目录, 两类日志靠文件名前缀区分

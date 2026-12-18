@@ -1,6 +1,7 @@
 package io.legado.desktop.help.book
 
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.AppDbProviders
@@ -102,7 +103,7 @@ private object DesktopExportBookDeps : ExportBookDeps {
     }
 
     override fun deleteExportUri(uri: String) {
-        runCatching { File(uri).delete() }
+        ignoreError { File(uri).delete() }
     }
 
     // 导出进度/消息: 桌面端无通知栏, 按百分比步进 toast + AppLog 落日志

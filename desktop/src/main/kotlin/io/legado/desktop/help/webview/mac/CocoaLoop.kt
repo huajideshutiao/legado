@@ -2,6 +2,7 @@ package io.legado.desktop.help.webview.mac
 
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
@@ -21,8 +22,13 @@ internal object CocoaLoop {
     fun post(block: () -> Unit) {
         SwingUtilities.invokeLater {
             ObjC.withAutoreleasePool {
-                runCatching { block() }
-                    .onFailure { AppLog.put("Cocoa 主线程任务异常", it) }
+                try {
+                    block()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("Cocoa 主线程任务异常", e)
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 package io.legado.app.data
 
+import io.legado.app.utils.ignoreError
 import java.io.File
 
 /**
@@ -21,7 +22,7 @@ class TempTestDb(
     fun close() {
         driver.close()
         AppDbProviders.unregister()
-        listOf(path, "$path-wal", "$path-shm").forEach { runCatching { File(it).delete() } }
+        listOf(path, "$path-wal", "$path-shm").forEach { ignoreError { File(it).delete() } }
     }
 }
 

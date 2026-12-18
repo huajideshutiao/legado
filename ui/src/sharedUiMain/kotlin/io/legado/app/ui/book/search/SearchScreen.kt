@@ -108,6 +108,7 @@ import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.compose.theme.LocalEInk
 import io.legado.app.utils.ColorUtils
+import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.flow.distinctUntilChanged
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.all_source
@@ -536,7 +537,7 @@ private fun SearchField(
     }
     // receiptIntent 无 key 时请求焦点
     LaunchedEffect(focusEpoch) {
-        if (focusEpoch > 0) runCatching { focusRequester.requestFocus() }
+        if (focusEpoch > 0) ignoreError { focusRequester.requestFocus() }
     }
     AppSearchField(
         value = query,

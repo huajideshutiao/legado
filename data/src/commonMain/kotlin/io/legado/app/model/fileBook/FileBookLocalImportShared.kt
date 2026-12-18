@@ -16,6 +16,7 @@ import io.legado.app.help.book.isVideo
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
 import io.legado.app.utils.systemCurrentTimeMillis
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.File
 
@@ -109,7 +110,7 @@ object FileBookLocalImportShared {
             try {
                 BitmapProviders.get().decodeStreamAndCompressToJpeg(input, File(coverPath), 90)
             } finally {
-                runCatching { input.close() }
+                ignoreError { input.close() }
             }
         }.getOrDefault(false)
         if (written) book.coverUrl = coverPath

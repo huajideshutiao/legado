@@ -6,6 +6,8 @@ import eu.kanade.tachiyomi.network.interceptor.COOKIE_CLEARANCE
 import eu.kanade.tachiyomi.network.interceptor.clearanceValue
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
+import kotlinx.coroutines.CancellationException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.getUserAgent
 import io.legado.app.help.http.WebViewSnifferScripts
@@ -192,7 +194,7 @@ internal object MacWebViewEngine : DesktopWebViewEngineBase() {
         val deadline = System.currentTimeMillis() + AppConst.timeLimit
         while (System.currentTimeMillis() < deadline) {
             val body = session.evaluateJavascript(WebViewSnifferScripts.SNIFF_COLLECT_JS) ?: ""
-            runCatching {
+            ignoreError {
                 val urls = Json.parseToJsonElement(body).jsonArray
                 for (element in urls) {
                     val url = element.jsonPrimitive.contentOrNull ?: continue
@@ -465,7 +467,6 @@ internal class MacSession private constructor(
                 session
             }.onFailure { e ->
                 AppLog.put("WKWebView 会话创建失败", e)
-                null
             }.getOrNull()
         }
 
@@ -480,8 +481,8 @@ internal class MacSession private constructor(
 
     fun destroy() {
         // close 释放窗口; webView 由 alloc 持有需手动 release (ARC 手动模式)
-        runCatching { window?.let { void(it, "close") } }
-        runCatching { void(webView, "release") }
+        ignoreError { window?.let { void(it, "close") } }
+        ignoreError { void(webView, "release") }
     }
 
     // ==================== 加载 ====================
@@ -817,7 +818,7 @@ private class MacWindowHandle(
                 harvestWindowCookies(url, request.cookieTag) {
                     created.cookies(DesktopWebViewEngineBase.COOKIE_TIMEOUT_MS)
                 }
-                runCatching { request.onNavigated(url) }
+                ignoreError { request.onNavigated(url) }
                 val toolbar = created.toolbar
                 if (isLoginChecking()) {
                     // 对照 menu_ok isLogin 分支: reload 后下次导航完成即关窗
@@ -868,11 +869,15 @@ private class MacWindowHandle(
             // 复制当前页 URL (对照原版 menu_copy_url, 与 Windows 引擎行为一致)
             ToolbarAction.COPY_URL -> {
                 val url = currentUrl ?: request.url
-                runCatching {
+                try {
                     java.awt.Toolkit.getDefaultToolkit().systemClipboard
                         .setContents(java.awt.datatransfer.StringSelection(url), null)
                     Toasters.get().toast("已复制 URL")
-                }.onFailure { AppLog.put("复制 URL 失败", it) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("复制 URL 失败", e)
+                }
             }
 
             // 系统浏览器打开当前页 (对照原版 menu_open_in_browser)

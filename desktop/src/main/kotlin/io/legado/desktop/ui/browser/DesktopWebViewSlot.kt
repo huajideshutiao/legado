@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import io.legado.app.constant.AppLog
+import kotlinx.coroutines.CancellationException
 import io.legado.app.help.getUserAgent
 import io.legado.app.ui.browser.WebViewCallbacks
 import io.legado.app.ui.browser.WebViewConfig
@@ -226,7 +227,13 @@ private class DesktopWebViewHost(
     // 标准动作, 页面未处于 JS 全屏时无操作 (原生窗口自身的视频全屏不受影响)
     override fun exitFullScreen() {
         scope.launch {
-            runCatching { handle.evaluateJavascript("document.exitFullscreen()") }
+            try {
+                handle.evaluateJavascript("document.exitFullscreen()")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("退出网页全屏失败", e)
+            }
         }
     }
 

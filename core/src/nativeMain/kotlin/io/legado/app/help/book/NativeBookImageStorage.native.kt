@@ -6,6 +6,7 @@ import io.legado.app.help.writeBytesAtomically
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.File
 import io.legado.app.utils.getUrlSuffix
+import io.legado.app.utils.ignoreError
 
 /**
  * [BookImageStorage] iOS/鸿蒙 (Native target) 共用真实实现 (基于 [kotlin.io.File])。
@@ -62,7 +63,7 @@ class NativeBookImageStorage(
 
     override fun deleteImage(book: Book, chapter: BookChapter, url: String) {
         val path = resolveImageFile(book, url)
-        runCatching { File(path).delete() }
+        ignoreError { File(path).delete() }
     }
 
     override fun clearCache(book: Book) {

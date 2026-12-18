@@ -63,6 +63,7 @@ import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.compose.theme.TextToolbarFindReplaceEffect
 import io.legado.app.ui.widget.text.EditEntity
+import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
@@ -170,9 +171,9 @@ fun BookSourceEditScreen(
     // 根节点持焦: 进入即请求焦点 (无字段持焦时键盘事件会被焦点系统直接丢弃, ESC 无响应;
     // 聚焦路径含根 handleBackKey, 持焦后 ESC/快捷键立即可用, 对照调试页进入聚焦的做法)
     val rootFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { rootFocusRequester.requestFocus() } }
+    LaunchedEffect(Unit) { ignoreError { rootFocusRequester.requestFocus() } }
     LaunchedEffect(requestFocusSignal) {
-        requestFocusSignal.collect { runCatching { rootFocusRequester.requestFocus() } }
+        requestFocusSignal.collect { ignoreError { rootFocusRequester.requestFocus() } }
     }
     // 屏幕级文本变化观察器 (对齐 rememberCodeEditorState 的观察语义): 本屏编辑器经 fieldEditors
     // 普通 map 创建 (editorOf 非 @Composable, 不走 rememberCodeEditorState), 若只挂字段级

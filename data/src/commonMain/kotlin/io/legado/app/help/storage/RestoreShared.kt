@@ -112,6 +112,7 @@ object RestoreShared {
             hooks.onRestoreFromZipFinished()
             true
         }.onFailure {
+            currentCoroutineContext().ensureActive()
             AppLog.put("恢复备份出错\n${it.message}", it, toast = true, tag = TAG)
         }.getOrDefault(false)
     }

@@ -7,6 +7,7 @@ import com.sun.jna.NativeLong
 import com.sun.jna.Platform
 import com.sun.jna.Pointer
 import io.legado.app.constant.AppLog
+import io.legado.app.utils.ignoreError
 import java.awt.MouseInfo
 import java.awt.Window
 
@@ -109,7 +110,7 @@ internal object LinuxWmMoveResize {
                 lib.XFlush(display)
                 ok
             } finally {
-                runCatching { lib.XCloseDisplay(display) }
+                ignoreError { lib.XCloseDisplay(display) }
             }
         }.getOrElse {
             AppLog.putDebug("Linux WM 拖拽交接失败, 退回手写拖拽: ${it.message}")

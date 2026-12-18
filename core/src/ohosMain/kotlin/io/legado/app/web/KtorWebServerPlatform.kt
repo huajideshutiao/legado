@@ -9,6 +9,7 @@ import io.ktor.server.websocket.WebSockets
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.web.utils.AssetsWeb
+import io.legado.app.utils.ignoreError
 import io.legado.app.web.utils.WebStringsProviders
 import kotlin.concurrent.Volatile
 
@@ -64,8 +65,8 @@ abstract class KtorWebServerPlatform : WebServerPlatform {
         } catch (e: Exception) {
             // 对齐 JvmWebServerPlatform catch: AppLog + 清理半启动状态 + 异常信息回传
             AppLog.put("startServers failed: ${e.message}", e)
-            runCatching { httpEngine.stop(1000, 2000) }
-            runCatching { wsEngine.stop(1000, 2000) }
+            ignoreError { httpEngine.stop(1000, 2000) }
+            ignoreError { wsEngine.stop(1000, 2000) }
             this.httpEngine = null
             this.wsEngine = null
             WebServerStartResult(errorMsg = e.message ?: "")

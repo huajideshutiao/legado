@@ -59,7 +59,7 @@ class AndroidAppConfigProvider : AppConfigProvider {
 /** 包装 [FlowBus.with]`[EventBus.RECREATE]`，把 SharedFlow<Any> 投影为 Flow<Unit> */
 class AndroidEventBusProvider : EventBusProvider {
     override val recreateEvent: Flow<Unit> =
-        FlowBus.with(EventBus.RECREATE).map { Unit }
+        FlowBus.with(EventBus.RECREATE).map { }
 
     /** 包装 postEvent(EventBus.RECREATE, "") */
     override fun emitRecreate() {

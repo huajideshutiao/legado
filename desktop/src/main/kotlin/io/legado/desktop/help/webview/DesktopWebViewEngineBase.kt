@@ -11,6 +11,7 @@ import io.legado.desktop.help.webview.DesktopWebViewEngineBase.Companion.COOKIE_
 import io.legado.desktop.help.webview.DesktopWebViewEngineBase.Companion.DEFAULT_JS
 import io.legado.desktop.help.webview.DesktopWebViewEngineBase.Companion.JS_RETRY_INTERVAL_MS
 import io.legado.desktop.help.webview.DesktopWebViewEngineBase.Companion.MAX_JS_RETRY
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -213,10 +214,14 @@ internal fun CoroutineScope.harvestWebViewCookies(
     if (keys.isEmpty()) return
     launch {
         val cookie = readCookies() ?: return@launch
-        runCatching {
-            val store = CookieStoreProviders.get() ?: return@runCatching
+        try {
+            val store = CookieStoreProviders.get() ?: return@launch
             keys.forEach { store.setCookie(it, cookie) }
-        }.onFailure { AppLog.put("$platformLabel $subject 回写失败", it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("$platformLabel $subject 回写失败", e)
+        }
     }
 }
 
@@ -236,10 +241,14 @@ internal suspend fun injectWebViewCookies(
     addCookies: suspend (domain: String, cookie: String) -> Unit,
 ) {
     val target = url?.takeIf { it.isNotBlank() } ?: return
-    runCatching {
+    try {
         val store = CookieStoreProviders.get() ?: return
         val cookie = store.getCookie(target).takeIf { it.isNotBlank() } ?: return
         val domain = NetworkUtils.getSubDomain(target).takeIf { it.isNotBlank() } ?: return
         addCookies(domain, cookie)
-    }.onFailure { AppLog.put("$platformLabel $subject 注入失败", it) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        AppLog.put("$platformLabel $subject 注入失败", e)
+    }
 }

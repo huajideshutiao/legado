@@ -3,6 +3,7 @@ package io.legado.desktop.model.fileBook
 import io.legado.app.constant.BookType
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.AppDbProviders
+import io.legado.app.utils.ignoreError
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.Book
 import io.legado.app.exception.NoStackTraceException
@@ -263,7 +264,7 @@ class DesktopFileBookAccessor(
         }
         return result
         } finally {
-            runCatching { workDir.deleteRecursively() }
+            ignoreError { workDir.deleteRecursively() }
         }
     }
 
@@ -305,7 +306,7 @@ class DesktopFileBookAccessor(
     override fun deleteBook(book: Book, deleteOriginal: Boolean) {
         // 对齐 app 端 FileBook.deleteBook: 章节缓存与封面在应用私有区, 删不掉不影响用户的源文件,
         // 尽力而为即可; 源文件删不掉则抛出原因 (见 deleteSourceFile), 由上层如实提示。
-        runCatching {
+        ignoreError {
             BookStorageProviders.get().clearCache(book)
             if (!book.coverUrl.isNullOrEmpty()) {
                 FileUtilsBase.delete(desktopResolveStoredRef(book.coverUrl!!).absolutePath)

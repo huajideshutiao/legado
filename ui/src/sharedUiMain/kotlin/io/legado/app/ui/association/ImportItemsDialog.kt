@@ -506,7 +506,13 @@ internal fun ImportSourceGroupDialog(
     // 书源取 bookSourceDao.allGroups(), 替换规则取 replaceRuleDao.allGroups(), 由调用方注入
     var groups by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(Unit) {
-        runCatching { groups = groupsProvider() }
+        try {
+            groups = groupsProvider()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLog.put("加载自定义分组失败\n${e.message}", e)
+        }
     }
     AppAlertDialog(
         onDismissRequest = onDismiss,
