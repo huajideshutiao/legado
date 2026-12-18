@@ -50,7 +50,8 @@ enum class LocalMediaDirType {
  *   桌面 java.io.File / native kotlin.io.File) 取值不同, 由调用方取好传入。
  *
  * 写盘只经注入的 [accessor] (saveBookFile / importFromArchive), 共享层不直接碰文件: iOS/鸿蒙的
- * 授权装饰器包住整个 [importLocalFile] 调用, 探测与解包都发生在租约有效期内。
+ * 授权在 accessor 的叶子 I/O 原语内逐步取用/协调 (不再由外层整个包裹 [importLocalFile] 调用,
+ * 避免与落盘/新书读取的协调嵌套)。
  */
 object FileBookLocalImportShared {
 

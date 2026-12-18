@@ -129,7 +129,7 @@ object OhosPdfRenderPort : PdfRenderPort {
 
     /**
      * bookUrl → 可读 POSIX 路径: 定位复用 nativeMain [NativeFileBookAccessor.localFilePathOf]
-     * (FileBookOperationPath 协调旁路优先 → LocalBookLocators 可用引用 → bookUrl 剥离);
+     * (LocalBookLocators 可用引用 → bookUrl 解析路径),
      * 授权先于存在性校验 (待激活的外部授权路径在激活前不可见): 临时许可直通, 其余激活
      * BookTree 持久授权; 不是存在的常规文件时返回 null, 不造路径。
      */

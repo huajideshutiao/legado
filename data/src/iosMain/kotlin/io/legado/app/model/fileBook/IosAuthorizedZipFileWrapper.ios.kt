@@ -23,6 +23,7 @@ import okio.use
  * 用户授权的 cbz 在应用容器之外, [RemoteZipCore] 会按需读 EOCD / 中央目录 / 条目数据三段区间,
  * 这些读取必须持有 security scope 才成功。授权由 [IosSecurityScopedStorage.withAccess] 逐段起停,
  * 不与 wrapper 生命周期绑定 (漫画页可能间隔很久才翻下一页, 长期持 scope 等于把授权挂到进程上)。
+ * [path] 保存书籍的稳定引用; 每次长度读取与区间读都按稳定引用申请授权与协调。
  *
  * 沙盒内 cbz 由授权层自动放行, 行为与 nativeMain 实现一致。
  */
@@ -33,8 +34,8 @@ internal class IosAuthorizedZipFileWrapper(private val path: String) : ZipFileWr
     private val file: File get() = File(path)
 
     private val core: RemoteZipCore by lazy {
-        // 文件长度是文件系统调用: 外部目录需在授权内取 (之后每段区间读各自取租约)
-        val size = IosSecurityScopedStorage.withAccess(path, DirUsage.BookTree) { File(it).length() }
+        // 文件长度是文件系统调用: 在本次授权协调内取
+        val size = withZipFileAccess(path) { File(it).length() }
         RemoteZipCore(
             RangedSource { offset, length, _, _ -> readRange(offset, length) },
             file.name,
@@ -63,20 +64,27 @@ internal class IosAuthorizedZipFileWrapper(private val path: String) : ZipFileWr
     private fun meta() = synchronized(lock) { core.ensureMeta() }
 
     /**
-     * 单次区间读: 在授权协调块内用传入的 [target] 打开只读句柄, 只读该段字节。
+     * 单次区间读: 在本次授权协调给出的 [target] 上打开只读句柄, 只读该段字节。
      *
      * [target] 可能是协调器给的替代路径 (文件被移动后的新位置), 必须用它而不是原始 [path]。
-     * 句柄用 `use` 在协调块退出之前关闭 —— 授权只在块内有效, 出了块句柄不再可读。
+     * 句柄用 `use` 在协调/授权有效期内关闭。
      */
     private fun readRange(offset: Long, length: Int): ByteArray {
         if (length <= 0) return ByteArray(0)
-        return IosSecurityScopedStorage.withAccess(path, DirUsage.BookTree) { target ->
+        return withZipFileAccess(path) { target ->
             FileSystem.SYSTEM.openReadOnly(target.toPath()).use { handle ->
                 handle.readRangeAt(offset, length)
             }
         }
     }
 }
+
+/**
+ * ZIP 文件系统操作的实际读取地址: 按稳定引用 [path] 申请本次授权/协调,
+ * 块内收到协调器给出的实际地址 (可能为文件移动后的新位置)。
+ */
+private fun <T> withZipFileAccess(path: String, block: (String) -> T): T =
+    IosSecurityScopedStorage.withAccess(path, DirUsage.BookTree, block = block)
 
 /**
  * iOS [ZipFileWrapperFactory]: 远程分支复用 nativeMain [NativeZipFileWrapperFactory] (WebDav 范围读
@@ -92,14 +100,13 @@ class IosZipFileWrapperFactory : ZipFileWrapperFactory {
         if (url.startsWith("http") || url.startsWith(BookType.webDavTag)) {
             return remote.create(book)
         }
-        // 本次协调给出的操作地址优先 (Book 身份/缓存键不变); 只有无旁路时才回旧定位
-        val path = FileBookOperationPath.current()
-            ?: LocalBookLocators.get().getReadableFileRef(book)
-            ?: url.removePrefix("file://")
+        // wrapper 只保存稳定引用; 存在性探测在本次授权协调内进行, 不返回协调路径
+        val path = LocalBookLocators.get().getReadableFileRef(book)
+            ?: resolveLocalFile(url).path
         val lower = path.lowercase()
         if (!lower.endsWith(".cbz") && !lower.endsWith(".zip")) return null
         val exists = runCatching {
-            IosSecurityScopedStorage.withAccess(path, DirUsage.BookTree) { File(it).isFile }
+            withZipFileAccess(path) { File(it).isFile }
         }.getOrDefault(false)
         if (!exists) return null
         return ZipFileWrapperFactory.CreateResult(IosAuthorizedZipFileWrapper(path))

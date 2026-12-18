@@ -36,8 +36,10 @@ import kotlinx.atomicfu.locks.synchronized
  * 实现 EPUB 2.0 / 3.0 解析 (原 ohosMain EpubFile.ohos.kt 上移到 nativeMain, iOS 端同时受益)。
  *
  * # 设计
- * - 本地文件: [LocalBookLocators] 取当前可用的文件引用 (引用失效时按文件名在书籍保存位置/导入目录
- *   找回, 只定位不改库) → [kotlin.io.File.readBytes] → [EpubParser.parse] → [EpubBook] (内存模型)
+ * - 本地文件: 有 [FileBookProviders] 的 [NativeFileBookAccessor] 实现时经其叶子读取原语
+ *   [NativeFileBookAccessor.withBookFileAccess] 读取整份字节 (iOS 单次授权协调读完即释放);
+ *   否则按 [LocalBookLocators] 当前可用的文件引用读取 (引用失效时按文件名在书籍保存位置/导入目录
+ *   找回, 只定位不改库) → [EpubParser.parse] → [EpubBook] (内存模型)
  * - 远程文件 (webDav/http): 复用 nativeMain WebDav actual (iOS 用 Darwin、鸿蒙用 CIO) 下载到本地缓存文件,
  *   再走 [EpubParser.parse] 解析 (与 jvm 端 RemoteZipWrapper 按需加载不同, native 端全量下载)
  * - 封面图片: [BitmapProviders] (iOS/鸿蒙已注册各自实现) 解码压缩为 JPEG 写入文件;
@@ -127,12 +129,16 @@ class EpubFile(var book: Book) {
                     readEpubRemote()
                 }
                 else -> {
-                    // 本地路径: LocalBookLocators 取当前可用的文件引用 (打不开时按文件名在
-                    // 书籍保存位置/导入目录找回), 再 readBytes → EpubParser.parse
-                    val path = FileBookOperationPath.current()
-                        ?: LocalBookLocators.get().getReadableFileRef(book)
-                        ?: book.bookUrl.removePrefix("file://")
-                    val bytes = File(path).readBytes()
+                    // 本地路径: iOS 授权访问器继承 NativeFileBookAccessor, 走其子类叶子原语
+                    // withBookFileAccess 读完字节即释放授权/协调; 鸿蒙为委托模式未继承, 按定位器稳定路径直读
+                    val bytes = when (val accessor = FileBookProviders.get() as? NativeFileBookAccessor) {
+                        null -> {
+                            val path = LocalBookLocators.get().getReadableFileRef(book)
+                                ?: book.bookUrl.removePrefix("file://")
+                            File(path).readBytes()
+                        }
+                        else -> accessor.withBookFileAccess(book) { path -> File(path).readBytes() }
+                    }
                     EpubParser.parse(bytes)
                 }
             }

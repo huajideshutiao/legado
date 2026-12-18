@@ -420,19 +420,26 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
     }
 
     // 完整分发链 (压缩包/JSON 一键导入/书籍文件/未知文件确认) 见 FileAssociationDispatch, 四端共用。
-    // 外部打开的文件在沙盒外: 授权已由投递口 ingestIosSecurityScopedFile 以 bookmark 登记进授权表,
-    // 分发全程在同一个读协调内 (JSON 正文读取与解包同样受协调), 协调器给出的地址就是后续读取的地址;
-    // 任务投主窗口队列随窗口存亡, 不挂平台单例 scope
+    // 外部打开的文件在沙盒外: 授权已由投递口 ingestIosSecurityScopedFile 以 bookmark 登记进授权表;
+    // 分发用稳定路径, 只有拟读原文件内容/解压时经单次读协调取可读路径 (读完即退出),
+    // 书籍导入走 accessor 叶子自己的协调, 不与外层嵌套; 任务投主窗口队列随窗口存亡, 不挂平台单例 scope
     override fun openImportFile(filePath: String) {
         // 外部投递的地址可能是 file:// URL (含百分号编码), 先归一成 POSIX 路径再取授权
         val path = filePath.toLocalFilePath()
         offerAssociationFile { stages ->
             withContext(Dispatchers.IO) {
                 try {
-                    // 未知文件确认在协调块外等待: 先只判定类型, 用户回答后再重新取得有效地址
-                    val unknown = IosSecurityScopedStorage.withAccessAsync(path, DirUsage.BookTree) {
-                        FileAssociationDispatch.isUnknownFile(it)
-                    }
+                    // 未知文件确认在协调块外等待: 先只判定类型 (嗅探只在单次读协调内), 用户回答后再分发
+                    val unknown = FileAssociationDispatch.isUnknownFile(
+                        path,
+                        withReadPath = { targetPath, block ->
+                            IosSecurityScopedStorage.withAccessAsync(
+                                targetPath, DirUsage.BookTree,
+                            ) { readPath ->
+                                block(readPath)
+                            }
+                        },
+                    )
                     val unknownName = path.substringAfterLast('/')
                         .substringAfterLast('\\')
                     // 未知文件确认在授权协调块外: 阶段挂起等用户真回执,
@@ -445,10 +452,19 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
                     ) {
                         return@withContext
                     }
-                    IosSecurityScopedStorage.withAccessAsync(path, DirUsage.BookTree) { scopedPath ->
-                        // 未知文件已在协调外确认; 块内不再等用户, 按真实内容重新分发
-                        FileAssociationDispatch.dispatch(scopedPath, onUnknownFile = { true })
-                    }
+                    // 分发用稳定 path (不得把协调临时地址交给 importLocalFile 或播放路由);
+                    // 仅原始文件读取 (JSON 探测/正文、压缩包解压) 经 withReadPath 单次协调
+                    FileAssociationDispatch.dispatch(
+                        path,
+                        onUnknownFile = { true },
+                        withReadPath = { targetPath, block ->
+                            IosSecurityScopedStorage.withAccessAsync(
+                                targetPath, DirUsage.BookTree,
+                            ) { readPath ->
+                                block(readPath)
+                            }
+                        },
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

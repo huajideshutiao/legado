@@ -19,7 +19,7 @@ interface PdfRenderPort {
      * 打开失败返回 false (骨架按"书籍导入异常"处理)。
      *
      * 实现自行解析本地可读路径: app 端走 LocalBookLocators, iOS/鸿蒙端复用
-     * NativeFileBookAccessor 同一授权/定位机制 (FileBookOperationPath/LocalBookLocators),
+     * NativeFileBookAccessor 同一授权/定位机制 (LocalBookLocators 与各端叶子授权),
      * bookUrl 书籍身份不变。
      *
      * 锁配合: 骨架在自己的全局锁内调端口 (含 [pageCount]/[renderPageJpegBytes]);

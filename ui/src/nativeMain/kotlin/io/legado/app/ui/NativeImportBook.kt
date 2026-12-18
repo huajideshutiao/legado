@@ -38,7 +38,7 @@ class NativeImportFile(
     override var isOnBookShelf: Boolean = false,
 ) : ImportFileItem {
     // 目录属性/大小/时间都是文件系统调用: 外部目录需在 security-scoped 授权内取
-    // (一次租约取齐三项, 不逐字段起停; 以授权层/协调器给出的路径为准)
+    // (一次租约取齐三项, 不逐字段起停; 协调路径只用于本次取属性, 条目身份仍用稳定 file)
     private val meta: LocalFileMeta = if (isUpDir) LocalFileMeta(true, 0L, 0L) else
         withLocalDirAccess(file.path) { scopedPath ->
             val scoped = File(scopedPath)
@@ -112,8 +112,10 @@ object NativeImportBook {
         override val pathKey: String get() = dir.path
 
         override suspend fun listChildren(): List<ImportDirRef>? = withLocalDirAccess(dir.path) { scopedPath ->
+            // 列举读协调器本次给出的路径; 子项引用由稳定父目录 + 子项名构造，
+            // 不把协调路径留作后续浏览/上架引用
             File(scopedPath).listFiles()
-                ?.map { NativeImportDirRef(it, it.isDirectory, shelfNamesProvider) }
+                ?.map { NativeImportDirRef(File(dir, it.name), it.isDirectory, shelfNamesProvider) }
         }
 
         override suspend fun toItem(isUpDir: Boolean): ImportFileItem? = try {
@@ -336,15 +338,18 @@ object NativeImportBook {
         val file = (item as? NativeImportFile)?.file ?: return
         val fileName = file.name
         if (fileName.matches(AppPattern.archiveFileRegex)) {
-            // 外部压缩包的解压/导入全程包在授权租约内 (deCompress 直接读原文件;
-            // 解出后的书籍文件已落沙盒, 由后续链路自行处理); 分发挂发起页面的请求作用域,
-            // 调用方真退即随撤销
+            // 压缩包分支: 仅解压读原包时取单次目录访问授权/协调 (读完即退出); 解出的条目经
+            // TempBookPersistence 落长期沙盒副本后导入, 由 accessor 叶子自行授权/协调。
+            // 分发传稳定路径, 挂发起页面的请求作用域, 调用方真退即随撤销
             scope.launch(IoDispatcher) {
                 try {
-                    withLocalDirAccessAsync(file.path) { scopedPath ->
-                        // 授权与协调直接覆盖整段挂起分发; 请求取消原样上抛
-                        FileAssociationDispatch.dispatch(scopedPath, onUnknownFile)
-                    }
+                    FileAssociationDispatch.dispatch(
+                        file.path,
+                        onUnknownFile,
+                        withReadPath = { targetPath, block ->
+                            withLocalDirAccessAsync(targetPath) { readPath -> block(readPath) }
+                        },
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

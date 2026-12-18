@@ -49,8 +49,11 @@ import okio.Path.Companion.toPath
  *   [saveBookFileFromWebDav] (内部走既有 WebDav.downloadTo 直接写盘, 不经 InputStream 整份读入内存);
  *   网络路径用 AnalyzeUrlCore.getByteArrayAwait
  *   (native 响应体本就整块进内存, 走 getInputStreamAwait 无额外收益)
+ * - 本类持有全部高层编排 (定位/导入/解包/删除), 只传递和返回稳定引用 (路径 / `file://` 引用);
+ *   真正触达文件系统的动作集中在下方的叶子原语 ([withReadableFile] / [openReadableStream] /
+ *   [withReadableDir] / [writeBookAtomically] / [deleteLocalFile]), 由各端子类按需包裹授权与协调。
  */
-class NativeFileBookAccessor : FileBookAccessor {
+open class NativeFileBookAccessor : FileBookAccessor {
 
     /** 封面缓存目录: `{filesDir}/covers` (对齐 app 端 `externalFiles/covers`)。 */
     private val coversDir: String get() = AppFilesDirs.get().filesDir + "/covers"
@@ -61,6 +64,60 @@ class NativeFileBookAccessor : FileBookAccessor {
      * 拉起目录选择器。
      */
     private fun bookSaveDir(): String = requireBookSaveDir()
+
+    /**
+     * 以稳定路径 [stablePath] 读取文件内容/属性, 块内给出本次可读路径。默认直接按稳定路径执行。
+     * 子类可在此获取安全作用域授权与 NSFileCoordinator 协调 (协调块内给出的替代路径只用于本次读取)。
+     */
+    protected open fun <T> withReadableFile(
+        stablePath: String,
+        parent: Job? = null,
+        block: (readablePath: String) -> T,
+    ): T = block(stablePath)
+
+    /** 按稳定路径打开输入流; 返回值由调用方关闭, 子类可把授权租约绑定到流的关闭上。 */
+    protected open fun openReadableStream(stablePath: String, parent: Job? = null): InputStream =
+        openLocalFile(stablePath)
+
+    /** 以稳定目录路径 [stableDirPath] 列举/探测目录, 块内给出本次可读目录路径。 */
+    protected open fun <T> withReadableDir(
+        stableDirPath: String,
+        block: (readableDirPath: String) -> T,
+    ): T = block(stableDirPath)
+
+    /** 删除稳定路径对应的本地文件; 默认删不掉时按原异常类型抛出, 文件本就不在则不抛。 */
+    protected open fun deleteLocalFile(stablePath: String) {
+        val file = File(stablePath)
+        if (file.delete()) return
+        if (file.exists()) throw IOException("未能删除源文件: ${file.absolutePath}")
+    }
+
+    /**
+     * 把 [inputStream] 原子地写入有效保存位置下的 [fileName], 返回稳定书籍引用。
+     * 默认直接写有效保存目录 (未设置保存位置时抛原异常); 子类可在此按目录授权与写协调落盘,
+     * 但返回的始终是稳定引用, 不把协调过程中的临时路径交回调用方。
+     */
+    protected open fun writeBookAtomically(
+        fileName: String,
+        inputStream: InputStream,
+        parent: Job? = null,
+    ): String {
+        val dir = bookSaveDir()
+        val file = File("$dir/$fileName")
+        try {
+            File(dir).mkdirs()
+        } catch (e: Exception) {
+            // 只有目录不可建/不可写才是权限问题
+            throw SecurityException("请重新设置书籍保存位置\nPermission Denial\n$e").apply {
+                addSuppressed(e)
+            }
+        }
+        // 进入物化前核父资格; 之后每块写前由共享整份写入契约继续核, 撤销不必等整份写完
+        parent?.ensureActive()
+        // 分块写同目录临时件再原子改名: 失败按原异常类型抛出, 不伪装成别的失败类型
+        copyToFileAtomically(file.path, inputStream, parent)
+        return "file://" + file.absolutePath
+    }
 
     override fun getCoverPath(bookUrl: String): String {
         // 与 app 端 FileBookAccessorImpl.getCoverPath 一致: md516(bookUrl).jpg
@@ -96,35 +153,44 @@ class NativeFileBookAccessor : FileBookAccessor {
      */
     override fun listDirChildren(dirRef: String): List<DirEntry>? {
         val dir = resolveLocalFile(dirRef)
-        if (!dir.isDirectory) return null
-        return dir.listFiles()?.map { child ->
-            DirEntry(
-                name = child.name,
-                isDir = child.isDirectory,
-                ref = "file://" + child.absolutePath,
-                size = if (child.isDirectory) 0L else child.length(),
-                lastModified = child.lastModified(),
-            )
+        return withReadableDir(dir.path) { readableDir ->
+            val listed = File(readableDir)
+            if (!listed.isDirectory) return@withReadableDir null
+            listed.listFiles()?.map { child ->
+                DirEntry(
+                    name = child.name,
+                    isDir = child.isDirectory,
+                    ref = "file://" + File(dir.absolutePath, child.name).absolutePath,
+                    size = if (child.isDirectory) 0L else child.length(),
+                    lastModified = child.lastModified(),
+                )
+            }
         }
     }
 
     override fun openLocalFileRef(ref: String): InputStream? =
-        runCatching { resolveLocalFile(ref).inputStream() }.getOrNull()
+        runCatching { openReadableStream(resolveLocalFile(ref).path) }.getOrNull()
 
     override fun findSidecarRef(mediaRef: String, suffix: String): String? {
         val media = resolveLocalFile(mediaRef)
-        val sibling = File(
-            media.parentFile ?: return null,
-            "${media.name.substringBeforeLast('.')}.$suffix",
-        )
-        return sibling.takeIf { it.isFile }?.let { "file://" + it.absolutePath }
+        val parent = media.parentFile ?: return null
+        val baseName = media.name.substringBeforeLast('.')
+        return withReadableDir(parent.path) { readableDir ->
+            if (File(readableDir, "$baseName.$suffix").isFile) {
+                "file://" + File(parent.absolutePath, "$baseName.$suffix").absolutePath
+            } else {
+                null
+            }
+        }
     }
 
-    // 本端读文件不走网络: 没有可归属失败回退的远端下载/解包, [parent] 不收 (签名与接口一致)
+    // 本端读文件不走网络: 没有可归属失败回退的远端下载/解包, [parent] 仅供授权协调使用
     override fun getBookInputStream(book: Book, parent: Job?): InputStream {
         // 流式打开 (不整书读入内存); 调用方负责 close。
         // 打开失败抛 okio IOException 族 (ENOENT 为 FileNotFoundException, 其余含权限不足为普通 IOException)。
-        return openLocalFile(localFilePathOf(book))
+        val path = localFilePathOf(book)
+        // file: 引用经叶子读取原语 (子类在此取授权/协调); 其他引用直接按路径打开, 不进入本地授权层
+        return if (book.bookUrl.startsWith("file:")) openReadableStream(path, parent) else openLocalFile(path)
     }
 
     /**
@@ -135,18 +201,21 @@ class NativeFileBookAccessor : FileBookAccessor {
      * 共用这一套路径解析, 不各自复制。
      */
     fun localFilePathOf(book: Book): String =
-        // 本次协调访问有旁路地址时优先 (书籍身份 bookUrl 不变)
-        FileBookOperationPath.current()
-            ?: LocalBookLocators.get().getReadableFileRef(book)
+        LocalBookLocators.get().getReadableFileRef(book)
             ?: resolveLocalFile(book.bookUrl).path
+
+    /**
+     * 在本次叶子读取授权/协调内把书文件读成字节等结果 (如 EPUB 整份字节读取)。
+     * 解析器不直接碰原始路径, 经此入口走本端授权的 [withReadableFile]。
+     */
+    fun <T> withBookFileAccess(book: Book, block: (readablePath: String) -> T): T =
+        withReadableFile(localFilePathOf(book)) { block(it) }
 
     /** 按路径打开本地书文件流 (只做打开, 不另做定位)。 */
     internal fun openLocalFile(path: String): InputStream = File(path).inputStream()
 
-    override fun getLastModified(book: Book): Result<Long> {
-        return runCatching {
-            File(localFilePathOf(book)).lastModified()
-        }
+    override fun getLastModified(book: Book): Result<Long> = runCatching {
+        withReadableFile(localFilePathOf(book)) { File(it).lastModified() }
     }
 
     override fun importFromArchive(
@@ -166,8 +235,10 @@ class NativeFileBookAccessor : FileBookAccessor {
         if (!archiveFile.name.endsWith(".zip", true) && !archiveFile.name.endsWith(".cbz", true)) {
             throw NoStackTraceException("iOS/鸿蒙端仅支持 zip/cbz 压缩包导入, 不支持 ${archiveFile.name}")
         }
+        // 仅读取压缩包字节期间持叶子读取协调, 读完立即退出: 后续解析、落盘与新书导入各自走独立叶子协调,
+        // 避免源压缩包读协调与保存目录写协调/新书读协调嵌套
+        val bytes = withReadableFile(archiveFile.path, parent) { File(it).readBytes() }
         val books = mutableListOf<Book>()
-        val bytes = archiveFile.readBytes()
         val zip = RemoteZipCore(bytesRangedSource(bytes), archiveFile.name, bytes.size.toLong())
         try {
             for (meta in zip.ensureMeta().values) {
@@ -209,14 +280,19 @@ class NativeFileBookAccessor : FileBookAccessor {
     override fun importLocalFile(uriStr: String, parent: kotlinx.coroutines.Job?): Book =
         runBlocking(parent ?: kotlin.coroutines.EmptyCoroutineContext) {
         val file = resolveLocalFile(uriStr)
+        // 元数据读取走叶子读取原语; 书名/来源/落库引用始终取稳定 uriStr 与稳定 storedRef
+        val (size, lastModified) = withReadableFile(file.path, parent) { readablePath ->
+            val source = File(readablePath)
+            source.length() to source.lastModified()
+        }
         FileBookLocalImportShared.importLocalFile(
             accessor = this@NativeFileBookAccessor,
             ref = uriStr,
             fileName = file.name,
-            size = file.length(),
-            lastModified = file.lastModified(),
+            size = size,
+            lastModified = lastModified,
             storedRef = "file://" + file.absolutePath,
-            archiveHasBookFile = ::archiveHasBookFile,
+            archiveHasBookFile = { archiveHasBookFile(it, parent) },
             parent = parent,
         )
     }
@@ -225,12 +301,12 @@ class NativeFileBookAccessor : FileBookAccessor {
      * 压缩包内是否含书籍文件: native 端无 libarchive, 只有 zip 解包器, 其余压缩包格式在此报明确异常
      * (不静默当作文本书导入)。cbz 已在判型里归为图片书, 不到此处。
      */
-    private fun archiveHasBookFile(archiveRef: String): Boolean {
+    private fun archiveHasBookFile(archiveRef: String, parent: Job? = null): Boolean {
         val archiveFile = resolveLocalFile(archiveRef)
         if (!archiveFile.name.endsWith(".zip", true)) {
             throw NoStackTraceException("iOS/鸿蒙端仅支持 zip/cbz 压缩包, 不支持 ${archiveFile.name}")
         }
-        val bytes = archiveFile.readBytes()
+        val bytes = withReadableFile(archiveFile.path, parent) { File(it).readBytes() }
         val zip = RemoteZipCore(bytesRangedSource(bytes), archiveFile.name, bytes.size.toLong())
         return try {
             zip.ensureMeta().values.any {
@@ -243,26 +319,18 @@ class NativeFileBookAccessor : FileBookAccessor {
 
     override fun deleteBook(book: Book, deleteOriginal: Boolean) {
         // 与 app/desktop 同一口径: 章节缓存与封面在应用私有区, 删不掉不影响用户的源文件,
-        // 尽力而为即可; 源文件删不掉则抛出原因, 由上层如实提示 (见 [deleteSourceFile])。
+        // 尽力而为即可; 源文件删不掉则抛出原因, 由上层如实提示 (见 [deleteLocalFile])。
         runCatching {
             BookStorageProviders.get().clearCache(book)
             book.coverUrl?.takeIf { it.isNotBlank() }?.let { File(it).delete() }
         }
         if (!deleteOriginal) return
-        deleteSourceFile(book)
-    }
-
-    /**
-     * 删除本地书源文件, 删不掉时抛出原因: 库里的记录已删、文件还在磁盘上, 上层据此提示书名与原因。
-     * 文件本就不在时删除意图已达成, 不抛。
-     */
-    private fun deleteSourceFile(book: Book) {
         val ref = book.bookUrl
         if (ref.isBlank()) throw IOException("未能删除源文件: 书籍文件引用为空")
-        // 与读取同一路径解析: 本次协调地址优先, 不回退到旧引用
-        val file = File(localFilePathOf(book))
-        if (file.delete()) return
-        if (file.exists()) throw IOException("未能删除源文件: ${file.absolutePath}")
+        // 只有 file: 本地引用才走源文件删除: 远端/WebDav URL 不进入删除原语或平台授权层
+        if (!ref.startsWith("file:")) return
+        // 与读取同一路径解析: 按 LocalBookLocators 找回可用源文件 (含容器路径变化后的定位)
+        deleteLocalFile(localFilePathOf(book))
     }
 
     override suspend fun saveBookFile(
@@ -351,28 +419,11 @@ class NativeFileBookAccessor : FileBookAccessor {
         //
         // 异常口径与 app 端 FileBook.saveBookFile 文件路径分支逐字一致: 写不进去 (目录被删/
         // 无写权限/磁盘满) 转 `SecurityException("请重新设置书籍保存位置\nPermission Denial\n$e")`,
-        // 让 `Throwable.isSecurityException()` (native actual 匹配 io.legado.app.exception.SecurityException)
-        // 的调用方 (RemoteBookViewModelShared 的 onPermissionDenied / ReaderScreenModel 的权限请求链)
-        // 拉起"去设置目录"出口; 原版该分支同样 `catch (e: Exception)` 包住整段写。
-        // 目录解析 / mkdirs / 读流 / 落位整段在同一关闭保护内: 未设置保存位置
-        // (InvalidBooksDirException)、目录不可建 (SecurityException)、物化失败或请求取消,
+        // 让 `Throwable.isSecurityException()` 的调用方拉起"去设置目录"出口。
+        // 具体写入与安全作用域/协调由叶子原语 [writeBookAtomically] 完成并返回稳定引用;
         // 每条退出路径都先按保存入口契约关闭输入 (真实流 close 后再 read 会抛 Stream closed)
         return try {
-            val dir = bookSaveDir()
-            val file = File("$dir/$fileName")
-            try {
-                File(dir).mkdirs()
-            } catch (e: Exception) {
-                // 只有目录不可建/不可写才是权限问题
-                throw SecurityException("请重新设置书籍保存位置\nPermission Denial\n$e").apply {
-                    addSuppressed(e)
-                }
-            }
-            // 进入物化前核父资格; 之后每块写前由共享整份写入契约继续核, 撤销不必等整份写完
-            parent?.ensureActive()
-            // 分块写同目录临时件再原子改名: 失败按原异常类型抛出, 不伪装成别的失败类型
-            copyToFileAtomically(file.path, inputStream, parent)
-            "file://" + file.absolutePath
+            writeBookAtomically(fileName, inputStream, parent)
         } finally {
             inputStream.close()
         }
@@ -388,20 +439,6 @@ class NativeFileBookAccessor : FileBookAccessor {
 
     override fun getUrlSuffix(name: String): String = io.legado.app.utils.getUrlSuffix(name, null)
 
-    /** 解析 bookUrl 为 [File] (与 NativeLocalBookLocator.parseLocalPath 剥离规则一致);
-     *  internal 供同模块 iOS 授权装饰器取文件路径包租约。 */
-    internal fun resolveLocalFile(bookUrl: String): File {
-        val path = when {
-            bookUrl.startsWith("file:") -> {
-                val afterScheme = bookUrl.substringAfter("file://")
-                val slashIdx = afterScheme.indexOf('/')
-                if (slashIdx > 0) afterScheme.substring(slashIdx) else afterScheme
-            }
-            else -> bookUrl
-        }
-        return File(path)
-    }
-
     /** 把 [ByteArray] 包装为 [RangedSource] (供 RemoteZipCore 就地解析内存 zip)。 */
     private fun bytesRangedSource(bytes: ByteArray) = RangedSource { offset, length, _, _ ->
         val start = offset.toInt().coerceAtLeast(0)
@@ -409,6 +446,19 @@ class NativeFileBookAccessor : FileBookAccessor {
         if (start >= end) ByteArray(0) else bytes.copyOfRange(start, end)
     }
 
+}
+
+/** 解析 bookUrl 为 [File] (与 NativeLocalBookLocator.parseLocalPath 剥离规则一致)。 */
+internal fun resolveLocalFile(bookUrl: String): File {
+    val path = when {
+        bookUrl.startsWith("file:") -> {
+            val afterScheme = bookUrl.substringAfter("file://")
+            val slashIdx = afterScheme.indexOf('/')
+            if (slashIdx > 0) afterScheme.substring(slashIdx) else afterScheme
+        }
+        else -> bookUrl
+    }
+    return File(path)
 }
 
 
@@ -425,7 +475,10 @@ class NativeFileBookAccessor : FileBookAccessor {
 internal fun FileBookAccessor.reopenFromArchive(book: Book, parent: Job? = null): InputStream? {
     val archiveRef = LocalBookLocators.get().getReadableArchiveRef(book) ?: return null
     return importFromArchive(archiveRef, book.originName, parent) { it.contains(book.originName) }
-        .firstOrNull()?.let { getBookInputStream(it, parent) }
+        .firstOrNull()?.let { newBook ->
+            // 新书是独立文件, 按自己的稳定引用重新授权/协调
+            getBookInputStream(newBook, parent)
+        }
 }
 
 /**

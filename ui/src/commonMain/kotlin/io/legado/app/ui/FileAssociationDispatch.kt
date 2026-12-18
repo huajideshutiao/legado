@@ -57,10 +57,44 @@ object FileAssociationDispatch {
     private val importSequence = atomic(0L)
 
     /**
+     * 单次文件读取入口: 对 [path] 执行 [block], 传入本次可读路径。
+     * 协调器给出的可读路径只服务本次读取, 调用方不得把它当书籍/播放引用持久化;
+     * 默认直接使用稳定路径 (无需额外授权/协调的端)。
+     */
+    private class FileReader(
+        private val withReadPath: suspend (path: String, block: suspend (readPath: String) -> Unit) -> Unit,
+    ) {
+        suspend fun <T> read(path: String, block: suspend (readPath: String) -> T): T {
+            var result: Any? = null
+            var failure: Throwable? = null
+            var executed = false
+            withReadPath(path) { readPath ->
+                executed = true
+                try {
+                    result = block(readPath)
+                } catch (e: Throwable) {
+                    failure = e
+                }
+            }
+            failure?.let { throw it }
+            @Suppress("UNCHECKED_CAST")
+            return if (executed) result as T else error("文件读取未执行: $path")
+        }
+    }
+
+    private val directReader = FileReader { path, block -> block(path) }
+
+    /**
      * 分发文件关联导入; [filePath] 为绝对路径 (或 file:// URL)。
+     *
+     * 书籍身份/播放引用/持久导入一律使用稳定 [filePath]; 仅 JSON 探测与正文读取、压缩包解压
+     * 等原始文件字节读取才经 [withReadPath] 获取本次可读路径 (iOS 授权协调), 读完即退出协调,
+     * 不与导入叶子内的协调嵌套。
      *
      * @param onUnknownFile 非视频/音频/非 JSON/非书籍的未知文件待用户确认: 收到文件名,
      *   返回 true 按书籍文件走既有本地书导入, false 取消本次导入。
+     * @param withReadPath 可选的单次读取授权/协调入口: 收到待读稳定路径与读取块, 以本次可读路径
+     *   执行读取块; 未提供时按 [filePath] 原样读取。
      *
      * # 压缩包里的音频/视频故意不在本层放行
      * 只按改动前的口径取书籍文件。包内音频/视频要不要解压出来再投给播放器**没人拍板过**:
@@ -72,16 +106,21 @@ object FileAssociationDispatch {
         filePath: String,
         onUnknownFile: suspend (fileName: String) -> Boolean,
         navigate: Boolean = true,
+        withReadPath: (suspend (path: String, block: suspend (readPath: String) -> Unit) -> Unit)? = null,
     ): Book? {
         val path = filePath.toLocalFilePath()
         val fileName = path.fileName()
+        val reader = if (withReadPath == null) directReader else FileReader(withReadPath)
         // 压缩包: 先解压再逐个分发 (对照 app 端 archive 分支)。
         // 解压目录按本次请求独占; 书籍导入前先落长期副本, 处理完只清理本次目录。
         if (fileName.matches(AppPattern.archiveFileRegex)) {
             val workKey = "${systemCurrentTimeMillis()}-${importSequence.incrementAndGet()}"
-            val extracted = runCatching {
-                ArchiveProviders.get().deCompressIsolated(path, workKey)
-            }.getOrElse { e ->
+            val extracted = try {
+                reader.read(path) { readPath ->
+                    ArchiveProviders.get().deCompressIsolated(readPath, workKey)
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 Toasters.get().toast(e.message ?: "解压失败")
                 AppLog.put("解压关联文件失败: $path", e)
                 return null
@@ -107,7 +146,7 @@ object FileAssociationDispatch {
                         extractedPath.fileName(),
                         currentCoroutineContext()[Job],
                     )
-                    val book = dispatchFile(durable, onUnknownFile, navigate = false)
+                    val book = dispatchFile(durable, onUnknownFile, navigate = false, reader = directReader)
                     // 当前包内批次按原合同: 任一失败即停批 (外部独立文件由 dispatchAll 各自继续)
                     if (book == null) break
                     lastBook = book
@@ -118,7 +157,7 @@ object FileAssociationDispatch {
             }
             return lastBook
         }
-        return dispatchFile(path, onUnknownFile, navigate)
+        return dispatchFile(path, onUnknownFile, navigate, reader)
     }
 
     /**
@@ -139,17 +178,25 @@ object FileAssociationDispatch {
     /**
      * 仅判定是否属于“未知文件”（需用户确认），不执行任何导入。
      *
-     * 供宿主在协调块外等待用户确认：确认后再重新取得有效访问地址并 [dispatch]，
-     * 避免外部文件读协调在等用户回答期间一直占着。
+     * 供宿主在协调块外等待用户确认：确认后再 [dispatch] 导入；
+     * 类型嗅探只在单次 [withReadPath] 读取内完成，避免外部文件读协调在等用户回答期间一直占着。
      */
-    suspend fun isUnknownFile(filePath: String): Boolean {
+    suspend fun isUnknownFile(
+        filePath: String,
+        withReadPath: (suspend (path: String, block: suspend (readPath: String) -> Unit) -> Unit)? = null,
+    ): Boolean {
         val path = filePath.toLocalFilePath()
         val fileName = path.fileName()
         if (fileName.matches(AppPattern.archiveFileRegex)) return false
         if (VideoDirect.targetFor(path, title = fileName) != null) return false
         if (AudioDirect.targetFor(path, title = fileName) != null) return false
         if (fileName.matches(AppPattern.bookFileRegex)) return false
-        return !runCatching { probeIsJson(path) }.getOrDefault(false)
+        val reader = if (withReadPath == null) directReader else FileReader(withReadPath)
+        return !runCatching {
+            reader.read(path) { readPath -> probeIsJson(readPath) }
+        }.onFailure {
+            if (it is CancellationException) throw it
+        }.getOrDefault(false)
     }
 
     /** 单文件分发 (对照原版 dispatch: 先试视频, 再试 JSON, 再试书籍文件, 其余待用户确认)。 */
@@ -157,6 +204,7 @@ object FileAssociationDispatch {
         path: String,
         onUnknownFile: suspend (fileName: String) -> Boolean,
         navigate: Boolean = true,
+        reader: FileReader,
     ): Book? {
         val fileName = path.fileName()
         // 视频/音频文件优先判定: 它们既不是 JSON 也不是书, 且动辄上百 MB —— 不能先走 JSON 探字节
@@ -172,13 +220,21 @@ object FileAssociationDispatch {
         }
         // 先试 JSON: 与 app 端 InputStream.isJson() 一样只探首尾 128 字节, 命中才全量读
         // (epub/pdf 可能上百 MB, 不能为了判定就整份读进内存)
-        val isJson = runCatching { probeIsJson(path) }
-            .onFailure { AppLog.put("尝试导入为JSON文件失败\n${it.message}", it) }
-            .getOrDefault(false)
+        val isJson = runCatching {
+            reader.read(path) { readPath -> probeIsJson(readPath) }
+        }.onFailure {
+            if (it is CancellationException) throw it
+            AppLog.put("尝试导入为JSON文件失败\n${it.message}", it)
+        }.getOrDefault(false)
         if (isJson) {
-            val json = runCatching { FileSystem.SYSTEM.read(path.toPath()) { readUtf8() } }
-                .onFailure { AppLog.put("尝试导入为JSON文件失败\n${it.message}", it) }
-                .getOrNull()
+            val json = runCatching {
+                reader.read(path) { readPath ->
+                    FileSystem.SYSTEM.read(readPath.toPath()) { readUtf8() }
+                }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                AppLog.put("尝试导入为JSON文件失败\n${it.message}", it)
+            }.getOrNull()
             if (json != null) {
                 if (dispatchJson(json)) return null
                 // 嗅探为 JSON 但业务类型未知: 明确报告格式错误并终止, 严禁继续向下命中文本书籍正则当成小说导入
