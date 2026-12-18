@@ -1291,12 +1291,11 @@ private fun ChapterNavText(
         color = color,
         fontSize = 14.sp,
         modifier = Modifier
-            .padding(horizontal = DesignTokens.spacingMd)
             .clickable(
                 interactionSource = interaction,
                 indication = if (enabled) LocalIndication.current else null,
             ) { if (enabled) onClick() }
-            .padding(vertical = DesignTokens.spacingMd),
+            .padding(DesignTokens.spacingMd),
     )
 }
 

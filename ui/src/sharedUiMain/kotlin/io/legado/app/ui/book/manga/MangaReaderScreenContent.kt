@@ -1219,9 +1219,8 @@ private fun ChapterNavText(text: String, color: Color, onClick: () -> Unit) {
         fontSize = 14.sp,
         maxLines = 1,
         modifier = Modifier
-            .padding(horizontal = DesignTokens.spacingMd)
             .clickable { onClick() }
-            .padding(vertical = DesignTokens.spacingMd),
+            .padding(DesignTokens.spacingMd),
     )
 }
 
