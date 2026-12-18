@@ -115,7 +115,7 @@ kotlin {
                     if (buildType == NativeBuildType.RELEASE) {
                         // optimized=true 开 Kotlin 编译优化 pass, clang 走 clangOptFlags.ohos_arm64。
                         // -O3 在 16G 内存机器上 clang 指令选择 OOM (zipFiles 实测), 钉 -O2;
-                        // 配 10g daemon 堆过 K/N 后端 Devirtualization 分析。
+                        // OHOS Native 独立 JVM 的堆由根 Gradle 配置注入, 不受 org.gradle.jvmargs 控制。
                         // -Xbackend-threads 并行 LLVM codegen 提速; -fdata-sections 配合链接期
                         // --gc-sections 做死代码消除 (R8 对标)。
                         optimized = true

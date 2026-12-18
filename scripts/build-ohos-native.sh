@@ -7,24 +7,29 @@
 # 鸿蒙注释块)。故这里只把"能本地做的那部分"固化成一条命令, 供开发者与将来的
 # self-hosted runner 调用; 本脚本不引入任何新的外部服务与密钥。
 #
-# 做的事: 前置检查 -> 转调仓库既有的 verifyOhosNativeLibraries 任务 (它 dependsOn
-#         stageOhosNativeLibraries, 并自带产物完整性校验), 把 release .so 与派生的
-#         C 头文件拷进 ohosApp/。不做 HAP 打包 (那一步需要 DevEco Studio 的 hvigorw,
-#         见下方"后续步骤")。
+# 做的事: 调用仓库既有的 verifyOhosNativeLibraries 任务 (它依赖 stage 任务并校验产物)。
+#       Gradle 通过 OHOS 链接前置任务 prepareOhosNativeAnnotationAgent 自动准备并注入
+#       Native 补丁 agent (上游缺陷 KT-90051, Kotlin 2.5.0 已修; CPF 鸿蒙工具链升至
+#       2.5.0+ 时整块删除), 裸 gradlew 调用也走同一逻辑。
+#       不做 HAP 打包 (那一步需要 DevEco Studio 的 hvigorw, 见下方"后续步骤")。
 #
 # 用法:
 #   scripts/build-ohos-native.sh                 # release 构建 (默认)
 #   scripts/build-ohos-native.sh --debug         # debug 构建 (带符号, ~50-70MB)
-#   scripts/build-ohos-native.sh --verify-only   # 只校验产物已就位, 不重新构建
+#   scripts/build-ohos-native.sh --verify-only   # 只校验产物已就位, 不构建
+#   scripts/build-ohos-native.sh --stage-only    # 只跑 stageOhosNativeLibraries (供 hvigor 打包用)
 #   scripts/build-ohos-native.sh -- --dry-run    # "--" 之后原样透传给 gradlew
 #
 # 前置条件:
 #   1. 能访问 maven.eazytec-cloud.com (CPF fork 的 kotlin/compose/room3/sqlite 构件)
 #   2. JDK 21 (与 CI 一致)
+#   3. 项目路径不含空格: kotlin.native.jvmArgs 按空白切分且不解析引号, 含空格的路径无法作为
+#      -javaagent 参数传递
 # 产物:
 #   ohosApp/entry/libs/arm64-v8a/liblegado_shared.so
 #   ohosApp/entry/src/main/cpp/include/arm64-v8a/*.h
 #   (源: ui/build/bin/ohosArm64/<buildType>Shared/)
+#   build/ohos-native-agent/legado-native-annotation-agent.jar (中间产物, 不入库)
 #
 # 后续步骤 (本脚本不代做, 需 HarmonyOS SDK):
 #   在 DevEco Studio 的 SDK Manager 装 HarmonyOS SDK 6.1.1 (API 24), 然后在 ohosApp/
@@ -40,6 +45,7 @@ cd "$ROOT_DIR"
 
 BUILD_TYPE="release"
 VERIFY_ONLY=0
+STAGE_ONLY=0
 EXTRA_ARGS=()
 
 while [ $# -gt 0 ]; do
@@ -54,6 +60,10 @@ while [ $# -gt 0 ]; do
             ;;
         --verify-only)
             VERIFY_ONLY=1
+            shift
+            ;;
+        --stage-only)
+            STAGE_ONLY=1
             shift
             ;;
         -h|--help)
@@ -98,15 +108,6 @@ else
     LINK_TASK=":ui:linkReleaseSharedOhosArm64"
 fi
 
-echo "======================================================================"
-echo "[ohos-native] ROOT_DIR    = $ROOT_DIR"
-echo "[ohos-native] BUILD_TYPE  = $BUILD_TYPE"
-echo "[ohos-native] 任务         = :verifyOhosNativeLibraries (依赖 $LINK_TASK 与 :stageOhosNativeLibraries)"
-echo "[ohos-native] 产物目录     = $STAGED_BUILD_DIR"
-echo "[ohos-native] ohosApp 落地 = entry/libs/arm64-v8a + entry/src/main/cpp/include/arm64-v8a"
-echo "[ohos-native] java        = $(java -version 2>&1 | head -1)"
-echo "======================================================================"
-
 verify_staged() {
     local missing=0
     if [ ! -f "$LIB_DIR/liblegado_shared.so" ]; then
@@ -137,16 +138,40 @@ if [ ! -x "$ROOT_DIR/gradlew" ]; then
     exit 1
 fi
 
-echo "[ohos-native] --- 构建 + stage + 校验 (转调仓库既有任务) ---"
-# enableOhosTarget=true 才会注册 ohosArm64 target 并把工具链切到 CPF 分支;
-# rendererBackend 已在 gradle.properties 固定为 fusion-renderer, 无需在此重复传。
-# 用 verifyOhosNativeLibraries 而非 stageOhosNativeLibraries: 前者自带产物完整性校验
-# (缺 .so 或缺头文件即失败), 校验规则只维护在根 build.gradle.kts 一处。
-./gradlew verifyOhosNativeLibraries \
+if [ "$STAGE_ONLY" -eq 1 ]; then
+    GRADLE_TASK="stageOhosNativeLibraries"
+else
+    GRADLE_TASK="verifyOhosNativeLibraries"
+fi
+
+echo "======================================================================"
+echo "[ohos-native] ROOT_DIR    = $ROOT_DIR"
+echo "[ohos-native] BUILD_TYPE  = $BUILD_TYPE"
+echo "[ohos-native] 任务         = :$GRADLE_TASK"
+echo "[ohos-native] 链接任务     = $LINK_TASK"
+echo "[ohos-native] 产物目录     = $STAGED_BUILD_DIR"
+echo "[ohos-native] ohosApp 落地 = entry/libs/arm64-v8a + entry/src/main/cpp/include/arm64-v8a"
+echo "[ohos-native] java        = $(java -version 2>&1 | head -1)"
+echo "======================================================================"
+
+echo "[ohos-native] --- 构建 + stage (转调仓库既有任务) ---"
+# enableOhosTarget=true 才会注册 ohosArm64 target 并把工具链切到 CPF 分支。
+# 默认用 verifyOhosNativeLibraries: 它自带产物完整性校验, 规则只维护在根 build.gradle.kts;
+# hvigor 侧只要 stage, 故 --stage-only 时改调 stageOhosNativeLibraries。
+# --no-daemon: 一次性大内存构建, 跑完即退。
+# Native 补丁 agent 由 Gradle 的 prepareOhosNativeAnnotationAgent 自动准备并注入。
+./gradlew "$GRADLE_TASK" \
     -PenableOhosTarget=true \
+    -PrendererBackend=fusion-renderer \
     "-PohosBuildType=$BUILD_TYPE" \
+    --no-daemon \
     --console=plain \
     ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
+
+if [ "$STAGE_ONLY" -eq 1 ]; then
+    echo "[ohos-native] --stage-only: 已 stage, 不再做产物校验 (由 hvigor 侧打包核对)"
+    exit 0
+fi
 
 echo "[ohos-native] --- 确认 ohosApp 落地产物存在 ---"
 if ! verify_staged; then
