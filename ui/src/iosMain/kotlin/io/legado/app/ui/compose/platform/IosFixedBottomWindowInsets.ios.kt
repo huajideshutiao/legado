@@ -4,13 +4,10 @@ package io.legado.app.ui.compose.platform
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalPlatformWindowInsets
 import androidx.compose.ui.platform.PlatformInsets
 import androidx.compose.ui.platform.PlatformWindowInsets
-import androidx.compose.ui.platform.PlatformWindowInsetsProviderNode
 import androidx.compose.ui.unit.dp
 
 internal val IosFixedBottomInset = 13.dp
@@ -18,12 +15,9 @@ internal val IosFixedBottomInset = 13.dp
 /**
  * iOS 主窗口局部适配: 底部固定 13dp, 其余 insets 保持系统真实来源。
  *
- * CMP 1.11.1 的 WindowInsets 有两条独立读取路径, 必须同时覆盖:
- * - 显式 getter (WindowInsets.skiko.kt) 读 [LocalPlatformWindowInsets];
- * - navigationBarsPadding 等快捷 modifier (WindowInsetsPadding.skiko.kt) 经
- *   [PlatformWindowInsetsProviderNode] 读取祖先 provider, 根 provider 由 RootNodeOwner
- *   直接取 platformContext.windowInsets。
- * 升级 CMP 时需按这两个来源复核。
+ * CMP 1.13.0 起 WindowInsets 只读 [LocalPlatformWindowInsets] 一处,
+ * 由 MainViewController 的 CompositionLocalProvider 提供本函数返回值即可覆盖全窗口;
+ * 旧版 1.11.1 经 PlatformWindowInsetsProviderNode 的快捷 modifier 读取路径已移除。
  */
 @Composable
 internal fun rememberIosFixedBottomWindowInsets(): PlatformWindowInsets {
@@ -31,34 +25,6 @@ internal fun rememberIosFixedBottomWindowInsets(): PlatformWindowInsets {
     val platformWindowInsets = LocalPlatformWindowInsets.current
     return remember(platformWindowInsets, bottomPx) {
         IosFixedBottomWindowInsets(platformWindowInsets, bottomPx)
-    }
-}
-
-internal fun Modifier.iosFixedBottomWindowInsetsProvider(insets: PlatformWindowInsets): Modifier =
-    this then IosFixedBottomWindowInsetsProviderElement(insets)
-
-private data class IosFixedBottomWindowInsetsProviderElement(
-    val insets: PlatformWindowInsets,
-) : ModifierNodeElement<IosFixedBottomWindowInsetsProviderNode>() {
-    override fun create(): IosFixedBottomWindowInsetsProviderNode =
-        IosFixedBottomWindowInsetsProviderNode(insets)
-
-    override fun update(node: IosFixedBottomWindowInsetsProviderNode) {
-        node.update(insets)
-    }
-}
-
-private class IosFixedBottomWindowInsetsProviderNode(
-    private var insets: PlatformWindowInsets,
-) : PlatformWindowInsetsProviderNode(insets) {
-    override fun calculatePlatformInsets(ancestorWindowInsets: PlatformWindowInsets): PlatformWindowInsets =
-        insets
-
-    fun update(insets: PlatformWindowInsets) {
-        if (this.insets !== insets) {
-            this.insets = insets
-            windowInsetsInvalidated()
-        }
     }
 }
 

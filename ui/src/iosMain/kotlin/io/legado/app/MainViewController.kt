@@ -53,7 +53,6 @@ import io.legado.app.ui.compose.platform.LocalThemeStoreProvider
 import io.legado.app.ui.compose.platform.SharedAppConfigProvider
 import io.legado.app.ui.compose.platform.SharedEventBusProvider
 import io.legado.app.ui.compose.platform.SharedThemeStoreProvider
-import io.legado.app.ui.compose.platform.iosFixedBottomWindowInsetsProvider
 import io.legado.app.ui.compose.platform.rememberIosFixedBottomWindowInsets
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.toast.UiToastHost
@@ -154,7 +153,7 @@ fun MainViewController(): UIViewController {
                 AppTheme(anchor = LocalWindowInfo.current.containerSize) {
                     // 根容器用 Box 而非 Column: 下方各宿主 (文本菜单/查词/Toast) 靠 Z 序叠在页面上,
                     // Column 的兄弟节点永不重叠, 宿主拿不到可覆盖页面的布局空间
-                    Box(modifier = Modifier.fillMaxSize().iosFixedBottomWindowInsetsProvider(iosFixedWindowInsets)) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         // 零薄壳: shared LegadoApp 统一管理导航栈 + ScreenModel 生命周期,
                         // 所有路由由 shared RouteContent 直接渲染; 根级键盘焦点由 shared 内部处理
                         // (handleBackKey 与焦点节点同链, 无控件持焦时键盘事件仍可达)

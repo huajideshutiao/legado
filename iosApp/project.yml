@@ -11,7 +11,7 @@
 # - 配置变更后重新 generate 即可, 无需手动 Xcode 操作
 #
 # 工程配置:
-# - iOS 14.0+ (SwiftUI App 生命周期 @main 要求)
+# - iOS 15.0+ (SwiftUI App 生命周期 @main 要求; Xcode 27 最低支持 15.0)
 # - Swift 5.9
 # - 依赖 shared framework (Kotlin Multiplatform 产出)
 
@@ -19,7 +19,7 @@ name: iosApp
 options:
   bundleIdPrefix: shutiao.reader
   deploymentTarget:
-    iOS: "14.0"
+    iOS: "15.0"
   developmentLanguage: zh-Hans
   # iOS 显示名的本地化在 InfoPlist.strings 里 (CFBundleDisplayName), 不在 Info.plist:
   # 每个 <lang>.lproj/InfoPlist.strings 一份, 系统按当前语言挑。本工程已备
@@ -39,7 +39,7 @@ targets:
   iosApp:
     type: application
     platform: iOS
-    deploymentTarget: "14.0"
+    deploymentTarget: "15.0"
     sources:
       - path: .
         excludes:
@@ -385,7 +385,7 @@ targets:
   ShareExtension:
     type: app-extension
     platform: iOS
-    deploymentTarget: "14.0"
+    deploymentTarget: "15.0"
     sources:
       - path: ShareExtension
         excludes:
