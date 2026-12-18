@@ -46,6 +46,7 @@ import io.legado.app.ui.association.DeepLinkImportHost
 import io.legado.app.ui.about.notifyAppCrash
 import io.legado.app.ui.about.preferenceUpVersionStore
 import io.legado.app.ui.about.upVersion
+import io.legado.app.ui.compose.platform.IosVolumeKeyInputHost
 import io.legado.app.ui.compose.platform.LocalAppConfigProvider
 import io.legado.app.ui.compose.platform.LocalEventBusProvider
 import io.legado.app.ui.compose.platform.LocalThemeStoreProvider
@@ -161,6 +162,9 @@ fun MainViewController(): UIViewController {
                             navigator = navigator,
                             screenModelStore = screenModelStore,
                         )
+                        // iOS 硬件音量键输入宿主 (同根唯一一份, 仅在当前可交互且快捷键栈存在
+                        // 启用中的音量快捷键时接管, 退出条件即释放恢复系统音量)
+                        IosVolumeKeyInputHost()
                         // 启动期维护 (下沉件 StartupMaintenanceShared, 与 Android/桌面同一份):
                         // 默认数据补齐 + 缓存清理 + WebDav 进度同步。必须排在下方"升级更新日志"之前
                         // —— 维护的"这一版要不要补默认数据"与弹窗"这一版要不要展示"读的是**同一份

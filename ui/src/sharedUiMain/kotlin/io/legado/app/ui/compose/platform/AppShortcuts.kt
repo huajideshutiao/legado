@@ -3,6 +3,7 @@ package io.legado.app.ui.compose.platform
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.input.key.Key
@@ -96,8 +97,13 @@ private class ShortcutEntry(
     val onKeyUp: ((AppShortcut) -> Unit)? = null,
 )
 
-/** 快捷键注册栈, 按注册顺序存放, 分发时栈顶 (最后注册的页面) 优先, 语义对齐 AppBackHandler。 */
-private val shortcutStack = mutableListOf<ShortcutEntry>()
+/**
+ * 快捷键注册栈, 按注册顺序存放, 分发时栈顶 (最后注册的页面) 优先, 语义对齐 AppBackHandler。
+ *
+ * Compose 快照列表: iOS 根宿主用 snapshotFlow 观察其中是否存在启用的音量快捷键,
+ * 注册/注销与遍历优先语义保持不变。
+ */
+private val shortcutStack = mutableStateListOf<ShortcutEntry>()
 
 /**
  * 按住态判定窗口 (ms): 键在 [pressedSince] 中且距上次 KeyDown 未超过本窗口 = 该键仍按住,
@@ -233,6 +239,10 @@ fun dispatchShortcut(event: KeyEvent, preemptive: Boolean): Boolean {
         dispatching = false
     }
 }
+
+/** 当前快捷键栈中存在启用中的音量键快捷键 (含自定义映射到音量键的项); iOS 根宿主据此接管系统音量键。 */
+internal fun hasEnabledVolumeShortcut(): Boolean =
+    firstEnabledEntry { it.key == Key.VolumeUp || it.key == Key.VolumeDown } != null
 
 /** 栈顶第一个 enabled 且 shortcuts 命中 predicate 的注册项 (栈顶优先, 语义对齐 [dispatchShortcut]) */
 private fun firstEnabledEntry(predicate: (AppShortcut) -> Boolean): ShortcutEntry? {

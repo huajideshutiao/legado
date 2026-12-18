@@ -96,6 +96,10 @@ kotlin {
                     create("sceneorientation") {
                         defFile(file("src/cinterop/sceneorientation.def"))
                     }
+                    // 私有音量键开关 (BOOL setter) 的 Objective-C 桥, 见 src/cinterop/volumebuttons.def
+                    create("volumebuttons") {
+                        defFile(file("src/cinterop/volumebuttons.def"))
+                    }
                 }
             }
         }
@@ -252,10 +256,12 @@ kotlin {
                     implementation(libs.ktor.client.darwin)
                     implementation(libs.coil3.network.ktor3)
                 }
-                // 非 mac: sceneorientation cinterop (需本机 Apple SDK) 无法生成, 方向请求
-                // 由 iosWindowsCheckMain 源根的同签名 stub 顶替 (与 :data 的 KVO 观察器同款处理)。
+                // 非 mac: sceneorientation/volumebuttons cinterop (需本机 Apple SDK) 无法生成,
+                // 方向请求与 iOS 音量键输入宿主由 iosWindowsCheckMain 源根的同签名 stub 顶替
+                // (与 :data 的 KVO 观察器同款处理)。
                 if (!isMacHost) {
                     kotlin.exclude("io/legado/app/ui/IosSceneOrientation.kt")
+                    kotlin.exclude("io/legado/app/ui/compose/platform/IosVolumeKeyInputHost.kt")
                     kotlin.srcDir("src/iosWindowsCheckMain/kotlin")
                 }
             }

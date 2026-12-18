@@ -1,0 +1,21 @@
+package = io.legado.app.platform.volumebuttons
+language = Objective-C
+---
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <objc/message.h>
+
+// 私有音量键开关桥 (本项目无 App Store 上架约束, 见 iosApp/README.md):
+// 请求 UIApplication 截获硬件音量键事件 (setWantsVolumeButtonEvents:), enabled=NO 时释放。
+// 先 respondsToSelector 验证私有能力存在, 缺失返回 NO, 由调用方经 AppLog 如实记录, 不加回退路径。
+// 私有 setter 的参数类型为 BOOL, 必须按匹配签名经 objc_msgSend 调用 (performSelector 只能传对象);
+// 目标 iOS 版本的可用性与音量/HUD 表现未在本仓库实测。
+static inline BOOL lg_set_wants_volume_button_events(
+    UIApplication * _Nonnull application,
+    BOOL enabled
+) {
+    SEL selector = NSSelectorFromString(@"setWantsVolumeButtonEvents:");
+    if (![application respondsToSelector:selector]) return NO;
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(application, selector, enabled);
+    return YES;
+}
