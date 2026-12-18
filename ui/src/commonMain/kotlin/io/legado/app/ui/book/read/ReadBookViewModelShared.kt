@@ -218,6 +218,13 @@ internal class LocalFileCheckGate {
     }
 }
 
+/**
+ * 进度条行为是否为按页模式（`progressBarBehavior == "page"`，其余值按章节模式处理）。
+ * 菜单滑条取值与松手跳转共用同一判断。
+ */
+internal fun isProgressBarPageBehavior(): Boolean =
+    PreferenceProviders.get().getString(PreferKey.progressBarBehavior, "page") == "page"
+
 class ReadBookViewModelShared(
     private val readBook: ReadBookShared,
     private val scope: CoroutineScope,
@@ -920,6 +927,8 @@ class ReadBookViewModelShared(
         readBook.updateDurChapterPosByReadAloud(pos)
         syncPageFlows()
         if (isScrollPageAnim) resetScrollOffset()
+        // 对照原版 TTS_PROGRESS → upContent → upSeekBarProgress: 朗读推进时刷新菜单进度条
+        ReadBookEvents.postSeekBarChange()
     }
 
     // endregion

@@ -552,7 +552,7 @@ private class DesktopReadMenuState(
     fun startAloudPageWatch() {
         aloudPageWatchJob?.cancel()
         aloudPageWatchJob = autoPageScope.launch {
-            ReadBookEvents.seekBarChange.collect { aloudPageChanged = true }
+            ReadBookEvents.pageChanged.collect { aloudPageChanged = true }
         }
     }
 
@@ -711,21 +711,5 @@ private class DesktopReadMenuState(
         titleBarAdditionVisible = runCatching {
             PreferenceProviders.get().getBoolean(PreferKey.showReadTitleAddition, true)
         }.getOrDefault(true)
-    }
-
-    override fun upSeekBar() {
-        val pageBehavior = PreferenceProviders.get()
-            .getString(PreferKey.progressBarBehavior, "page") == "page"
-        seekMax = if (pageBehavior) {
-            (screenModel.viewModel.curTextChapter.value?.pageSize?.minus(1) ?: -1)
-                .coerceAtLeast(0)
-        } else {
-            (screenModel.viewModel.simulatedChapterSize - 1).coerceAtLeast(0)
-        }
-        seekValue = if (pageBehavior) {
-            screenModel.viewModel.durPageIndex.value
-        } else {
-            screenModel.viewModel.durChapterIndex.value
-        }
     }
 }

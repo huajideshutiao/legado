@@ -434,13 +434,13 @@ private class AndroidReaderMenuState(
 
     /**
      * 起/重起页面变化订阅 → aloudPageChanged (对照原版 ReadBook.CallBack.pageChanged;
-     * 经 ReadBookEvents.seekBarChange 桥接: onPageChanged/onChapterChanged 均触发)。
+     * 经 ReadBookEvents.pageChanged 桥接: onPageChanged/onChapterChanged/onBookContentChanged 触发)。
      * 幂等: 先取消旧 job; 仍挂 lifecycleScope 作 Activity 销毁兜底。
      */
     fun startPageChangedWatch() {
         pageChangedJob?.cancel()
         pageChangedJob = activity.lifecycleScope.launch {
-            ReadBookEvents.seekBarChange.collect { aloudPageChanged = true }
+            ReadBookEvents.pageChanged.collect { aloudPageChanged = true }
         }
     }
 
@@ -605,21 +605,6 @@ private class AndroidReaderMenuState(
     override fun upMenuView() {
         super.upMenuView()
         titleBarAdditionVisible = AppConfig.showReadTitleBarAddition
-    }
-
-    // 进度条刷新 (对照原版 seekBarChange → readMenu.upSeekBar)
-    override fun upSeekBar() {
-        seekMax = if (AppConfig.progressBarBehavior == "page") {
-            (screenModel.viewModel.curTextChapter.value?.pageSize?.minus(1) ?: -1)
-                .coerceAtLeast(0)
-        } else {
-            (screenModel.viewModel.simulatedChapterSize - 1).coerceAtLeast(0)
-        }
-        seekValue = if (AppConfig.progressBarBehavior == "page") {
-            screenModel.viewModel.durPageIndex.value
-        } else {
-            screenModel.viewModel.durChapterIndex.value
-        }
     }
 
     // 翻页动画选择器已删除: 原版该选择器回调忽略索引 (selector { _, _ -> success() }),

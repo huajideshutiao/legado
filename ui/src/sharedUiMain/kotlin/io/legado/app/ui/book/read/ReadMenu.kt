@@ -186,15 +186,14 @@ class TopMenuState {
 /**
  * ReadMenu 状态接口：暴露 shared Composable 所需的状态属性 + 动作回调。
  *
- * app 端 [ReadMenu] 类实现此接口，保留 Android 专属逻辑（lifecycleScope / alert /
- * Intent / AppConfig / ReadBookConfig / ThemeConfig / ReadBook / AppWebDav 等深度依赖）。
- * shared 端 [ReadMenuOverlay] 等 Composable 仅依赖本接口，达成 KMP 解耦。
+ * 四端共用实现是 [BaseReadMenuState]（Android/桌面/iOS/鸿蒙的菜单状态均继承它），
+ * 平台专属逻辑由各端子类覆盖；shared 端 [ReadMenuOverlay] 等 Composable 仅依赖本接口，达成 KMP 解耦。
  *
  * # 设计说明
  *
- * - 所有 `val` 属性均为只读视图（app 端用 `mutableStateOf` + `private set` 实现）
- * - `fun` 为动作回调，由 app 端 [ReadMenu] 内部桥接到 [ReadBookActivity]（如
- *   `clickSearch()` → `runMenuOut { callBack.openSearchActivity(null) }`）
+ * - 接口以只读 `val` 暴露状态，[BaseReadMenuState] 用 `mutableStateOf` / `MutableTransitionState` 等持有可变状态，
+ *   写入口由 `protected set` 或方法约束
+ * - `fun` 为动作回调，由 [BaseReadMenuState] 统一实现，平台差异由子类覆盖对应方法
  * - `openBookInfoActivity` / `supportFinishAfterTransition` / `onTopMenuAction` 三个
  *   方法原本是 Composable 直接访问 `state.activity.xxx`，下沉后改为接口方法桥接
  */
@@ -253,7 +252,6 @@ interface ReadMenuState {
     fun onTopMenuAction(action: ReadMenuAction)
 
     // ---- 底栏动作回调 ----
-    fun onSeekDragStart()
     fun onSeekStop(progress: Int)
     fun clickSearch()
     fun clickAutoPage()
@@ -272,28 +270,20 @@ interface ReadMenuState {
 
     // region ReadBookEvents 订阅回调 (对照 app 端 readMenu.reset/upSeekBar + upMenuView)
 
-    /** 重建菜单/顶栏 (对照 app 端 actionBarChange → `readMenu.reset()`)。待平台 actual 覆盖。 */
-    fun reset() {
-        // 待实现：平台 actual 重建菜单视图
-    }
+    /** 重建菜单/顶栏 (对照 app 端 actionBarChange → `readMenu.reset()`)。 */
+    fun reset()
 
-    /** 更新进度条 (对照 app 端 seekBarChange → `readMenu.upSeekBar()`)。待平台 actual 覆盖。 */
-    fun upSeekBar() {
-        // 待实现：平台 actual 刷新进度条 seekMax/seekValue
-    }
+    /** 更新进度条 (对照 app 端 seekBarChange → `readMenu.upSeekBar()`)。 */
+    fun upSeekBar()
 
-    /** 刷新菜单数据 (对照 app 端 menuRefresh → `upMenuView()`)。待平台 actual 覆盖。 */
-    fun refresh() {
-        // 待实现：平台 actual 刷新顶栏/底栏展示数据
-    }
+    /** 刷新菜单数据 (对照 app 端 menuRefresh → `upMenuView()`)。 */
+    fun refresh()
 
     /**
      * 同步日/夜模式 (对照 app 端 RECREATE → Activity 重启后重读 `AppConfig.isNightTheme`)。
      * 菜单其余状态与主题无关，故 RECREATE 只需本方法，不必整套 [reset]。
      */
-    fun upNightTheme() {
-        // 待实现：平台 actual 重读日/夜模式
-    }
+    fun upNightTheme()
     // endregion
 }
 
@@ -600,8 +590,6 @@ open class BaseReadMenuState(
         }
     }
 
-    override fun onSeekDragStart() = Unit
-
     override fun onSeekStop(progress: Int) {
         // page 直接跳页 / chapter 首次拖动弹确认 (确认框由 ReaderRoute 渲染 ChapterJumpConfirm,
         // 确认标志/进度快照在 ReaderScreenModel.onSeekStop 内, 对照原版 onStopTrackingTouch)
@@ -732,6 +720,7 @@ open class BaseReadMenuState(
         chapterUrlVisible = !chapterUrl.isNullOrEmpty() && book?.isLocal == false
         prevEnabled = screenModel.viewModel.canMoveToPrevChapter()
         nextEnabled = screenModel.viewModel.canMoveToNextChapter()
+        upSeekBar()
     }
 
     override fun refresh() {
@@ -742,8 +731,14 @@ open class BaseReadMenuState(
     }
 
     override fun upSeekBar() {
-        seekMax = (screenModel.viewModel.simulatedChapterSize - 1).coerceAtLeast(0)
-        seekValue = screenModel.viewModel.durChapterIndex.value
+        val viewModel = screenModel.viewModel
+        if (isProgressBarPageBehavior()) {
+            seekMax = (viewModel.curTextChapter.value?.pageSize?.minus(1) ?: -1).coerceAtLeast(0)
+            seekValue = viewModel.durPageIndex.value
+        } else {
+            seekMax = (viewModel.simulatedChapterSize - 1).coerceAtLeast(0)
+            seekValue = viewModel.durChapterIndex.value
+        }
     }
 
     override fun reset() {
@@ -1272,18 +1267,10 @@ private fun ReadMenuBottom(state: ReadMenuState) {
 @Composable
 private fun ReadSeekBar(state: ReadMenuState, modifier: Modifier = Modifier) {
     // 拖动中位置由滑条自己持有, 抬手才跳转(原 SeekBarChangeListener 语义)
-    var dragging by remember { mutableStateOf(false) }
     AppSlider(
         value = state.seekValue,
         max = state.seekMax,
-        onValueChange = {
-            if (!dragging) {
-                dragging = true
-                state.onSeekDragStart()
-            }
-        },
         onValueChangeFinished = {
-            dragging = false
             state.onSeekStop(it)
         },
         modifier = modifier,

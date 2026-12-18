@@ -251,7 +251,6 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     val updateToVariant by stringPref(PreferKey.updateToVariant, "official_version")
     val streamReadAloudAudio by boolPref(PreferKey.streamReadAloudAudio, false)
     val doublePageHorizontal by stringPref(PreferKey.doublePageHorizontal)
-    val progressBarBehavior by stringPref(PreferKey.progressBarBehavior, "page")
     var prevKeys by stringPref(PreferKey.prevKeys)
     var nextKeys by stringPref(PreferKey.nextKeys)
     val keepLight by stringPref(PreferKey.keepLight)

@@ -433,6 +433,7 @@ open class ReadBookShared : CoroutineScope {
         callback?.upContent {
             success?.invoke()
         }
+        callback?.onPageChanged()
         syncReadAloudOnPageChanged()
     }
 

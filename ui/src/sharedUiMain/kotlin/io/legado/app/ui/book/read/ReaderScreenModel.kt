@@ -459,15 +459,20 @@ class ReaderScreenModel(
 
             override fun onChapterChanged(index: Int) {
                 ReadBookEvents.postSeekBarChange()
+                ReadBookEvents.postPageChanged()
                 ReadBookEvents.postMenuRefresh()
             }
 
-            override fun onPageChanged() = ReadBookEvents.postSeekBarChange()
+            override fun onPageChanged() {
+                ReadBookEvents.postSeekBarChange()
+                ReadBookEvents.postPageChanged()
+            }
 
             override fun onChapterListChanged(chapterList: List<BookChapter>) = ReadBookEvents.postMenuRefresh()
 
             override fun onBookContentChanged() {
                 ReadBookEvents.postSeekBarChange()
+                ReadBookEvents.postPageChanged()
                 ReadBookEvents.postMenuRefresh()
             }
         }
@@ -1587,15 +1592,13 @@ class ReaderScreenModel(
      *   平台 `ReadMenuState.onSeekStop(progress)` 调用本方法。
      */
     fun onSeekStop(progress: Int) {
-        val behavior = PreferenceProviders.get()
-            .getString(PreferKey.progressBarBehavior, "page")
-        when (behavior) {
+        if (isProgressBarPageBehavior()) {
             // 对照原版 onStopTrackingTouch "page" 分支: 直接按页跳转 (原版 page 分支不存快照)
-            "page" -> viewModel.skipToPage(progress)
-
+            viewModel.skipToPage(progress)
+        } else {
             // 对照原版 "chapter" 分支: 首次拖动弹"章节跳转确认", 取消/关闭恢复原进度;
             // 确认后走原版 skipToChapter 语义: 先存跳转前进度快照再跳章 (返回键可恢复)
-            else -> if (confirmSkipToChapter) {
+            if (confirmSkipToChapter) {
                 skipToChapter(progress)
             } else {
                 postDialogEvent(ReaderDialogEvent.ChapterJumpConfirm(progress))

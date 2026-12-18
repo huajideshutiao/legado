@@ -37,9 +37,13 @@ object ReadBookEvents {
     private val _actionBarChange = eventFlow<Unit>()
     val actionBarChange: SharedFlow<Unit> get() = _actionBarChange
 
-    /** 进度条行为变更（原 EventBus.UP_SEEK_BAR → readMenu.upSeekBar()） */
+    /** 菜单进度条刷新（进度条行为变更、翻页/切章/正文更新、TTS 推进均触发 → readMenu.upSeekBar()） */
     private val _seekBarChange = eventFlow<Unit>()
     val seekBarChange: SharedFlow<Unit> get() = _seekBarChange
+
+    /** 页面变化标记（翻页/切章/正文更新；对照原版 ReadBook.CallBack.pageChanged → ReadBookActivity.pageChanged） */
+    private val _pageChanged = eventFlow<Unit>()
+    val pageChanged: SharedFlow<Unit> get() = _pageChanged
 
     /** 屏幕超时设置变更（原 PreferKey.keepLight 事件） */
     private val _keepLightChange = eventFlow<Unit>()
@@ -129,6 +133,10 @@ object ReadBookEvents {
 
     fun postSeekBarChange() {
         _seekBarChange.tryEmit(Unit)
+    }
+
+    fun postPageChanged() {
+        _pageChanged.tryEmit(Unit)
     }
 
     fun postKeepLightChange() {
