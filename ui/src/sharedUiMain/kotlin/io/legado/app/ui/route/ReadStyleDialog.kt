@@ -46,7 +46,6 @@ import io.legado.app.help.toast.Toasters
 import io.legado.app.model.resolveBakedReadingBgSource
 import io.legado.app.ui.book.read.ReadBookEvents
 import io.legado.app.ui.book.read.ReadConfigChange
-import io.legado.app.ui.book.read.config.ChineseConverterSelectorDialog
 import io.legado.app.ui.book.read.config.FontItem
 import io.legado.app.ui.book.read.config.FontSelectDialog
 import io.legado.app.ui.book.read.config.ReadStyleActions
@@ -127,7 +126,6 @@ private fun ReadStyleContent(
 ) {
     val readBookConfig = ReadBookConfigProviders.get()
     var showFontSelect by remember { mutableStateOf(false) }
-    var showChineseConverter by remember { mutableStateOf(false) }
     val colors = AppTheme.colors
     val scope = rememberCoroutineScope()
     // 组合期捕获，供事件回调内写 fontFolder（CompositionLocal 只能在组合期读取）
@@ -158,11 +156,8 @@ private fun ReadStyleContent(
                 set(value) {
                     readBookConfig.textBold = value
                 }
-            override var chineseType: Int
+            override val chineseType: Int
                 get() = AppConfigProviders.get().chineseConverterType
-                set(value) {
-                    AppConfigProviders.get().chineseConverterType = value
-                }
             override var pageAnim: Int
                 get() = readBookConfig.pageAnim
                 set(value) {
@@ -217,10 +212,6 @@ private fun ReadStyleContent(
     val actions = object : ReadStyleActions {
         override fun showFontSelect() {
             showFontSelect = true
-        }
-
-        override fun showChineseConverter() {
-            showChineseConverter = true
         }
 
         override fun showLayoutConfig() {
@@ -336,17 +327,6 @@ private fun ReadStyleContent(
                     )
                 }
             },
-        )
-    }
-
-    // 简繁转换选择器 (自包含: 内部写 AppConfigProviders)
-    if (showChineseConverter) {
-        ChineseConverterSelectorDialog(
-            currentType = AppConfigProviders.get().chineseConverterType,
-            onChanged = {
-                actions.onPostConfig(listOf(ReadConfigChange.LOAD_CONTENT))
-            },
-            onDismiss = { showChineseConverter = false },
         )
     }
 }

@@ -81,7 +81,7 @@ interface ReadStyleController {
     var textBold: Int
 
     /** 简繁转换类型 0:不转 1:简体 2:繁体（对应 `AppConfig.chineseConverterType`） */
-    var chineseType: Int
+    val chineseType: Int
 
     /** 翻页动画 [PageAnim.Anim]（对应 `ReadBook.pageAnim()`） */
     var pageAnim: Int
@@ -121,24 +121,21 @@ interface ReadStyleController {
 }
 
 /**
- * 阅读样式配置动作回调：把 app 端 Android 专属操作（字体选择 / 简繁转换 /
+ * 阅读样式配置动作回调：把 app 端 Android 专属操作（字体选择 /
  * 边距配置 / 提示信息配置 / 背景文字配置 / 翻页动画切换）抽象为接口。
  *
  * app 端原实现：
  * - `FontSelectDialog` 字体选择
- * - 简繁转换（对照原版 `ChineseUtils.showConverterSelector`，依赖 ChineseUtils 动态加载）
  * - `PaddingConfigDialog` + `TipConfigDialog` 边距/提示信息配置（合并下沉 shared `ReadLayoutConfigScreen`）
  * - `BgTextConfigDialog` 背景文字配置（已下沉 shared `BgTextConfigScreen`）
  * - `callBack.upPageAnim()` + `ReadBook.loadContent(false)` 翻页动画切换
  *
- * shared/commonMain 无 FontSelectDialog / ChineseUtils，由 wrapper 实现。
+ * 简繁转换选择器已下沉 shared（[ChineseConverterSelectorDialog]），由 Screen 直接承载，不经本接口。
+ * shared/commonMain 无 FontSelectDialog，由 wrapper 实现。
  */
 interface ReadStyleActions {
     /** 弹字体选择对话框（对应 `showDialogFragment<FontSelectDialog>()`） */
     fun showFontSelect()
-
-    /** 弹简繁转换选择器（对照原版 `ChineseUtils.showConverterSelector`） */
-    fun showChineseConverter()
 
     /** 弹版面设置（边距+提示信息合并；对应原 `callBack.showPaddingConfig()` / `TipConfigDialog().show`） */
     fun showLayoutConfig()
@@ -187,7 +184,8 @@ interface ReadStyleActions {
  * `stringArrayResource(Res.array.indent)` 取 entries，无需 callback 桥接。
  *
  * # 简繁 / 字体 / 边距 / 信息 / showBgTextConfig
- * 通过 [actions] 桥接到各平台实现（ChineseUtils / FontSelectDialog 等 Android 专属）。
+ * 简繁选择器已下沉 shared（[ChineseConverterSelectorDialog]），由 Screen 直接承载；
+ * 字体选择、版面设置、背景文字配置仍通过 [actions] 桥接（FontSelectDialog 等 Android 专属）。
  *
  * # 样式列表预览
  * 原实现用 `bg.curBgDrawable(100, 150).toBitmap().asImageBitmap()` 渲染背景预览，
@@ -259,6 +257,7 @@ fun ReadStyleScreen(
     var indentLevel by remember(refresh) { mutableIntStateOf(controller.paragraphIndent.length) }
     var showTextBoldSelector by remember { mutableStateOf(false) }
     var showTextIndentSelector by remember { mutableStateOf(false) }
+    var showChineseConverter by remember { mutableStateOf(false) }
 
     val indentLabel = stringResource(Res.string.text_indent_level, indentLevel)
 
@@ -320,7 +319,7 @@ fun ReadStyleScreen(
                 activeRange = mapOf(1 to (0 to 1), 2 to (2 to 3))[chineseType],
                 textColor = colors.secondaryText,
             ) {
-                actions.showChineseConverter()
+                showChineseConverter = true
             }
             Spacer(Modifier.weight(1f))
             StrokeTextChip(informationStr, textColor = colors.secondaryText) {
@@ -496,6 +495,19 @@ fun ReadStyleScreen(
                     listOf(ReadConfigChange.CHAPTER_STYLE, ReadConfigChange.LOAD_CONTENT)
                 )
             },
+        )
+    }
+
+    // 简繁转换选择器收在本层: 选择后同步 chineseType, 按钮高亮立即变化
+    // (对齐原版 ChineseConverter 的 upUi(it); 选择器内部写 AppConfigProviders)
+    if (showChineseConverter) {
+        ChineseConverterSelectorDialog(
+            currentType = chineseType,
+            onChanged = { type ->
+                chineseType = type
+                actions.onPostConfig(listOf(ReadConfigChange.LOAD_CONTENT))
+            },
+            onDismiss = { showChineseConverter = false },
         )
     }
 }
