@@ -102,11 +102,16 @@ private fun decodeCenterCropTo(srcPath: String, aspect: Float, maxW: Int, maxH: 
 }
 
 /** WEBP q80 编码写盘; 该函数回收传入位图, 调用方不得再用。 */
-@Suppress("DEPRECATION") // Bitmap.CompressFormat.WEBP: 无损/有损分档要 API 30, 这里保持全版本可用
 private fun writeWebp(bitmap: android.graphics.Bitmap, destPath: String): Boolean {
+    val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Bitmap.CompressFormat.WEBP_LOSSY
+    } else {
+        @Suppress("DEPRECATION")
+        Bitmap.CompressFormat.WEBP
+    }
     val encoded: ByteArray? = try {
         java.io.ByteArrayOutputStream().use { out ->
-            if (bitmap.compress(Bitmap.CompressFormat.WEBP, 80, out)) out.toByteArray() else null
+            if (bitmap.compress(format, 80, out)) out.toByteArray() else null
         }
     } finally {
         bitmap.recycle()
@@ -141,7 +146,6 @@ internal actual fun decodeWallpaper(
     blurred.asImageBitmap()
 }.getOrNull()
 
-@Suppress("DEPRECATION") // Bitmap.CompressFormat.WEBP: 无损/有损分档要 API 30, 这里保持全版本可用
 internal actual fun bakeBlurredImageFile(
     srcPath: String,
     destPath: String,

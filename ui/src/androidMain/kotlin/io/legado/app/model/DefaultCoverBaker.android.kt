@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.os.Build
 import androidx.core.graphics.createBitmap
 import java.io.ByteArrayOutputStream
 
@@ -24,8 +25,13 @@ internal actual fun bakeDefaultCoverBytes(
     }
     try {
         val out = ByteArrayOutputStream()
-        @Suppress("DEPRECATION")
-        baked.compress(Bitmap.CompressFormat.WEBP, 85, out)
+        val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
+        baked.compress(format, 85, out)
         out.toByteArray()
     } finally {
         if (baked !== src) baked.recycle()

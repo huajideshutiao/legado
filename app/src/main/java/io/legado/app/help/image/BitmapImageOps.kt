@@ -46,7 +46,8 @@ object BitmapImageOps : ImageOps {
             "png" -> Bitmap.CompressFormat.PNG
             "jpg", "jpeg" -> Bitmap.CompressFormat.JPEG
             "webp" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Bitmap.CompressFormat.WEBP_LOSSY
+                if (quality == 100) Bitmap.CompressFormat.WEBP_LOSSLESS
+                else Bitmap.CompressFormat.WEBP_LOSSY
             } else {
                 @Suppress("DEPRECATION")
                 Bitmap.CompressFormat.WEBP

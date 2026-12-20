@@ -192,7 +192,13 @@ actual fun compressBitmap(bitmap: Any?, format: String, quality: Int, destPath: 
     val compressFormat = when (format.uppercase()) {
         "PNG" -> Bitmap.CompressFormat.PNG
         "JPEG" -> Bitmap.CompressFormat.JPEG
-        "WEBP" -> Bitmap.CompressFormat.WEBP
+        "WEBP" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (quality == 100) Bitmap.CompressFormat.WEBP_LOSSLESS
+            else Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
         else -> Bitmap.CompressFormat.JPEG
     }
     return runCatching {
