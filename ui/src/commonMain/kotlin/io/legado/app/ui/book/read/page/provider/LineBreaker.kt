@@ -57,6 +57,7 @@ class LineBreaker(
     width: Int,
     letterSpacingPx: Float,
     cnCharWidth: Float = 0f,
+    noBreak: BooleanArray? = null,
 ) {
     private companion object {
         /** 禁行首标点（后置标点）；`/` `／` 为 clreq 6.1.1 basic 档的分隔号。 */
@@ -118,7 +119,7 @@ class LineBreaker(
         if (size > 0) {
             // 字距余量算进可用宽：逐字宽度已含 letterSpacing，行末那一份不占版面
             val widthLimit = width + letterSpacingPx
-            val breakBefore = buildBreakFlags(opportunities)
+            val breakBefore = buildBreakFlags(opportunities, noBreak)
             val indent = indentSize.coerceIn(0, size)
             val tailHalf = if (cnCharWidth > 0f) cnCharWidth / 2f else 0f
 
@@ -189,12 +190,19 @@ class LineBreaker(
      *
      * `flags[0]` 恒 false（在首簇之前断行无意义），`flags[size]` 不参与回退扫描。
      */
-    private fun buildBreakFlags(opportunities: IntArray?): BooleanArray {
+    private fun buildBreakFlags(
+        opportunities: IntArray?,
+        noBreak: BooleanArray?,
+    ): BooleanArray {
         val size = words.size
         val flags = BooleanArray(size + 1)
         var op = 0
         var offset = words[0].length
         for (cluster in 1 until size) {
+            if (noBreak?.get(cluster) == true) {
+                offset += words[cluster].length
+                continue
+            }
             val zhAllows = !isPostPanc(words[cluster]) && !isPrePanc(words[cluster - 1])
             flags[cluster] = if (opportunities == null) {
                 zhAllows

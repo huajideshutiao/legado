@@ -19,4 +19,6 @@ data class TextColumn(
 
     override var textLine: TextLine = emptyTextLine
 
+    var style: InlineStyle? = null
+
 }

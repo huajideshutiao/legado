@@ -12,10 +12,14 @@ import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.exception.RegexTimeoutException
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.runBlockingInScope
+import io.legado.app.utils.INLINE_END
+import io.legado.app.utils.INLINE_START
 import io.legado.app.utils.RegexReplacers
 import io.legado.app.utils.RuleMatchSpans
 import io.legado.app.utils.RuleRegexes
 import io.legado.app.utils.escapeRegex
+import io.legado.app.utils.forEachInlineSpan
+import io.legado.app.utils.stripInlineAnnotations
 import kotlinx.coroutines.CancellationException
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.EmptyCoroutineContext
@@ -189,6 +193,57 @@ class ContentProcessorShared(
                 val maxHeadLength = (prefixEnd + (chapter.title.length + book.name.length) * 2 + 128)
                     .coerceAtMost(mContent.length)
                 val headContent = if (mContent.length > maxHeadLength) mContent.substring(0, maxHeadLength) else mContent
+                val headPlain: String
+                val plainToRawEnd: IntArray?
+                val openStyleHeaderStarts: IntArray?
+                val openStyleHeaderEnds: IntArray?
+                if (headContent.indexOf(INLINE_START) != -1) {
+                    val plain = StringBuilder(headContent.length)
+                    val rawEnds = IntArray(headContent.length + 1)
+                    val headerStarts = IntArray(headContent.length + 1) { -1 }
+                    val headerEnds = IntArray(headContent.length + 1) { -1 }
+                    var plainLength = 0
+                    var activeStyleHeaderStart = -1
+                    var activeStyleHeaderEnd = -1
+                    forEachInlineSpan(
+                        text = headContent,
+                        onText = { start, end ->
+                            for (i in start until end) {
+                                plain.append(headContent[i])
+                                plainLength++
+                                rawEnds[plainLength] = i + 1
+                                headerStarts[plainLength] = activeStyleHeaderStart
+                                headerEnds[plainLength] = activeStyleHeaderEnd
+                            }
+                        },
+                        onRuby = { baseStart, baseEnd, _, rubyEnd ->
+                            for (i in baseStart until baseEnd) {
+                                plain.append(headContent[i])
+                                plainLength++
+                                rawEnds[plainLength] = if (i + 1 == baseEnd) rubyEnd + 1 else i + 1
+                                headerStarts[plainLength] = activeStyleHeaderStart
+                                headerEnds[plainLength] = activeStyleHeaderEnd
+                            }
+                        },
+                        onStyleStart = { attrStart, attrEnd ->
+                            activeStyleHeaderStart = attrStart - 2
+                            activeStyleHeaderEnd = attrEnd + 1
+                        },
+                        onStyleEnd = { _, _ ->
+                            activeStyleHeaderStart = -1
+                            activeStyleHeaderEnd = -1
+                        },
+                    )
+                    headPlain = plain.toString()
+                    plainToRawEnd = rawEnds
+                    openStyleHeaderStarts = headerStarts
+                    openStyleHeaderEnds = headerEnds
+                } else {
+                    headPlain = headContent
+                    plainToRawEnd = null
+                    openStyleHeaderStarts = null
+                    openStyleHeaderEnds = null
+                }
 
                 // Pattern.quote(book.name) → escapeRegex (非空时才入分支，避免空分支造成回溯/死循环)
                 val namePattern = if (book.name.isNotEmpty()) "|${book.name.escapeRegex()}" else ""
@@ -203,12 +258,8 @@ class ContentProcessorShared(
                 // 严禁使用 (\\s|\\p{P})* 避免越过换行误吞后续正文段落开头的首字引号/标点符号。
                 // 前缀的空白类同样显式写全 (含 U+3000), 与尾部口径一致
                 var pattern = "^(${AppPattern.spaceClass}|\\p{P}$namePattern)*${title}[ \t\u3000\u00A0]*\r?\n?"
-                var match = findHeadMatch(pattern, headContent)
-                if (match != null) {
-                    // matcher.end() (exclusive) → match.range.last + 1
-                    mContent = mContent.substring(match.range.last + 1)
-                    sameTitleRemoved = true
-                } else if (useReplace && book.getUseReplaceRule()) {
+                var match = findHeadMatch(pattern, headPlain)
+                if (match == null && useReplace && book.getUseReplaceRule()) {
                     val displayTitle = chapter.getDisplayTitle(
                         titleReplaceRules,
                         chineseConvert = false
@@ -217,11 +268,36 @@ class ContentProcessorShared(
                         // 对照原版: 第二分支只做 Pattern.quote, 不把空白放宽成空白类
                         title = displayTitle.escapeRegex()
                         pattern = "^(${AppPattern.spaceClass}|\\p{P}$namePattern)*${title}[ \t\u3000\u00A0]*\r?\n?"
-                        match = findHeadMatch(pattern, headContent)
-                        if (match != null) {
-                            mContent = mContent.substring(match.range.last + 1)
-                            sameTitleRemoved = true
+                        match = findHeadMatch(pattern, headPlain)
+                    }
+                }
+                if (match != null) {
+                    val plainEnd = match.range.last + 1
+                    val rawEnd = if (plainToRawEnd == null) {
+                        plainEnd
+                    } else if (plainEnd > 0 && plainEnd <= headPlain.length) {
+                        consumeInlineHeadTail(mContent, plainToRawEnd[plainEnd])
+                    } else {
+                        -1
+                    }
+                    if (rawEnd >= 0) {
+                        val reopenPrefix = if (
+                            openStyleHeaderStarts != null &&
+                            openStyleHeaderEnds != null &&
+                            plainEnd in 1 until headPlain.length &&
+                            rawEnd < mContent.length &&
+                            openStyleHeaderStarts[plainEnd] >= 0 &&
+                            openStyleHeaderStarts[plainEnd] == openStyleHeaderStarts[plainEnd + 1]
+                        ) {
+                            headContent.substring(
+                                openStyleHeaderStarts[plainEnd],
+                                openStyleHeaderEnds[plainEnd],
+                            )
+                        } else {
+                            ""
                         }
+                        mContent = reopenPrefix + mContent.substring(rawEnd)
+                        sameTitleRemoved = true
                     }
                 }
             } catch (e: Exception) {
@@ -229,7 +305,11 @@ class ContentProcessorShared(
             }
             if (reSegment && book.config.reSegment) {
                 // 段落重排
-                mContent = ContentHelp.reSegment(mContent, chapter.title)
+                mContent = if (mContent.indexOf(INLINE_START) != -1) {
+                    ContentHelp.reSegment(mContent.stripInlineAnnotations(), chapter.title)
+                } else {
+                    ContentHelp.reSegment(mContent, chapter.title)
+                }
             }
             if (chineseConvert) {
                 // 简繁转换
@@ -245,6 +325,8 @@ class ContentProcessorShared(
             if (useReplace && book.getUseReplaceRule()) {
                 // 替换 (正则规则前置关键字探测, 未命中直接跳过)
                 effectiveReplaceRules = arrayListOf()
+                val inlineProtected = mContent.indexOf(INLINE_START) != -1
+                var plainContent: String? = null
                 getContentReplaceRules().forEach { item ->
                     if (item.pattern.isEmpty()) {
                         return@forEach
@@ -256,12 +338,20 @@ class ContentProcessorShared(
                     }
 
                     // 前置短路探测: 只对纯字面量正则生效, 省下病态正则的超时熔断
-                    if (FastReplaceRuleMatcher.shouldSkip(mContent, item)) {
+                    if (!inlineProtected && FastReplaceRuleMatcher.shouldSkip(mContent, item)) {
                         return@forEach
                     }
 
                     try {
-                        val tmp = if (item.isRegex) {
+                        val tmp = if (inlineProtected) {
+                            val plain = plainContent
+                                ?: mContent.stripInlineAnnotations().also { plainContent = it }
+                            if (FastReplaceRuleMatcher.shouldSkip(plain, item)) {
+                                mContent
+                            } else {
+                                replaceRuleInInlineContent(mContent, plain, item)
+                            }
+                        } else if (item.isRegex) {
                             // CharSequence.replace(regex, replacement, timeout) → RegexReplacers.get().replace
                             // (替换串可带 @js: 前缀, 由该层求值; 匹配本体在 native 端已换 ICU 引擎)
                             RegexReplacers.get().replace(
@@ -279,6 +369,7 @@ class ContentProcessorShared(
                         if (mContent != tmp) {
                             effectiveReplaceRules.add(item)
                             mContent = tmp
+                            plainContent = null
                         }
                     } catch (e: RegexTimeoutException) {
                         item.isEnabled = false
@@ -333,6 +424,118 @@ class ContentProcessorShared(
         /** 去重标题的单次匹配上限 (毫秒), 与替换规则默认超时同口径。 */
         const val HEAD_TITLE_TIMEOUT = 3000L
     }
+}
+
+private fun applyReplaceRule(text: String, rule: ReplaceRule): String =
+    if (rule.isRegex) {
+        RegexReplacers.get().replace(
+            text,
+            rule.pattern,
+            false,
+            rule.replacement,
+            rule.getValidTimeoutMillisecond()
+        )
+    } else {
+        text.replace(rule.pattern, rule.replacement)
+    }
+
+private fun replaceRuleInInlineContent(
+    content: String,
+    plainContent: String,
+    rule: ReplaceRule,
+): String {
+    val plainReplaced = applyReplaceRule(plainContent, rule)
+    if (plainReplaced == plainContent) return content
+    val lines = content.split('\n')
+    val out = StringBuilder(content.length)
+    val totalPlain = StringBuilder(plainReplaced.length)
+    var index = 0
+    var first = true
+    while (index < lines.size) {
+        var chunk = lines[index++]
+        while (index < lines.size && !hasBalancedInlineMarkers(chunk)) {
+            chunk += "\n" + lines[index++]
+        }
+        if (!first) {
+            out.append('\n')
+            totalPlain.append('\n')
+        }
+        first = false
+        out.append(replaceRuleInInlineChunk(chunk, rule, totalPlain))
+    }
+    return if (totalPlain.toString() == plainReplaced) out.toString() else plainReplaced
+}
+
+private fun hasBalancedInlineMarkers(text: String): Boolean {
+    if (text.indexOf(INLINE_START) == -1 && text.indexOf(INLINE_END) == -1) return true
+    var depth = 0
+    for (c in text) {
+        when (c) {
+            INLINE_START -> depth++
+            INLINE_END -> {
+                depth--
+                if (depth < 0) return false
+            }
+        }
+    }
+    return depth == 0
+}
+
+private fun replaceRuleInInlineChunk(
+    line: String,
+    rule: ReplaceRule,
+    totalPlain: StringBuilder,
+): String {
+    if (line.indexOf(INLINE_START) == -1) {
+        val replaced = applyReplaceRule(line, rule)
+        totalPlain.append(replaced)
+        return replaced
+    }
+    val plainLine = line.stripInlineAnnotations()
+    val plainReplaced = applyReplaceRule(plainLine, rule)
+    if (plainReplaced == plainLine) {
+        totalPlain.append(plainLine)
+        return line
+    }
+    val out = StringBuilder(line.length)
+    val plainOut = StringBuilder(plainLine.length)
+    var cursor = 0
+    forEachInlineSpan(
+        text = line,
+        onText = { start, end ->
+            if (cursor < start) out.append(line, cursor, start)
+            val replaced = applyReplaceRule(line.substring(start, end), rule)
+            out.append(replaced)
+            plainOut.append(replaced)
+            cursor = end
+        },
+        onRuby = { baseStart, baseEnd, _, _ ->
+            if (cursor < baseStart) out.append(line, cursor, baseStart)
+            val replaced = applyReplaceRule(line.substring(baseStart, baseEnd), rule)
+            out.append(replaced)
+            plainOut.append(replaced)
+            cursor = baseEnd
+        },
+    )
+    if (cursor < line.length) out.append(line, cursor, line.length)
+    totalPlain.append(plainReplaced)
+    return if (plainOut.toString() != plainReplaced) plainReplaced else out.toString()
+}
+
+private fun consumeInlineHeadTail(content: String, rawEnd: Int): Int {
+    var end = rawEnd
+    val matchedNewline = end > 0 && (content[end - 1] == '\n' || content[end - 1] == '\r')
+    if (end < content.length && content[end] == INLINE_END) end++
+    if (matchedNewline) return end
+    while (end < content.length) {
+        when (content[end]) {
+            ' ', '\t', '\u3000', '\u00A0' -> end++
+            else -> break
+        }
+    }
+    if (end < content.length && content[end] == '\r') end++
+    if (end < content.length && content[end] == '\n') end++
+    return end
 }
 
 /**

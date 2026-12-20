@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalDensity
@@ -33,6 +34,7 @@ import io.legado.app.ui.book.read.page.entities.TextLayoutCacheHandle
 import io.legado.app.ui.book.read.page.entities.TextPage
 import io.legado.app.ui.book.read.page.entities.column.BaseColumn
 import io.legado.app.ui.book.read.page.entities.column.ImageColumn
+import io.legado.app.ui.book.read.page.entities.column.InlineStyle
 import io.legado.app.ui.book.read.page.entities.column.ReviewColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.ui.book.read.page.overlay.HighlightOverlay
@@ -232,6 +234,8 @@ internal class TextLayoutCache(
     internal val titleCharLayouts: HashMap<String, ColumnLayout>,
     internal val reviewLayouts: HashMap<String, ColumnLayout>,
     internal val rubyLayouts: HashMap<String, TextLayoutResult>,
+    private val styledLayouts: ArrayList<StyledLayoutCache>,
+    private val contrastColors: HashMap<Long, Int>,
     private val textMeasurer: TextMeasurer,
     private val style: ReaderDrawStyle,
     private val density: Density,
@@ -248,6 +252,8 @@ internal class TextLayoutCache(
         titleCharLayouts.clear()
         reviewLayouts.clear()
         rubyLayouts.clear()
+        styledLayouts.clear()
+        contrastColors.clear()
     }
 
     override fun recycle() {
@@ -255,6 +261,8 @@ internal class TextLayoutCache(
         titleCharLayouts.clear()
         reviewLayouts.clear()
         rubyLayouts.clear()
+        styledLayouts.clear()
+        contrastColors.clear()
     }
 
     /** 构建时的样式/密度快照是否与当前一致（一致才可复用） */
@@ -263,18 +271,31 @@ internal class TextLayoutCache(
 
     fun textLayout(column: TextColumn): ColumnLayout? {
         val isTitle = column.textLine.isTitle
-        val map = if (isTitle) titleCharLayouts else contentCharLayouts
-        val cached = map[column.charData]
-        if (cached != null) return cached
-        // miss 兜底: 就地重排版等异常路径按需 measure 补入, 不出现缺字
-        // （正常路径构建期已全量填充, 此处零触发）
-        return measureText(column.charData, isTitle)
+        val inline = column.style
+        if (isTitle || inline == null || !inline.bold && !inline.italic && inline.scale == 1f) {
+            val map = if (isTitle) titleCharLayouts else contentCharLayouts
+            return map[column.charData] ?: measureText(column.charData, isTitle)
+        }
+        val entry = styledCacheFor(inline, isTitle)
+        return entry.layouts[column.charData] ?: measureStyled(column.charData, inline, isTitle, entry)
+    }
+
+    internal fun prepareText(column: TextColumn): Boolean {
+        val isTitle = column.textLine.isTitle
+        val inline = column.style
+        if (isTitle || inline == null || !inline.bold && !inline.italic && inline.scale == 1f) {
+            val map = if (isTitle) titleCharLayouts else contentCharLayouts
+            if (map.containsKey(column.charData)) return false
+            measureText(column.charData, isTitle)
+            return true
+        }
+        val entry = styledCacheFor(inline, isTitle)
+        if (entry.layouts.containsKey(column.charData)) return false
+        measureStyled(column.charData, inline, isTitle, entry)
+        return true
     }
 
     internal fun measureText(charData: String, isTitle: Boolean): ColumnLayout {
-        // 用基础样式 measure (lineStyle 已含正文色): 朗读/搜索高亮色
-        // 不参与布局 (颜色不影响几何/换行), 由绘制期 drawText(color=...) 覆盖,
-        // 避免朗读逐词推进触发全页重 measure (见 drawTextColumn)
         val layout = textMeasurer.measure(
             charData,
             if (isTitle) style.titleStyle else style.contentStyle,
@@ -290,6 +311,58 @@ internal class TextLayoutCache(
             contentCharLayouts[charData] = columnLayout
         }
         return columnLayout
+    }
+
+    private fun styledCacheFor(inline: InlineStyle, isTitle: Boolean): StyledLayoutCache {
+        for (entry in styledLayouts) {
+            if (entry.isTitle == isTitle && entry.bold == inline.bold &&
+                entry.italic == inline.italic && entry.scale == inline.scale
+            ) {
+                return entry
+            }
+        }
+        val base = if (isTitle) style.titleStyle else style.contentStyle
+        val textStyle = style.styleFor(base, inline)
+        val baseline = textMeasurer.measure("水", textStyle).getLineBaseline(0)
+        val spacingHalf = with(density) {
+            textStyle.fontSize.toPx() * style.letterSpacingEm * 0.5f
+        }
+        val entry = StyledLayoutCache(
+            bold = inline.bold,
+            italic = inline.italic,
+            scale = inline.scale,
+            isTitle = isTitle,
+            baselineOffset = baseline,
+            letterSpacingHalf = spacingHalf,
+        )
+        styledLayouts.add(entry)
+        return entry
+    }
+
+    private fun measureStyled(
+        charData: String,
+        inline: InlineStyle,
+        isTitle: Boolean,
+        entry: StyledLayoutCache,
+    ): ColumnLayout {
+        val base = if (isTitle) style.titleStyle else style.contentStyle
+        val layout = textMeasurer.measure(charData, style.styleFor(base, inline))
+        val columnLayout = ColumnLayout(
+            layout = layout,
+            baselineOffset = entry.baselineOffset,
+            letterSpacingHalf = entry.letterSpacingHalf,
+        )
+        entry.layouts[charData] = columnLayout
+        return columnLayout
+    }
+
+    fun resolveContrastColor(sourceRgb: Int): Int {
+        val source = sourceRgb and 0xFFFFFF
+        val background = style.bgColor.toArgb() and 0xFFFFFF
+        val key = (source.toLong() shl 24) or background.toLong()
+        return contrastColors[key] ?: ensureContrast(source, background).also {
+            contrastColors[key] = it
+        }
     }
 
     fun reviewLayout(column: ReviewColumn): ColumnLayout? {
@@ -378,6 +451,8 @@ internal class TextLayoutCache(
                 titleCharLayouts = HashMap(),
                 reviewLayouts = HashMap(),
                 rubyLayouts = HashMap(),
+                styledLayouts = ArrayList(),
+                contrastColors = HashMap(),
                 textMeasurer = textMeasurer,
                 style = style,
                 density = density,
@@ -408,6 +483,8 @@ internal class TextLayoutCache(
                 titleCharLayouts = HashMap(),
                 reviewLayouts = HashMap(),
                 rubyLayouts = HashMap(),
+                styledLayouts = ArrayList(),
+                contrastColors = HashMap(),
                 textMeasurer = textMeasurer,
                 style = style,
                 density = density,
@@ -420,15 +497,12 @@ internal class TextLayoutCache(
             var measured = 0
             for (lineIndex in textPage.lines.indices) {
                 val textLine = textPage.lines[lineIndex]
-                val isTitle = textLine.isTitle
                 val columns = textLine.columns
                 for (columnIndex in columns.indices) {
                     val column = columns[columnIndex]
                     when (column) {
                         is TextColumn -> {
-                            val map = if (isTitle) cache.titleCharLayouts else cache.contentCharLayouts
-                            if (!map.containsKey(column.charData)) {
-                                cache.measureText(column.charData, isTitle)
+                            if (cache.prepareText(column)) {
                                 if (++measured % COLUMN_BATCH == 0) yield()
                             }
                         }
@@ -454,16 +528,12 @@ internal class TextLayoutCache(
         private fun fillAll(textPage: TextPage, cache: TextLayoutCache) {
             for (lineIndex in textPage.lines.indices) {
                 val textLine = textPage.lines[lineIndex]
-                val isTitle = textLine.isTitle
                 val columns = textLine.columns
                 for (columnIndex in columns.indices) {
                     val column = columns[columnIndex]
                     when (column) {
                         is TextColumn -> {
-                            val map = if (isTitle) cache.titleCharLayouts else cache.contentCharLayouts
-                            if (!map.containsKey(column.charData)) {
-                                cache.measureText(column.charData, isTitle)
-                            }
+                            cache.prepareText(column)
                         }
                         is ReviewColumn -> {
                             if (!cache.reviewLayouts.containsKey(column.countText)) {
@@ -489,6 +559,17 @@ internal class ColumnLayout(
     val baselineOffset: Float,
     val letterSpacingHalf: Float,
 )
+
+internal class StyledLayoutCache(
+    val bold: Boolean,
+    val italic: Boolean,
+    val scale: Float,
+    val isTitle: Boolean,
+    val baselineOffset: Float,
+    val letterSpacingHalf: Float,
+) {
+    val layouts = HashMap<String, ColumnLayout>()
+}
 
 /**
  * 取或建页的逐列 TextLayoutResult 缓存（组合期调用；与 [PageContentCanvas] 的
@@ -627,12 +708,37 @@ private fun DrawScope.drawBasePageContent(
     // 基线折算/字间距补偿/字符享元 TextLayoutResult 均已在 [TextLayoutCache] 构建时缓存,
     // 每帧只重放绘制 (drawText(layoutResult, topLeft = Offset(x, y)) 零 measure)。
     val underlineWidth = 1.dp.toPx()
+    val bodyTextHeight = textPage.contentPaintTextHeight
+    val inlineLineWidth = style.contentStyle.fontSize.toPx() / 16f
     for (lineIndex in textPage.lines.indices) {
         val textLine = textPage.lines[lineIndex]
         val isReadAloud = lineIndex in ttsLines
         val lineTop = textLine.lineTop
         val lineBase = textLine.lineBase
         val lineHeight = textLine.lineBottom - textLine.lineTop
+        val descent = lineTop + textLine.extraTop + bodyTextHeight - lineBase
+        val underlineY = lineBase + descent * 0.5f
+        val strikeY = lineTop + textLine.extraTop + bodyTextHeight / 2f
+        var underlineStart = 0f
+        var underlineEnd = 0f
+        var underlineColor: Color? = null
+        var underlineShift = 0f
+        var strikeStart = 0f
+        var strikeEnd = 0f
+        var strikeColor: Color? = null
+        var strikeShift = 0f
+        fun flushUnderline() {
+            val color = underlineColor ?: return
+            drawLineUnderline(
+                underlineStart, underlineEnd, underlineY + underlineShift, color, inlineLineWidth,
+            )
+            underlineColor = null
+        }
+        fun flushStrike() {
+            val color = strikeColor ?: return
+            drawLineUnderline(strikeStart, strikeEnd, strikeY + strikeShift, color, inlineLineWidth)
+            strikeColor = null
+        }
         var columnChapterOffset = 0
         for (columnIndex in textLine.columns.indices) {
             val column = textLine.columns[columnIndex]
@@ -655,36 +761,100 @@ private fun DrawScope.drawBasePageContent(
                             it.chapterIndex == textPage.chapterIndex &&
                                 columnStart < it.endExclusive && columnEnd > it.start
                         }
+                        val inline = column.style
+                        val textColor = if (isReadAloud || isSearchHit || isEInkHighlightHit) {
+                            style.accentColor
+                        } else {
+                            val rgb = inline?.color
+                            if (rgb == null) {
+                                style.textColor
+                            } else {
+                                Color(layoutCache.resolveContrastColor(rgb) or 0xFF000000.toInt())
+                            }
+                        }
+                        val baselineShift = when (inline?.script) {
+                            1 -> -0.35f * bodyTextHeight
+                            2 -> 0.25f * bodyTextHeight
+                            else -> 0f
+                        }
                         drawTextColumn(
                             column = column,
                             layout = cached,
-                            textColor = if (isReadAloud || isSearchHit || isEInkHighlightHit) {
-                                style.accentColor
-                            } else {
-                                style.textColor
-                            },
-                            lineBase = lineBase,
+                            textColor = textColor,
+                            lineBase = lineBase + baselineShift,
                         )
+                        if (inline?.underline == true) {
+                            if (underlineColor == null) {
+                                underlineStart = column.start
+                                underlineEnd = column.end
+                                underlineColor = textColor
+                                underlineShift = baselineShift
+                            } else if (underlineColor == textColor && underlineShift == baselineShift) {
+                                underlineEnd = column.end
+                            } else {
+                                flushUnderline()
+                                underlineStart = column.start
+                                underlineEnd = column.end
+                                underlineColor = textColor
+                                underlineShift = baselineShift
+                            }
+                        } else {
+                            flushUnderline()
+                        }
+                        if (inline?.strike == true) {
+                            if (strikeColor == null) {
+                                strikeStart = column.start
+                                strikeEnd = column.end
+                                strikeColor = textColor
+                                strikeShift = baselineShift
+                            } else if (strikeColor == textColor && strikeShift == baselineShift) {
+                                strikeEnd = column.end
+                            } else {
+                                flushStrike()
+                                strikeStart = column.start
+                                strikeEnd = column.end
+                                strikeColor = textColor
+                                strikeShift = baselineShift
+                            }
+                        } else {
+                            flushStrike()
+                        }
+                    } else {
+                        flushUnderline()
+                        flushStrike()
                     }
                 }
-                is ImageColumn -> drawImageColumn(
-                    column = column,
-                    lineTop = lineTop,
-                    lineHeight = lineHeight,
-                    failedImage = failedImage,
-                    renderedImage = renderedImages(column.src),
-                )
-                is ReviewColumn -> drawReviewColumn(
-                    column = column,
-                    layout = layoutCache.reviewLayout(column),
-                    reviewColor = style.reviewColor,
-                    lineTop = lineTop,
-                    lineHeight = lineHeight,
-                )
-                else -> Unit // ButtonColumn 等暂无绘制
+                is ImageColumn -> {
+                    flushUnderline()
+                    flushStrike()
+                    drawImageColumn(
+                        column = column,
+                        lineTop = lineTop,
+                        lineHeight = lineHeight,
+                        failedImage = failedImage,
+                        renderedImage = renderedImages(column.src),
+                    )
+                }
+                is ReviewColumn -> {
+                    flushUnderline()
+                    flushStrike()
+                    drawReviewColumn(
+                        column = column,
+                        layout = layoutCache.reviewLayout(column),
+                        reviewColor = style.reviewColor,
+                        lineTop = lineTop,
+                        lineHeight = lineHeight,
+                    )
+                }
+                else -> {
+                    flushUnderline()
+                    flushStrike()
+                }
             }
             columnChapterOffset += if (column is TextColumn) column.charData.length else 1
         }
+        flushUnderline()
+        flushStrike()
         val hasSearchResult = searchHighlight?.let {
             PageOverlayProjector.isSearchRangeHit(
                 textPage = textPage,
@@ -702,8 +872,6 @@ private fun DrawScope.drawBasePageContent(
                 textLine.chapterPosition + textLine.charSize > it.start
         }
         if (textLine.rubies.isNotEmpty()) {
-            val rubyBottom = lineBase - layoutCache.contentBaseline -
-                textPage.contentPaintTextHeight * 0.05f
             val rubyColor = if (isReadAloud || hasSearchResult || hasHighlightResult) {
                 style.accentColor
             } else {
@@ -712,9 +880,8 @@ private fun DrawScope.drawBasePageContent(
             for (ruby in textLine.rubies) {
                 val layout = layoutCache.measureRuby(ruby.text)
                 val width = layout.size.width.toFloat()
-                val height = layout.size.height.toFloat()
                 val x = (ruby.start + ruby.end - width) / 2f
-                val y = rubyBottom - height
+                val y = lineTop
                 if (x >= size.width || y >= size.height) continue
                 drawText(layout, topLeft = Offset(x, y), color = rubyColor)
             }

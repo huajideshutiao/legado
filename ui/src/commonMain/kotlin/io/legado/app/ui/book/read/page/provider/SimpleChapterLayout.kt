@@ -4,6 +4,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.ui.book.read.page.entities.TextPage
 import io.legado.app.ui.book.read.page.entities.column.BaseColumn
 import io.legado.app.ui.book.read.page.entities.column.ImageColumn
+import io.legado.app.ui.book.read.page.entities.column.InlineStyle
 import io.legado.app.ui.book.read.page.entities.column.ReviewColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import kotlinx.coroutines.ensureActive
@@ -26,6 +27,8 @@ data class ParsedParagraph(
     val text: String,
     val images: List<ImgData> = emptyList(),
     val rubies: List<RubySpan> = emptyList(),
+    val styles: List<StyleSpan> = emptyList(),
+    val aligns: List<AlignSpan> = emptyList(),
 )
 
 data class RubySpan(
@@ -33,6 +36,27 @@ data class RubySpan(
     val end: Int,
     val annotation: String,
 )
+
+data class StyleSpan(
+    val start: Int,
+    val end: Int,
+    val style: InlineStyle,
+)
+
+data class AlignSpan(
+    val offset: Int,
+    val align: Int,
+)
+
+private fun lineAlignOf(aligns: List<AlignSpan>, lineStart: Int, lineEnd: Int): Int {
+    for (i in aligns.indices.reversed()) {
+        val span = aligns[i]
+        if (span.offset > lineEnd) continue
+        if (span.offset < lineStart) return 0
+        return span.align
+    }
+    return 0
+}
 
 /**
  * 章节排版器（基于两阶段 Two-Phase Pipeline：ParagraphLayoutEngine + PaginationEngine）。
@@ -90,7 +114,7 @@ class SimpleChapterLayout(
     val titleWeight: Int = 700,
     /** 段首标点悬挂（默认 false = 引号占正文首半字，与迁移前一致）。 */
     val hangFirstPunctuation: Boolean = false,
-    val rubyMeasurer: TextMeasurer = measurer,
+    val styleMeasurers: StyleMeasurers? = null,
 ) {
 
     /**
@@ -251,7 +275,6 @@ class SimpleChapterLayout(
             // 两端对齐各档余量上限的基准（clreq 6.2.2.4），与 Phase 1 挤压取同一个汉字宽
             cnCharWidth = ParagraphLayoutEngine.cnCharWidth(measurer),
             columnFactory = SimpleColumnFactory(),
-            rubyHeight = rubyMeasurer.descent - rubyMeasurer.ascent + rubyMeasurer.leading,
         )
 
         return PaginationEngine.paginate(
@@ -290,12 +313,19 @@ class SimpleChapterLayout(
                 val rawEnd = lineStartIndex + rawLine.length
                 val startsWithImage = srcReplaceChar.isNotEmpty() &&
                     rawLine.trimStart(' ', '　').startsWith(srcReplaceChar)
-
+                val lineAlign = lineAlignOf(parsedLine.aligns, lineStartIndex, rawEnd)
+                val aligned = lineAlign != 0
                 val line: String
                 val prefixLen: Int
                 val sourceBase: Int
                 when {
                     startsWithImage && !isTextImageStyle -> {
+                        val trimmed = rawLine.trimStart(' ', '　')
+                        line = trimmed
+                        prefixLen = 0
+                        sourceBase = rawEnd - trimmed.length
+                    }
+                    aligned -> {
                         val trimmed = rawLine.trimStart(' ', '　')
                         line = trimmed
                         prefixLen = 0
@@ -321,7 +351,14 @@ class SimpleChapterLayout(
                 val lineRubies: List<RubySpan> = if (parsedLine.rubies.isEmpty()) {
                     emptyList()
                 } else {
-                    mapRubySpans(parsedLine.rubies, sourceBase, rawEnd, prefixLen)
+                    mapSpans(parsedLine.rubies, sourceBase, rawEnd, prefixLen,
+                        { it.start }, { it.end }) { span, s, e -> RubySpan(s, e, span.annotation) }
+                }
+                val lineStyles: List<StyleSpan> = if (parsedLine.styles.isEmpty()) {
+                    emptyList()
+                } else {
+                    mapSpans(parsedLine.styles, sourceBase, rawEnd, prefixLen,
+                        { it.start }, { it.end }) { span, s, e -> StyleSpan(s, e, span.style) }
                 }
 
                 paragraphSeq++
@@ -362,7 +399,9 @@ class SimpleChapterLayout(
                         cache = if (lineImgs.isEmpty()) layoutCache else null,
                         fontKey = bodyFontKey,
                         rubies = lineRubies,
-                        rubyMeasurer = rubyMeasurer,
+                        styles = lineStyles,
+                        measurers = styleMeasurers,
+                        align = lineAlign,
                     )
                     result.add(metrics)
                 } else {
@@ -396,8 +435,12 @@ class SimpleChapterLayout(
                                         srcReplaceChar = srcReplaceChar,
                                         cache = if (embeddedImages.isEmpty()) layoutCache else null,
                                         fontKey = bodyFontKey,
-                                        rubies = sliceRubySpans(lineRubies, tmpSourceStart, idx),
-                                        rubyMeasurer = rubyMeasurer,
+                                        rubies = sliceSpans(lineRubies, tmpSourceStart, idx,
+                                            { it.start }, { it.end }) { span, s, e -> RubySpan(s, e, span.annotation) },
+                                        styles = sliceSpans(lineStyles, tmpSourceStart, idx,
+                                            { it.start }, { it.end }) { span, s, e -> StyleSpan(s, e, span.style) },
+                                        measurers = styleMeasurers,
+                                        align = lineAlign,
                                     )
                                     result.add(metrics)
                                     tmp.clear()
@@ -457,8 +500,12 @@ class SimpleChapterLayout(
                             srcReplaceChar = srcReplaceChar,
                             cache = if (embeddedImages.isEmpty()) layoutCache else null,
                             fontKey = bodyFontKey,
-                            rubies = sliceRubySpans(lineRubies, tmpSourceStart, lineWithReview.length),
-                            rubyMeasurer = rubyMeasurer,
+                            rubies = sliceSpans(lineRubies, tmpSourceStart, lineWithReview.length,
+                                { it.start }, { it.end }) { span, s, e -> RubySpan(s, e, span.annotation) },
+                            styles = sliceSpans(lineStyles, tmpSourceStart, lineWithReview.length,
+                                { it.start }, { it.end }) { span, s, e -> StyleSpan(s, e, span.style) },
+                            measurers = styleMeasurers,
+                            align = lineAlign,
                         )
                         result.add(metrics)
                     }
@@ -469,30 +516,39 @@ class SimpleChapterLayout(
         return result
     }
 
-    private fun mapRubySpans(
-        spans: List<RubySpan>,
+    private inline fun <S> mapSpans(
+        spans: List<S>,
         sourceBase: Int,
         sourceEnd: Int,
         prefixLen: Int,
-    ): List<RubySpan> {
-        val result = ArrayList<RubySpan>(spans.size)
+        startOf: (S) -> Int,
+        endOf: (S) -> Int,
+        create: (S, Int, Int) -> S,
+    ): List<S> {
+        if (spans.isEmpty()) return emptyList()
+        val result = ArrayList<S>(spans.size)
         for (span in spans) {
-            val s = maxOf(span.start, sourceBase)
-            val e = minOf(span.end, sourceEnd)
-            if (s < e) {
-                result.add(RubySpan(prefixLen + s - sourceBase, prefixLen + e - sourceBase, span.annotation))
-            }
+            val s = maxOf(startOf(span), sourceBase)
+            val e = minOf(endOf(span), sourceEnd)
+            if (s < e) result.add(create(span, prefixLen + s - sourceBase, prefixLen + e - sourceBase))
         }
         return result
     }
 
-    private fun sliceRubySpans(spans: List<RubySpan>, from: Int, to: Int): List<RubySpan> {
+    private inline fun <S> sliceSpans(
+        spans: List<S>,
+        from: Int,
+        to: Int,
+        startOf: (S) -> Int,
+        endOf: (S) -> Int,
+        create: (S, Int, Int) -> S,
+    ): List<S> {
         if (spans.isEmpty() || from >= to) return emptyList()
-        val result = ArrayList<RubySpan>(spans.size)
+        val result = ArrayList<S>(spans.size)
         for (span in spans) {
-            val s = maxOf(span.start, from)
-            val e = minOf(span.end, to)
-            if (s < e) result.add(RubySpan(s - from, e - from, span.annotation))
+            val s = maxOf(startOf(span), from)
+            val e = minOf(endOf(span), to)
+            if (s < e) result.add(create(span, s - from, e - from))
         }
         return result
     }

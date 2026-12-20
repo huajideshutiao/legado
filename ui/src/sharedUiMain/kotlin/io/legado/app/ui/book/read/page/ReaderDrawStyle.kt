@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.em
@@ -19,6 +20,7 @@ import io.legado.app.help.config.ReadBookConfigShared
 import io.legado.app.help.config.ReadTipConfigShared
 import io.legado.app.ui.book.read.ReadBookEvents
 import io.legado.app.ui.book.read.ReadConfigChange
+import io.legado.app.ui.book.read.page.entities.column.InlineStyle
 import io.legado.app.ui.compose.platform.LocalEventBusProvider
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.LocalEInk
@@ -54,7 +56,16 @@ data class ReaderDrawStyle(
     val tipColor: Color,
     val underline: Boolean,
     val isEInk: Boolean,
-)
+) {
+    fun styleFor(base: TextStyle, inline: InlineStyle?): TextStyle {
+        if (inline == null) return base
+        var result = base
+        if (inline.bold) result = result.copy(fontWeight = FontWeight.Bold)
+        if (inline.italic) result = result.copy(fontStyle = FontStyle.Italic)
+        if (inline.scale != 1f) result = result.copy(fontSize = base.fontSize * inline.scale)
+        return result
+    }
+}
 
 /**
  * 读取 [ReadBookConfigShared] 构建 [ReaderDrawStyle]，样式类事件与主题模式切换（RECREATE）

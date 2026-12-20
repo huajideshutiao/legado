@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read.page.provider
 
+import io.legado.app.ui.book.read.page.entities.column.InlineStyle
 import io.legado.app.ui.book.read.page.provider.ParagraphLayoutEngine.breakLines
 import io.legado.app.utils.concurrent.newConcurrentMap
 import io.legado.app.utils.fastSum
@@ -42,6 +43,8 @@ data class ParagraphCacheKey(
     val centerTitle: Boolean = false,
     val reviewChar: String = "",
     val rubies: List<RubySpan> = emptyList(),
+    val styles: List<StyleSpan> = emptyList(),
+    val align: Int = 0,
 )
 
 /** 半开簇区间 `[startWord, endWord)`。 */
@@ -49,6 +52,12 @@ data class LineRuby(
     val startWord: Int,
     val endWord: Int,
     val annotation: String,
+)
+
+data class LineStyle(
+    val startWord: Int,
+    val endWord: Int,
+    val style: InlineStyle,
 )
 
 /**
@@ -109,6 +118,9 @@ data class LineMetrics(
     val reviewCount: Int = 0,
     val drawOffsets: List<Float>? = null,
     val rubies: List<LineRuby> = emptyList(),
+    val styles: List<LineStyle> = emptyList(),
+    val extraTop: Float = 0f,
+    val extraBottom: Float = 0f,
 ) {
     val charSize: Int get() = text.length
 }
@@ -135,6 +147,7 @@ data class ParagraphLineMetrics(
     val paragraphNum: Int = 0,
     val textHeight: Float = 0f,
     val descent: Float = 0f,
+    val align: Int = 0,
 ) {
     val lineCount: Int get() = lines.size
     val isEmpty: Boolean get() = lines.isEmpty()
@@ -294,7 +307,9 @@ object ParagraphLayoutEngine {
      * @param hangFirstPunctuation 段首标点悬挂：首行缩进后的首簇是开始夹注标点时，该符号挂进缩进空间，
      *   使被夹注正文与其它行起点齐平（默认 false = 现状）
      * @param rubies 行内注音区间（相对 [text] 的 UTF-16 下标）
-     * @param rubyMeasurer 注音度量器；为 null 时只落区间不撑宽
+     * @param styles 行内样式区间（相对 [text] 的 UTF-16 下标）
+     * @param measurers 样式度量器集合（注音取 scale=0.5）
+     * @param align 段落对齐（0 无、1 居中、2 右对齐）
      * @return 包含该段各行切片与度量数据的 [ParagraphLineMetrics]
      */
     fun layoutParagraph(
@@ -317,7 +332,9 @@ object ParagraphLayoutEngine {
         fontKey: String = "",
         hangFirstPunctuation: Boolean = false,
         rubies: List<RubySpan> = emptyList(),
-        rubyMeasurer: TextMeasurer? = null,
+        styles: List<StyleSpan> = emptyList(),
+        measurers: StyleMeasurers? = null,
+        align: Int = 0,
     ): ParagraphLineMetrics {
         if (text.isEmpty()) {
             return ParagraphLineMetrics.EMPTY
@@ -330,7 +347,7 @@ object ParagraphLayoutEngine {
         }
         val d = if (descent > 0f) descent else measurer.descent
 
-        val indentLenForCache = if (isFirstLine && !isTitle) paragraphIndent.length else 0
+        val indentLenForCache = if (isFirstLine && !isTitle && align == 0) paragraphIndent.length else 0
         val cacheKey = if (cache != null && fontKey.isNotEmpty() && images.isEmpty()) {
             ParagraphCacheKey(
                 text = text,
@@ -346,6 +363,8 @@ object ParagraphLayoutEngine {
                 centerTitle = centerTitle,
                 reviewChar = reviewChar,
                 rubies = rubies,
+                styles = styles,
+                align = align,
             )
         } else null
 
@@ -358,12 +377,29 @@ object ParagraphLayoutEngine {
 
         val widthsArray = FloatArray(text.length)
         measurer.measureGlyphWidths(text, widthsArray)
+        if (measurers != null && styles.isNotEmpty()) {
+            for (span in styles) {
+                val style = span.style
+                if (!style.bold && style.scale == 1f) continue
+                val s = maxOf(span.start, 0)
+                val e = minOf(span.end, text.length)
+                if (s >= e) continue
+                val styled = measurers[style]
+                val sub = text.substring(s, e)
+                val tmp = FloatArray(sub.length)
+                styled.measureGlyphWidths(sub, tmp)
+                tmp.copyInto(widthsArray, s)
+            }
+        }
         val split = measureTextSplit(text, widthsArray)
         val words = split.words
         if (words.isEmpty()) {
             return ParagraphLineMetrics.EMPTY
         }
 
+        val rubyMeasurer = if (measurers != null && rubies.isNotEmpty()) {
+            measurers[InlineStyle(scale = 0.5f)]
+        } else null
         var rubyOffsets: FloatArray? = null
         val rubyLines: List<LineRuby> = if (rubies.isEmpty()) emptyList() else {
             val list = ArrayList<LineRuby>(rubies.size)
@@ -391,6 +427,14 @@ object ParagraphLayoutEngine {
             }
             list
         }
+        val styleRanges: List<LineStyle> = if (styles.isEmpty()) emptyList() else {
+            val list = ArrayList<LineStyle>(styles.size)
+            for (span in styles) {
+                val range = clusterRangeOf(words, span.start, span.end) ?: continue
+                list.add(LineStyle(range.first, range.last + 1, span.style))
+            }
+            list
+        }
 
         // 阶段 0：相邻标点挤压。必须在 breakLines 之前完成 —— clreq 6.1.1：挤压会影响换行位置，
         // 先挤进才能少退字；放到断行之后就只剩负字距硬塞（迁移前的错路）。
@@ -411,10 +455,10 @@ object ParagraphLayoutEngine {
             widths = widths,
             measurer = measurer,
             isFirstLine = isFirstLine && !isTitle,
-            indentLength = paragraphIndent.length,
+            indentLength = if (align == 0) paragraphIndent.length else 0,
             visibleWidth = visibleWidth,
             cnCharWidth = cnWidth,
-            rubies = rubyLines.takeIf { it.isNotEmpty() },
+            rubies = rubyLines,
         )
 
         val useGeomIndent = indentCharWidth > 0f
@@ -457,7 +501,7 @@ object ParagraphLayoutEngine {
                 } else emptyList()
             } else emptyList()
 
-            val needsIndent = useGeomIndent && isFirstLine && lineIdx == 0 && !isTitle
+            val needsIndent = useGeomIndent && isFirstLine && lineIdx == 0 && !isTitle && align == 0
             val (adjustedWords, adjustedWidths, adjustedOffsets, indentWidth, indentLength) = if (needsIndent) {
                 val indentLen = paragraphIndent.length.coerceAtMost(lineWords.size)
                 val indentW = indentLen * indentCharWidth - if (hangFirstPunctuation) {
@@ -501,6 +545,47 @@ object ParagraphLayoutEngine {
                 }
                 list
             }
+            val lineStyles: List<LineStyle> = if (styleRanges.isEmpty()) emptyList() else {
+                val adjustedStart = range.first + indentLength
+                val adjustedEnd = range.last + 1
+                val list = ArrayList<LineStyle>(styleRanges.size)
+                for (styleRange in styleRanges) {
+                    val s = maxOf(styleRange.startWord, adjustedStart)
+                    val e = minOf(styleRange.endWord, adjustedEnd)
+                    if (s < e) {
+                        list.add(LineStyle(s - adjustedStart, e - adjustedStart, styleRange.style))
+                    }
+                }
+                list
+            }
+            val rubyHeight = if (lineRubies.isNotEmpty() && rubyMeasurer != null) {
+                rubyMeasurer.descent - rubyMeasurer.ascent + rubyMeasurer.leading
+            } else 0f
+            var contentExtraTop = 0f
+            var extraBottom = 0f
+            if (lineStyles.isNotEmpty() && measurers != null) {
+                var supTop = 0f
+                var bigTop = 0f
+                var bigBottom = 0f
+                for (lineStyle in lineStyles) {
+                    val style = lineStyle.style
+                    if (style.script == 1) {
+                        val m = measurers[style]
+                        supTop = maxOf(supTop, 0.35f * th + measurer.ascent - m.ascent)
+                    } else if (style.script == 2) {
+                        val m = measurers[style]
+                        extraBottom = maxOf(extraBottom, 0.25f * th + m.descent - measurer.descent)
+                    }
+                    if (style.scale > 1f) {
+                        val m = measurers[style]
+                        bigTop = maxOf(bigTop, measurer.ascent - m.ascent)
+                        bigBottom = maxOf(bigBottom, m.descent - measurer.descent)
+                    }
+                }
+                contentExtraTop = maxOf(supTop, bigTop)
+                extraBottom = maxOf(extraBottom, bigBottom)
+            }
+            val extraTop = contentExtraTop + rubyHeight
 
             lines.add(
                 LineMetrics(
@@ -525,6 +610,9 @@ object ParagraphLayoutEngine {
                     reviewCount = if (isLastLine) reviewCount else 0,
                     drawOffsets = adjustedOffsets,
                     rubies = lineRubies,
+                    styles = lineStyles,
+                    extraTop = extraTop,
+                    extraBottom = extraBottom,
                 ),
             )
         }
@@ -537,6 +625,7 @@ object ParagraphLayoutEngine {
             paragraphNum = paragraphNum,
             textHeight = th,
             descent = d,
+            align = align,
         )
 
         if (cacheKey != null) {
@@ -591,7 +680,7 @@ object ParagraphLayoutEngine {
      * @param isFirstLine 段落首行（true 时首行回退不越过缩进，避免切出「只有缩进」的空行）
      * @param indentLength 缩进字符数（[isFirstLine] 时作为首行回退下限）
      * @param cnCharWidth 汉字基准宽（px），>0 时启用行末标点裁半回馈（clreq 6.1.1 先挤进）
-     * @param rubies 需避免内部断行的注音区间（半开簇下标；null 不限制）
+     * @param rubies 需避免内部断行的注音区间（半开簇下标）
      */
     fun breakLines(
         text: String,
@@ -602,22 +691,19 @@ object ParagraphLayoutEngine {
         indentLength: Int,
         visibleWidth: Int,
         cnCharWidth: Float = 0f,
-        rubies: List<LineRuby>? = null,
+        rubies: List<LineRuby> = emptyList(),
     ): List<IntRange> {
         val rawOpportunities = measurer.lineBreakOpportunities(text)
-        val opportunities = if (rubies.isNullOrEmpty()) {
-            rawOpportunities
-        } else {
-            guardRubyBreakOpportunities(rawOpportunities, words, widths, visibleWidth, rubies)
-        }
+        val noBreak = if (rubies.isEmpty()) null else rubyNoBreak(rubies, words, widths, visibleWidth)
         val breaker = LineBreaker(
             words = words,
             widths = widths,
-            opportunities = opportunities,
+            opportunities = rawOpportunities,
             indentSize = if (isFirstLine) indentLength else 0,
             width = visibleWidth,
             letterSpacingPx = measurer.letterSpacingPx,
             cnCharWidth = cnCharWidth,
+            noBreak = noBreak,
         )
         val result = ArrayList<IntRange>(breaker.lineCount)
         for (i in 0 until breaker.lineCount) {
@@ -628,18 +714,17 @@ object ParagraphLayoutEngine {
         return result
     }
 
-    private fun guardRubyBreakOpportunities(
-        raw: IntArray?,
+    private fun rubyNoBreak(
+        rubies: List<LineRuby>,
         words: List<String>,
         widths: List<Float>,
         visibleWidth: Int,
-        rubies: List<LineRuby>,
-    ): IntArray? {
+    ): BooleanArray? {
         val limit = visibleWidth.toFloat()
         var blocked: BooleanArray? = null
         for (ruby in rubies) {
-            val start = ruby.startWord.coerceIn(0, words.size)
-            val end = ruby.endWord.coerceIn(start, words.size)
+            val start = ruby.startWord
+            val end = ruby.endWord
             if (end - start < 2) continue
             var sum = 0f
             for (i in start until end) sum += widths[i]
@@ -648,24 +733,7 @@ object ParagraphLayoutEngine {
             for (c in start + 1 until end) flags[c] = true
             blocked = flags
         }
-        val flags = blocked ?: return raw
-        val protectedOffsets = HashSet<Int>()
-        var offset = 0
-        for (c in words.indices) {
-            if (c > 0 && flags[c]) protectedOffsets.add(offset)
-            offset += words[c].length
-        }
-        if (protectedOffsets.isEmpty()) return raw
-        if (raw != null) return raw.filter { it !in protectedOffsets }.toIntArray()
-        val result = ArrayList<Int>(words.size + 1)
-        result.add(0)
-        offset = 0
-        for (c in words.indices) {
-            if (c > 0 && offset !in protectedOffsets) result.add(offset)
-            offset += words[c].length
-        }
-        result.add(offset)
-        return result.toIntArray()
+        return blocked
     }
 
     /**

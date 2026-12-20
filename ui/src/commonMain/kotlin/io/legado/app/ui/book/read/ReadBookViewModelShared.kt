@@ -70,6 +70,7 @@ import io.legado.app.ui.book.read.page.provider.ParagraphLayoutCache
 import io.legado.app.ui.book.read.page.provider.ParsedParagraph
 import io.legado.app.ui.book.read.page.provider.SimpleChapterLayout
 import io.legado.app.ui.book.read.page.provider.SimpleTextMeasurer
+import io.legado.app.ui.book.read.page.provider.StyleMeasurers
 import io.legado.app.ui.book.read.page.provider.TextMeasurerProviders
 import io.legado.app.ui.book.searchContent.SearchResult
 import io.legado.app.ui.root.BookContentKey
@@ -2812,15 +2813,12 @@ class ReadBookViewModelShared(
                 letterSpacingPx = cfg.letterSpacingPx,
                 descent = cfg.titleSizePx * 0.2f,
             )
-        val rubySizePx = cfg.textSizePx * 0.5f
-        val rubySpacingPx = cfg.letterSpacingPx * 0.5f
-        val rubyMeasurer = TextMeasurerProviders
-            .createOrNull(rubySizePx, rubySpacingPx, cfg.textFontPath, cfg.contentWeight)
-            ?: SimpleTextMeasurer(
-                textSizePx = rubySizePx,
-                letterSpacingPx = rubySpacingPx,
-                descent = rubySizePx * 0.2f,
-            )
+        val styleMeasurers = StyleMeasurers(
+            textSizePx = cfg.textSizePx,
+            letterSpacingPx = cfg.letterSpacingPx,
+            fontPath = cfg.textFontPath,
+            weight = cfg.contentWeight,
+        )
         return SimpleChapterLayout(
             measurer = measurer,
             visibleWidth = cfg.visibleWidth,
@@ -2856,7 +2854,7 @@ class ReadBookViewModelShared(
             layoutCache = paragraphLayoutCache,
             contentWeight = cfg.contentWeight,
             titleWeight = cfg.titleWeight,
-            rubyMeasurer = rubyMeasurer,
+            styleMeasurers = styleMeasurers,
         )
     }
 

@@ -1,12 +1,12 @@
 package io.legado.app.ui.book.read.page.provider
 
 import io.legado.app.help.book.BookContent
+import io.legado.app.ui.book.read.page.entities.column.InlineStyle
 import io.legado.app.utils.EscapeUtils
+import io.legado.app.utils.INLINE_START
+import io.legado.app.utils.InlineStyleTokens
+import io.legado.app.utils.forEachInlineSpan
 import io.legado.app.utils.scan.TagScan
-
-private const val RUBY_START = '\uFFF9'
-private const val RUBY_SEP = '\uFFFA'
-private const val RUBY_END = '\uFFFB'
 
 /**
  * 章节正文轻量解析器的共享实现。
@@ -23,24 +23,28 @@ object ChapterContentParserShared {
         return bookContent.textList.map { content ->
             if (content.isEmpty()) return@map ParsedParagraph("", emptyList())
             if (content.indexOf('<') == -1) {
-                if (content.indexOf(RUBY_START) == -1) {
+                if (content.indexOf(INLINE_START) == -1) {
                     return@map ParsedParagraph(decodeHtml(content), emptyList())
                 }
                 val rubies = ArrayList<RubySpan>()
+                val styles = ArrayList<StyleSpan>()
+                val aligns = ArrayList<AlignSpan>()
                 val textBuilder = StringBuilder(content.length)
-                appendTextChunk(content, 0, content.length, textBuilder, rubies)
-                return@map ParsedParagraph(textBuilder.toString(), emptyList(), rubies)
+                appendTextChunk(content, 0, content.length, textBuilder, rubies, styles, aligns)
+                return@map ParsedParagraph(textBuilder.toString(), emptyList(), rubies, styles, aligns)
             }
 
             val images = mutableListOf<ImgData>()
             val rubies = ArrayList<RubySpan>()
+            val styles = ArrayList<StyleSpan>()
+            val aligns = ArrayList<AlignSpan>()
             val textBuilder = StringBuilder(content.length)
             var cursor = 0
             //发现规则与 [extractImages] 共用 TagScan.forEachTag：旧实现本函数另写一遍
             //indexOf('<')/indexOf('>') 发现循环，两端口径会分叉（引号内的 `>`、`<a<img ...>`）
             TagScan.forEachTag(content) { tagStart, tagEnd, name ->
                 if (tagStart > cursor) {
-                    appendTextChunk(content, cursor, tagStart, textBuilder, rubies)
+                    appendTextChunk(content, cursor, tagStart, textBuilder, rubies, styles, aligns)
                 }
                 val tagContent = content.substring(tagStart + 1, tagEnd)
                 if (TagScan.isImgTag(name)) {
@@ -70,10 +74,10 @@ object ChapterContentParserShared {
             //最后一个标签之后的正文、以及回调不到的残缺标签 (无闭合 `>`) 都要原样保留:
             //forEachTag 正常扫完返回串长、遇残缺标签返回那个 `<`, 两种情况都从 cursor 补到串尾
             if (cursor < content.length) {
-                appendTextChunk(content, cursor, content.length, textBuilder, rubies)
+                appendTextChunk(content, cursor, content.length, textBuilder, rubies, styles, aligns)
             }
 
-            ParsedParagraph(textBuilder.toString(), images, rubies)
+            ParsedParagraph(textBuilder.toString(), images, rubies, styles, aligns)
         }
     }
 
@@ -105,11 +109,13 @@ object ChapterContentParserShared {
         to: Int,
         textBuilder: StringBuilder,
         rubies: MutableList<RubySpan>,
+        styles: MutableList<StyleSpan>,
+        aligns: MutableList<AlignSpan>,
     ) {
         var special = false
         for (i in from until to) {
             val c = content[i]
-            if (c == '&' || c == RUBY_START) {
+            if (c == '&' || c == INLINE_START) {
                 special = true
                 break
             }
@@ -119,30 +125,76 @@ object ChapterContentParserShared {
             return
         }
         val decoded = decodeHtml(content.substring(from, to))
-        if (decoded.indexOf(RUBY_START) == -1) {
+        if (decoded.indexOf(INLINE_START) == -1) {
             textBuilder.append(decoded)
             return
         }
-        var cursor = 0
-        var search = 0
-        val n = decoded.length
-        while (search < n) {
-            val start = decoded.indexOf(RUBY_START, search)
-            if (start == -1) break
-            val sep = decoded.indexOf(RUBY_SEP, start + 1)
-            val end = if (sep == -1) -1 else decoded.indexOf(RUBY_END, sep + 1)
-            if (sep == -1 || end == -1) {
-                search = start + 1
-                continue
+        var spanStart = 0
+        forEachInlineSpan(
+            text = decoded,
+            onText = { start, end -> textBuilder.append(decoded, start, end) },
+            onRuby = { baseStart, baseEnd, rubyStart, rubyEnd ->
+                val start = textBuilder.length
+                textBuilder.append(decoded, baseStart, baseEnd)
+                rubies.add(
+                    RubySpan(start, textBuilder.length, decoded.substring(rubyStart, rubyEnd)),
+                )
+            },
+            onStyleStart = { _, _ -> spanStart = textBuilder.length },
+            onStyleEnd = { attrStart, attrEnd ->
+                val spanEnd = textBuilder.length
+                val attrs = decoded.substring(attrStart, attrEnd)
+                if (spanEnd > spanStart) {
+                    parseStyleAttrs(attrs)?.let { style ->
+                        val last = styles.lastOrNull()
+                        if (last != null && last.end == spanStart && last.style == style) {
+                            styles[styles.lastIndex] = StyleSpan(last.start, spanEnd, style)
+                        } else {
+                            styles.add(StyleSpan(spanStart, spanEnd, style))
+                        }
+                    }
+                } else {
+                    parseAlign(attrs)?.let { aligns.add(AlignSpan(spanStart, it)) }
+                }
+            },
+        )
+    }
+
+    private fun parseStyleAttrs(attrs: String): InlineStyle? {
+        var bold = false
+        var italic = false
+        var underline = false
+        var strike = false
+        var script = 0
+        var scale = 1f
+        var color: Int? = null
+        for (raw in attrs.split(';')) {
+            when (val token = raw.trim()) {
+                InlineStyleTokens.BOLD -> bold = true
+                InlineStyleTokens.ITALIC -> italic = true
+                InlineStyleTokens.UNDERLINE -> underline = true
+                InlineStyleTokens.STRIKE -> strike = true
+                InlineStyleTokens.SUP -> script = 1
+                InlineStyleTokens.SUB -> script = 2
+                InlineStyleTokens.BIG -> scale = InlineStyleTokens.SCALE_BIG
+                InlineStyleTokens.SMALL -> scale = InlineStyleTokens.SCALE_SMALL
+                else -> if (token.startsWith(InlineStyleTokens.COLOR_PREFIX)) {
+                    color = token.substring(InlineStyleTokens.COLOR_PREFIX.length).toIntOrNull(16)
+                }
             }
-            textBuilder.append(decoded, cursor, start)
-            val spanStart = textBuilder.length
-            textBuilder.append(decoded, start + 1, sep)
-            rubies.add(RubySpan(spanStart, textBuilder.length, decoded.substring(sep + 1, end)))
-            cursor = end + 1
-            search = cursor
         }
-        textBuilder.append(decoded, cursor, n)
+        val style = InlineStyle(bold, italic, underline, strike, script, scale, color)
+        return if (style == InlineStyle()) null else style
+    }
+
+    private fun parseAlign(attrs: String): Int? {
+        for (raw in attrs.split(';')) {
+            when (raw.trim()) {
+                InlineStyleTokens.ALIGN_CENTER -> return 1
+                InlineStyleTokens.ALIGN_RIGHT -> return 2
+            }
+        }
+        return null
     }
 
     private fun decodeHtml(html: String): String {
