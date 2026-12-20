@@ -22,6 +22,7 @@ import io.legado.app.help.config.ThemeConfigProviders
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.help.book.bookSaveSubDir
 import io.legado.app.help.book.effectiveBookSaveDir
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
 import io.legado.app.help.ruleFileName
@@ -267,6 +268,12 @@ object BackupShared {
         uploadToWebDav: Boolean,
         localFileNameOverride: String? = null,
     ): String? {
+        val excludedCategories = BackupConfigShared.excludedBackupCategories()
+        if (BackupCategory.entries.all { it.key in excludedCategories }) {
+            throw NoStackTraceException("请至少选择一项备份内容")
+        }
+        fun enabled(category: BackupCategory): Boolean = category.key !in excludedCategories
+        val imagesEnabled = enabled(BackupCategory.IMAGES)
         val workDirPath = backupPath
         val tempZipPath = zipFilePath
         var failure: Throwable? = null
@@ -293,101 +300,118 @@ object BackupShared {
             BackupFileOps.createFolderIfNotExist(workDirPath)
             val appDb = AppDbProviders.get()
 
-            // 1. DAO 数据导出 (与原版顺序一致)
-            writeListToJson(appDb.bookDao.all(), "bookshelf.json")
-            writeListToJson(appDb.bookmarkDao.all().sortedByLocalizedOrder(), "bookmark.json")
-            writeListToJson(appDb.keywordHighlightDao.all(), "keywordHighlight.json")
-            writeListToJson(appDb.bookGroupDao.all(), "bookGroup.json")
-            writeListToJson(appDb.bookSourceDao.all(), "bookSource.json")
-            writeListToJson(appDb.replaceRuleDao.all(), "replaceRule.json")
-            writeReadRecords(appDb.readRecordDao.all(), "readRecord.json")
-            writeListToJson(appDb.searchKeywordDao.all(), "searchHistory.json")
-            writeListToJson(appDb.ruleSubDao.all(), "sourceSub.json")
-            writeListToJson(appDb.txtTocRuleDao.all(), "txtTocRule.json")
-            writeListToJson(appDb.httpTTSDao.all(), "httpTTS.json")
-            writeListToJson(appDb.keyboardAssistsDao.all(), "keyboardAssists.json")
-            writeListToJson(appDb.dictRuleDao.all(), "dictRule.json")
-            writeListToJson(appDb.sourceFilterRuleDao.all(), "sourceFilterRule.json")
-
-            // 2. servers.json 加密 (与原版一致)
-            GSON.toJson(appDb.serverDao.all()).let { json ->
-                val encrypted = aes.runCatching { encryptBase64(json) }.getOrDefault(json)
-                BackupFileOps.writeText(
-                    workDirPath + BackupFileOps.separator + "servers.json",
-                    encrypted
-                )
+            // 1. DAO 数据导出 (按已启用的备份内容分类筛选)
+            if (enabled(BackupCategory.BOOKSHELF)) {
+                writeListToJson(appDb.bookDao.all().filterNot { it.isNotShelf }, "bookshelf.json")
+                writeListToJson(appDb.bookGroupDao.all(), "bookGroup.json")
+            }
+            if (enabled(BackupCategory.BOOKMARK)) {
+                writeListToJson(appDb.bookmarkDao.all().sortedByLocalizedOrder(), "bookmark.json")
+                writeListToJson(appDb.keywordHighlightDao.all(), "keywordHighlight.json")
+            }
+            if (enabled(BackupCategory.READ_RECORD)) {
+                writeReadRecords(appDb.readRecordDao.all(), "readRecord.json")
+            }
+            if (enabled(BackupCategory.SEARCH_HISTORY)) {
+                writeListToJson(appDb.searchKeywordDao.all(), "searchHistory.json")
+            }
+            if (enabled(BackupCategory.BOOK_SOURCE)) {
+                writeListToJson(appDb.bookSourceDao.all(), "bookSource.json")
+                writeListToJson(appDb.ruleSubDao.all(), "sourceSub.json")
+                writeListToJson(appDb.sourceFilterRuleDao.all(), "sourceFilterRule.json")
+            }
+            if (enabled(BackupCategory.RULES)) {
+                writeListToJson(appDb.replaceRuleDao.all(), "replaceRule.json")
+                writeListToJson(appDb.txtTocRuleDao.all(), "txtTocRule.json")
+                writeListToJson(appDb.httpTTSDao.all(), "httpTTS.json")
+                writeListToJson(appDb.keyboardAssistsDao.all(), "keyboardAssists.json")
+                writeListToJson(appDb.dictRuleDao.all(), "dictRule.json")
+                // 2. servers.json 加密 (与原版一致)
+                GSON.toJson(appDb.serverDao.all()).let { json ->
+                    val encrypted = aes.runCatching { encryptBase64(json) }.getOrDefault(json)
+                    BackupFileOps.writeText(
+                        workDirPath + BackupFileOps.separator + "servers.json",
+                        encrypted
+                    )
+                }
             }
 
             currentCoroutineContext().ensureActive()
 
-            // 3. 阅读界面配置 / 主题配置 / 直链上传规则 (与原版 ReadBookConfig + ThemeConfig + DirectLinkUpload 段一致)
+            // 3. 阅读界面配置 / 主题配置 (设置分类) 与直链上传规则 (规则分类)
             // runCatching 只兜 provider 取值 (某平台未注册时跳过该项); 写盘失败不吞,
             // 与原版一致直接中止整个备份, 避免"备份成功但缺文件"
-            val readBookConfig = runCatching { ReadBookConfigProviders.get() }
-                .onFailure { AppLog.put("备份 readConfig 出错\n${it.message}", it) }
-                .getOrNull()
-            if (readBookConfig != null) {
-                BackupFileOps.writeText(
-                    workDirPath + BackupFileOps.separator + ReadBookConfigShared.configFileName,
-                    GSON.toJson(readBookConfig.configList)
-                )
-                BackupFileOps.writeText(
-                    workDirPath + BackupFileOps.separator + ReadBookConfigShared.shareConfigFileName,
-                    GSON.toJson(readBookConfig.shareConfig)
-                )
+            if (enabled(BackupCategory.SETTINGS)) {
+                val readBookConfig = runCatching { ReadBookConfigProviders.get() }
+                    .onFailure { AppLog.put("备份 readConfig 出错\n${it.message}", it) }
+                    .getOrNull()
+                if (readBookConfig != null) {
+                    BackupFileOps.writeText(
+                        workDirPath + BackupFileOps.separator + ReadBookConfigShared.configFileName,
+                        GSON.toJson(readBookConfig.configList)
+                    )
+                    BackupFileOps.writeText(
+                        workDirPath + BackupFileOps.separator + ReadBookConfigShared.shareConfigFileName,
+                        GSON.toJson(readBookConfig.shareConfig)
+                    )
+                }
+                val themeConfig = runCatching { ThemeConfigProviders.get() }
+                    .onFailure { AppLog.put("备份 themeConfig 出错\n${it.message}", it) }
+                    .getOrNull()
+                if (themeConfig != null) {
+                    BackupFileOps.writeText(
+                        workDirPath + BackupFileOps.separator + THEME_CONFIG_FILE_NAME,
+                        GSON.toJson(themeConfig.getConfigList())
+                    )
+                }
             }
-            val themeConfig = runCatching { ThemeConfigProviders.get() }
-                .onFailure { AppLog.put("备份 themeConfig 出错\n${it.message}", it) }
-                .getOrNull()
-            if (themeConfig != null) {
-                BackupFileOps.writeText(
-                    workDirPath + BackupFileOps.separator + THEME_CONFIG_FILE_NAME,
-                    GSON.toJson(themeConfig.getConfigList())
-                )
-            }
-            // get() 未注册即返回 null (等价原版 getConfig() 为 null 时跳过), 无需 runCatching
-            DirectLinkUploadStoreProviders.get()?.getConfig()?.let { rule ->
-                BackupFileOps.writeText(
-                    workDirPath + BackupFileOps.separator + ruleFileName,
-                    GSON.toJson(rule)
-                )
+            if (enabled(BackupCategory.RULES)) {
+                // get() 未注册即返回 null (等价原版 getConfig() 为 null 时跳过), 无需 runCatching
+                DirectLinkUploadStoreProviders.get()?.getConfig()?.let { rule ->
+                    BackupFileOps.writeText(
+                        workDirPath + BackupFileOps.separator + ruleFileName,
+                        GSON.toJson(rule)
+                    )
+                }
             }
 
             currentCoroutineContext().ensureActive()
 
-            // 4. config.json dump 全量配置 (过滤忽略项, 显式忽略废弃的 useZhLayout, webDavPassword 加密, 与原版一致)
-            val configMap = mutableMapOf<String, Any>()
-            PreferenceProviders.get().getAll().forEach { (key, value) ->
-                if (key != "useZhLayout" && BackupConfigShared.keyIsNotIgnore(key)) {
-                    when (key) {
-                        PreferKey.webDavPassword -> {
-                            configMap[key] = aes.runCatching {
-                                encryptBase64(value.toString())
-                            }.getOrDefault(value.toString())
-                        }
+            // 4. config.json dump 全量配置 (设置分类; 过滤忽略项, 显式忽略废弃的 useZhLayout, webDavPassword 加密, 与原版一致)
+            if (enabled(BackupCategory.SETTINGS)) {
+                val configMap = mutableMapOf<String, Any>()
+                PreferenceProviders.get().getAll().forEach { (key, value) ->
+                    if (key != "useZhLayout" && BackupConfigShared.keyIsNotIgnore(key)) {
+                        when (key) {
+                            PreferKey.webDavPassword -> {
+                                configMap[key] = aes.runCatching {
+                                    encryptBase64(value.toString())
+                                }.getOrDefault(value.toString())
+                            }
 
-                        // Set<String> (SharedPreferences 合法值类型) 转 List 再序列化,
-                        // 否则 toJsonElement 走 toString() 分支写成字符串, 与原版 Gson 的数组不兼容
-                        else -> value?.let {
-                            configMap[key] = if (it is Set<*>) it.toList() else it
+                            // Set<String> (SharedPreferences 合法值类型) 转 List 再序列化,
+                            // 否则 toJsonElement 走 toString() 分支写成字符串, 与原版 Gson 的数组不兼容
+                            else -> value?.let {
+                                configMap[key] = if (it is Set<*>) it.toList() else it
+                            }
                         }
                     }
                 }
-            }
-            // homeTabs/exploreFavorites 真身在 filesDir JSON 文件, 内容塞回 config.json
-            // 保持原有备份通道 (文件不存在说明从未使用, 跳过)
-            listOf(
-                HomeTabHelpShared.FILE_NAME to HomeTabHelpShared.PREF_KEY,
-                PinnedExploreHelp.FILE_NAME to PinnedExploreHelp.PREF_KEY,
-            ).forEach { (fileName, prefKey) ->
-                if (BackupConfigShared.keyIsNotIgnore(prefKey)) {
-                    FilesJsonStore.readText(fileName)?.let { configMap[prefKey] = it }
+                // homeTabs/exploreFavorites 真身在 filesDir JSON 文件, 内容塞回 config.json
+                // 保持原有备份通道 (文件不存在说明从未使用, 跳过)
+                listOf(
+                    HomeTabHelpShared.FILE_NAME to HomeTabHelpShared.PREF_KEY,
+                    PinnedExploreHelp.FILE_NAME to PinnedExploreHelp.PREF_KEY,
+                ).forEach { (fileName, prefKey) ->
+                    if (BackupConfigShared.keyIsNotIgnore(prefKey)) {
+                        FilesJsonStore.readText(fileName)?.let { configMap[prefKey] = it }
+                    }
                 }
+                BackupFileOps.writeText(
+                    workDirPath + BackupFileOps.separator + "config.json",
+                    GSON.toJson(configMap)
+                )
             }
-            BackupFileOps.writeText(
-                workDirPath + BackupFileOps.separator + "config.json",
-                GSON.toJson(configMap)
-            )
 
             currentCoroutineContext().ensureActive()
 
@@ -402,26 +426,32 @@ object BackupShared {
             // coversDir 是持久引用的物理目录，映射为独立 zip 命名空间 oldCovers/，
             // 避免与 customImg/covers 混用。复制进工作目录以固定 zip 条目名。
             val filesBase = AppFilesDirs.get().externalFilesDir ?: AppFilesDirs.get().filesDir
-            val imageDirs = listOf("customImg", "bg").mapNotNull { dirName ->
-                val dir = filesBase + BackupFileOps.separator + dirName
-                if (BackupFileOps.exists(dir)) dir else null
-            }
-            val oldCoversBackupDir = AppFilesDirs.get().coversDir
-                ?.takeIf { BackupFileOps.exists(it) }
-                ?.let { coversDir ->
-                    val stagedDir = workDirPath + BackupFileOps.separator + OLD_COVERS_DIR_NAME
-                    copyDir(coversDir, stagedDir)
-                    stagedDir
+            val imageDirs = if (imagesEnabled) {
+                listOf("customImg", "bg").mapNotNull { dirName ->
+                    val dir = filesBase + BackupFileOps.separator + dirName
+                    if (BackupFileOps.exists(dir)) dir else null
                 }
-            val pathsWithImages = paths + imageDirs + listOfNotNull(oldCoversBackupDir)
-            // WebDav 始终使用带日期的文件名; onlyLatestBackup 仅控制本地副本名称
-            val localFileName = localFileNameOverride ?: if (
-                PreferenceProviders.get().getBoolean(PreferKey.onlyLatestBackup, true)
-            ) {
-                "backup.zip"
             } else {
-                zipFileName
+                emptyList()
             }
+            val oldCoversBackupDir = if (imagesEnabled) {
+                AppFilesDirs.get().coversDir
+                    ?.takeIf { BackupFileOps.exists(it) }
+                    ?.let { coversDir ->
+                        val stagedDir = workDirPath + BackupFileOps.separator + OLD_COVERS_DIR_NAME
+                        copyDir(coversDir, stagedDir)
+                        stagedDir
+                    }
+            } else {
+                null
+            }
+            val pathsWithImages = paths + imageDirs + listOfNotNull(oldCoversBackupDir)
+            if (pathsWithImages.isEmpty()) {
+                throw NoStackTraceException("所选备份内容均为空")
+            }
+            // WebDav 始终使用带日期的文件名; onlyLatestBackup 仅控制本地副本名称
+            val keepOnlyLatest = PreferenceProviders.get().getBoolean(PreferKey.onlyLatestBackup, true)
+            val localFileName = localFileNameOverride ?: if (keepOnlyLatest) "backup.zip" else zipFileName
             // 备份 zip 落保存位置下的 backup 子目录 (书籍直接放根): 普通路径端在这里拼路径,
             // SAF 树引用端由 hook 在树内建同名子目录
             val backupDir = localDirectory?.let { bookSaveSubDir(it, BOOK_BACKUP_DIR_NAME) }
@@ -430,10 +460,26 @@ object BackupShared {
             if (!BackupFileOps.zipFiles(pathsWithImages, tempZipPath)) {
                 error("备份 zip 打包失败")
             }
-            // 先落本地 (未设置保存位置时没有本地副本, 临时包由收尾清理): 落不了即按失败上报
+            // 先落本地 (未设置保存位置时没有本地副本, 临时包由收尾清理): 落不了即按失败上报。
+            // onlyLatestBackup 关闭且非下载导出时, 在同一次目录句柄/租约内按上限清理旧份。
             if (localDirectory != null && localZipPath != null) {
-                if (!hooks.copyBackupTo(tempZipPath, localDirectory, localFileName, BOOK_BACKUP_DIR_NAME)) {
+                val maxLocalCount = if (localFileNameOverride == null && !keepOnlyLatest) {
+                    PreferenceProviders.get().getInt(PreferKey.webDavMaxBackupCount, 0)
+                } else {
+                    0
+                }
+                if (!hooks.copyBackupTo(
+                        tempZipPath,
+                        localDirectory,
+                        localFileName,
+                        BOOK_BACKUP_DIR_NAME,
+                        maxLocalCount,
+                    )
+                ) {
                     BackupFileOps.copyFile(tempZipPath, localZipPath)
+                    if (maxLocalCount > 0) {
+                        pruneLocalBackupsInDir(backupDir, maxLocalCount, localFileName)
+                    }
                 }
             }
             // 再上网盘: 已有本地副本时上传失败只记日志, 没有本地副本时上传失败即备份失败
@@ -447,8 +493,8 @@ object BackupShared {
                 }
             }
             currentCoroutineContext().ensureActive()
-            // 6. 宿主收尾 (app 端: 上传阅读背景图到 WebDav)
-            hooks.onBackupFinished(uploadToWebDav)
+            // 6. 宿主收尾 (app 端: 仅在包含图片分类时上传阅读背景图到 WebDav)
+            hooks.onBackupFinished(uploadToWebDav && imagesEnabled)
             currentCoroutineContext().ensureActive()
             return localZipPath
         } catch (t: Throwable) {

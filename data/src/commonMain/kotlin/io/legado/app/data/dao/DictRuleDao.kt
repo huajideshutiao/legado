@@ -34,4 +34,7 @@ interface DictRuleDao {
     @Delete
     suspend fun delete(vararg dictRule: DictRule)
 
+    @Query("delete from dictRules")
+    suspend fun clear()
+
 }

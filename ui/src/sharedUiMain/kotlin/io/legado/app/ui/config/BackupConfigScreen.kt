@@ -17,6 +17,7 @@ import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.auto_check_new_backup_s
 import legado.ui.generated.resources.auto_check_new_backup_t
 import legado.ui.generated.resources.backup
+import legado.ui.generated.resources.backup_content
 import legado.ui.generated.resources.backup_restore
 import legado.ui.generated.resources.backup_summary
 import legado.ui.generated.resources.book_tree_uri_t
@@ -31,11 +32,14 @@ import legado.ui.generated.resources.sync_book_progress_plus_s
 import legado.ui.generated.resources.sync_book_progress_plus_t
 import legado.ui.generated.resources.sync_book_progress_s
 import legado.ui.generated.resources.sync_book_progress_t
+import legado.ui.generated.resources.sync_webdav_books_s
+import legado.ui.generated.resources.sync_webdav_books_t
 import legado.ui.generated.resources.web_dav_account
 import legado.ui.generated.resources.web_dav_pw
 import legado.ui.generated.resources.web_dav_set
 import legado.ui.generated.resources.web_dav_url
 import legado.ui.generated.resources.webdav_device_name
+import legado.ui.generated.resources.webdav_max_backup_count_t
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -56,13 +60,18 @@ fun BackupConfigScreen(
     webDavPasswordSummary: String,
     webDavDirSummary: String,
     webDavDeviceNameSummary: String,
+    webDavMaxBackupCountSummary: String,
+    backupContentSummary: String,
     bookSaveDirWarning: String? = null,
+    onBookSaveDirPick: () -> Unit,
     onWebDavBackup: () -> Unit,
     onWebDavBackupLong: () -> Unit,
     onWebDavRestore: () -> Unit,
     onWebDavRestoreLong: () -> Unit,
     onRestoreIgnore: () -> Unit,
+    onBackupContent: () -> Unit,
     onWebDavConfigChanged: () -> Unit,
+    onWebDavMaxBackupCount: () -> Unit,
     editDialogWidthFraction: Float = 1f,
 ) {
     // syncBookProgress -> syncBookProgressPlus 依赖联动（复刻 android:dependency）
@@ -81,6 +90,8 @@ fun BackupConfigScreen(
     val summarySyncProgress = stringResource(Res.string.sync_book_progress_s)
     val titleSyncProgressPlus = stringResource(Res.string.sync_book_progress_plus_t)
     val summarySyncProgressPlus = stringResource(Res.string.sync_book_progress_plus_s)
+    val titleSyncWebDavBooks = stringResource(Res.string.sync_webdav_books_t)
+    val summarySyncWebDavBooks = stringResource(Res.string.sync_webdav_books_s)
     val titleBackupRestore = stringResource(Res.string.backup_restore)
     val titleBackupPath = stringResource(Res.string.book_tree_uri_t)
     val titleBackup = stringResource(Res.string.backup)
@@ -89,8 +100,10 @@ fun BackupConfigScreen(
     val summaryRestore = stringResource(Res.string.restore_summary)
     val titleRestoreIgnore = stringResource(Res.string.restore_ignore)
     val summaryRestoreIgnore = stringResource(Res.string.restore_ignore_summary)
+    val titleBackupContent = stringResource(Res.string.backup_content)
     val titleOnlyLatest = stringResource(Res.string.only_latest_backup_t)
     val summaryOnlyLatest = stringResource(Res.string.only_latest_backup_s)
+    val titleWebDavMaxBackupCount = stringResource(Res.string.webdav_max_backup_count_t)
     val titleAutoCheckNewBackup = stringResource(Res.string.auto_check_new_backup_t)
     val summaryAutoCheckNewBackup = stringResource(Res.string.auto_check_new_backup_s)
 
@@ -152,6 +165,12 @@ fun BackupConfigScreen(
                 defaultValue = false,
                 enabled = syncBookProgress,
             )
+            switchPreference(
+                prefKey = PreferKey.syncWebDavBooks,
+                title = titleSyncWebDavBooks,
+                summary = summarySyncWebDavBooks,
+                defaultValue = false,
+            )
 
             preferenceCategory(titleBackupRestore)
             // 未设置书籍保存位置时自动备份不会执行 (备份产物落该目录): 在这里明确告知
@@ -159,6 +178,7 @@ fun BackupConfigScreen(
                 preference(
                     title = titleBackupPath,
                     summary = warning,
+                    onClick = onBookSaveDirPick,
                 )
             }
             preference(
@@ -178,11 +198,21 @@ fun BackupConfigScreen(
                 summary = summaryRestoreIgnore,
                 onClick = onRestoreIgnore,
             )
+            preference(
+                title = titleBackupContent,
+                summary = backupContentSummary,
+                onClick = onBackupContent,
+            )
             switchPreference(
                 prefKey = PreferKey.onlyLatestBackup,
                 title = titleOnlyLatest,
                 summary = summaryOnlyLatest,
                 defaultValue = true,
+            )
+            preference(
+                title = titleWebDavMaxBackupCount,
+                summary = webDavMaxBackupCountSummary,
+                onClick = onWebDavMaxBackupCount,
             )
             switchPreference(
                 prefKey = PreferKey.autoCheckNewBackup,

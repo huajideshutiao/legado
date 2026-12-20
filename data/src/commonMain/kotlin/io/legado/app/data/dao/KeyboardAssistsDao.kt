@@ -33,4 +33,7 @@ interface KeyboardAssistsDao {
     @Delete
     suspend fun delete(vararg keyboardAssist: KeyboardAssist)
 
+    @Query("delete from keyboardAssists")
+    suspend fun clear()
+
 }

@@ -26,4 +26,7 @@ interface RuleSubDao {
 
     @Update
     suspend fun update(vararg ruleSub: RuleSub)
+
+    @Query("delete from ruleSubs")
+    suspend fun clear()
 }

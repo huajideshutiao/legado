@@ -78,6 +78,9 @@ interface ReplaceRuleDao {
     @Delete
     suspend fun delete(vararg replaceRules: ReplaceRule)
 
+    @Query("delete from replace_rules")
+    suspend fun clear()
+
     suspend fun allGroups(): List<String> = dealGroups(allGroupsUnProcessed())
 
     fun flowGroups(): Flow<List<String>> {

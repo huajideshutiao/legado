@@ -10,6 +10,7 @@ import io.legado.app.help.AppWebDav.exportWebDav
 import io.legado.app.help.AppWebDav.upBgs
 import io.legado.app.help.AppWebDav.upConfig
 import io.legado.app.help.i18n.androidAppString
+import io.legado.app.help.storage.RestoreMode
 import io.legado.app.help.storage.RestoreShared
 import io.legado.app.lib.webdav.Authorization
 import io.legado.app.lib.webdav.WebDav
@@ -123,7 +124,8 @@ object AppWebDav {
      * 与本地恢复、桌面端同一条核心路径; Android 专属钩子经 BackupRestoreHooks 注入。
      */
     @Throws(WebDavException::class)
-    suspend fun restoreWebDav(name: String) = AppWebDavShared.restoreWebDav(name)
+    suspend fun restoreWebDav(name: String, mode: RestoreMode = RestoreMode.MERGE) =
+        AppWebDavShared.restoreWebDav(name, mode)
 
     suspend fun hasBackUp(backUpName: String): Boolean = AppWebDavShared.hasBackUp(backUpName)
 

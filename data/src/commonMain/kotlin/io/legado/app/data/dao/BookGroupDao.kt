@@ -52,6 +52,9 @@ interface BookGroupDao {
     @Query("SELECT * FROM book_groups ORDER BY `order`")
     suspend fun all(): List<BookGroup>
 
+    @Query("delete from book_groups where groupId >= 0")
+    suspend fun deleteUserGroups()
+
     @Query("select count(*) < 64 from book_groups where groupId >= 0 or groupId == ${Long.MIN_VALUE}")
     suspend fun canAddGroup(): Boolean
 

@@ -43,5 +43,5 @@ interface SourceFilterRuleDao {
     suspend fun delete(vararg rules: SourceFilterRule)
 
     @Query("DELETE FROM source_filter_rules")
-    suspend fun deleteAll()
+    suspend fun clear()
 }

@@ -96,4 +96,7 @@ interface BookmarkDao {
     @Delete
     suspend fun delete(vararg bookmark: Bookmark)
 
+    @Query("delete from bookmarks")
+    suspend fun clear()
+
 }

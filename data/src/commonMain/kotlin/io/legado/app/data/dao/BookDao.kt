@@ -283,6 +283,17 @@ interface BookDao {
 
     @Query("delete from books where type & ${BookType.notShelf} > 0")
     suspend fun deleteNotShelfBook()
+
+    @Query("delete from books where bookUrl in (:urls)")
+    suspend fun deleteIn(urls: List<String>)
+
+    /** 按 bookUrl 删除书籍 (分块避免 SQLite 变量数上限)。 */
+    suspend fun deleteByBookUrls(bookUrls: List<String>) {
+        // 用 for 循环替代 chunked { lambda }, 因为 chunked 的 lambda 非 suspend
+        for (chunk in bookUrls.chunked(900)) {
+            deleteIn(chunk)
+        }
+    }
 }
 
 data class BookFolder(

@@ -3,22 +3,23 @@
 package io.legado.app.help.storage
 
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.EventBus
 import io.legado.app.help.book.bookSaveSubDir
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.toast.Toasters
 import io.legado.app.utils.ignoreError
+import io.legado.app.utils.postEvent
 import kotlinx.coroutines.CancellationException
 import kotlin.time.Clock
 
 /**
  * native (iOS/鸿蒙) 端 [BackupRestoreHook]: 记录备份时间戳 + 恢复完成提示。
  *
- * 恢复侧无平台特例 (config.xml 旧格式 / 解压都走 [RestoreShared] 默认实现); 备份侧只有一处
- * 平台差异: 用户选定的书籍保存位置在沙盒之外, 写入前必须先取得该目录的持久授权
- * ([copyBackupIntoUserDir])。
+ * 恢复侧无平台特例 (config.xml 旧格式 / 解压都走 [RestoreShared] 默认实现); 用户选定的
+ * 书籍保存位置在沙盒之外: 备份写入与旧备份清理在同一次目录授权/租约内完成 ([copyBackupIntoUserDir])。
  *
- * app 端 onRestoreFinished 还有换图标/日夜间刷新: 换图标是唯一平台差异
- * (见 [applyRestoredLauncherIcon]), 主题由 AppTheme 订阅配置自动重组。
+ * 恢复完成: 提示 + 切换图标 ([applyRestoredLauncherIcon]) + 发 EventBus.RECREATE,
+ * 让界面/主题按恢复后的配置重建 (与 app 端 ThemeConfig.applyDayNight 的收口一致)。
  *
  * 未注册时 [BackupRestoreHooks.get] 返回空默认实现 (备份/恢复照常, 仅丢时间戳/提示副作用)。
  */
@@ -40,16 +41,18 @@ private object NativeBackupRestoreHook : BackupRestoreHook {
 
     override fun onBackupStart() = markBackupTime()
 
-    /** 备份 zip 落地到用户选定目录下的 backup 子目录前先取得该目录授权, 再写 ([copyBackupIntoUserDir])。 */
+    /** 备份 zip 落地到用户选定目录下的 backup 子目录并在同一次目录授权内清理旧备份。 */
     override fun copyBackupTo(
         zipFilePath: String,
         destination: String,
         fileName: String,
         subDir: String,
+        maxBackupCount: Int,
     ): Boolean = copyBackupIntoUserDir(
         zipFilePath,
         bookSaveSubDir(destination, subDir),
         fileName,
+        maxBackupCount,
     )
 
     override fun onRestoreFromZipFinished() = markBackupTime()
@@ -57,6 +60,7 @@ private object NativeBackupRestoreHook : BackupRestoreHook {
     override suspend fun onRestoreFinished() {
         ignoreError { Toasters.get().toast("恢复完成") }
         applyRestoredLauncherIcon()
+        postEvent(EventBus.RECREATE, "")
     }
 }
 
@@ -78,6 +82,7 @@ internal expect fun copyBackupIntoUserDir(
     zipFilePath: String,
     destination: String,
     fileName: String,
+    maxBackupCount: Int = 0,
 ): Boolean
 
 /**

@@ -26,4 +26,7 @@ interface ServerDao {
 
     @Delete
     suspend fun delete(vararg server: Server)
+
+    @Query("delete from servers")
+    suspend fun clear()
 }

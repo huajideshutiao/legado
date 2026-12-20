@@ -1,7 +1,9 @@
 package io.legado.app.help.storage
 
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
+import io.legado.app.data.AppDbAccessor
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookGroup
@@ -24,13 +26,17 @@ import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.DirectLinkUploadStoreProviders
 import io.legado.app.help.HomeTabHelpShared
 import io.legado.app.help.PinnedExploreHelp
+import io.legado.app.help.book.ContentProcessorProviders
+import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.upType
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.config.ReadBookConfigProviders
 import io.legado.app.help.config.ReadBookConfigShared
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.help.ruleFileName
+import io.legado.app.help.source.SearchBookFilter
 import io.legado.app.help.storage.RestoreShared.restoreLocked
 import io.legado.app.help.storage.RestoreShared.restoreOldRecord
 import io.legado.app.model.fileBook.FileBook
@@ -39,13 +45,21 @@ import io.legado.app.utils.decodeAnyMapOrNull
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.midnightSecFromDayKey
+import io.legado.app.utils.postEvent
 import io.legado.app.utils.prevDayKey
 import io.legado.app.utils.systemCurrentTimeMillis
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.decodeFromString
+
+/** 恢复模式: 合并保留本机多余项 / 覆盖删除本机多余的网络书与规则。 */
+enum class RestoreMode {
+    MERGE,
+    OVERWRITE,
+}
 
 /**
  * 恢复流程 (KMP 共享版, 全平台唯一实现)。
@@ -75,14 +89,96 @@ object RestoreShared {
     /** 互斥锁, 防止并发恢复 (与原版 mutex 同语义)。 */
     private val mutex = Mutex()
 
+    /** 文件缺失返回 null; 文件存在但读取/解析失败记日志并返回 null 跳过该表。 */
+    private inline fun <reified T> parseListFile(path: String, fileName: String): List<T>? {
+        val file = path + BackupFileOps.separator + fileName
+        if (!BackupFileOps.exists(file)) return null
+        return try {
+            GSON.fromJsonArray<T>(BackupFileOps.readText(file)).getOrThrow()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            AppLog.put("$fileName 解析出错, 已跳过该表\n${t.message}", t, tag = TAG)
+            null
+        }
+    }
+
+    private fun parseServersFile(path: String, aes: BackupAES): List<Server>? {
+        val file = path + BackupFileOps.separator + "servers.json"
+        if (!BackupFileOps.exists(file)) return null
+        return try {
+            var json = BackupFileOps.readText(file)
+            if (!json.isJsonArray()) {
+                json = aes.decryptStr(json)
+            }
+            GSON.fromJsonArray<Server>(json).getOrThrow()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            AppLog.put("servers.json 解析出错, 已跳过该表\n${t.message}", t, tag = TAG)
+            null
+        }
+    }
+
+    /**
+     * 预解析 readRecord.json, 兼容紧凑 Map、数组新格式与旧 readTime/lastRead 迁移格式。
+     *
+     * 文件缺失返回 null; 读取/解析失败记日志并返回 null 跳过该表; 空文件按空记录处理。
+     */
+    private fun parseReadRecordFile(path: String): List<ReadRecord>? {
+        val file = path + BackupFileOps.separator + "readRecord.json"
+        if (!BackupFileOps.exists(file)) return null
+        return try {
+            val json = BackupFileOps.readText(file).trim()
+            if (json.isEmpty()) return emptyList()
+            val nowSec = systemCurrentTimeMillis() / 1000
+            val rawRecords = arrayListOf<ReadRecord>()
+            if (json.startsWith("{")) {
+                val map = GSON.decodeFromString<Map<String, List<List<Long>>>>(json)
+                map.forEach { (bookName, intervals) ->
+                    if (bookName.isNotEmpty()) {
+                        intervals.forEach { interval ->
+                            if (interval.size >= 2) {
+                                val s = interval[0]
+                                val e = interval[1]
+                                if (e > s) {
+                                    rawRecords.add(ReadRecord(bookName, ReadRecord.dayKey(s), s, e))
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                val backups = GSON.fromJsonArray<ReadRecordBackup>(json).getOrThrow()
+                backups.forEach { b ->
+                    if (b.bookName.isEmpty()) return@forEach
+                    if (b.startSec > 0 && b.endSec > b.startSec) {
+                        rawRecords.add(ReadRecord(b.bookName, b.day, b.startSec, b.endSec))
+                    } else if (b.readTime > 0) {
+                        val endSec0 = if (b.lastRead > 0) b.lastRead / 1000 else nowSec
+                        val day0 = if (b.day != 0) b.day else ReadRecord.dayKey(endSec0)
+                        restoreOldRecord(rawRecords, b.bookName, day0, b.readTime / 1000, endSec0)
+                    }
+                }
+            }
+            rawRecords
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            AppLog.put("readRecord.json 解析出错, 已跳过该表\n${t.message}", t, tag = TAG)
+            null
+        }
+    }
+
     /**
      * 恢复入口 (互斥锁保护)。
      *
      * @param path 已解压的备份目录绝对路径 (对应 [BackupShared.backupPath])
+     * @param mode 恢复模式; 默认合并, 保留本机多余项
      */
-    suspend fun restoreLocked(path: String) {
+    suspend fun restoreLocked(path: String, mode: RestoreMode = RestoreMode.MERGE) {
         mutex.withLock {
-            restore(path)
+            restore(path, mode)
         }
     }
 
@@ -94,8 +190,12 @@ object RestoreShared {
      * [BackupRestoreHook.unZipBackup] 处理。
      *
      * @param zipPath 本地 zip 文件路径 (Android 可为 content:// uri)
+     * @param mode 恢复模式; 默认合并
      */
-    suspend fun restoreFromZip(zipPath: String): Boolean {
+    suspend fun restoreFromZip(
+        zipPath: String,
+        mode: RestoreMode = RestoreMode.MERGE,
+    ): Boolean {
         val hooks = BackupRestoreHooks.get()
         val destPath = BackupShared.backupPath
         runCatching {
@@ -108,7 +208,7 @@ object RestoreShared {
             return false
         }
         return runCatching {
-            restoreLocked(destPath)
+            restoreLocked(destPath, mode)
             hooks.onRestoreFromZipFinished()
             true
         }.onFailure {
@@ -127,98 +227,71 @@ object RestoreShared {
      * 4. config.json (无则 config.xml) → prefs 写回
      * 5. 阅读配置项从 prefs 刷新 + 宿主 UI 钩子
      */
-    private suspend fun restore(path: String) {
+    private suspend fun restore(path: String, mode: RestoreMode) {
         val hooks = BackupRestoreHooks.get()
         val aes = BackupAES()
         val appDb = AppDbProviders.get()
         val sep = BackupFileOps.separator
 
+        // 0. 事务前预解析全部 JSON 列表/服务器/阅读记录: 文件缺失为 null, 存在但解析失败记日志并跳过该表
+        val parsedBooks = parseListFile<Book>(path, "bookshelf.json")
+        val parsedBookmarks = parseListFile<Bookmark>(path, "bookmark.json")
+        val parsedKeywordHighlights = parseListFile<KeywordHighlight>(path, "keywordHighlight.json")
+        val parsedBookGroups = parseListFile<BookGroup>(path, "bookGroup.json")
+        val parsedBookSources = parseListFile<BookSource>(path, "bookSource.json")
+        val parsedRssSources = parseListFile<OldRssSource>(path, "rssSources.json")
+        val parsedReplaceRules = parseListFile<ReplaceRule>(path, "replaceRule.json")
+        val parsedSearchKeywords = parseListFile<SearchKeyword>(path, "searchHistory.json")
+        val parsedRuleSubs = parseListFile<RuleSub>(path, "sourceSub.json")
+        val parsedTxtTocRules = parseListFile<TxtTocRule>(path, "txtTocRule.json")
+        val parsedHttpTTS = parseListFile<HttpTTS>(path, "httpTTS.json")
+        val parsedKeyboardAssists = parseListFile<KeyboardAssist>(path, "keyboardAssists.json")
+        val parsedDictRules = parseListFile<DictRule>(path, "dictRule.json")
+        val parsedSourceFilterRules = parseListFile<SourceFilterRule>(path, "sourceFilterRule.json")
+        val parsedServers = parseServersFile(path, aes)
+        val parsedReadRecords = parseReadRecordFile(path)
+
+        currentCoroutineContext().ensureActive()
         // 1. DAO 数据恢复收敛至单一原子事务 (事务保护 + 消除高频失效分发开销)
         appDb.runInTransactionSuspending {
-            fileToListT<Book>(path, "bookshelf.json")?.let { books ->
-                books.forEach { book -> book.upType() }
-                books.filter { book -> book.isLocal }
-                    .forEach { book -> book.coverUrl = FileBook.getCoverPath(book.bookUrl) }
-                val newBooks = arrayListOf<Book>()
-                val updateBooks = arrayListOf<Book>()
-                val ignoreLocalBook = BackupConfigShared.ignoreLocalBook
-                val existingUrls = appDb.bookDao.allBookUrlsWithName().map { it.bookUrl }.toHashSet()
-                books.forEach { book ->
-                    if (ignoreLocalBook && book.isLocal) {
-                        return@forEach
-                    }
-                    if (book.bookUrl in existingUrls) {
-                        updateBooks.add(book)
-                    } else {
-                        newBooks.add(book)
-                    }
-                }
-                if (updateBooks.isNotEmpty()) {
-                    appDb.bookDao.update(*updateBooks.toTypedArray())
-                }
-                if (newBooks.isNotEmpty()) {
-                    appDb.bookDao.insert(*newBooks.toTypedArray())
-                }
+            restoreBooks(appDb, mode, parsedBooks)
+            restoreListTable(parsedBookmarks, mode, { appDb.bookmarkDao.clear() }) { list ->
+                appDb.bookmarkDao.insert(*list.toTypedArray())
             }
-            fileToListT<Bookmark>(path, "bookmark.json")?.let {
-                appDb.bookmarkDao.insert(*it.toTypedArray())
+            restoreListTable(parsedKeywordHighlights, mode, { appDb.keywordHighlightDao.clear() }) { list ->
+                appDb.keywordHighlightDao.insert(*list.toTypedArray())
             }
-            fileToListT<KeywordHighlight>(path, "keywordHighlight.json")?.let {
-                appDb.keywordHighlightDao.insert(*it.toTypedArray())
+            restoreBookGroups(appDb, mode, parsedBookGroups)
+            restoreBookSources(appDb, mode, parsedBookSources, parsedRssSources)
+            restoreListTable(parsedReplaceRules, mode, { appDb.replaceRuleDao.clear() }) { list ->
+                appDb.replaceRuleDao.insert(*list.toTypedArray())
             }
-            fileToListT<BookGroup>(path, "bookGroup.json")?.let {
-                appDb.bookGroupDao.insert(*it.toTypedArray())
+            restoreListTable(parsedSearchKeywords, mode, { appDb.searchKeywordDao.deleteAll() }) { list ->
+                appDb.searchKeywordDao.insert(*list.toTypedArray())
             }
-            fileToListT<BookSource>(path, "bookSource.json")?.let {
-                appDb.bookSourceDao.insert(*it.toTypedArray())
+            restoreListTable(parsedRuleSubs, mode, { appDb.ruleSubDao.clear() }) { list ->
+                appDb.ruleSubDao.insert(*list.toTypedArray())
             }
-            fileToListT<OldRssSource>(path, "rssSources.json")?.let {
-                appDb.bookSourceDao.insert(*it.map { old -> old.toBookSource() }.toTypedArray())
+            restoreListTable(parsedTxtTocRules, mode, { appDb.txtTocRuleDao.clear() }) { list ->
+                appDb.txtTocRuleDao.insert(*list.toTypedArray())
             }
-            fileToListT<ReplaceRule>(path, "replaceRule.json")?.let {
-                appDb.replaceRuleDao.insert(*it.toTypedArray())
+            restoreListTable(parsedHttpTTS, mode, { appDb.httpTTSDao.clear() }) { list ->
+                appDb.httpTTSDao.insert(*list.toTypedArray())
             }
-            fileToListT<SearchKeyword>(path, "searchHistory.json")?.let {
-                appDb.searchKeywordDao.insert(*it.toTypedArray())
+            restoreListTable(parsedDictRules, mode, { appDb.dictRuleDao.clear() }) { list ->
+                appDb.dictRuleDao.insert(*list.toTypedArray())
             }
-            fileToListT<RuleSub>(path, "sourceSub.json")?.let {
-                appDb.ruleSubDao.insert(*it.toTypedArray())
+            restoreListTable(parsedSourceFilterRules, mode, { appDb.sourceFilterRuleDao.clear() }) { list ->
+                appDb.sourceFilterRuleDao.insert(*list.toTypedArray())
             }
-            fileToListT<TxtTocRule>(path, "txtTocRule.json")?.let {
-                appDb.txtTocRuleDao.insert(*it.toTypedArray())
-            }
-            fileToListT<HttpTTS>(path, "httpTTS.json")?.let {
-                appDb.httpTTSDao.insert(*it.toTypedArray())
-            }
-            fileToListT<DictRule>(path, "dictRule.json")?.let {
-                appDb.dictRuleDao.insert(*it.toTypedArray())
-            }
-            fileToListT<SourceFilterRule>(path, "sourceFilterRule.json")?.let {
-                appDb.sourceFilterRuleDao.insert(*it.toTypedArray())
-            }
-            fileToListT<KeyboardAssist>(path, "keyboardAssists.json")?.let {
-                appDb.keyboardAssistsDao.insert(*it.toTypedArray())
+            restoreListTable(parsedKeyboardAssists, mode, { appDb.keyboardAssistsDao.clear() }) { list ->
+                appDb.keyboardAssistsDao.insert(*list.toTypedArray())
             }
 
             currentCoroutineContext().ensureActive()
-            restoreReadRecord(path)
-
-            // 2. servers.json 解密 (若加密, 与原版同逻辑)
-            runCatching {
-                val serversFile = path + sep + "servers.json"
-                if (BackupFileOps.exists(serversFile)) {
-                    var json = BackupFileOps.readText(serversFile)
-                    if (!json.isJsonArray()) {
-                        json = aes.decryptStr(json)
-                    }
-                    GSON.fromJsonArray<Server>(json).getOrNull()?.let {
-                        appDb.serverDao.insert(*it.toTypedArray())
-                    }
-                }
-            }.onFailure {
-                // 块内 serverDao.insert 是挂起取消点, 首行 ensureActive 把取消放出去, 不当成"恢复出错"记日志
-                currentCoroutineContext().ensureActive()
-                AppLog.put("恢复服务器配置出错\n${it.message}", it, tag = TAG)
+            restoreReadRecords(appDb, parsedReadRecords)
+            restoreListTable(parsedServers, mode, { appDb.serverDao.clear() }) { list ->
+                appDb.serverDao.insert(*list.toTypedArray())
             }
         }
 
@@ -338,9 +411,6 @@ object RestoreShared {
                     }
                 }
             }
-            // 这两个 key 恢复写的是文件不是 prefs, 清内存缓存让下次读取重新 load
-            HomeTabHelpShared.invalidate()
-            PinnedExploreHelp.invalidate()
         }.onFailure {
             AppLog.put("恢复配置出错\n${it.message}", it, tag = TAG)
         }
@@ -397,6 +467,13 @@ object RestoreShared {
         AppWebDavShared.reloadAuthorizationInBackground {
             AppLog.put("恢复后 WebDav 凭据重建失败\n${it.message}", it, tag = TAG)
         }
+        // 恢复完成统一收口: 过滤/替换规则缓存、主页/发现缓存与主界面、书架刷新
+        SearchBookFilter.reload()
+        ContentProcessorProviders.get().upReplaceRules()
+        HomeTabHelpShared.invalidate()
+        PinnedExploreHelp.invalidate()
+        postEvent(EventBus.NOTIFY_MAIN, "")
+        postEvent(EventBus.BOOKSHELF_REFRESH, "")
         hooks.onRestoreFinished()
     }
 
@@ -425,71 +502,131 @@ object RestoreShared {
         }
     }
 
+    /** 恢复阅读记录: 合并备份与本机同书名记录，融合绝对区间后写回。 */
+    private suspend fun restoreReadRecords(
+        appDb: AppDbAccessor,
+        backupRecords: List<ReadRecord>?,
+    ) {
+        if (backupRecords.isNullOrEmpty()) return
+        val dao = appDb.readRecordDao
+        val bookNames = backupRecords.mapNotNullTo(LinkedHashSet()) {
+            it.bookName.takeIf { name -> name.isNotEmpty() }
+        }
+        if (bookNames.isEmpty()) return
+        val localRecords = dao.all().filter { it.bookName in bookNames }
+        val merged = ReadRecord.mergeIntervals(backupRecords + localRecords)
+        bookNames.forEach { dao.deleteByName(it) }
+        if (merged.isNotEmpty()) dao.insert(*merged.toTypedArray())
+    }
+
+    private suspend fun <T> restoreListTable(
+        items: List<T>?,
+        mode: RestoreMode,
+        clear: suspend () -> Unit,
+        insert: suspend (List<T>) -> Unit,
+    ) {
+        if (items == null) return
+        if (mode == RestoreMode.OVERWRITE) clear()
+        if (items.isNotEmpty()) insert(items)
+    }
+
+    /** bookSource.json 与 rssSources.json 合并到同一目标集合: 至少一个存在时 OVERWRITE 先清空。 */
+    private suspend fun restoreBookSources(
+        appDb: AppDbAccessor,
+        mode: RestoreMode,
+        parsedSources: List<BookSource>?,
+        parsedRssSources: List<OldRssSource>?,
+    ) {
+        if (parsedSources == null && parsedRssSources == null) return
+        val sources = ArrayList<BookSource>()
+        parsedSources?.let { sources.addAll(it) }
+        parsedRssSources?.let { list ->
+            list.forEach { sources.add(it.toBookSource()) }
+        }
+        if (mode == RestoreMode.OVERWRITE) appDb.bookSourceDao.clear()
+        if (sources.isNotEmpty()) appDb.bookSourceDao.insert(*sources.toTypedArray())
+    }
+
+    private suspend fun restoreBookGroups(
+        appDb: AppDbAccessor,
+        mode: RestoreMode,
+        groups: List<BookGroup>?,
+    ) {
+        if (groups == null) return
+        if (mode == RestoreMode.OVERWRITE) appDb.bookGroupDao.deleteUserGroups()
+        if (groups.isNotEmpty()) appDb.bookGroupDao.insert(*groups.toTypedArray())
+        ensurePresetBookGroups(appDb)
+    }
+
+    /** 幂等确保 4 个系统预置分组存在 (默认项对照 [io.legado.app.data.AppDatabaseDefaultData])。 */
+    private suspend fun ensurePresetBookGroups(appDb: AppDbAccessor) {
+        val dao = appDb.bookGroupDao
+        val presets = listOf(
+            BookGroup(BookGroup.IdAll, "全部", order = -10, enableRefresh = true, show = true),
+            BookGroup(BookGroup.IdLocal, "本地", order = -9, enableRefresh = false, show = true),
+            BookGroup(BookGroup.IdUngrouped, "未分组", order = -7, enableRefresh = true, show = true),
+            BookGroup(BookGroup.IdError, "更新失败", order = -1, enableRefresh = true, show = true),
+        )
+        val missing = presets.filter { dao.getByID(it.groupId) == null }
+        if (missing.isNotEmpty()) dao.insert(*missing.toTypedArray())
+    }
+
     /**
-     * 恢复阅读记录。
+     * 事务内恢复 bookshelf.json。
      *
-     * 兼容两类备份结构：
-     * 1. 1A 紧凑映射 (Map<String, List<List<Long>>>): `{ "书名": [ [startSec, endSec], ... ] }`
-     * 2. 传统对象数组: `[ {"bookName": "...", "startSec": ..., "endSec": ...}, ... ]`
-     *    与远古累计时长 `[ {"bookName": "...", "readTime": ..., "lastRead": ...}, ... ]` (走 [restoreOldRecord] 迁移)
-     *
-     * 导入前统一经 [ReadRecord.mergeIntervals] 融合重叠与接续切片后批量写入。
+     * - 过滤 isNotShelf; ignoreLocalBook 开启时只跳过备份中的纯本地书 (webDav:: 文件书照常恢复);
+     * - OVERWRITE 只删除不在备份中的非纯本地书 (网络书与 webDav:: 文件书按备份为准),
+     *   本机纯本地书一律保留不删;
+     * - 备份条目与本机另一条不同 bookUrl 的纯本地书撞 (name, author) 时跳过并记日志;
+     *   其余 bookUrl 存在就 update (唯一索引冲突回退 insert), 不存在就 insert。
      */
-    private suspend fun restoreReadRecord(path: String) {
-        val file = path + BackupFileOps.separator + "readRecord.json"
-        if (!BackupFileOps.exists(file)) return
-        val json = runCatching { BackupFileOps.readText(file) }.getOrNull()?.trim() ?: return
-        if (json.isEmpty()) return
+    private suspend fun restoreBooks(
+        appDb: AppDbAccessor,
+        mode: RestoreMode,
+        backupBooks: List<Book>?,
+    ) {
+        if (backupBooks == null) return
+        val books = backupBooks.filterNot { it.isNotShelf }
+        books.forEach { it.upType() }
+        val bookDao = appDb.bookDao
+        val ignoreLocalBook = BackupConfigShared.ignoreLocalBook
 
-        val dao = AppDbProviders.get().readRecordDao
-        val nowSec = systemCurrentTimeMillis() / 1000
-        val rawRecords = arrayListOf<ReadRecord>()
+        val effectiveBooks = if (ignoreLocalBook) books.filterNot { it.isPureLocal() } else books
 
-        if (json.startsWith("{")) {
-            // 1A 紧凑映射结构: { "书名": [ [startSec, endSec], ... ] }
-            runCatching {
-                val map = GSON.decodeFromString<Map<String, List<List<Long>>>>(json)
-                map.forEach { (bookName, intervals) ->
-                    if (bookName.isNotEmpty()) {
-                        intervals.forEach { interval ->
-                            if (interval.size >= 2) {
-                                val s = interval[0]
-                                val e = interval[1]
-                                if (e > s) {
-                                    rawRecords.add(ReadRecord(bookName, ReadRecord.dayKey(s), s, e))
-                                }
-                            }
-                        }
+        if (mode == RestoreMode.OVERWRITE) {
+            val backupUrls = effectiveBooks.mapTo(HashSet()) { it.bookUrl }
+            val toDelete = bookDao.all().filter { !it.isPureLocal() && it.bookUrl !in backupUrls }
+            if (toDelete.isNotEmpty()) {
+                bookDao.deleteByBookUrls(toDelete.map { it.bookUrl })
+            }
+        }
+
+        for (b in effectiveBooks) {
+            if (b.isLocal) b.coverUrl = FileBook.getCoverPath(b.bookUrl)
+            val occupiedLocal = bookDao.getBook(b.name, b.author)
+                ?.takeIf { it.isPureLocal() && it.bookUrl != b.bookUrl }
+            if (occupiedLocal != null) {
+                AppLog.put("恢复书籍跳过: 同名同作者本地书已存在 ${b.name}(${b.author})", tag = TAG)
+                continue
+            }
+            if (bookDao.getBook(b.bookUrl) != null) {
+                try {
+                    bookDao.update(b)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    if (e.message?.contains("UNIQUE constraint failed", ignoreCase = true) == true) {
+                        bookDao.insert(b)
+                    } else {
+                        throw e
                     }
                 }
-            }.onFailure {
-                AppLog.put("readRecord.json 紧凑格式解析出错\n${it.message}", it, toast = true, tag = TAG)
+            } else {
+                bookDao.insert(b)
             }
-        } else {
-            // 兼容传统 JSON 数组格式
-            val backups = runCatching {
-                GSON.fromJsonArray<ReadRecordBackup>(json).getOrThrow()
-            }.onFailure {
-                AppLog.put("readRecord.json 读取解析出错\n${it.message}", it, toast = true, tag = TAG)
-            }.getOrNull()
-
-            backups?.forEach { b ->
-                if (b.bookName.isEmpty()) return@forEach
-                if (b.startSec > 0 && b.endSec > b.startSec) {
-                    rawRecords.add(ReadRecord(b.bookName, b.day, b.startSec, b.endSec))
-                } else if (b.readTime > 0) {
-                    val endSec0 = if (b.lastRead > 0) b.lastRead / 1000 else nowSec
-                    val day0 = if (b.day != 0) b.day else ReadRecord.dayKey(endSec0)
-                    restoreOldRecord(rawRecords, b.bookName, day0, b.readTime / 1000, endSec0)
-                }
-            }
-        }
-
-        if (rawRecords.isNotEmpty()) {
-            val merged = ReadRecord.mergeIntervals(rawRecords)
-            dao.insert(*merged.toTypedArray())
         }
     }
+
+    private fun Book.isPureLocal(): Boolean = isLocal && getRemoteUrl() == null
 
     /**
      * 旧格式 readRecord 迁移算法 (与 app 端 [io.legado.app.help.storage.Restore.restoreOldRecord] 完全一致)。
@@ -524,25 +661,6 @@ object RestoreShared {
             remaining -= seg
             curDay = prevDayKey(curDay)
         }
-    }
-
-    /**
-     * 通用: 读 JSON 文件 → 反序列化为 List<T>。
-     *
-     * 文件不存在返回 null; 解析失败记录日志并 toast (与原版一致), 不抛。
-     */
-    private inline fun <reified T> fileToListT(path: String, fileName: String): List<T>? {
-        return runCatching {
-            val file = path + BackupFileOps.separator + fileName
-            if (!BackupFileOps.exists(file)) {
-                AppLog.putDebug("阅读恢复备份 $fileName 文件不存在", tag = TAG)
-                return null
-            }
-            val json = BackupFileOps.readText(file)
-            GSON.fromJsonArray<T>(json).getOrThrow()
-        }.onFailure {
-            AppLog.put("$fileName\n读取解析出错\n${it.message}", it, toast = true, tag = TAG)
-        }.getOrNull()
     }
 
     /**

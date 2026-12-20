@@ -18,11 +18,15 @@ internal actual fun copyBackupIntoUserDir(
     zipFilePath: String,
     destination: String,
     fileName: String,
+    maxBackupCount: Int,
 ): Boolean {
     OhosDirAuthorizations.ensureActivatedFor(destination, DirUsage.BookTree)
     BackupFileOps.copyFile(
         zipFilePath,
         destination.trimEnd('/') + BackupFileOps.separator + fileName,
     )
+    if (maxBackupCount > 0) {
+        pruneLocalBackupsInDir(destination, maxBackupCount, fileName)
+    }
     return true
 }

@@ -327,14 +327,12 @@ object StartupMaintenanceShared {
     // =================== 4. 启动确保 WebDav 认证 + 拉进度 ===================
 
     /**
-     * 启动期同步全部书籍阅读进度 (对照 app 端 `App.onCreate` 的进度同步块)。
+     * 启动期同步云端书籍 (开关 [PreferKey.syncWebDavBooks]) 与全部书籍阅读进度 (开关
+     * `syncBookProgress`) (对照 app 端 `App.onCreate` 的进度同步块, 及云端书籍自动入架)。
      *
-     * `syncBookProgress` 关闭时直接返回 (与 app 端 `AppConfig.syncBookProgress` 判断一致)。
-     *
-     * **必须先显式认证**: `downloadAllBookProgress` 首行是 `authorization ?: return`,
-     * app 端之所以能用, 靠的是 `AppWebDav` object 初始化时那次 `upConfig()`; 其余端没有那个
-     * 初始化块, 直接调会静默 no-op (表现为"开了同步但进度永远拉不下来")。所以这里显式
-     * [AppWebDavShared.upConfig]。未取得凭据时直接返回，认证或下载失败记录日志；取消继续向上传播。
+     * 两者均关闭时直接返回。**必须先显式认证**: 其余端没有 app 端 `AppWebDav` object
+     * 初始化时那次 `upConfig()`; 未取得凭据时直接返回。顺序执行: 先拉阅读进度, 再同步云端书籍入架,
+     * 各自捕获非取消异常记日志, 互不阻断; 取消继续向上传播。
      *
      * @param ensureAuthorization 认证入口。默认是共享层的 [AppWebDavShared.upConfig];
      *   app 端传入自己的 `AppWebDav.upConfig` —— 它在共享认证之外还要初始化 Android 专属的
@@ -344,16 +342,38 @@ object StartupMaintenanceShared {
     suspend fun syncBookProgressOnStartup(
         ensureAuthorization: suspend () -> Unit = { AppWebDavShared.upConfig() },
     ) {
-        if (!AppConfigProviders.get().syncBookProgress) return
+        val syncProgress = AppConfigProviders.get().syncBookProgress
+        val syncBooks = PreferenceProviders.get().getBoolean(PreferKey.syncWebDavBooks, false)
+        if (!syncProgress && !syncBooks) return
         try {
             ensureAuthorization()
-            if (AppWebDavShared.authorization == null) return
-            AppWebDavShared.downloadAllBookProgress()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            AppLog.put("启动期同步阅读进度失败\n${e.message}", e)
+            AppLog.put("启动期 WebDav 认证失败\n${e.message}", e)
+            return
+        }
+        if (AppWebDavShared.authorization == null) return
+        if (syncProgress) {
+            try {
+                AppWebDavShared.downloadAllBookProgress()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                AppLog.put("启动期同步阅读进度失败\n${e.message}", e)
+            }
+        }
+        if (syncBooks) {
+            try {
+                AppWebDavShared.syncWebDavBooks()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                AppLog.put("启动期同步云端书籍失败\n${e.message}", e)
+            }
         }
     }
 }

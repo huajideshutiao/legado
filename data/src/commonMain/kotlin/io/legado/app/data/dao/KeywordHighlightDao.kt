@@ -40,5 +40,5 @@ interface KeywordHighlightDao {
     suspend fun delete(vararg rule: KeywordHighlight)
 
     @Query("delete from keywordHighlights")
-    suspend fun deleteAll()
+    suspend fun clear()
 }

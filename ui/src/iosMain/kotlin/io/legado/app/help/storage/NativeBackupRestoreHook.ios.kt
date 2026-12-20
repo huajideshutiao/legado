@@ -31,6 +31,7 @@ internal actual fun copyBackupIntoUserDir(
     zipFilePath: String,
     destination: String,
     fileName: String,
+    maxBackupCount: Int,
 ): Boolean {
     val lease = IosSecurityScopedStorage.acquireLease(destination, DirUsage.BookTree)
     try {
@@ -38,6 +39,9 @@ internal actual fun copyBackupIntoUserDir(
             zipFilePath,
             destination.trimEnd('/') + BackupFileOps.separator + fileName,
         )
+        if (maxBackupCount > 0) {
+            pruneLocalBackupsInDir(destination, maxBackupCount, fileName)
+        }
     } finally {
         lease.close()
     }

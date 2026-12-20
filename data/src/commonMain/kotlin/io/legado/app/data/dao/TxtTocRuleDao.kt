@@ -44,4 +44,7 @@ interface TxtTocRuleDao {
 
     @Query("delete from txtTocRules where id < 0")
     suspend fun deleteDefault()
+
+    @Query("delete from txtTocRules")
+    suspend fun clear()
 }

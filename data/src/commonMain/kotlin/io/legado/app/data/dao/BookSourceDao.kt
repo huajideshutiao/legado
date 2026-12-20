@@ -200,6 +200,9 @@ fun flowSearch(searchKey: String, enabled: Boolean? = null): Flow<List<BookSourc
     @Query("delete from book_sources where bookSourceUrl = :key")
     suspend fun delete(key: String)
 
+    @Query("delete from book_sources")
+    suspend fun clear()
+
     @Query("delete from book_sources where bookSourceUrl in (:keys)")
     suspend fun deleteIn(keys: List<String>)
 

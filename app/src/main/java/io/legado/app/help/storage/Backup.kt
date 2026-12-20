@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.core.net.toUri
 import io.legado.app.App
+import io.legado.app.constant.AppLog
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.config.LocalConfig
@@ -13,9 +14,12 @@ import io.legado.app.lib.theme.MonetColorExtract
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.copyToDocumentAtomically
 import io.legado.app.utils.createFolderIfNotExist
+import io.legado.app.utils.delete
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.getFile
 import io.legado.app.utils.isContentScheme
+import io.legado.app.utils.list
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -57,7 +61,13 @@ object Backup {
      * 时由该入口按既有回落直写 (目标名上可能出现半截)。
      */
     @Throws(Exception::class)
-    fun copyBackup(srcZipPath: String, uri: Uri, fileName: String, subDir: String) {
+    fun copyBackup(
+        srcZipPath: String,
+        uri: Uri,
+        fileName: String,
+        subDir: String,
+        maxBackupCount: Int = 0,
+    ) {
         val treeDoc = FileDoc.fromDir(uri)
         // SAF 树引用不能拼路径: 子目录在树内建出 (提供方拒绝建目录时如实报失败)
         val targetDir = runCatching { treeDoc.createFolderIfNotExist(subDir) }
@@ -65,6 +75,23 @@ object Backup {
         FileInputStream(srcZipPath).use { inputS ->
             if (!copyToDocumentAtomically(App.instance, targetDir.uri, fileName, inputS)) {
                 throw NoStackTraceException("写入书籍保存位置失败: $fileName")
+            }
+        }
+        if (maxBackupCount > 0) {
+            try {
+                val docs = targetDir.list()?.filter { !it.isDir } ?: return
+                val expired = backupExpiredNames(
+                    docs.map { it.name to false },
+                    fileName,
+                    maxBackupCount,
+                )
+                docs.forEach { doc ->
+                    if (doc.name in expired) doc.delete()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("清理旧本地备份失败\n${e.message}", e)
             }
         }
     }
@@ -85,15 +112,16 @@ object AndroidBackupRestoreHook : BackupRestoreHook {
         LocalConfig.lastBackup = System.currentTimeMillis()
     }
 
-    /** content:// 目录走 SAF 复制 (在树内建出备份子目录); 普通路径交回 shared 的文件复制。 */
+    /** content:// 目录走 SAF 复制与同目录旧备份清理; 普通路径交回 shared 默认实现。 */
     override fun copyBackupTo(
         zipFilePath: String,
         destination: String,
         fileName: String,
         subDir: String,
+        maxBackupCount: Int,
     ): Boolean {
         if (!destination.isContentScheme()) return false
-        Backup.copyBackup(zipFilePath, destination.toUri(), fileName, subDir)
+        Backup.copyBackup(zipFilePath, destination.toUri(), fileName, subDir, maxBackupCount)
         return true
     }
 

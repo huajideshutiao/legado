@@ -32,4 +32,7 @@ interface HttpTTSDao {
 
     @Query("delete from httpTTS where id < 0")
     suspend fun deleteDefault()
+
+    @Query("delete from httpTTS")
+    suspend fun clear()
 }

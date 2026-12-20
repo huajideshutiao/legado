@@ -39,8 +39,8 @@ object Restore {
         RestoreShared.restoreFromZip(uri.toString())
     }
 
-    suspend fun restoreLocked(path: String) {
-        RestoreShared.restoreLocked(path)
+    suspend fun restoreLocked(path: String, mode: RestoreMode = RestoreMode.MERGE) {
+        RestoreShared.restoreLocked(path, mode)
     }
 
     /**

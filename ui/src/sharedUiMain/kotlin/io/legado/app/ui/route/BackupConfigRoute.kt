@@ -6,9 +6,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
+import androidx.compose.material.RadioButton
+import androidx.compose.material.RadioButtonDefaults
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,9 +36,12 @@ import io.legado.app.help.config.HelpVersion
 import io.legado.app.help.config.LocalConfigKeys
 import io.legado.app.help.config.LocalConfigProviders
 import io.legado.app.help.config.LocalConfigShared
+import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.help.storage.BackupCategory
 import io.legado.app.help.storage.BackupConfigShared
 import io.legado.app.help.storage.BackupShared
+import io.legado.app.help.storage.RestoreMode
 import io.legado.app.help.storage.RestoreShared
 import io.legado.app.help.toast.Toasters
 import io.legado.app.ui.compose.component.AlertButton
@@ -48,6 +55,7 @@ import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.config.BackupConfigScreen
 import io.legado.app.ui.config.BackupConfigScreenModel
 import io.legado.app.ui.config.BackupConfigUiEvent
+import io.legado.app.ui.dialog.NumberPickerDialog
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.FileFilter
 import io.legado.app.ui.root.PlatformServiceProviders
@@ -68,6 +76,17 @@ import legado.ui.generated.resources.backup_fail
 import legado.ui.generated.resources.backup_no_destination
 import legado.ui.generated.resources.backup_restore
 import legado.ui.generated.resources.backup_success
+import legado.ui.generated.resources.backup_category_book_source
+import legado.ui.generated.resources.backup_category_bookmark
+import legado.ui.generated.resources.backup_category_bookshelf
+import legado.ui.generated.resources.backup_category_images
+import legado.ui.generated.resources.backup_category_read_record
+import legado.ui.generated.resources.backup_category_rules
+import legado.ui.generated.resources.backup_category_search_history
+import legado.ui.generated.resources.backup_category_settings
+import legado.ui.generated.resources.backup_content
+import legado.ui.generated.resources.backup_content_all
+import legado.ui.generated.resources.backup_content_selected
 import legado.ui.generated.resources.cancel
 import legado.ui.generated.resources.help
 import legado.ui.generated.resources.ic_help
@@ -75,10 +94,18 @@ import legado.ui.generated.resources.loading
 import legado.ui.generated.resources.ok
 import legado.ui.generated.resources.restore
 import legado.ui.generated.resources.restore_ignore
+import legado.ui.generated.resources.restore_mode_merge
+import legado.ui.generated.resources.restore_mode_merge_summary
+import legado.ui.generated.resources.restore_mode_overwrite
+import legado.ui.generated.resources.restore_mode_overwrite_summary
+import legado.ui.generated.resources.restore_mode_title
 import legado.ui.generated.resources.select_restore_file
+import legado.ui.generated.resources.unlimited
 import legado.ui.generated.resources.web_dav_account_s
 import legado.ui.generated.resources.web_dav_pw_s
 import legado.ui.generated.resources.web_dav_url_s
+import legado.ui.generated.resources.webdav_max_backup_count_keep
+import legado.ui.generated.resources.webdav_max_backup_count_t
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
@@ -146,6 +173,34 @@ fun BackupConfigRoute(
     // 恢复列表加载等待文案 (对照 app 端 R.string.loading)
     val loadingStr = stringResource(Res.string.loading)
 
+    val webDavMaxBackupCountPref by rememberPrefState(PreferKey.webDavMaxBackupCount) {
+        it.getInt(PreferKey.webDavMaxBackupCount, 0)
+    }
+    val unlimitedStr = stringResource(Res.string.unlimited)
+    val keepBackupCountStr = stringResource(
+        Res.string.webdav_max_backup_count_keep, webDavMaxBackupCountPref
+    )
+    val webDavMaxBackupCountSummary =
+        if (webDavMaxBackupCountPref > 0) keepBackupCountStr else unlimitedStr
+    val backupExcludePref by rememberPrefState(PreferKey.backupExclude) {
+        it.getString(PreferKey.backupExclude)
+    }
+    val excludedBackupCategoryKeys = remember(backupExcludePref) {
+        BackupConfigShared.excludedBackupCategories()
+    }
+    val selectedBackupCategoryCount =
+        BackupCategory.entries.count { it.key !in excludedBackupCategoryKeys }
+    val backupContentTitleStr = stringResource(Res.string.backup_content)
+    val backupContentAllStr = stringResource(Res.string.backup_content_all)
+    val backupContentSelectedStr = stringResource(
+        Res.string.backup_content_selected,
+        selectedBackupCategoryCount,
+        BackupCategory.entries.size,
+    )
+    val backupContentSummary =
+        if (selectedBackupCategoryCount == BackupCategory.entries.size) backupContentAllStr
+        else backupContentSelectedStr
+
     // 帮助对话框 (对照 app 端 menu_help + 首次进入 showHelp("webDavHelp"))
     var showHelpDialog by remember { mutableStateOf(false) }
     var showRestoreIgnore by remember { mutableStateOf(false) }
@@ -157,6 +212,10 @@ fun BackupConfigRoute(
     var backupNames by remember { mutableStateOf<List<String>>(emptyList()) }
     // WebDav 无备份时回退本地 alert (对照 app 端 activity.alert "WebDav无备份文件")
     var showNoBackupAlert by remember { mutableStateOf(false) }
+    var showMaxBackupCountDialog by remember { mutableStateOf(false) }
+    var showBackupContentDialog by remember { mutableStateOf(false) }
+    var restoreTarget by remember { mutableStateOf<RestoreTarget?>(null) }
+    var restoreMode by remember { mutableStateOf(RestoreMode.MERGE) }
 
     // lateinit 让 onBackup lambda 内可引用 screenModel.dispatch
     // (factory 内部 lambda 延迟执行, 实际调用时 screenModel 已赋值)
@@ -197,20 +256,38 @@ fun BackupConfigRoute(
         }
     }
 
-    // 从本地 zip 恢复: 先 SAF 选文件 (弹出期间不亮等待态), 选完才亮"恢复"转圈;
-    // Job 暂存供 WaitDialog 取消。两入口共用, 对照 app 端 restoreFromLocal()
-    // (restoreDoc.launch 回调里才调 viewModel.restore(uri) → WaitDialog)
+    // 从本地 zip 恢复: 先 SAF 选文件, 选定后弹恢复模式选择框, 确认后再带 RestoreMode 执行恢复
     val startRestoreFromLocal: () -> Unit = {
         backupRestoreJob = screenModel.scope.launch {
             val path = withContext(IoDispatcher) {
                 PlatformServiceProviders.get().files
                     .pickFile(FileFilter(extensions = listOf("zip")))
             } ?: return@launch
+            restoreMode = RestoreMode.MERGE
+            restoreTarget = RestoreTarget.LocalZip(path)
+        }
+    }
+
+    // 恢复模式确认后执行: WebDAV 名称与本地 zip 路径共用同一入口
+    val startRestore: (RestoreTarget, RestoreMode) -> Unit = { target, mode ->
+        restoreTarget = null
+        backupRestoreJob = screenModel.scope.launch {
             waitDialogMessage = "恢复中…"
             try {
-                // 对照 app 端 viewModel.restore(uri) → Restore.restore: 失败由内部 runCatching
-                // AppLog+toast 上报 (RestoreShared 内已对齐原版"恢复备份出错"), 本层不重复上报
-                withContext(IoDispatcher) { RestoreShared.restoreFromZip(path) }
+                when (target) {
+                    is RestoreTarget.WebDav ->
+                        try {
+                            withContext(IoDispatcher) { AppWebDavShared.restoreWebDav(target.name, mode) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // 对照 app 端 onError { AppLog.put("WebDav恢复出错\n...") + toastOnUi("WebDav恢复出错\n...") }
+                            AppLog.put("WebDav恢复出错\n${e.message}", e)
+                            Toasters.get().toast("WebDav恢复出错\n${e.message}")
+                        }
+                    is RestoreTarget.LocalZip ->
+                        withContext(IoDispatcher) { RestoreShared.restoreFromZip(target.path, mode) }
+                }
             } finally {
                 waitDialogMessage = null
             }
@@ -374,19 +451,24 @@ fun BackupConfigRoute(
             webDavPasswordSummary = state.webDavPasswordSummary,
             webDavDirSummary = state.webDavDirSummary,
             webDavDeviceNameSummary = state.webDavDeviceNameSummary,
+            webDavMaxBackupCountSummary = webDavMaxBackupCountSummary,
+            backupContentSummary = backupContentSummary,
             bookSaveDirWarning = when {
                 !bookSaveDirPref.isNullOrBlank() -> null
                 webDavAccountPref.isNullOrBlank() -> noBackupDestinationWarning
                 else -> autoBackupNoDirWarning
             },
+            onBookSaveDirPick = { screenModel.scope.launch { reselectBookSaveDir() } },
             onWebDavBackup = { screenModel.dispatch(BackupConfigUiEvent.Backup) },
             onWebDavBackupLong = { screenModel.dispatch(BackupConfigUiEvent.BackupLocal) },
             onWebDavRestore = { screenModel.dispatch(BackupConfigUiEvent.Restore) },
             onWebDavRestoreLong = { screenModel.dispatch(BackupConfigUiEvent.RestoreFromLocal) },
             onRestoreIgnore = { screenModel.dispatch(BackupConfigUiEvent.RestoreIgnore) },
+            onBackupContent = { showBackupContentDialog = true },
             onWebDavConfigChanged = {
                 screenModel.dispatch(BackupConfigUiEvent.WebDavConfigChanged)
             },
+            onWebDavMaxBackupCount = { showMaxBackupCountDialog = true },
         )
     }
 
@@ -470,20 +552,8 @@ fun BackupConfigRoute(
                 val name = backupNames.getOrNull(index)
                 if (name != null) {
                     showRestoreSelector = false
-                    backupRestoreJob = screenModel.scope.launch {
-                        waitDialogMessage = "恢复中…"
-                        try {
-                            withContext(IoDispatcher) { AppWebDavShared.restoreWebDav(name) }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            // 对照 app 端 onError { AppLog.put("WebDav恢复出错\n...") + toastOnUi("WebDav恢复出错\n...") }
-                            AppLog.put("WebDav恢复出错\n${e.message}", e)
-                            Toasters.get().toast("WebDav恢复出错\n${e.message}")
-                        } finally {
-                            waitDialogMessage = null
-                        }
-                    }
+                    restoreMode = RestoreMode.MERGE
+                    restoreTarget = RestoreTarget.WebDav(name)
                 }
             },
         )
@@ -509,8 +579,166 @@ fun BackupConfigRoute(
         }
     }
 
+    // 备份保留数量数值选择器: 1..30 = 保留份数, 中性按钮不限制写 0
+    if (showMaxBackupCountDialog) {
+        NumberPickerDialog(
+            title = stringResource(Res.string.webdav_max_backup_count_t),
+            value = if (webDavMaxBackupCountPref == 0) 5 else webDavMaxBackupCountPref,
+            range = 1..30,
+            neutralButtonText = stringResource(Res.string.unlimited),
+            onNeutral = {
+                PreferenceProviders.get().putInt(PreferKey.webDavMaxBackupCount, 0)
+                showMaxBackupCountDialog = false
+            },
+            onConfirm = { PreferenceProviders.get().putInt(PreferKey.webDavMaxBackupCount, it) },
+            onDismiss = { showMaxBackupCountDialog = false },
+        )
+    }
+
+    // 备份内容分类多选: 全不选时禁用确定, 确认后写入排除列表并由 rememberPrefState 刷新 Summary
+    if (showBackupContentDialog) {
+        val backupCategoryTitles = listOf(
+            stringResource(Res.string.backup_category_bookshelf),
+            stringResource(Res.string.backup_category_bookmark),
+            stringResource(Res.string.backup_category_read_record),
+            stringResource(Res.string.backup_category_book_source),
+            stringResource(Res.string.backup_category_rules),
+            stringResource(Res.string.backup_category_search_history),
+            stringResource(Res.string.backup_category_settings),
+            stringResource(Res.string.backup_category_images),
+        )
+        val selectedBackupCategories = remember {
+            mutableStateListOf<BackupCategory>().apply {
+                addAll(
+                    BackupCategory.entries.filter {
+                        BackupConfigShared.isBackupCategoryEnabled(it)
+                    }
+                )
+            }
+        }
+        AppAlertDialog(
+            onDismissRequest = { showBackupContentDialog = false },
+            title = backupContentTitleStr,
+            okButton = AlertButton(
+                text = okStr,
+                enabled = selectedBackupCategories.isNotEmpty(),
+                onClick = {
+                    val excluded = BackupCategory.entries
+                        .filterNot { it in selectedBackupCategories }
+                        .map { it.key }
+                        .toSet()
+                    BackupConfigShared.setExcludedBackupCategories(excluded)
+                    showBackupContentDialog = false
+                },
+            ),
+            cancelButton = AlertButton(text = cancelStr),
+        ) {
+            Column {
+                BackupCategory.entries.forEachIndexed { index, category ->
+                    val checked = category in selectedBackupCategories
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .toggleable(
+                                value = checked,
+                                role = Role.Checkbox,
+                                onValueChange = { enabled ->
+                                    if (enabled) selectedBackupCategories.add(category)
+                                    else selectedBackupCategories.remove(category)
+                                },
+                            )
+                            .padding(vertical = DesignTokens.spacingDefault),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacingMd),
+                    ) {
+                        AppCheckbox(checked = checked, onCheckedChange = null)
+                        Text(
+                            text = backupCategoryTitles[index],
+                            color = AppTheme.colors.primaryText,
+                            fontSize = 16.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // 恢复模式选择框: WebDAV 选定备份名或本地选定 zip 后弹出, 确认后再执行恢复
+    restoreTarget?.let { target ->
+        val restoreModeTitle = stringResource(Res.string.restore_mode_title)
+        val mergeTitle = stringResource(Res.string.restore_mode_merge)
+        val mergeSummary = stringResource(Res.string.restore_mode_merge_summary)
+        val overwriteTitle = stringResource(Res.string.restore_mode_overwrite)
+        val overwriteSummary = stringResource(Res.string.restore_mode_overwrite_summary)
+        AppAlertDialog(
+            onDismissRequest = { restoreTarget = null },
+            title = restoreModeTitle,
+            okButton = AlertButton(text = okStr) {
+                startRestore(target, restoreMode)
+            },
+            cancelButton = AlertButton(text = cancelStr),
+        ) {
+            Column(Modifier.selectableGroup()) {
+                RestoreModeOptionRow(
+                    title = mergeTitle,
+                    summary = mergeSummary,
+                    selected = restoreMode == RestoreMode.MERGE,
+                    onClick = { restoreMode = RestoreMode.MERGE },
+                )
+                RestoreModeOptionRow(
+                    title = overwriteTitle,
+                    summary = overwriteSummary,
+                    selected = restoreMode == RestoreMode.OVERWRITE,
+                    onClick = { restoreMode = RestoreMode.OVERWRITE },
+                )
+            }
+        }
+    }
+
     // 帮助对话框 (对照 app 端 showHelp("webDavHelp"): menu_help + 首次进入)
     if (showHelpDialog) {
         HelpDialog(fileName = "webDavHelp", onDismiss = { showHelpDialog = false })
+    }
+}
+
+private sealed interface RestoreTarget {
+    data class WebDav(val name: String) : RestoreTarget
+    data class LocalZip(val path: String) : RestoreTarget
+}
+
+@Composable
+private fun RestoreModeOptionRow(
+    title: String,
+    summary: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = AppTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(vertical = DesignTokens.spacingMd),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacingMd),
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            colors = RadioButtonDefaults.colors(
+                selectedColor = colors.accent,
+                unselectedColor = colors.secondaryText,
+            ),
+        )
+        Column(Modifier.weight(1f)) {
+            Text(title, color = colors.primaryText, fontSize = 16.sp)
+            Text(
+                summary,
+                color = colors.secondaryText,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = DesignTokens.spacingDefault),
+            )
+        }
     }
 }

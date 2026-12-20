@@ -1,11 +1,13 @@
 package io.legado.app.help
 
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.AppPattern
 import io.legado.app.constant.BookType
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookProgress
+import io.legado.app.exception.DuplicateBookException
 import io.legado.app.exception.InvalidBooksDirException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDavShared.DEFAULT_WEB_DAV_URL
@@ -34,7 +36,11 @@ import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
 import io.legado.app.help.storage.BackupFileOps
 import io.legado.app.help.storage.BackupShared
+import io.legado.app.help.storage.backupDeviceSuffix
+import io.legado.app.help.storage.backupZipFileNameRegex
 import io.legado.app.help.storage.DataStorageProviders
+import io.legado.app.help.storage.RestoreMode
+import io.legado.app.help.storage.RestoreShared
 import io.legado.app.lib.webdav.Authorization
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavAuthProvider
@@ -63,6 +69,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -111,6 +118,7 @@ object AppWebDavShared {
     private const val BG_SUB_DIR = "background/"
 
     /** 当前认证信息, null 表示未初始化 / 认证失败。 */
+    @Volatile
     var authorization: Authorization? = null
         private set
 
@@ -124,15 +132,16 @@ object AppWebDavShared {
     private val reloadScope = screenModelScope("WebDav 凭据重建", Dispatchers.Default)
 
     /**
-     * 重建串行化。
-     *
-     * [upConfig] 先读偏好、末尾写回 [authorization]。串行后最后一次重建读到的必定是最新偏好,
-     * 不会被先启动、后完成的旧配置覆盖。
+     * 认证串行化: [upConfig]、[reloadAuthorization] 与按需只读认证共用。
+     * 串行后最后一次重建读到的必定是最新偏好, 不会被先启动、后完成的旧配置覆盖。
      */
     private val reloadMutex = Mutex()
 
     /** WebDav 配置批次的窄锁: 恢复写入与 [configSnapshot] 读取共用, 不涉及其它偏好。 */
     private val configBatchLock = SynchronizedObject()
+
+    /** 云端书籍自动探测入架互斥: 同一时间只跑一轮。 */
+    private val syncBooksMutex = Mutex()
 
     /** 配置是否就绪 (账号 + 密码均非空且 [upConfig] 成功)。 */
     val isOk: Boolean get() = authorization != null
@@ -198,7 +207,7 @@ object AppWebDavShared {
         if (AnalyzeUrlCore(path).serverID != null) WebDav.fromPath(path)
         else webDavForDefaultConfig(path)
 
-    /** 按路径取客户端；默认服务器首次访问前补一次配置认证，随后复用 [webDavForDefaultConfig]。 */
+    /** 按路径取客户端；默认服务器首次访问前补一次只读配置认证 (不建目录), 随后复用 [webDavForDefaultConfig]。 */
     suspend fun webDavForPathAwait(path: String): WebDav? {
         val serverId = AnalyzeUrlCore(path).serverID
         if (serverId != null) {
@@ -208,9 +217,17 @@ object AppWebDavShared {
         }
         if (authorization == null) {
             try {
-                upConfig()
-            } catch (e: Throwable) {
-                if (e is CancellationException) throw e
+                reloadMutex.withLock {
+                    if (authorization != null) return@withLock
+                    val snapshot = configSnapshot()
+                    if (snapshot.account.isEmpty() || snapshot.password.isEmpty()) return@withLock
+                    val mAuthorization = Authorization(snapshot.account, snapshot.password)
+                    checkCredentials(snapshot.rootUrl, mAuthorization)
+                    if (snapshot.isCurrent) authorization = mAuthorization
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
             }
         }
         return webDavForDefaultConfig(path)
@@ -375,26 +392,45 @@ object AppWebDavShared {
      * 刷新配置 + 校验认证 + 确保子目录存在。
      *
      * 与 app 端 [io.legado.app.help.AppWebDav.upConfig] 行为一致:
-     * - account / password 任一为空直接跳过 (authorization = null)
+     * - account / password 任一为空直接跳过 (仅当前配置时清空已有凭据)
      * - 校验失败抛 [WebDavException] (由调用方 toast, 与原版 checkAuthorization 内 toast 等价)
      * - 校验成功确保 root / bookProgress / exports / bg 4 个子目录存在
      *
      * 账号/密码/根地址在开始时取一次快照: 建目录要发多次请求, 期间配置被改
      * 就不发布这份凭据 (否则迟到的旧凭据会压掉新配置)。
+     * 与凭据重建共用 [reloadMutex] 串行; 校验前不预清 [authorization], 仅在当前配置
+     * 校验失败或配置为空时清空, 避免打断同批正常请求。
      */
     @Throws(WebDavException::class, CancellationException::class)
     suspend fun upConfig() {
-        authorization = null
-        val snapshot = configSnapshot()
-        if (snapshot.account.isEmpty() || snapshot.password.isEmpty()) return
-        val mAuthorization = Authorization(snapshot.account, snapshot.password)
-        checkCredentials(snapshot.rootUrl, mAuthorization)
-        // 四个目录逐个确保, 不因前一个失败而跳过后面的。失败与凭据本身无关 (断网/无权限等), 不报错。
-        val rootUrl = snapshot.rootUrl
-        listOf(rootUrl, "$rootUrl$PROGRESS_SUB_DIR", "$rootUrl$EXPORTS_SUB_DIR", "$rootUrl$BG_SUB_DIR")
-            .forEach { WebDav(it, mAuthorization).makeAsDir() }
-        if (!snapshot.isCurrent) return
-        authorization = mAuthorization
+        reloadMutex.withLock {
+            val snapshot = configSnapshot()
+            if (snapshot.account.isEmpty() || snapshot.password.isEmpty()) {
+                if (snapshot.isCurrent) authorization = null
+                return@withLock
+            }
+            val mAuthorization = Authorization(snapshot.account, snapshot.password)
+            try {
+                checkCredentials(snapshot.rootUrl, mAuthorization)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (snapshot.isCurrent) authorization = null
+                throw e
+            }
+            // 四个目录逐个确保, 不因前一个失败而跳过后面的。失败与凭据本身无关 (断网/无权限等), 不报错。
+            val rootUrl = snapshot.rootUrl
+            listOf(rootUrl, "$rootUrl$PROGRESS_SUB_DIR", "$rootUrl$EXPORTS_SUB_DIR", "$rootUrl$BG_SUB_DIR")
+                .forEach { WebDav(it, mAuthorization).makeAsDir() }
+            if (!snapshot.isCurrent) return@withLock
+            val current = authorization
+            if (current == null ||
+                current.username != snapshot.account ||
+                current.password != snapshot.password
+            ) {
+                authorization = mAuthorization
+            }
+        }
     }
 
     /**
@@ -439,13 +475,13 @@ object AppWebDavShared {
      * @param name 备份文件名 (相对 [rootWebDavUrl])
      */
     @Throws(WebDavException::class, CancellationException::class)
-    suspend fun restoreWebDav(name: String) {
+    suspend fun restoreWebDav(name: String, mode: RestoreMode = RestoreMode.MERGE) {
         val auth = authorization ?: return
         val webDav = WebDav(rootWebDavUrl + name, auth, dynamicAuth)
         webDav.downloadTo(BackupShared.zipFilePath, true)
         BackupFileOps.delete(BackupShared.backupPath)
         BackupFileOps.unZipToPath(BackupShared.zipFilePath, BackupShared.backupPath)
-        io.legado.app.help.storage.RestoreShared.restoreLocked(BackupShared.backupPath)
+        RestoreShared.restoreLocked(BackupShared.backupPath, mode)
     }
 
     /** 指定备份文件是否已存在云端 (用于增量备份判断)。 */
@@ -485,6 +521,56 @@ object AppWebDavShared {
         authorization?.let { auth ->
             val putUrl = "$rootWebDavUrl$fileName"
             WebDav(putUrl, auth, dynamicAuth).upload(BackupShared.zipFilePath)
+            pruneOldBackups(auth, fileName)
+        }
+    }
+
+    /**
+     * 上传成功后按 [PreferKey.webDavMaxBackupCount] 清理云端旧备份。
+     *
+     * 只在本次上传的 [fileName] 同设备后缀组内保留本次上传的 [fileName] 并补足排序最靠前的
+     * 其余份数 (其他设备备份不参与也不被删); 清理失败只记日志, 不让已成功的备份变成失败
+     * (取消仍原样传播)。
+     */
+    private suspend fun pruneOldBackups(auth: Authorization, fileName: String) {
+        try {
+            val maxCount = PreferenceProviders.get().getInt(PreferKey.webDavMaxBackupCount, 0)
+            if (maxCount <= 0) return
+            val suffix = backupDeviceSuffix(fileName)
+            val files = WebDav(rootWebDavUrl, auth, dynamicAuth).listFiles()
+                .filter {
+                    !it.isDir && backupZipFileNameRegex.matches(it.displayName) &&
+                        backupDeviceSuffix(it.displayName) == suffix
+                }
+                .sortedWith { a, b ->
+                    if (a.lastModify > 0 && b.lastModify > 0 && a.lastModify != b.lastModify) {
+                        b.lastModify.compareTo(a.lastModify)
+                    } else {
+                        AlphanumComparator.compare(b.displayName, a.displayName)
+                    }
+                }
+            val keep = LinkedHashSet<String>()
+            keep.add(fileName)
+            for (file in files) {
+                if (keep.size >= maxCount) break
+                keep.add(file.displayName)
+            }
+            for (file in files) {
+                if (file.displayName in keep) continue
+                try {
+                    WebDav(file.path, auth, dynamicAuth).delete()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    AppLog.put("清理旧WebDav备份失败: ${file.displayName}\n${e.message}", e)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            currentCoroutineContext().ensureActive()
+            AppLog.put("清理旧WebDav备份失败\n${e.message}", e)
         }
     }
 
@@ -805,6 +891,73 @@ object AppWebDavShared {
             onNewProgress?.invoke(progress)
         } else {
             onSyncEqual?.invoke()
+        }
+    }
+
+    /**
+     * 自动探测云端书籍 (WebDav `books/` 目录) 并入架。
+     *
+     * 开关 [PreferKey.syncWebDavBooks] 关闭、断网、未认证或上一轮未结束时直接返回。
+     * 每个候选按 origin / 文件名 / 书名+作者三路判重 (命中任一即跳过), 逐本导入;
+     * 单本失败只记日志并继续下一本。
+     */
+    suspend fun syncWebDavBooks() {
+        if (!PreferenceProviders.get().getBoolean(PreferKey.syncWebDavBooks, false)) return
+        if (!isNetworkAvailable()) return
+        val auth = authorization ?: return
+        if (!syncBooksMutex.tryLock()) return
+        try {
+            val bookDao = AppDbProviders.get().bookDao
+            val files = WebDav(exportsWebDavUrl, auth, dynamicAuth).listFiles()
+            var invalidBooksDirLogged = false
+            for (file in files) {
+                if (file.isDir) continue
+                val displayName = file.displayName
+                if (!AppPattern.bookFileRegex.matches(displayName) &&
+                    !AppPattern.archiveFileRegex.matches(displayName) &&
+                    !AppPattern.videoFileRegex.matches(displayName) &&
+                    !AppPattern.localAudioFileRegex.matches(displayName)
+                ) continue
+                val isVideo = AppPattern.videoFileRegex.matches(displayName)
+                try {
+                    val origin = FileBookRemoteImportShared.remoteOrigin(file.path, null)
+                    if (bookDao.getBook(origin) != null) continue
+                    if (!isVideo && bookDao.getBookByFile(displayName) != null) continue
+                    val (name, author) = if (isVideo ||
+                        AppPattern.localAudioFileRegex.matches(displayName) ||
+                        displayName.endsWith(".cbz", ignoreCase = true) ||
+                        displayName.endsWith(".epub", ignoreCase = true)
+                    ) {
+                        displayName.substringBeforeLast(".") to ""
+                    } else {
+                        FileBookProviders.get().analyzeNameAuthor(displayName)
+                    }
+                    if (bookDao.getBook(name, author) != null) continue
+                    FileBookRemoteImportShared.importRemoteBook(
+                        WebDav(file.path, auth, dynamicAuth),
+                        serverID = null,
+                        name = displayName,
+                        path = file.path,
+                        size = file.size,
+                        lastModify = file.lastModify,
+                        downloadFile = false,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: DuplicateBookException) {
+                    // 已入架 / 同名同作者冲突: 跳过
+                } catch (e: InvalidBooksDirException) {
+                    if (!invalidBooksDirLogged) {
+                        AppLog.put("同步云端书籍跳过: 未设置书籍保存位置\n${e.message}", e)
+                        invalidBooksDirLogged = true
+                    }
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    AppLog.put("同步云端书籍失败: $displayName\n${e.message}", e)
+                }
+            }
+        } finally {
+            syncBooksMutex.unlock()
         }
     }
 
