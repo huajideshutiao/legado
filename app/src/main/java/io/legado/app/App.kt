@@ -62,6 +62,7 @@ import io.legado.app.help.file.registerAndroidAppFilesDir
 import io.legado.app.help.file.registerAndroidFileDownloader
 import io.legado.app.help.http.Cronet
 import io.legado.app.help.http.ObsoleteUrlFactory
+import io.legado.app.help.http.OkHttpClientProviders
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.http.registerAndroidBackstageWebView
 import io.legado.app.help.http.registerAndroidCookieStoreProvider
@@ -345,7 +346,7 @@ class App : Application() {
         registerActivityLifecycleCallbacks(LifecycleHelp)
         defaultSharedPreferences.registerOnSharedPreferenceChangeListener(AppConfig)
         // jsoup-compat 复用宿主共享 OkHttpClient,继承 CookieJar/限流/Cronet 拦截器
-        org.jsoup.Jsoup.clientFactory = { okHttpClient }
+        org.jsoup.Jsoup.clientFactory = { OkHttpClientProviders.get().okHttpClient }
         Coroutine.async {
             LogUtils.init(this@App)
             LogUtils.d("App", "onCreate")

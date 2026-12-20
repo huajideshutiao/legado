@@ -10,7 +10,8 @@ import okhttp3.OkHttpClient
  * HttpHelper 主体下沉 shared/jvmAndAndroidMain 后, 本类仅作薄包装:
  * - [okHttpClient] 在 shared `io.legado.app.help.http.okHttpClient` 基础上前插
  *   [DesktopCloudflareInterceptor] (书源栈 CF 挑战, 引擎已注册时), 其余逻辑与 Android 端
- *   共用同一份 client 组装 (DRY); [getProxyClient] 代理链未挂挑战拦截。
+ *   共用同一份 client 组装 (DRY); [getProxyClient] 未设代理时返回它, 设了代理的书源请求
+ *   不挂挑战拦截 (求解引擎不经书源代理, 解出的 cf_clearance 带不回代理请求)。
  * - 桌面端不注册 [io.legado.app.help.http.CronetProviders] 实现, shared createOkHttpClient
  *   内 `CronetProviders.get()` 返回 null, 自动跳过 Cronet eventListener/interceptor。
  * - UA: shared HttpHelper 内 `UserAgentProviders.get()` 由桌面
@@ -32,7 +33,7 @@ class DesktopHttpProvider : OkHttpClientProvider, OkHttpProxyClientProvider {
     // - 前插 index 0: 挑战成功重发 chain.proceed 重新过 shared HttpHelper 的 cookie bridge
     //   拦截器, loadRequest 从 CookieStore 合入新解 cf_clearance (mergeCookies 后参覆盖);
     // - 引擎未注册时不挂, 行为同未启用;
-    // - 代理链 getProxyClient 未挂 (遗留, 代理场景挑战不可解)。
+    // - 设了代理的书源请求走 HttpHelper.getProxyClient, 不经本拦截器 (求解引擎不经书源代理)。
     override val okHttpClient: OkHttpClient by lazy {
         val base = io.legado.app.help.http.okHttpClient
         if (DesktopChallengeEngines.get() == null) {
@@ -45,5 +46,6 @@ class DesktopHttpProvider : OkHttpClientProvider, OkHttpProxyClientProvider {
     }
 
     override fun getProxyClient(proxy: String?): OkHttpClient =
-        io.legado.app.help.http.getProxyClient(proxy)
+        if (proxy.isNullOrBlank()) okHttpClient
+        else io.legado.app.help.http.getProxyClient(proxy)
 }

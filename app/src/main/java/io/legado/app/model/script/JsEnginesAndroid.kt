@@ -14,6 +14,8 @@ import io.legado.app.help.UserAgentProvider
 import io.legado.app.help.UserAgentProviders
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.http.CookieStore
+import io.legado.app.help.http.KmpHttpClient
+import io.legado.app.help.http.OkHttpClientProviders
 import io.legado.app.help.http.OkHttpProxyClientProvider
 import io.legado.app.help.http.OkHttpProxyClientProviders
 import io.legado.app.help.image.BitmapImageOps
@@ -117,9 +119,12 @@ fun registerAndroidJsEngines() {
         }
     }
     UserAgentProviders.impl = UserAgentProvider { AppConfig.userAgent }
-    // shared 侧 OkHttp 代理客户端实现注入: 转发到 app 端 HttpHelper.getProxyClient
+    // shared 侧 OkHttp 代理客户端实现注入: 未设代理的书源请求走书源栈 (挂 Cloudflare 挑战拦截器),
+    // 设了代理的走 app 端 HttpHelper.getProxyClient (求解用的 WebView 不经书源代理, 解出的 cf_clearance 带不回代理请求)
     OkHttpProxyClientProviders.impl = object : OkHttpProxyClientProvider {
-        override fun getProxyClient(proxy: String?) = io.legado.app.help.http.getProxyClient(proxy)
+        override fun getProxyClient(proxy: String?): KmpHttpClient =
+            if (proxy.isNullOrBlank()) OkHttpClientProviders.get().okHttpClient
+            else io.legado.app.help.http.getProxyClient(proxy)
     }
     // DefaultData 资源读取走 provider 注入 (实现是 :ui 的 ComposeResourceDefaultDataProvider,
     // 经 Res.readBytes 取数, 打包前缀由资源生成器写进 Res)。

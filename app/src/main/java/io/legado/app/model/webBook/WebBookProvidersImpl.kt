@@ -420,7 +420,7 @@ object WebBookProvidersImpl :
     // - 前插 index 0: 挑战成功重发 chain.proceed 重新过 shared HttpHelper 的 cookie bridge
     //   拦截器, loadRequest 从 CookieStore 合入新解 cf_clearance (mergeCookies 后参覆盖);
     // - 独立拦截器实例: host 去重锁与兼容层 (NetworkHelper.client) 互不串味;
-    // - 代理链 getProxyClient 未挂 (遗留, 书源代理场景挑战不可解)。
+    // - 设了代理的书源请求走 HttpHelper.getProxyClient, 不经本拦截器 (求解用的 WebView 不经书源代理)。
     override val okHttpClient: KmpHttpClient by lazy {
         io.legado.app.help.http.okHttpClient.newBuilder()
             .apply { interceptors().addAll(0, listOf(bookSourceCloudflareInterceptor)) }

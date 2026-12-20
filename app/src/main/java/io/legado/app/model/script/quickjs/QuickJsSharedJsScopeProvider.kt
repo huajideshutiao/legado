@@ -2,8 +2,8 @@ package io.legado.app.model.script.quickjs
 
 import io.legado.app.App
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.http.OkHttpClientProviders
 import io.legado.app.help.http.newCallStrResponse
-import io.legado.app.help.http.okHttpClient
 import io.legado.app.utils.ACache
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -15,7 +15,7 @@ import java.io.File
  * 流程下沉在 shared 的 [QuickJsSharedJsScopeBase] (Android 与桌面 JVM 共用),
  * 本类只提供 app 侧差异:
  * - jsLib URL 下载内容用 [ACache] 文件缓存 (cacheDir/shareJs, 进程重启仍有效)
- * - 下载走 app 端 [okHttpClient] 单例
+ * - 下载走 [OkHttpClientProviders] 注册的单例
  */
 object QuickJsSharedJsScopeProvider : QuickJsSharedJsScopeBase() {
 
@@ -30,7 +30,7 @@ object QuickJsSharedJsScopeProvider : QuickJsSharedJsScopeBase() {
     }
 
     override fun downloadJsLibContent(url: String): String? = runBlocking {
-        okHttpClient.newCallStrResponse { url(url) }.body
+        OkHttpClientProviders.get().okHttpClient.newCallStrResponse { url(url) }.body
     }
 
     override fun jsLibDownloadFailedException(url: String): Exception =
