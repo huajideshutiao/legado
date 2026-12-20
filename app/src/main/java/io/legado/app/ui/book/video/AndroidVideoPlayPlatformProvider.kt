@@ -852,7 +852,8 @@ internal class AndroidVideoPlayerController(
         } else {
             // 内存 m3u8 清单文本不是可播 URI: 标记为 null, 格式重试不得拿清单文本重建媒体
             playableUrl = null
-            val fakeUrl = analyzeUrl.headerMap["Referer"]
+            val headers = analyzeUrl.headerMap
+            val fakeUrl = headers["Referer"]
             val dataSourceFactory = DataSource.Factory {
                 object : DataSource {
                     private val http = ExoPlayerHelper.okhttpDataFactory.createDataSource()
@@ -878,7 +879,9 @@ internal class AndroidVideoPlayerController(
                 }
             }
             player.setMediaSource(
-                HlsMediaSource.Factory(dataSourceFactory).createMediaSource(
+                HlsMediaSource.Factory(
+                    ExoPlayerHelper.headerAwareDataSourceFactory(dataSourceFactory, headers)
+                ).createMediaSource(
                     MediaItem.Builder().setUri(fakeUrl).setMimeType(MimeTypes.APPLICATION_M3U8)
                         .setTag(identity?.mediaToken).build()
                 )
@@ -910,7 +913,8 @@ internal class AndroidVideoPlayerController(
         if (ExternalVideoHandle.holds(url)) {
             player.setMediaSource(
                 if (item.localConfiguration?.mimeType == MimeTypes.APPLICATION_M3U8) {
-                    HlsMediaSource.Factory(heldHlsDataSourceFactory(url)).createMediaSource(item)
+                    HlsMediaSource.Factory(heldHlsDataSourceFactory(url, headers))
+                        .createMediaSource(item)
                 } else {
                     ProgressiveMediaSource.Factory(
                         DataSource.Factory { ExternalVideoDataSource(url) }
@@ -926,12 +930,15 @@ internal class AndroidVideoPlayerController(
      * 持有句柄的 HLS 清单数据源路由: 清单本体读持有的 dup FD ([ExternalVideoDataSource]
      * 恒读构造地址那一份文件, 正好只配清单本体); 其余请求 (清单内相对分段按清单 URI 解析成
      * content:// 子路径, 绝对 http(s) 分段) 走 media3 默认数据源 (content → ContentResolver,
-     * http(s) → OkHttp 上游)。分段不能也走 ExternalVideoDataSource, 否则所有请求都读同一份
+     * http(s) → 带请求头的 OkHttp 上游)。分段不能也走 ExternalVideoDataSource, 否则所有请求都读同一份
      * 清单 FD。
      */
-    private fun heldHlsDataSourceFactory(manifestUrl: String): DataSource.Factory {
+    private fun heldHlsDataSourceFactory(
+        manifestUrl: String,
+        headers: Map<String, String>,
+    ): DataSource.Factory {
         val defaultFactory = DefaultDataSource.Factory(activity, ExoPlayerHelper.okhttpDataFactory)
-        return DataSource.Factory {
+        val factory = DataSource.Factory {
             object : DataSource {
                 private var delegate: DataSource? = null
                 private val listeners = mutableListOf<TransferListener>()
@@ -973,6 +980,7 @@ internal class AndroidVideoPlayerController(
                 }
             }
         }
+        return ExoPlayerHelper.headerAwareDataSourceFactory(factory, headers)
     }
 
     /**

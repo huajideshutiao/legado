@@ -10,6 +10,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.Util
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.FileDataSource
@@ -173,80 +174,45 @@ object ExoPlayerHelper {
     }
 
 
-    /**
-     * 单个播放器的 DataSource 链 (**每个播放器一份**, 见 [createHttpExoPlayer]):
-     *
-     * ```
-     * ResolvingDataSource   剥 SPLIT_TAG + 把 header 挂到 DataSpec.httpRequestHeaders
-     *   └─ DefaultDataSource   按 scheme 分流 (media3 自带实现)
-     *        ├─ file / content / asset / android.resource → FileDataSource / ContentDataSource
-     *        └─ http / https → 基座 = CacheDataSource → OkHttpDataSource
-     * ```
-     *
-     * 本地文件因此**不进 HTTP 缓存层**: 否则播一遍 mp4 就等于把它另抄一份到
-     * `externalCache/exoplayer` (视频本来就是一次性顺序读, 缓存它只会挤掉真正要缓存的东西)。
-     * 旧的 `ResolvingDataSource.Factory(cacheDataSourceFactory)` 把上游写死成 OkHttp,
-     * `file://` / `content://` 根本开不了。
-     */
+    /** 每个播放器一份: ResolvingDataSource 剥 SPLIT_TAG 并把请求头挂到 DataSpec.httpRequestHeaders。 */
     private fun createResolvingDataSourceFactory(context: Context): ResolvingDataSource.Factory =
         ResolvingDataSource.Factory(
             DefaultDataSource.Factory(context, cacheDataSourceFactory),
             VideoHeaderResolver(),
         )
 
-    /**
-     * 逐请求携带 header 的解析器 (一个播放器实例一份)。
-     *
-     * # 为什么不全靠 URI 携带
-     * HLS 的分片与二级清单是 media3 自己按播放列表拼出来的新 [DataSpec], URI 里没有
-     * [SPLIT_TAG] 可用 —— media3-exoplayer-hls 1.10.1 sources 全仓 `httpRequestHeaders`
-     * 零引用 (即清单请求的头不会自动带给分片)。所以本解析器在剥标头时顺手记一份
-     * "源(site) → 请求头", 同源的后续请求 (分片/二级清单) 自动继承。作用域是**单个播放器**,
-     * 两个播放器同时播不同站点各记各的。
-     *
-     * # 查证到的 API 依据 (media3 1.10.1 sources jar, 不凭记忆)
-     * - `OkHttpDataSource` 建请求时合并 `dataSpec.httpRequestHeaders`：
-     *   `media3-datasource-okhttp-1.10.1-sources.jar!androidx/media3/datasource/okhttp/OkHttpDataSource.java:394`
-     *   `headers.putAll(dataSpec.httpRequestHeaders);` (在 `defaultRequestProperties` 之后合并,
-     *   所以下面不再需要 `setDefaultRequestProperties` —— 那是对所有播放器可见的全局副作用)
-     * - `ResolvingDataSource.Resolver.resolveDataSpec` 可以返回**改写后**的 DataSpec：
-     *   `media3-datasource-1.10.1-sources.jar!androidx/media3/datasource/ResolvingDataSource.java:45`
-     *   (签名 `DataSpec resolveDataSpec(DataSpec dataSpec)`), 且 `open` 里就是
-     *   `upstreamDataSource.open(resolver.resolveDataSpec(dataSpec))` (同文件 108-110 行);
-     *   注释明确"called for every new connection" —— 所以分片请求也会过这里
-     * - `DataSpec.withUri` / `withRequestHeaders` / `buildUpon` 保留 `httpRequestHeaders`：
-     *   同包 `DataSpec.java:552` / `:573` / `:506`, `Builder(DataSpec)` 拷 header 见 `:75-80`;
-     *   `CacheDataSource` 开上游用的是 `dataSpec.buildUpon().setKey(key).build()`
-     *   (`cache/CacheDataSource.java:585`) —— 中间的缓存层不会把头掉
-     */
-    private class VideoHeaderResolver : ResolvingDataSource.Resolver {
+    /** 为独立路由的自定义 DataSource 附加与播放器一致的按请求头注入。 */
+    fun headerAwareDataSourceFactory(
+        upstream: DataSource.Factory,
+        headers: Map<String, String>,
+    ): DataSource.Factory =
+        if (headers.isEmpty()) upstream
+        else ResolvingDataSource.Factory(upstream, VideoHeaderResolver(headers.toMap()))
 
-        /** 已学成的"源 → 请求头"; 只在本播放器实例内共享 ( ConcurrentHashMap 防加载线程抢 )。 */
+    /**
+     * 剥 SPLIT_TAG 并把请求头挂到 DataSpec.httpRequestHeaders; 按 origin 记录首请求头供 HLS
+     * 分片/二级清单继承, 不同源子请求回退到最近一次装载的头 (作用域限本播放器)。
+     */
+    private class VideoHeaderResolver(
+        initialHeaders: Map<String, String> = emptyMap(),
+    ) : ResolvingDataSource.Resolver {
+
         private val headersByOrigin = ConcurrentHashMap<String, Map<String, String>>()
 
-        /**
-         * 首请求学到的源站头, 作为本播放器的子请求兑底: DASH 的分片 BaseURL 常指与
-         * manifest 不同的 CDN 域名 (B 站 upos/mcdn), 按 origin 查不到已学成的头。
-         * 实测 B 站 DASH 分片无 UA+Referer 即 403 (裸请求/仅 UA 均 403, 带头 206)。
-         * 跟随最新一次装载覆盖 (换源/换清晰度后旧头不得带去新源)。
-         */
+        /** 首请求学到的源站头 (兼作构造时注入的初始头), 跨源子请求兜底; 跟随最近一次装载覆盖。 */
         @Volatile
-        private var fallbackHeaders: Map<String, String> = emptyMap()
+        private var fallbackHeaders: Map<String, String> = initialHeaders
 
         override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
             val raw = dataSpec.uri.toString()
             val tagAt = raw.indexOf(SPLIT_TAG)
             if (tagAt < 0) {
-                // 子请求 (分片 / 二级清单 / 缓存未命中重开): 按源继承已学成的头,
-                // 未命中 (分片 CDN 与 manifest 不同源) 退首请求兑底头
                 val origin = raw.originOf() ?: return dataSpec
                 val inherited = headersByOrigin[origin] ?: fallbackHeaders
                 if (inherited.isEmpty()) return dataSpec
-                return dataSpec.withRequestHeaders(inherited)
+                return dataSpec.withAdditionalHeaders(inherited)
             }
             val url = raw.substring(0, tagAt)
-            // 标头是我们自己用 KS_JSON 拼上去的, 解不开就是程序错 (不是坏数据),
-            // 不得静默当成"没有头"继续播 —— 那会把一个真 bug 变成难查的 403。
             val headers: Map<String, String> = runCatching {
                 KS_JSON.decodeFromString<Map<String, String>>(raw.substring(tagAt + SPLIT_TAG.length))
             }.onFailure {
@@ -258,8 +224,7 @@ object ExoPlayerHelper {
             }
             fallbackHeaders = headers
             val resolved = dataSpec.withUri(url.toUri())
-            // 空 header 不写: 得把上游可能已带的头原样留着
-            return if (headers.isEmpty()) resolved else resolved.withRequestHeaders(headers)
+            return if (headers.isEmpty()) resolved else resolved.withAdditionalHeaders(headers)
         }
     }
 
