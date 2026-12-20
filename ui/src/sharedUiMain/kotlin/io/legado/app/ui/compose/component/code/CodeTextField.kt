@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -84,6 +85,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -422,7 +424,7 @@ fun CodeTextField(
         focusSnapshotText = null
     }
     // (token, 行文本) → 候选快照: 输入快照未变 (光标在 token 内移动/焦点翻转/撤销回退) 时
-    // 复用上次 fuzzy 评分结果, 跳过 ~100 词表评分与行内词扫描
+    // 复用上次 fuzzy 评分结果, 跳过词表评分与行内词扫描
     val completionCache = remember { CompletionSnapshotCache() }
     val autoMatches = remember(value.text.toString(), value.selection, isFocused, autoComplete, readOnly) {
         if (!autoComplete || !isFocused || readOnly || !value.selection.collapsed) {
@@ -464,7 +466,7 @@ fun CodeTextField(
         // 时按回车会拿旧下标索引新表 → 越界。按当前表长钳制 (matches 非空由调用点保证)
         val safeIndex = index.coerceIn(0, matches.lastIndex)
         val (newText, newSelection) =
-            applyCompletion(value.text.toString(), value.selection, matches[safeIndex])
+            applyCompletion(value.text.toString(), value.selection, matches[safeIndex].insert)
         autoDismissedText = newText
         autoSelectedIndex = -1
         value.edit {
@@ -1145,7 +1147,7 @@ private fun newlineDelta(oldText: String, newText: String): Int {
  */
 @Composable
 private fun AutoCompletePopup(
-    matches: List<String>,
+    matches: List<CodeCompletion>,
     selectedIndex: Int,
     popupAnchor: IntOffset,
     onSelect: (Int) -> Unit,
@@ -1201,15 +1203,16 @@ private fun AutoCompletePopup(
             color = colors.fillet,
             shape = AppTheme.DesignTokens.shapeDefault,
             elevation = 4.dp,
-            modifier = Modifier.width(150.dp),
+            modifier = Modifier.widthIn(min = 150.dp, max = 280.dp),
         ) {
             LazyColumn(Modifier.heightIn(max = 200.dp), state = listState) {
                 itemsIndexed(matches) { index, item ->
                     Text(
-                        item,
+                        item.label,
                         color = colors.primaryText,
                         fontSize = 13.sp,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
@@ -1684,9 +1687,9 @@ private fun prefixMaxEnd(spans: List<CodeSpan>): IntArray {
 private class CompletionSnapshotCache {
     private var token: String? = null
     private var lineText: String? = null
-    private var result: List<String> = emptyList()
+    private var result: List<CodeCompletion> = emptyList()
 
-    fun get(token: String, lineText: String): List<String> {
+    fun get(token: String, lineText: String): List<CodeCompletion> {
         if (this.token == token && this.lineText == lineText) return result
         this.token = token
         this.lineText = lineText
