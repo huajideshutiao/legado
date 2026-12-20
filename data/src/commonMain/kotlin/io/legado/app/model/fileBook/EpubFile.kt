@@ -25,7 +25,7 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
 /**
- * EpubFile epub 解析 (nativeMain, iOS/鸿蒙共用)。
+ * EpubFile epub 解析 (commonMain, 四端共用)。
  *
  * 本地 .epub 经 [ZipFileWrapperFactoryProviders] 创建 [ZipFileWrapper], 远程 (webDav/http)
  * 走 [RemoteZipWrapper] 按 Range 懒读, 解析交给 commonMain [EpubParser]。
@@ -84,9 +84,19 @@ class EpubFile(var book: Book) {
     private var closeable: AutoCloseable? = null
 
     @Volatile
-    private var epubBook: EpubBook? = null
-        get() = field ?: synchronized(instanceLock) {
-            field ?: readEpub().also { field = it }
+    private var closed = false
+
+    @Volatile
+    private var cachedEpubBook: EpubBook? = null
+
+    private val epubBook: EpubBook?
+        get() {
+            if (closed) return null
+            cachedEpubBook?.let { return it }
+            return synchronized(instanceLock) {
+                if (closed) return@synchronized null
+                cachedEpubBook ?: readEpub().also { cachedEpubBook = it }
+            }
         }
 
     init {
@@ -104,7 +114,7 @@ class EpubFile(var book: Book) {
             result.wrapper.also { zip = it }
         }
         return try {
-            EpubParser.parse(wrapper)
+            EpubParser.parse(wrapper, lock = instanceLock, isClosed = { closed })
         } catch (t: Throwable) {
             if (remote) remoteZip = null else zip = null
             ignoreError { wrapper.close() }
@@ -141,11 +151,10 @@ class EpubFile(var book: Book) {
         )
     }
 
-    private fun getContent(chapter: BookChapter): String = EpubContentReader.read(
-        epubBook?.readingOrder ?: error("EPUB 解析失败，无法读取正文"),
-        chapter,
-        book.config.delTag,
-    )
+    private fun getContent(chapter: BookChapter): String? {
+        val epub = epubBook ?: return null
+        return EpubContentReader.read(epub.readingOrder, chapter, book.config.delTag)
+    }
 
     private fun getImage(href: String): InputStream? =
         epubBook?.imageBytes(href)?.toInputStream()
@@ -156,7 +165,8 @@ class EpubFile(var book: Book) {
             if (book.coverUrl.isNullOrEmpty()) {
                 book.coverUrl = FileBook.getCoverPath(book.bookUrl)
             }
-            if (fastCheck && File(book.coverUrl!!).exists()) {
+            val coverPath = resolveStoredLocalPath(book.coverUrl!!)
+            if (fastCheck && File(coverPath).exists()) {
                 return
             }
             epub.coverImage?.data?.let { bytes ->
@@ -165,9 +175,8 @@ class EpubFile(var book: Book) {
                     return
                 }
                 val input = bytes.toInputStream()
-                val coverFile = File(book.coverUrl!!)
-                coverFile.parentFile?.mkdirs()
-                val outFile = File(book.coverUrl!!)
+                val outFile = File(coverPath)
+                outFile.parentFile?.mkdirs()
                 BitmapProviders.get().decodeStreamAndCompressToJpeg(input, outFile, 90)
             } ?: AppLog.putDebug("Epub: 封面获取为空. path: ${book.bookUrl}")
         } catch (e: Exception) {
@@ -210,12 +219,13 @@ class EpubFile(var book: Book) {
         epubBook?.chapterList(book.bookUrl) ?: arrayListOf()
 
     fun close() = synchronized(instanceLock) {
+        closed = true
         ignoreError { zip?.close() }
         ignoreError { remoteZip?.close() }
         ignoreError { closeable?.close() }
         zip = null
         remoteZip = null
         closeable = null
-        epubBook = null
+        cachedEpubBook = null
     }
 }

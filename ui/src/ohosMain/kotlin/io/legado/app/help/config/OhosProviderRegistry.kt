@@ -284,7 +284,7 @@ fun registerOhosProviders() {
     // IllegalStateException); 渲染口径与 app PdfRenderer / 桌面 PDFBox 两端一致 (屏宽/白底/JPEG 90)
     PdfRenderProviders.register(OhosPdfRenderPort)
 
-    // 6.6 本地书 accessor + cbz 容器工厂 (FileBookProviders: epub 走 nativeMain EpubFile,
+    // 6.6 本地书 accessor + 容器工厂 (FileBookProviders: epub 走 commonMain EpubFile,
     // cbz 走 commonMain CbzFile + NativeZipFileWrapperFactory, pdf 走 commonMain PdfFileShared +
     // 本端 PDFKit 渲染端口)
     // 须在 BookStorage/LocalBookLocator/BitmapProviders 之后, 任何 FileBook 调用之前;

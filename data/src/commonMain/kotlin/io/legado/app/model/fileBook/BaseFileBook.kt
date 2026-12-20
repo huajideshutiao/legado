@@ -19,7 +19,7 @@ import io.legado.app.utils.InputStream
  * 实现类对照 (源集以实际文件为准):
  * - [CbzFile]: CBZ/ZIP 漫画解析 (commonMain, 四端共用)
  * - [io.legado.app.model.fileBook.TextFile]: TXT 本地书解析 (各端: jvmAndAndroidMain / nativeMain)
- * - [io.legado.app.model.fileBook.EpubFile]: EPUB 解析 (jvmAndAndroidMain epublib / nativeMain 自实现)
+ * - [io.legado.app.model.fileBook.EpubFile]: EPUB 解析 (commonMain, 四端共用, 经 [ZipFileWrapperFactory] 打开本地容器)
  * - [PdfFileShared]: PDF 解析编排骨架 (commonMain, 四端共用), 渲染后端经
  *   [PdfRenderPort] 注入 (app 系统 PdfRenderer / 桌面 PDFBox / iOS、鸿蒙端各自实现,
  *   宿主启动早期经 PdfRenderProviders 注册)

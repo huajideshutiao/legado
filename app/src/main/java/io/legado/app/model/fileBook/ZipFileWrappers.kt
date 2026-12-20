@@ -54,8 +54,9 @@ object ZipFileWrappers {
                 )
             }
             CreateResult(wrapper)
-        } else if (book.bookUrl.lowercase().endsWith(".cbz") || book.bookUrl.lowercase()
-                .endsWith(".zip")
+        } else if (listOf(book.originName, book.bookUrl).any { name ->
+                name.lowercase().let { it.endsWith(".cbz") || it.endsWith(".zip") || it.endsWith(".epub") }
+            }
         ) {
             val ref = LocalBookLocators.get().getReadableFileRef(book) ?: book.bookUrl
             val uri = ref.parseToUri()

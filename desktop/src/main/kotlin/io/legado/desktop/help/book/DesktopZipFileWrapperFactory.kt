@@ -18,7 +18,7 @@ import kotlinx.coroutines.runBlocking
  *
  * 分派对齐 app 端 `ZipFileWrappers.create`:
  * - `webdav::` / `http(s)://` → [RemoteZipWrapper] (WebDAV 范围读取, 不全量下载)
- * - 本地 .cbz / .zip → [LocalZipWrapper]
+ * - 本地 .cbz / .zip / .epub → [LocalZipWrapper]
  *
  * # bookUrl 解析
  * 本地路径经 [LocalBookLocators.get().getReadableFileRef] 解析: 先按 bookUrl 取路径,
@@ -36,10 +36,10 @@ object DesktopZipFileWrapperFactory : ZipFileWrapperFactory {
             return createRemote(book)
         }
         val path = LocalBookLocators.get().getReadableFileRef(book) ?: return null
-        val lowerPath = path.lowercase()
         return when {
-            lowerPath.endsWith(".cbz") || lowerPath.endsWith(".zip") ->
-                ZipFileWrapperFactory.CreateResult(LocalZipWrapper(java.io.File(path)))
+            listOf(book.originName, path).any { name ->
+                name.lowercase().let { it.endsWith(".cbz") || it.endsWith(".zip") || it.endsWith(".epub") }
+            } -> ZipFileWrapperFactory.CreateResult(LocalZipWrapper(java.io.File(path)))
 
             else -> null
         }

@@ -422,7 +422,7 @@ class DesktopFileBookAccessor(
     /** 获取合法的文件后缀 (对齐 app 端: 复用 [UrlUtil.getSuffix], 含合法性校验 + "ext" 兜底)。 */
     override fun getUrlSuffix(name: String): String = UrlUtil.getSuffix(name)
 
-    /** 解析 bookUrl 为 [File] (与 LocalEpubResource.jvm.kt 的 resolveLocalFile 逻辑一致)。 */
+    /** 解析 bookUrl 为 [File]，委托 [resolveLocalBookFile]。 */
     private fun resolveLocalFile(bookUrl: String): File = resolveLocalBookFile(bookUrl)
 }
 

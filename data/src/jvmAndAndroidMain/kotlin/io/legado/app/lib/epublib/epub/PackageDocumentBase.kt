@@ -2,7 +2,7 @@ package io.legado.app.lib.epublib.epub
 
 
 /**
- * Functionality shared by the PackageDocumentReader and the PackageDocumentWriter
+ * Functionality shared by the package document writers
  * 
  * @author paul
  */

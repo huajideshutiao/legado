@@ -1,6 +1,5 @@
 package io.legado.app.lib.epublib.epub
 
-import io.legado.app.constant.AppLog
 import io.legado.app.lib.epublib.Constants
 import io.legado.app.lib.epublib.domain.Author
 import io.legado.app.lib.epublib.domain.EpubBook
@@ -9,16 +8,10 @@ import io.legado.app.lib.epublib.domain.MediaTypes
 import io.legado.app.lib.epublib.domain.Resource
 import io.legado.app.lib.epublib.domain.TOCReference
 import io.legado.app.lib.epublib.domain.TableOfContents
-import io.legado.app.lib.epublib.util.ResourceUtil
 import io.legado.app.lib.epublib.util.StringUtil
-import org.w3c.dom.Document
-import org.w3c.dom.Element
-import org.w3c.dom.NodeList
 import org.xmlpull.v1.XmlSerializer
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.UnsupportedEncodingException
-import java.net.URLDecoder
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -35,133 +28,6 @@ object NCXDocumentV2 {
     const val NCX_ITEM_ID: String = "ncx"
     const val DEFAULT_NCX_HREF: String = "toc.ncx"
     const val PREFIX_DTB: String = "dtb"
-
-    private val TAG: String = NCXDocumentV2::class.java.getName()
-
-    @Suppress("unused")
-    fun read(book: EpubBook, epubReader: EpubReader?): Resource? {
-        var ncxResource: Resource? = null
-        if (book.spine.tocResource == null) {
-            AppLog.put("Book does not contain a table of contents file")
-            return null
-        }
-        try {
-            ncxResource = book.spine.tocResource
-            if (ncxResource == null) {
-                return null
-            }
-            AppLog.putDebug(ncxResource.getHref())
-            val ncxDocument: Document = ResourceUtil.getAsDocument(ncxResource) ?: return null
-            val navMapElement = DOMUtil.getFirstElementByTagNameNS(
-                ncxDocument.getDocumentElement(),
-                NAMESPACE_NCX, NCXTags.Companion.navMap
-            )
-            if (navMapElement == null) {
-                return null
-            }
-
-            val tableOfContents: TableOfContents = TableOfContents(
-                readTOCReferences(navMapElement.getChildNodes(), book).filterNotNull()
-                    .toMutableList()
-            )
-            book.tableOfContents = tableOfContents
-        } catch (e: Exception) {
-            AppLog.put(e.message, e)
-        }
-        return ncxResource
-    }
-
-    fun readTOCReferences(
-        navpoints: NodeList?,
-        book: EpubBook
-    ): MutableList<TOCReference?> {
-        if (navpoints == null) {
-            return ArrayList<TOCReference?>()
-        }
-        val result: MutableList<TOCReference?> = ArrayList<TOCReference?>(
-            navpoints.getLength()
-        )
-        for (i in 0..<navpoints.getLength()) {
-            val node = navpoints.item(i)
-            if (node.getNodeType() != Document.ELEMENT_NODE) {
-                continue
-            }
-            if (!(node.getLocalName() == NCXTags.Companion.navPoint)) {
-                continue
-            }
-            val tocReference: TOCReference = readTOCReference(node as Element, book)
-            result.add(tocReference)
-        }
-        return result
-    }
-
-    fun readTOCReference(navpointElement: Element, book: EpubBook): TOCReference {
-        val label = readNavLabel(navpointElement)
-        //Log.d(TAG,"label:"+label);
-        var tocResourceRoot: String = book.spine.tocResource!!.getHref()
-            .substringBeforeLast('/')
-        if (tocResourceRoot.length == book.spine.tocResource!!.getHref()
-                .length
-        ) {
-            tocResourceRoot = ""
-        } else {
-            tocResourceRoot = tocResourceRoot + "/"
-        }
-        val reference: String? = StringUtil
-            .collapsePathDots(tocResourceRoot + readNavReference(navpointElement))
-        val href: String? = reference
-            ?.substringBefore(Constants.FRAGMENT_SEPARATOR_CHAR)
-        val fragmentId: String? = reference
-            ?.substringAfter(Constants.FRAGMENT_SEPARATOR_CHAR, "")
-        val resource: Resource? = book.resources.getByHref(href ?: "")
-        if (resource == null) {
-            AppLog.put("Resource with href " + href + " in NCX document not found")
-        }
-        //Log.v(TAG, "label:" + label);
-        //Log.v(TAG, "href:" + href);
-        //Log.v(TAG, "fragmentId:" + fragmentId);
-        val result: TOCReference = TOCReference(label, resource, fragmentId)
-        val childTOCReferences: MutableList<TOCReference?> = readTOCReferences(
-            navpointElement.getChildNodes(), book
-        )
-        result.children = childTOCReferences.filterNotNull().toMutableList()
-        return result
-    }
-
-    private fun readNavReference(navpointElement: Element): String? {
-        val contentElement = DOMUtil.getFirstElementByTagNameNS(
-            navpointElement, NAMESPACE_NCX,
-            NCXTags.Companion.content
-        )
-        if (contentElement == null) {
-            return null
-        }
-        var result =
-            DOMUtil.getAttribute(contentElement, NAMESPACE_NCX, NCXAttributes.Companion.src)
-        try {
-            result = URLDecoder.decode(result, Constants.CHARACTER_ENCODING)
-        } catch (e: UnsupportedEncodingException) {
-            AppLog.put(e.message!!)
-        }
-        return result
-    }
-
-    private fun readNavLabel(navpointElement: Element): String? {
-        //Log.d(TAG,navpointElement.getTagName());
-        val navLabel: Element? = checkNotNull(
-            DOMUtil.getFirstElementByTagNameNS(
-                navpointElement, NAMESPACE_NCX,
-                NCXTags.Companion.navLabel
-            )
-        )
-        return DOMUtil.getTextChildrenContent(
-            DOMUtil.getFirstElementByTagNameNS(
-                navLabel!!,
-                NAMESPACE_NCX,
-                NCXTags.Companion.text
-            ) ?: return null
-        )
-    }
 
     @Suppress("unused")
     @Throws(IOException::class)
@@ -233,8 +99,6 @@ object NCXDocumentV2 {
         serializer.startDocument(Constants.CHARACTER_ENCODING, false)
         serializer.setPrefix(EpubWriter.Companion.EMPTY_NAMESPACE_PREFIX, NAMESPACE_NCX)
         serializer.startTag(NAMESPACE_NCX, NCXTags.Companion.ncx)
-        //		serializer.writeNamespace("ncx", NAMESPACE_NCX);
-//		serializer.attribute("xmlns", NAMESPACE_NCX);
         serializer
             .attribute(
                 EpubWriter.Companion.EMPTY_NAMESPACE_PREFIX, NCXAttributes.Companion.version,

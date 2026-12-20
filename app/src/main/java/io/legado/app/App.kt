@@ -90,7 +90,6 @@ import io.legado.app.model.BookCoverShared
 import io.legado.app.model.CacheBook
 import io.legado.app.model.fileBook.registerAndroidAuthorizedFileBookAccessor
 import io.legado.app.model.fileBook.registerAndroidFileBookProviders
-import io.legado.app.model.fileBook.registerEpubApplicationContext
 import io.legado.app.model.manga.JvmMangaPluginImageFetcher
 import io.legado.app.model.registerAndroidAudioPlayProviders
 import io.legado.app.model.registerAndroidReadBookPlatform
@@ -174,10 +173,6 @@ class App : Application() {
         }
         // 注册 commonMain 的 Toasters actual (AndroidToaster), 供下沉业务调用 Toasters.get().toast()
         registerAndroidToaster(this)
-        // 注册 EpubFile androidMain 的 ApplicationContext, 供 LocalEpubResource android actual
-        // 打开 content scheme 本地书籍 (contentResolver.openFileDescriptor); 未注册时
-        // content scheme 路径返回 null (PFD 获取失败, EpubFile 记录错误日志)
-        registerEpubApplicationContext(this)
         registerAndroidAppFilesDir(instance)
         CompatPacks.register(AndroidCompatPackPlatform(this))
         // 注册真实屏幕尺寸 context (含状态栏的全屏, 供壁纸/启动图烘焙取全屏比例; 与内容区

@@ -162,8 +162,9 @@ class NativeZipFileWrapperFactory : ZipFileWrapperFactory {
     private fun createLocal(book: Book): ZipFileWrapperFactory.CreateResult? {
         // 本地路径取解析后的可用引用 (引用失效时按文件名在书籍保存位置/导入目录找回, 只定位不回写)
         val path = LocalBookLocators.get().getReadableFileRef(book) ?: return null
-        val lower = path.lowercase()
-        if (!lower.endsWith(".cbz") && !lower.endsWith(".zip") && !lower.endsWith(".epub")) return null
+        if (listOf(book.originName, path).none { name ->
+                name.lowercase().let { it.endsWith(".cbz") || it.endsWith(".zip") || it.endsWith(".epub") }
+            }) return null
         val file = File(path)
         if (!file.exists() || !file.isFile) return null
         return ZipFileWrapperFactory.CreateResult(NativeZipFileWrapper(path))

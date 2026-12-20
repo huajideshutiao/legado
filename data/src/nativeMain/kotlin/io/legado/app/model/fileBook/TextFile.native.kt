@@ -8,7 +8,7 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
 /**
- * TXT 本地书解析 (nativeMain 壳, iOS/鸿蒙共用, 命名对齐 EpubFile.native.kt 同名模式)。
+ * TXT 本地书解析 (nativeMain 壳, iOS/鸿蒙共用, 命名对齐 [EpubFile] 同名模式)。
  *
  * 分章算法复用 commonMain [TextFileCore]; 缓存/失效逻辑与 jvmAndAndroid TextFile companion 同构,
  * @Synchronized 无 native 等价, 以 SynchronizedObject 可重入锁替代 (项目既有约定)。

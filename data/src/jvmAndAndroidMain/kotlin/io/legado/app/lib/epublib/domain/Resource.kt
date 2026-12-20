@@ -2,7 +2,6 @@ package io.legado.app.lib.epublib.domain
 
 import io.legado.app.lib.epublib.Constants
 import io.legado.app.lib.epublib.util.StringUtil
-import io.legado.app.lib.epublib.util.commons.io.XmlStreamReader
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -242,22 +241,6 @@ open class Resource : Serializable {
     fun setHref(href: String) {
         this.href = href
     }
-
-    @get:Throws(IOException::class)
-    val reader: Reader
-        /**
-         * Gets the contents of the Resource as Reader.
-         * 
-         * 
-         * Does all sorts of smart things (courtesy of apache commons io XMLStreamREader) to handle encodings, byte order markers, etc.
-         * 
-         * @return the contents of the Resource as Reader.
-         * @throws IOException IOException
-         */
-        get() = XmlStreamReader(
-            ByteArrayInputStream(this.data),
-            this.inputEncoding
-        )
 
     /**
      * Gets the hashCode of the Resource's href.

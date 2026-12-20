@@ -30,6 +30,6 @@ val Throwable.stackTraceStr: String
  * commonMain 端用构造函数 `IOException(message, cause)` 等价替换。
  *
  * 返回类型 [okio.IOException] 在 JVM 平台 actual 为 java.io.IOException,
- * 消费方 (AbsCallBack.onError / PfdHelper throw 等) 接收 java.io.IOException, 类型兼容零改动。
+ * 消费方 (AbsCallBack.onError 等) 接收 java.io.IOException, 类型兼容零改动。
  */
 fun Throwable.asIOException(): IOException = IOException(this.message, this)

@@ -101,8 +101,9 @@ class IosZipFileWrapperFactory : ZipFileWrapperFactory {
         // wrapper 只保存稳定引用; 存在性探测在本次授权协调内进行, 不返回协调路径
         val path = LocalBookLocators.get().getReadableFileRef(book)
             ?: resolveLocalFile(url).path
-        val lower = path.lowercase()
-        if (!lower.endsWith(".cbz") && !lower.endsWith(".zip") && !lower.endsWith(".epub")) return null
+        if (listOf(book.originName, path).none { name ->
+                name.lowercase().let { it.endsWith(".cbz") || it.endsWith(".zip") || it.endsWith(".epub") }
+            }) return null
         val exists = withZipFileAccess(path) { File(it).isFile }
         if (!exists) return null
         return ZipFileWrapperFactory.CreateResult(IosAuthorizedZipFileWrapper(path))

@@ -41,7 +41,7 @@ import okio.Path.Companion.toPath
  * native 端 (iOS/鸿蒙) [FileBookAccessor] 实现, 对照 desktop DesktopFileBookAccessor。
  *
  * # 与 desktop 端差异
- * - EPUB 走 nativeMain [EpubFile] (纯 Kotlin EpubParser); TXT 走 nativeMain [TextFile]
+ * - EPUB 走 commonMain [EpubFile] (纯 Kotlin EpubParser，经 ZipFileWrapperFactory 打开本地容器); TXT 走 nativeMain [TextFile]
  *   (commonMain TextFileCore); PDF 走 commonMain 共享骨架 [PdfFileShared]
  *   (渲染后端 IosPdfRenderPort / OhosPdfRenderPort 经 PdfRenderProviders 注册);
  * - zip 解析用 commonMain [RemoteZipCore] + [ZipEntryReader] (无 java.util.zip)

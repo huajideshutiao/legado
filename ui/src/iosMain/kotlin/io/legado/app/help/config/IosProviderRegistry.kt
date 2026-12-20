@@ -257,7 +257,7 @@ fun registerIosProviders() {
     // 必须在任何封面提取调用之前 (BitmapProviders 未注册时 get() 抛 IllegalStateException)
     BitmapProviders.register(NativeBitmapProvider(IosImageOps))
 
-    // 7.6 本地书 accessor + cbz 容器工厂 (FileBookProviders: epub 走 nativeMain EpubFile,
+    // 7.6 本地书 accessor + 容器工厂 (FileBookProviders: epub 走 commonMain EpubFile,
     // cbz 走 commonMain CbzFile + NativeZipFileWrapperFactory, pdf 走 commonMain PdfFileShared,
     // 其渲染后端经 PDF 渲染后端注册, 见下方屏幕尺寸 provider 之后的那条)
     // iOS 额外包一层 security-scoped 授权装饰器 (外部目录书籍文件需授权才能读)

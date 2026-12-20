@@ -232,7 +232,7 @@ kotlin {
                 sharedJvmAndroidDeps()
                 implementation(libs.kxml2)
                 implementation(libs.androidx.sqlite.bundled)
-                // EpubFilePlatform.jvm 的 Skia 图片编码 (与 :desktop 同款 skiko-awt)
+                // android.graphics.GraphicsStubs 位图解码兜底走 Skia (与 :desktop 同款 skiko-awt)
                 implementation(libs.skiko.awt)
                 // TVBox 配置/站点解析用 org.json (Android 走 SDK 内置, JVM 走同名构件)
                 implementation(sharedLibs.findLibrary("json").get())
@@ -245,9 +245,6 @@ kotlin {
                     *nativeInteropSourcePatterns.toTypedArray(),
                 )
                 dependencies {
-                    // EpubParser 全链只被 nativeMain 消费: 依赖声明在此, Android/desktop
-                    // 不解析; ohos 配置经 OhosTargetConventionPlugin 替换为 :modules:epub4kmp-ohos
-                    implementation(libs.epub4kmp.core)
                     // CF 挑战根 URL/host 提取复用 Ktor Url (两端各自已带同库: ios 3.6.2 /
                     // ohos 3.5.1 fork); 禁止手写 substring 解析 (丢端口/IPv6 方括号)
                     implementation(libs.ktor.client.core)
@@ -339,8 +336,7 @@ kotlin {
             implementation(libs.junit)
             implementation(libs.bundles.androidTest)
         }
-        // native 端测试 (iOS/鸿蒙): EpubParser 已下沉 nativeMain, jvmAndAndroidTest 看不到它
-        // (epub4kmp 只在 nativeMain 声明), 故解析器用例放这里。仅 enableIosTarget/Ohos 时存在。
+        // native 端专用测试 (iOS/鸿蒙): 仅 enableIosTarget/Ohos 时存在。
         // 注意: 不能 dependsOn(nativeMain) —— main 树与 test 树不可互接 (KGP 报
         // "Invalid Source Set Dependency Across Trees"), 测试编译经叶子目标关联到主源集,
         // 故此处只接 commonTest。本仓 applyDefaultHierarchyTemplate=false, 叶子测试源集须手工接。
