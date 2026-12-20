@@ -83,6 +83,8 @@ object DesktopMediaRuntime {
     /** 弹框宿主订阅: phase 非 null = 需要显示弹框 */
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
+    private val stateLock = Any()
+
     /** 本进程是否已把运行时目录配置给 mediamp (一个进程只允许配一次) */
     @Volatile
     private var prepared = false
@@ -148,8 +150,11 @@ object DesktopMediaRuntime {
             return prepare { MpvMediampPlayer.prepareLibraries(dir.absolutePath, false) }
         }
         // 未安装: 推到确认态。已在下载中则保持下载态 (用户取消后不会自动重来)
-        if (!installing && _uiState.value.phase != Phase.Downloading) {
-            _uiState.value = UiState(phase = Phase.NeedConfirm)
+        synchronized(stateLock) {
+            if (prepared) return true
+            if (!installing && _uiState.value.phase != Phase.Downloading) {
+                _uiState.value = UiState(phase = Phase.NeedConfirm)
+            }
         }
         return false
     }
@@ -169,48 +174,61 @@ object DesktopMediaRuntime {
     }
 
     /** prepareLibraries 会把 native 永久装进本进程, 失败必须留日志且不许静默当作成功 */
-    private inline fun prepare(block: () -> Unit): Boolean = try {
-        block()
-        prepared = true
-        _uiState.value = UiState()
-        true
-    } catch (e: Throwable) {
-        AppLog.put("媒体播放组件加载失败: ${e.message}", e)
-        _uiState.value = UiState(phase = Phase.Failed, message = e.message ?: e.javaClass.simpleName)
-        false
+    private fun prepare(block: () -> Unit): Boolean = synchronized(stateLock) {
+        if (prepared) return@synchronized true
+        try {
+            block()
+            prepared = true
+            _uiState.value = UiState()
+            true
+        } catch (e: Throwable) {
+            AppLog.put("媒体播放组件加载失败: ${e.message}", e)
+            _uiState.value = UiState(phase = Phase.Failed, message = e.message ?: e.javaClass.simpleName)
+            false
+        }
     }
 
     /** 用户在弹框上点「下载」 */
     fun startInstall() {
-        if (prepared || installing) return
         val expected = expectedSha1
         if (expected == null) {
-            _uiState.value = UiState(
-                phase = Phase.Failed,
-                message = "平台 $platformSuffix 无预置校验值 (mediamp $version)",
-            )
+            synchronized(stateLock) {
+                if (!prepared && !installing) {
+                    _uiState.value = UiState(
+                        phase = Phase.Failed,
+                        message = "平台 $platformSuffix 无预置校验值 (mediamp $version)",
+                    )
+                }
+            }
             return
         }
-        installing = true
-        _uiState.value = UiState(phase = Phase.Downloading)
+        synchronized(stateLock) {
+            if (prepared || installing) return
+            installing = true
+            _uiState.value = UiState(phase = Phase.Downloading)
+        }
         Coroutine.async {
             try {
                 install(expected)
             } catch (e: Throwable) {
                 AppLog.put("媒体播放组件安装失败: ${e.message}", e)
-                _uiState.value = UiState(
-                    phase = Phase.Failed,
-                    message = e.message ?: e.javaClass.simpleName,
-                )
+                synchronized(stateLock) {
+                    _uiState.value = UiState(
+                        phase = Phase.Failed,
+                        message = e.message ?: e.javaClass.simpleName,
+                    )
+                }
             } finally {
-                installing = false
+                synchronized(stateLock) { installing = false }
             }
         }
     }
 
     /** 用户取消 (下载中取消 = 关掉弹框, 下次进播放页会重新问) */
     fun dismiss() {
-        if (!installing) _uiState.value = UiState()
+        synchronized(stateLock) {
+            if (!installing) _uiState.value = UiState()
+        }
     }
 
     /** 手动递归删: 不用 stdlib 的 File.deleteDir() (本工程 kotlin-stdlib 配置下未解析到该扩展) */
