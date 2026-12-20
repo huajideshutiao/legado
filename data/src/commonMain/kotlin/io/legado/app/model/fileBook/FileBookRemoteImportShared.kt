@@ -226,9 +226,9 @@ object FileBookRemoteImportShared {
             throw e
         } catch (e: Throwable) {
             AppLog.put("读取目录元数据失败: $dirRef\n${e.message}", e)
-            null
+            throw e
         }
-        if (rootChildren.isNullOrEmpty()) {
+        if (rootChildren.isEmpty()) {
             throw NoStackTraceException("该目录没有可导入的内容")
         }
         // 漫画目录没有侧车封面时用排序第一张图当显示封面 (正文里仍是第一页)
@@ -267,7 +267,7 @@ object FileBookRemoteImportShared {
      * 列出压缩包里的书文件 (只读中央目录, 不下载整包)。
      *
      * @param archiveSize 包字节数 (目录列表已带, 不再单独问服务器)
-     * @return null = 包打不开 (定位不到/容器不支持/读取失败), 空列表 = 包能开但没有书文件
+     * @return null = 包不可定位/格式不支持, 空列表 = 成功读取但没有书文件; 读取失败抛出异常
      */
     suspend fun listArchiveBookFiles(book: Book, archiveSize: Long): List<ArchiveBookFile>? {
         val archive = archiveBook(book, archiveSize) ?: return null
@@ -314,7 +314,7 @@ object FileBookRemoteImportShared {
      * 取出压缩包里指定条目的字节 (只取该条目, 不下载整包)。
      *
      * 返回前容器与附加句柄一律关闭: 后续保存/重试都不再触碰压缩包。
-     * 取不到包或条目时返回 null。
+     * 包不可定位、条目不存在或不支持时返回 null; 打开、枚举和解压失败抛出异常。
      */
     suspend fun materializeArchiveEntry(
         book: Book,
@@ -603,7 +603,7 @@ object FileBookRemoteImportShared {
         if (!origin.startsWith(BookType.webDavTag)) {
             throw NoStackTraceException("Book file is not webDav File")
         }
-        val webDav = AppWebDavShared.webDavForPath(origin.substring(BookType.webDavTag.length))
+        val webDav = AppWebDavShared.webDavForPathAwait(origin.substring(BookType.webDavTag.length))
             ?: throw NoStackTraceException("webDav没有配置")
         val fileName = if (book.isArchive) book.archiveName else book.originName
         val fileUriStr = accessor.saveBookFileFromWebDav(webDav, fileName)

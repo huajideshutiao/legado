@@ -16,6 +16,7 @@ import io.legado.app.utils.ignoreError
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.parseToUri
 import io.legado.app.utils.printOnDebug
+import kotlinx.coroutines.CancellationException
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -36,25 +37,28 @@ object AndroidPdfRenderPort : PdfRenderPort {
     @Volatile
     private var pdfRenderer: PdfRenderer? = null
 
-    override fun openDocument(book: Book): Boolean = synchronized(this) {
+    override fun openDocument(book: Book): Result<Unit> = synchronized(this) {
         // 端口契约: 已打开时先关旧文档, 失败必须回到未打开状态 (不清旧文档 + 旧渲染器残留时,
-        // 骨架会把旧文档的渲染结果当成新书内容, 并因返回 true 而不标记本书导入异常)
+        // 骨架会把旧文档的渲染结果当成新书内容, 并因返回成功而不标记本书导入异常)
         closeDocument()
-        val descriptorResult = runCatching { openFileDescriptor(book) }
-        val descriptor = descriptorResult.getOrNull()
-        if (descriptor == null) {
-            descriptorResult.exceptionOrNull()?.printOnDebug()
-            return false
+        try {
+            val descriptor = openFileDescriptor(book)
+                ?: throw java.io.IOException("无法打开 PDF 文件: ${book.bookUrl}")
+            val renderer = try {
+                PdfRenderer(descriptor)
+            } catch (t: Throwable) {
+                ignoreError { descriptor.close() }
+                throw t
+            }
+            fileDescriptor = descriptor
+            pdfRenderer = renderer
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            closeDocument()
+            t.printOnDebug()
+            Result.failure(t)
         }
-        val renderer = runCatching { PdfRenderer(descriptor) }.getOrElse { e ->
-            // 渲染器建不起来时描述符不能留; 两个字段都没发布, 仍停在未打开状态
-            ignoreError { descriptor.close() }
-            e.printOnDebug()
-            return false
-        }
-        fileDescriptor = descriptor
-        pdfRenderer = renderer
-        true
     }
 
     override fun closeDocument() {

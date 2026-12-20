@@ -22,7 +22,7 @@ interface ZipFileWrapper {
     /** 按条目名取条目元数据; 不存在返回 null。 */
     fun getEntry(name: String): ZipEntry?
 
-    /** 打开条目内容流 (调用方负责 close); 条目缺失或解码失败返回 null。 */
+    /** 打开条目内容流 (调用方负责 close); 条目不存在返回 null, 已找到但解压/读取失败抛出异常。 */
     fun getInputStream(entry: ZipEntry): InputStream?
 
     /**

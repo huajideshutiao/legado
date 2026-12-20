@@ -234,6 +234,7 @@ object FileAssociationDispatch {
             }.onFailure {
                 if (it is CancellationException) throw it
                 AppLog.put("尝试导入为JSON文件失败\n${it.message}", it)
+                Toasters.get().toast("无法打开文件\n${it.message ?: it}")
             }.getOrNull()
             if (json != null) {
                 if (dispatchJson(json)) return null
@@ -241,7 +242,7 @@ object FileAssociationDispatch {
                 Toasters.get().toast(syncGetString("wrong_format"))
                 AppLog.put("文件关联导入: 格式不对 (未知 JSON 业务类型) $path")
             }
-            // 读过就当处完了: 报错已报 (或读取失败已落日志), 不得再往下走书籍分支
+            // 读取失败已提示; 不得再降级成普通书籍导入
             return null
         }
 

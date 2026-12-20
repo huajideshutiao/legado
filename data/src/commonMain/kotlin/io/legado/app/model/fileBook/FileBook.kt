@@ -116,6 +116,8 @@ object FileBook : BaseFileBook {
         if (book.isLocal && (book.isVideo || book.isAudio) && !book.isMediaDir()) return chapter.url
         return try {
             book.getHandler().getContent(book, chapter)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             "$CONTENT_ERROR_PREFIX\n${e.message}".also { AppLog.put(it, e) }
         }

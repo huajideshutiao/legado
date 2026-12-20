@@ -27,6 +27,7 @@ import platform.UIKit.UIColor
 import platform.UIKit.UIGraphicsImageRenderer
 import platform.UIKit.UIGraphicsImageRendererFormat
 import kotlin.concurrent.Volatile
+import kotlinx.coroutines.CancellationException
 
 /**
  * [PdfRenderPort] iOS 实现: 系统 PDFKit 后端 (PDFDocument/PDFPage, 不引第三方引擎)。
@@ -62,10 +63,10 @@ class IosPdfRenderPort(initialScreenWidthPx: Int) : PdfRenderPort {
     private val screenWidthPx: Int = initialScreenWidthPx
 
     /**
-     * 打开 [book] 对应的 PDF 文档; 失败返回 false 时文档与租约都不发布, 仍停在未打开状态
-     * (打不开/损坏/加密的 PDF 按真实失败上报, 骨架显示"书籍导入异常")。
+     * 打开 [book] 对应的 PDF 文档; 成功返回 [Result.success], 失败返回携带原始异常的 [Result.failure]。
+     * 骨架 upBookInfo 据此阻断导入落库。
      */
-    override fun openDocument(book: Book): Boolean = synchronized(lock) {
+    override fun openDocument(book: Book): Result<Unit> = synchronized(lock) {
         closeDocument()
         runCatching {
             val path = resolvePdfPath(book)
@@ -85,8 +86,8 @@ class IosPdfRenderPort(initialScreenWidthPx: Int) : PdfRenderPort {
             document = doc
             lease = held
         }.onFailure {
-            AppLog.put("读取PDF文件失败\n${it.message}", it)
-        }.isSuccess
+            if (it is CancellationException) throw it
+        }
     }
 
     /** 关闭文档 (幂等): 文档引用与授权租约一并释放。 */

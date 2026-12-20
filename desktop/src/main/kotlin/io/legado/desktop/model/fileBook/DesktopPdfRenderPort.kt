@@ -54,10 +54,10 @@ object DesktopPdfRenderPort : PdfRenderPort {
         }
 
     /**
-     * 打开 [book] 对应的 PDF 文档; 失败返回 false 时文档与渲染器都不发布, 仍停在未打开状态
-     * (骨架据此按"书籍导入异常"处理; 半开状态会让旧文档的渲染结果被当成新书内容)。
+     * 打开 [book] 对应的 PDF 文档; 成功返回 [Result.success], 失败返回携带原始异常的 [Result.failure]。
+     * 骨架 upBookInfo 据此阻断导入落库。
      */
-    override fun openDocument(book: Book): Boolean = synchronized(this) {
+    override fun openDocument(book: Book): Result<Unit> = synchronized(this) {
         closeDocument()
         runCatching {
             val doc = Loader.loadPDF(resolvePdfFile(book))
@@ -69,8 +69,8 @@ object DesktopPdfRenderPort : PdfRenderPort {
             document = doc
             renderer = pdfRenderer
         }.onFailure {
-            AppLog.put("读取PDF文件失败\n${it.message}", it)
-        }.isSuccess
+            if (it is CancellationException) throw it
+        }
     }
 
     override fun closeDocument() {

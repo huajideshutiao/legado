@@ -185,7 +185,7 @@ open class NativeFileBookAccessor : FileBookAccessor {
         }
     }
 
-    // 本端读文件不走网络: 没有可归属失败回退的远端下载/解包, [parent] 仅供授权协调使用
+    // 基类只做本地文件打开; 压缩包重新解包与 WebDav 下载回退在授权装饰器的统一入口里。
     override fun getBookInputStream(book: Book, parent: Job?): InputStream {
         // 流式打开 (不整书读入内存); 调用方负责 close。
         // 打开失败抛 okio IOException 族 (ENOENT 为 FileNotFoundException, 其余含权限不足为普通 IOException)。
@@ -462,25 +462,6 @@ internal fun resolveLocalFile(bookUrl: String): File {
     return File(path)
 }
 
-
-/**
- * 压缩包子书回退: 子书文件读不到时按压缩包名找回原压缩包, 重新解压后打开同名书
- * (对照原版 `BaseFileBook.getBookInputStream` 的 `Book.getArchiveUri` 回退分支与桌面端
- * `DesktopFileBookAccessor.getBookInputStream`)。
- *
- * 由 iOS/鸿蒙两端的目录授权装饰器各自调用 —— 回退过程中的压缩包读取与再打开都要回到自己那份
- * 装饰器 (`importFromArchive` / `getBookInputStream`), 授权才挂在本次真正会读写的路径上。
- *
- * @return 打开成功返回输入流; 没有对应的原压缩包或包内没有同名书返回 null (调用方按原先的失败如实上报)
- */
-internal fun FileBookAccessor.reopenFromArchive(book: Book, parent: Job? = null): InputStream? {
-    val archiveRef = LocalBookLocators.get().getReadableArchiveRef(book) ?: return null
-    return importFromArchive(archiveRef, book.originName, parent) { it.contains(book.originName) }
-        .firstOrNull()?.let { newBook ->
-            // 新书是独立文件, 按自己的稳定引用重新授权/协调
-            getBookInputStream(newBook, parent)
-        }
-}
 
 /**
  * iOS/鸿蒙宿主启动早期注册 [FileBookProviders] (两端共用)。

@@ -13,7 +13,6 @@ import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.help.book.getRemoteUrl
-import io.legado.app.help.coroutine.printStackTraceOnDebug
 import io.legado.app.help.coroutine.runBlockingInScope
 import io.legado.app.utils.File
 import io.legado.app.utils.InputStream
@@ -23,6 +22,7 @@ import io.legado.app.utils.toInputStream
 import com.fleeksoft.ksoup.Ksoup
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
@@ -122,30 +122,25 @@ class EpubFile(var book: Book) {
      * 本地路径走 [LocalBookLocators] → [kotlin.io.File.readBytes] → [EpubParser.parse];
      * 远程路径 (webDav/http) 走 [readEpubRemote] 下载缓存后解析。
      */
-    private fun readEpub(): EpubBook? {
-        return runCatching {
-            when {
-                book.bookUrl.startsWith(BookType.webDavTag) || book.bookUrl.startsWith("http") -> {
-                    readEpubRemote()
-                }
-                else -> {
-                    // 本地路径: iOS 授权访问器继承 NativeFileBookAccessor, 走其子类叶子原语
-                    // withBookFileAccess 读完字节即释放授权/协调; 鸿蒙为委托模式未继承, 按定位器稳定路径直读
-                    val bytes = when (val accessor = FileBookProviders.get() as? NativeFileBookAccessor) {
-                        null -> {
-                            val path = LocalBookLocators.get().getReadableFileRef(book)
-                                ?: book.bookUrl.removePrefix("file://")
-                            File(path).readBytes()
-                        }
-                        else -> accessor.withBookFileAccess(book) { path -> File(path).readBytes() }
-                    }
-                    EpubParser.parse(bytes)
-                }
+    private fun readEpub(): EpubBook {
+        return when {
+            book.bookUrl.startsWith(BookType.webDavTag) || book.bookUrl.startsWith("http") -> {
+                readEpubRemote()
             }
-        }.onFailure {
-            AppLog.put("读取Epub文件失败\n${it.message}", it)
-            it.printStackTraceOnDebug()
-        }.getOrNull()
+            else -> {
+                // 本地路径: iOS 授权访问器继承 NativeFileBookAccessor, 走其子类叶子原语
+                // withBookFileAccess 读完字节即释放授权/协调; 鸿蒙为委托模式未继承, 按定位器稳定路径直读
+                val bytes = when (val accessor = FileBookProviders.get() as? NativeFileBookAccessor) {
+                    null -> {
+                        val path = LocalBookLocators.get().getReadableFileRef(book)
+                            ?: book.bookUrl.removePrefix("file://")
+                        File(path).readBytes()
+                    }
+                    else -> accessor.withBookFileAccess(book) { path -> File(path).readBytes() }
+                }
+                EpubParser.parse(bytes)
+            }
+        }
     }
 
     /**
@@ -160,13 +155,12 @@ class EpubFile(var book: Book) {
      * 注: WebDav.downloadTo 为 suspend, readEpub 走同步路径 (epubBook 懒加载 getter),
      * 用 [runBlockingInScope] 阻塞调用 (与 nativeMain WebDav.readRange 同模式, 须在后台线程调用)。
      */
-    private fun readEpubRemote(): EpubBook? {
+    private fun readEpubRemote(): EpubBook {
         val url = book.getRemoteUrl() ?: book.bookUrl
         // 带 serverID 的路径按该服务器解析 (失败原样抛出); 只有无 serverID 才回落默认配置
-        val webDav = AppWebDavShared.webDavForPath(url) ?: run {
-            AppLog.put("Epub: WebDav 未配置, 无法加载远程 epub. url: $url")
-            return null
-        }
+        val webDav = runBlockingInScope(EmptyCoroutineContext) {
+            AppWebDavShared.webDavForPathAwait(url)
+        } ?: throw IllegalStateException("Epub: WebDav 未配置, 无法加载远程 epub. url: $url")
         val cachePath = getEpubCachePath(book.bookUrl)
         val cacheFile = File(cachePath)
         // 缓存文件不存在时下载 (downloadTo 边下边写临时件、整份写完才就位, 失败不产生残缺文件)
@@ -207,57 +201,53 @@ class EpubFile(var book: Book) {
     }
 
     private fun upBookCover(fastCheck: Boolean = false) {
+        val epub = epubBook ?: return
         try {
-            epubBook?.let { epub ->
-                if (book.coverUrl.isNullOrEmpty()) {
-                    // 封面路径统一走 FileBook 门面 (md5Encode16, 与 app/desktop 端一致)
-                    book.coverUrl = FileBook.getCoverPath(book.bookUrl)
-                }
-                if (fastCheck && File(book.coverUrl!!).exists()) {
+            if (book.coverUrl.isNullOrEmpty()) {
+                // 封面路径统一走 FileBook 门面 (md5Encode16, 与 app/desktop 端一致)
+                book.coverUrl = FileBook.getCoverPath(book.bookUrl)
+            }
+            if (fastCheck && File(book.coverUrl!!).exists()) {
+                return
+            }
+            // 封面图片资源 → BitmapProviders 解码压缩为 JPEG 写入文件
+            epub.coverImage?.data?.let { bytes ->
+                if (bytes.isEmpty()) {
+                    AppLog.putDebug("Epub: 封面字节为空. path: ${book.bookUrl}")
                     return
                 }
-                // 封面图片资源 → BitmapProviders 解码压缩为 JPEG 写入文件
-                epub.coverImage?.data?.let { bytes ->
-                    if (bytes.isEmpty()) {
-                        AppLog.putDebug("Epub: 封面字节为空. path: ${book.bookUrl}")
-                        return
-                    }
-                    val input = bytes.toInputStream()
-                    val coverFile = File(book.coverUrl!!)
-                    coverFile.parentFile?.mkdirs()
-                    val outFile = File(book.coverUrl!!)
-                    BitmapProviders.get().decodeStreamAndCompressToJpeg(input, outFile, 90)
-                } ?: AppLog.putDebug("Epub: 封面获取为空. path: ${book.bookUrl}")
-            }
+                val input = bytes.toInputStream()
+                val coverFile = File(book.coverUrl!!)
+                coverFile.parentFile?.mkdirs()
+                val outFile = File(book.coverUrl!!)
+                BitmapProviders.get().decodeStreamAndCompressToJpeg(input, outFile, 90)
+            } ?: AppLog.putDebug("Epub: 封面获取为空. path: ${book.bookUrl}")
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             AppLog.put("加载书籍封面失败\n${e.message}", e)
-            e.printStackTraceOnDebug()
         }
     }
 
     private fun upBookInfo() {
-        if (epubBook == null) {
-            eFile = null
-            book.intro = "书籍导入异常"
-        } else {
-            upBookCover()
-            val metadata = epubBook!!.metadata
-            book.name = metadata.firstTitle
-            if (book.name.isEmpty()) {
-                book.name = book.originName.replace(".epub", "")
-            }
+        val ebook = epubBook
+            ?: throw IllegalStateException("读取Epub文件失败: ${book.bookUrl}")
+        upBookCover()
+        val metadata = ebook.metadata
+        book.name = metadata.firstTitle
+        if (book.name.isEmpty()) {
+            book.name = book.originName.replace(".epub", "")
+        }
 
-            if (metadata.authors.isNotEmpty()) {
-                val author = metadata.authors[0].replace("^, |, $".toRegex(), "")
-                book.author = author
-            }
-            if (metadata.descriptions.isNotEmpty()) {
-                val desc = metadata.descriptions[0]
-                book.intro = if (desc.isXml()) {
-                    Ksoup.parse(desc).text()
-                } else {
-                    desc
-                }
+        if (metadata.authors.isNotEmpty()) {
+            val author = metadata.authors[0].replace("^, |, $".toRegex(), "")
+            book.author = author
+        }
+        if (metadata.descriptions.isNotEmpty()) {
+            val desc = metadata.descriptions[0]
+            book.intro = if (desc.isXml()) {
+                Ksoup.parse(desc).text()
+            } else {
+                desc
             }
         }
     }

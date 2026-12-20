@@ -23,14 +23,14 @@ import io.legado.app.data.entities.Book
  * # 类型说明
  * [epubBook] 返回 `Any?` (而非 `EpubBook?`), 因 EpubBook 在 jvmAndAndroidMain (epublib 未全平台化),
  * commonMain 不可见。各平台 actual 内部返回具体 EpubBook, 调用方 (EpubFile.kt, jvmAndAndroidMain)
- * 用 `as EpubBook?` cast 恢复类型。
+ * 用 `as EpubBook` cast 恢复类型。
  */
 expect class LocalEpubResource(book: Book) {
 
     /**
-     * 已解析的 EpubBook (失败返回 null, 由调用方记录错误)。
+     * EPUB4KMP 解析结果 (构造失败先释放资源后抛异常)。
      *
-     * 构造时立即解析 (与原 EpubFile.readEpub 同步行为), 失败不抛异常, 由 [close] 释放已分配资源。
+     * 构造时立即解析 (与原 EpubFile.readEpub 同步行为), 失败先经 [close] 释放已分配资源再抛异常。
      * 返回 `Any?` 因 EpubBook 类型在 commonMain 不可见, 调用方按平台 actual cast。
      */
     val epubBook: Any?

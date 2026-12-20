@@ -20,8 +20,6 @@ import io.legado.app.help.book.BookHelp
 import io.legado.app.help.copyToFileAtomically
 import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.help.book.addType
-import io.legado.app.help.book.getArchiveUri
-import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.writeBytesAtomically
 import io.legado.app.help.book.isEpub
 import io.legado.app.help.book.isImage
@@ -108,41 +106,15 @@ object FileBookAccessorImpl : FileBookAccessor {
      *
      * 走 Uri.inputStream(appCtx), 失败回退 importFromArchive / downloadRemoteBook。
      */
-    override fun getBookInputStream(book: Book, parent: Job?): InputStream {
-        val ref = LocalBookLocators.get().getReadableFileRef(book) ?: book.bookUrl
-        val uri = ref.parseToUri()
-        val inputStream = uri.inputStream(App.instance).getOrNull() ?: let {
-            val localArchiveUri = book.getArchiveUri()
-            val webDavUrl = book.getRemoteUrl()
-            if (localArchiveUri != null) {
-                // 重新导入对应的压缩包
-                importFromArchive(localArchiveUri.toString(), book.originName, parent) {
-                    it.contains(book.originName)
-                }.firstOrNull()?.let {
-                    getBookInputStream(it, parent)
-                }
-            } else if (webDavUrl != null && downloadRemoteBookBlocking(book, parent)) {
-                // 下载远程链接 (阻塞叶子: 父门由调用方给的请求 Job 决定)
-                getBookInputStream(book, parent)
-            } else {
-                null
-            }
-        }
-        if (inputStream != null) return inputStream
-        throw FileNotFoundException("${uri.path} 文件不存在")
-    }
-
-    /**
-     * 同步叶子的下载回退: 本方法要返回 InputStream, 只能阻塞等下载完成。
-     *
-     * 阻塞形态不变, 但**不**自建无父作用域: [parent] 是本页真实请求 Job (取消即停下这次回退),
-     * 没有可归属的请求时 (纯解析入口) 传 null, 本叶自己当根, 不去借页面外的 Job。
-     * [FileBook.downloadRemoteBook] 本身是挂起函数, 挂起链一律直接调它, 不走这条。
-     */
-    private fun downloadRemoteBookBlocking(book: Book, parent: Job?): Boolean =
-        runBlocking(parent ?: kotlin.coroutines.EmptyCoroutineContext) {
-            FileBook.downloadRemoteBook(book)
-        }
+    override fun getBookInputStream(book: Book, parent: Job?): InputStream =
+        openBookInputStreamWithFallbacks(
+            book = book,
+            parent = parent,
+            openLocal = { b ->
+                val ref = LocalBookLocators.get().getReadableFileRef(b) ?: b.bookUrl
+                ref.parseToUri().inputStream(App.instance).getOrThrow()
+            },
+        )
 
     /** 获取书籍文件最后修改时间 (原 BaseFileBook.getLastModified 默认实现)。 */
     override fun getLastModified(book: Book): Result<Long> {

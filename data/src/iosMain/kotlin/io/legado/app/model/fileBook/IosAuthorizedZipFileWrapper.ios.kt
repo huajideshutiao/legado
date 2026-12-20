@@ -1,6 +1,5 @@
 package io.legado.app.model.fileBook
 
-import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
 import io.legado.app.constant.DirUsage
 import io.legado.app.data.entities.Book
@@ -46,12 +45,10 @@ internal class IosAuthorizedZipFileWrapper(private val path: String) : ZipFileWr
 
     override fun getEntry(name: String): ZipEntry? = meta()[name]?.entry
 
-    override fun getInputStream(entry: ZipEntry): InputStream? = runCatching {
+    override fun getInputStream(entry: ZipEntry): InputStream? {
         val m = meta()[entry.name] ?: return null
-        core.readDecompressed(m).toInputStream()
-    }.onFailure {
-        AppLog.put("读取cbz条目失败: ${entry.name}\n${it.message}", it)
-    }.getOrNull()
+        return core.readDecompressed(m).toInputStream()
+    }
 
     override fun entries(): List<ZipEntry> = meta().values.map { it.entry }
 
@@ -106,9 +103,7 @@ class IosZipFileWrapperFactory : ZipFileWrapperFactory {
             ?: resolveLocalFile(url).path
         val lower = path.lowercase()
         if (!lower.endsWith(".cbz") && !lower.endsWith(".zip")) return null
-        val exists = runCatching {
-            withZipFileAccess(path) { File(it).isFile }
-        }.getOrDefault(false)
+        val exists = withZipFileAccess(path) { File(it).isFile }
         if (!exists) return null
         return ZipFileWrapperFactory.CreateResult(IosAuthorizedZipFileWrapper(path))
     }

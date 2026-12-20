@@ -1,5 +1,7 @@
 package io.legado.app.help.image
 
+import io.legado.app.constant.AppLog
+import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
@@ -8,10 +10,9 @@ import io.legado.app.help.book.BookImageDownloadShared
 import io.legado.app.help.book.BookImageStorageProviders
 import io.legado.app.help.book.isLocal
 import io.legado.app.model.fileBook.FileBook
-import io.legado.app.utils.isContentScheme
-import io.legado.app.utils.isFilePath
 import io.legado.app.utils.readAllAndClose
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 
 /**
@@ -39,14 +40,21 @@ object MangaImageBytesLoader {
         }
         if (book.isLocal) {
             val bookUrl = book.bookUrl
-            val embedded = runCatching {
-                FileBook.getImage(book, imageUrl)?.readAllAndClose()
-            }.getOrNull()
+            val isRemoteBook = bookUrl.startsWith(BookType.webDavTag) ||
+                bookUrl.startsWith("http://", true) ||
+                bookUrl.startsWith("https://", true)
             // 书文件在本地(uri/路径): 只可能从书里取图; 远程书(webDav epub 等)取不到则回落网络
-            if (bookUrl.startsWith("file://", true) || bookUrl.isContentScheme() ||
-                bookUrl.isFilePath()
-            ) {
+            if (!isRemoteBook) {
+                val embedded = FileBook.getImage(book, imageUrl)?.readAllAndClose()
                 return embedded ?: throw ImageLoadException("本地书图片不存在: $imageUrl")
+            }
+            val embedded = try {
+                FileBook.getImage(book, imageUrl)?.readAllAndClose()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("从本地书取图失败: $imageUrl\n${e.message}", e)
+                null
             }
             if (embedded != null) {
                 storage.saveImage(book, chapter, imageUrl, embedded)

@@ -13,6 +13,7 @@ import io.legado.app.utils.KS_JSON
 import io.legado.app.utils.ScreenInfoProviders
 import io.legado.app.utils.inputStream
 import kotlin.concurrent.Volatile
+import kotlinx.coroutines.CancellationException
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.serialization.Serializable
@@ -52,23 +53,26 @@ object OhosPdfRenderPort : PdfRenderPort {
     private val targetWidth: Int
         get() = ScreenInfoProviders.get().screenWidthPx
 
-    override fun openDocument(book: Book): Boolean = synchronized(lock) {
+    override fun openDocument(book: Book): Result<Unit> = synchronized(lock) {
         // 端口契约: 已打开时先关旧文档; 关闭失败 (旧文档未真实释放) 拒绝打开新文档,
         // 不在未释放的旧文档上覆盖开新书
         closeDocument()
-        if (closeFailed) return false
-        val path = resolvePdfPath(book) ?: return false
-        val payload = KS_JSON.encodeToString(PdfOpenPayload(path = path))
-        val resp = OhosNativeBridge.invokePdfSync("openDocument", payload) ?: return false
-        val result = runCatching {
-            KS_JSON.decodeFromString(PdfOpenResponse.serializer(), resp.json)
-        }.getOrNull()
-        if (result == null || !result.ok || result.pageCount == null) {
-            AppLog.put("读取PDF文件失败\n${result?.error ?: resp.json}")
-            return false
+        if (closeFailed) return@synchronized Result.failure(
+            IllegalStateException("PDF 文档关闭失败，不能打开新文档: ${book.bookUrl}")
+        )
+        runCatching {
+            val path = resolvePdfPath(book) ?: throw IllegalStateException("PDF 文件不存在: ${book.bookUrl}")
+            val payload = KS_JSON.encodeToString(PdfOpenPayload(path = path))
+            val resp = OhosNativeBridge.invokePdfSync("openDocument", payload)
+                ?: throw IllegalStateException("PDF 打开请求无响应: $path")
+            val result = KS_JSON.decodeFromString(PdfOpenResponse.serializer(), resp.json)
+            if (!result.ok || result.pageCount == null) {
+                throw IllegalStateException(result.error ?: resp.json)
+            }
+            pageCountCache = result.pageCount
+        }.onFailure {
+            if (it is CancellationException) throw it
         }
-        pageCountCache = result.pageCount
-        true
     }
 
     override fun closeDocument() {

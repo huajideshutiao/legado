@@ -44,23 +44,24 @@ import java.io.IOException
  */
 actual class LocalEpubResource actual constructor(book: Book) {
 
-    /** 已解析的 EpubBook (失败返回 null, 由 EpubFile 记录错误日志)。返回 Any? 对齐 commonMain expect。 */
+    /** 已解析的 EpubBook (解析失败释放资源后抛出)。返回 Any? 对齐 commonMain expect。 */
     actual val epubBook: Any?
 
     /** 底层 AndroidZipFile (持有 pfd), close 时释放。 */
     private var zipFile: AndroidZipFile? = null
 
     init {
-        epubBook = runCatching {
+        epubBook = try {
             val pfd = openBookPfd(book)
                 ?: throw IOException("获取 ParcelFileDescriptor 失败: ${book.bookUrl}")
             val zf = AndroidZipFile(pfd, book.originName)
             zipFile = zf
             EpubReader().readEpubLazy(zf, "utf-8")
-        }.getOrElse {
+                ?: throw IllegalStateException("EPUB 解析失败: ${book.bookUrl}")
+        } catch (t: Throwable) {
             // 失败时立即释放已分配资源, 避免泄漏
             close()
-            null
+            throw t
         }
     }
 
@@ -73,7 +74,7 @@ actual class LocalEpubResource actual constructor(book: Book) {
         if (book.bookUrl.startsWith(BookType.webDavTag)) {
             val webDavUrl = book.getRemoteUrl()!!
             // 带 serverID 的路径按该服务器解析 (失败原样抛出); 只有无 serverID 才回落默认配置
-            val webdav = AppWebDavShared.webDavForPath(webDavUrl)
+            val webdav = runBlocking { AppWebDavShared.webDavForPathAwait(webDavUrl) }
                 ?: throw WebDavException("Unexpected defaultBookWebDav")
             val size = runBlocking { webdav.getWebDavFile()?.size } ?: 0L
             val context = epubApplicationContext

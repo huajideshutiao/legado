@@ -747,7 +747,6 @@ class AndroidPlatformCapabilities(
         }
         // 压缩包导入需要书籍保存位置: 未设置时经既有"书籍保存位置"选择器选定后继续导入
         importViewModel.addToBookshelf(books, scope = scope, onNeedBooksDir = { ensureBookSaveDirSelected(currentCoroutineContext()[Job]) }) {
-            books.forEach { it.isOnBookShelf = true }
             onComplete()
         }
     }

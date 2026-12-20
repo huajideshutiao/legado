@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
 import io.legado.app.exception.InvalidBooksDirException
+import io.legado.app.help.toast.Toasters
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.ui.book.import.ImportBookDirHost
 import io.legado.app.ui.book.import.ImportDirRef
@@ -149,7 +150,9 @@ object DesktopImportBook {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    AppLog.put("导入 ${item.name} 出错\n${e.message}", e)
+                    val message = "导入 ${item.name} 出错\n${e.message}"
+                    AppLog.put(message, e)
+                    Toasters.get().toast(message)
                 }
             }
             refreshShelfKeys()

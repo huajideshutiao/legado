@@ -29,23 +29,24 @@ import java.util.zip.ZipFile
  */
 actual class LocalEpubResource actual constructor(book: Book) {
 
-    /** 已解析的 EpubBook (失败返回 null, 由 EpubFile 记录错误日志)。返回 Any? 对齐 commonMain expect。 */
+    /** 已解析的 EpubBook (解析失败释放资源后抛出)。返回 Any? 对齐 commonMain expect。 */
     actual val epubBook: Any?
 
     /** 底层 ZipFile, close 时释放。 */
     private var zipFile: ZipFile? = null
 
     init {
-        epubBook = runCatching {
+        epubBook = try {
             // bookUrl 存储引用统一解析 (相对引用对准数据根, 旧数据绝对路径原样)
             val file = resolveLocalFile(book)
             val zf = ZipFile(file, Charsets.ISO_8859_1)
             zipFile = zf
             // 与 android actual 一致, 走 readEpubLazy(ZipFile, encoding) 重载
             EpubReader().readEpubLazy(zf, "utf-8")
-        }.getOrElse {
+                ?: throw IllegalStateException("EPUB 解析失败: ${book.bookUrl}")
+        } catch (t: Throwable) {
             close()
-            null
+            throw t
         }
     }
 

@@ -16,7 +16,7 @@ interface PdfRenderPort {
 
     /**
      * 打开 [book] 对应的 PDF 文档; 已打开时先关旧文档再开新文档。
-     * 打开失败返回 false (骨架按"书籍导入异常"处理)。
+     * 成功返回 [Result.success], 失败返回携带原始异常的 [Result.failure]。
      *
      * 实现自行解析本地可读路径: app 端走 LocalBookLocators, iOS/鸿蒙端复用
      * NativeFileBookAccessor 同一授权/定位机制 (LocalBookLocators 与各端叶子授权),
@@ -25,7 +25,7 @@ interface PdfRenderPort {
      * 锁配合: 骨架在自己的全局锁内调端口 (含 [pageCount]/[renderPageJpegBytes]);
      * 实现内部互斥为单向 (骨架 → 端口), 端口锁内不得回调骨架/阅读层, 否则死锁。
      */
-    fun openDocument(book: Book): Boolean
+    fun openDocument(book: Book): Result<Unit>
 
     /** 关闭文档 (幂等)。 */
     fun closeDocument()

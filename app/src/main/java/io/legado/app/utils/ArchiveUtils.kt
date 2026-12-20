@@ -87,11 +87,7 @@ object ArchiveUtils {
 
         return fileDoc.openReadPfd().getOrThrow().use { pfd ->
             ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
-                try {
-                    ZipArchiveCodec.getFilesName(input.channel) { filter?.invoke(it) == true }
-                } catch (e: Exception) {
-                    emptyList()
-                }
+                ZipArchiveCodec.getFilesName(input.channel) { filter?.invoke(it) == true }
             }
         }
     }

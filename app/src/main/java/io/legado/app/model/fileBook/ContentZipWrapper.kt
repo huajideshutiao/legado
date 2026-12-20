@@ -3,7 +3,6 @@ package io.legado.app.model.fileBook
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
-import io.legado.app.constant.AppLog
 import io.legado.app.utils.InputStream
 import java.io.EOFException
 import java.util.zip.Inflater
@@ -115,32 +114,27 @@ class ContentZipWrapper(private val pfd: ParcelFileDescriptor) : ZipFileWrapper 
     override fun getEntry(name: String) = readEntries()[name]
 
     override fun getInputStream(entry: ZipEntry): InputStream? {
-        return try {
-            val offset = entryOffsets[entry.name] ?: return null
-            synchronized(pfd) {
-                val entryOffset = offset.toLong() and 0xffffffffL
-                seek(entryOffset)
-                val locBuf = ByteArray(ZipConstants.LOCHDR)
-                readFully(locBuf)
+        val offset = entryOffsets[entry.name] ?: return null
+        return synchronized(pfd) {
+            val entryOffset = offset.toLong() and 0xffffffffL
+            seek(entryOffset)
+            val locBuf = ByteArray(ZipConstants.LOCHDR)
+            readFully(locBuf)
 
-                if (ZipConstants.readLeInt(locBuf, 0) != ZipConstants.LOCSIG.toInt())
-                    throw ZipException("Wrong Local header signature")
+            if (ZipConstants.readLeInt(locBuf, 0) != ZipConstants.LOCSIG.toInt())
+                throw ZipException("Wrong Local header signature")
 
-                val nameLen = ZipConstants.readLeShort(locBuf, ZipConstants.LOCNAM)
-                val extraLen = ZipConstants.readLeShort(locBuf, ZipConstants.LOCEXT)
-                val dataOffset = entryOffset + ZipConstants.LOCHDR + nameLen + extraLen
+            val nameLen = ZipConstants.readLeShort(locBuf, ZipConstants.LOCNAM)
+            val extraLen = ZipConstants.readLeShort(locBuf, ZipConstants.LOCEXT)
+            val dataOffset = entryOffset + ZipConstants.LOCHDR + nameLen + extraLen
 
-                val inputStream =
-                    PartialInputStream(pfd, dataOffset, dataOffset + entry.compressedSize)
-                when (entry.method) {
-                    0 -> inputStream
-                    8 -> InflaterInputStream(inputStream, Inflater(true))
-                    else -> throw ZipException("Unknown compression method ${entry.method}")
-                }
+            val inputStream =
+                PartialInputStream(pfd, dataOffset, dataOffset + entry.compressedSize)
+            when (entry.method) {
+                0 -> inputStream
+                8 -> InflaterInputStream(inputStream, Inflater(true))
+                else -> throw ZipException("Unknown compression method ${entry.method}")
             }
-        } catch (e: Exception) {
-            AppLog.put("ContentZipWrapper getInputStream Error: ${e.localizedMessage}", e)
-            null
         }
     }
 

@@ -53,8 +53,14 @@ object EpubParser {
                 } else bytes
             } else bytes
         }
+        // 本次解析内合法且全局唯一的临时资源 ID: 上游 fixResourceId 在 id 为空时按 href
+        // 末段派生，非法首字符或重复 basename 会再依赖 mediaType，未知类型/别名时可能失真或失败。
+        var resourceIdSeq = 0
+        fun temporaryResourceId(): String = "legado_res_${resourceIdSeq++}"
         val archiveResources = Resources().apply {
-            normalizedEntries.forEach { (href, bytes) -> add(Resource(bytes, href)) }
+            normalizedEntries.forEach { (href, bytes) ->
+                add(Resource(temporaryResourceId(), bytes, href))
+            }
             // EPUB4KMP looks up decoded manifest hrefs without collapsing dot
             // segments. Supply aliases before it makes paths relative to OPF.
             val opfDir = opfPath.substringBeforeLast('/', "")
@@ -65,7 +71,7 @@ object EpubParser {
                 val bytes = normalizedEntries[resolved] ?: continue
                 val decoded = decodeHref(href)
                 val alias = if (opfDir.isEmpty()) decoded else "$opfDir/$decoded"
-                if (alias != resolved) add(Resource(bytes, alias))
+                if (alias != resolved) add(Resource(temporaryResourceId(), bytes, alias))
             }
         }
         val parsed = EpubReader().readEpub(archiveResources)

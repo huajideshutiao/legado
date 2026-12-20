@@ -17,9 +17,12 @@ import io.legado.app.lib.epublib.epub.ResourcesLoader
 import io.legado.app.lib.epublib.util.zip.ZipFileWrapper
 import io.legado.app.utils.HtmlFormatter
 import io.legado.app.utils.encodeURI
+import io.legado.app.utils.ignoreError
 import io.legado.app.utils.isDataUrl
 import io.legado.app.utils.isXml
-import io.legado.app.help.coroutine.printStackTraceOnDebug
+import io.legado.app.help.coroutine.runBlockingInScope
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CancellationException
 import com.fleeksoft.ksoup.Ksoup
 import com.fleeksoft.ksoup.nodes.Element
 import com.fleeksoft.ksoup.parser.Parser
@@ -122,33 +125,43 @@ class EpubFile(var book: Book) {
      * 重写epub文件解析代码，直接读出压缩包文件生成Resources给epublib
      * 对于远程EPUB文件，使用RemoteZipWrapper实现动态加载（不全量下载）
      */
-    private fun readEpub(): EpubBook? {
-        return runCatching {
-            if (book.bookUrl.startsWith(BookType.webDavTag) || book.bookUrl.startsWith("http")) {
+    private fun readEpub(): EpubBook {
+        return try {
+            val parsed = if (book.bookUrl.startsWith(BookType.webDavTag) || book.bookUrl.startsWith("http")) {
                 readEpubRemote()
             } else {
                 // 本地路径走平台 actual: android 用 PFD + AndroidZipFile (零拷贝),
                 // jvm 用 java.util.zip.ZipFile (经 LocalEpubResource 封装)
-                // res.epubBook 返回 Any? (commonMain expect 不见 EpubBook), cast 回 EpubBook?
+                // res.epubBook 返回 Any? (commonMain expect 不见 EpubBook), cast 回 EpubBook
                 LocalEpubResource(book).let { res ->
                     localResource = res
-                    res.epubBook as? EpubBook
+                    res.epubBook as EpubBook
                 }
             }
-        }.onFailure {
-            AppLog.put("读取Epub文件失败\n${it.localizedMessage}", it)
-            it.printStackTraceOnDebug()
-        }.getOrNull()
+            val spineReferences = parsed.spine.spineReferences.orEmpty()
+            if (parsed.opfResource == null || spineReferences.none { it.resource != null }) {
+                throw IllegalStateException("EpubParser: OPF/spine 解析失败: ${book.bookUrl}")
+            }
+            parsed
+        } catch (t: Throwable) {
+            ignoreError { localResource?.close() }
+            localResource = null
+            ignoreError { remoteZipWrapper?.close() }
+            remoteZipWrapper = null
+            throw t
+        }
     }
 
     /**
      * 使用RemoteZipWrapper动态加载远程EPUB
      * 类似CBZ的处理方式：仅下载中央目录元数据，文件内容按需获取
      */
-    private fun readEpubRemote(): EpubBook? {
+    private fun readEpubRemote(): EpubBook {
         val url = book.getRemoteUrl() ?: book.bookUrl
         // 带 serverID 的路径按该服务器解析 (失败原样抛出); 只有无 serverID 才回落默认配置
-        val webDav = AppWebDavShared.webDavForPath(url) ?: return null
+        val webDav = runBlockingInScope(EmptyCoroutineContext) {
+            AppWebDavShared.webDavForPathAwait(url)
+        } ?: throw IllegalStateException("Epub: WebDav 未配置, 无法加载远程 epub. url: $url")
 
         var size = 0L
         var eocd = 0L
@@ -175,6 +188,7 @@ class EpubFile(var book: Book) {
         val lazyLoadedTypes: MutableList<MediaType?> = MediaTypes.mediaTypes.toMutableList()
         val resources = ResourcesLoader.loadResources(zipFileWrapper, "utf-8", lazyLoadedTypes)
         return EpubReader().readEpub(resources)
+            ?: throw IllegalStateException("读取Epub文件失败: ${book.bookUrl}")
     }
 
     private fun getContent(chapter: BookChapter): String? {
@@ -340,64 +354,60 @@ class EpubFile(var book: Book) {
     }
 
     private fun upBookCover(fastCheck: Boolean = false) {
+        val ebook = epubBook ?: return
         try {
-            epubBook?.let {
-                if (book.coverUrl.isNullOrEmpty()) {
-                    book.coverUrl = FileBook.getCoverPath(book.bookUrl)
-                }
-                // coverUrl 是落库存储引用 (桌面端 oldCovers/ 相对引用), 读写文件前先解析为本地路径
-                val coverPath = resolveStoredLocalPath(book.coverUrl!!)
-                if (fastCheck && File(coverPath).exists()) {
-                    return
-                }
-                /*部分书籍DRM处理后，封面获取异常，待优化*/
-                it.coverImage?.inputStream?.use { input ->
-                    // 原 app 端用 BitmapFactory.decodeStream + Bitmap.compress 重新编码封面,
-                    // 跨平台后改为: 读取字节 → decodeBitmap → compressBitmap 写入文件。
-                    val bytes = input.readBytes()
-                    val cover = decodeBitmap(bytes)
-                    if (cover != null) {
-                        compressBitmap(cover, "JPEG", 90, coverPath)
-                    }
-                } ?: AppLog.putDebug("Epub: 封面获取为空. path: ${book.bookUrl}")
+            if (book.coverUrl.isNullOrEmpty()) {
+                book.coverUrl = FileBook.getCoverPath(book.bookUrl)
             }
+            // coverUrl 是落库存储引用 (桌面端 oldCovers/ 相对引用), 读写文件前先解析为本地路径
+            val coverPath = resolveStoredLocalPath(book.coverUrl!!)
+            if (fastCheck && File(coverPath).exists()) {
+                return
+            }
+            /*部分书籍DRM处理后，封面获取异常，待优化*/
+            ebook.coverImage?.inputStream?.use { input ->
+                // 原 app 端用 BitmapFactory.decodeStream + Bitmap.compress 重新编码封面,
+                // 跨平台后改为: 读取字节 → decodeBitmap → compressBitmap 写入文件。
+                val bytes = input.readBytes()
+                val cover = decodeBitmap(bytes)
+                if (cover != null) {
+                    compressBitmap(cover, "JPEG", 90, coverPath)
+                }
+            } ?: AppLog.putDebug("Epub: 封面获取为空. path: ${book.bookUrl}")
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             AppLog.put("加载书籍封面失败\n${e.localizedMessage}", e)
-            e.printStackTraceOnDebug()
         }
     }
 
     private fun upBookInfo() {
-        if (epubBook == null) {
-            eFile = null
-            book.intro = "书籍导入异常"
-        } else {
-            upBookCover()
-            // 保存远程EPUB的元数据，供后续动态加载使用（类似CBZ的variable存储）
-            remoteZipWrapper?.apply {
-                book.putVariable(
-                    REMOTE_ARCHIVE_META_VARIABLE,
-                    "epub:$eocdOffset,$centralOffset,$fileSize,$entryCount"
-                )
-            }
-            val metadata = epubBook!!.metadata
-            book.name = metadata.firstTitle ?: ""
-            if (book.name.isEmpty()) {
-                book.name = book.originName.replace(".epub", "")
-            }
+        val ebook = epubBook
+            ?: throw IllegalStateException("读取Epub文件失败: ${book.bookUrl}")
+        upBookCover()
+        // 保存远程EPUB的元数据，供后续动态加载使用（类似CBZ的variable存储）
+        remoteZipWrapper?.apply {
+            book.putVariable(
+                REMOTE_ARCHIVE_META_VARIABLE,
+                "epub:$eocdOffset,$centralOffset,$fileSize,$entryCount"
+            )
+        }
+        val metadata = ebook.metadata
+        book.name = metadata.firstTitle ?: ""
+        if (book.name.isEmpty()) {
+            book.name = book.originName.replace(".epub", "")
+        }
 
-            if (metadata.authors.isNotEmpty()) {
-                val author =
-                    metadata.authors[0].toString().replace("^, |, $".toRegex(), "")
-                book.author = author
-            }
-            if (metadata.descriptions.isNotEmpty()) {
-                val desc = metadata.descriptions[0]
-                book.intro = if (desc.isXml()) {
-                    Ksoup.parse(metadata.descriptions[0] ?: "").text()
-                } else {
-                    desc
-                }
+        if (metadata.authors.isNotEmpty()) {
+            val author =
+                metadata.authors[0].toString().replace("^, |, $".toRegex(), "")
+            book.author = author
+        }
+        if (metadata.descriptions.isNotEmpty()) {
+            val desc = metadata.descriptions[0]
+            book.intro = if (desc.isXml()) {
+                Ksoup.parse(metadata.descriptions[0] ?: "").text()
+            } else {
+                desc
             }
         }
     }

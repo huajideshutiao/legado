@@ -43,7 +43,8 @@ interface ZipFileWrapperFactory {
      * - WebDAV / HTTP: [RemoteZipWrapper] (远程范围读取)
      * - 本地 .cbz / .zip: [LocalZipWrapper] / NativeZipFileWrapper
      *
-     * @return 创建成功返回 [CreateResult]; 失败 (文件不存在/格式不支持) 返回 null
+     * @return 创建成功返回 [CreateResult]; 无法创建 (文件不存在/格式不支持) 返回 null，
+     *   读取/解析异常原样抛出
      */
     fun create(book: Book): CreateResult?
 }

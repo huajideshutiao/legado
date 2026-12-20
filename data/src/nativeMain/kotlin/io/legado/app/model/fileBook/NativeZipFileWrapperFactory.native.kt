@@ -1,6 +1,5 @@
 package io.legado.app.model.fileBook
 
-import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.REMOTE_ARCHIVE_META_VARIABLE
@@ -64,12 +63,10 @@ internal class NativeZipFileWrapper(private val filePath: String) : ZipFileWrapp
 
     override fun displayName(entry: ZipEntry): String? = meta()[entry.name]?.entry?.displayName
 
-    override fun getInputStream(entry: ZipEntry): InputStream? = runCatching {
+    override fun getInputStream(entry: ZipEntry): InputStream? {
         val m = meta()[entry.name] ?: return null
-        core.readDecompressed(m).toInputStream()
-    }.onFailure {
-        AppLog.put("读取cbz条目失败: ${entry.name}\n${it.message}", it)
-    }.getOrNull()
+        return core.readDecompressed(m).toInputStream()
+    }
 
     override fun entries(): List<ZipEntry> = meta().values.map { it.entry }
 
@@ -126,21 +123,20 @@ internal fun FileHandle.readRangeAt(offset: Long, length: Int): ByteArray {
  */
 class NativeZipFileWrapperFactory : ZipFileWrapperFactory {
 
-    override fun create(book: Book): ZipFileWrapperFactory.CreateResult? = runCatching {
+    override fun create(book: Book): ZipFileWrapperFactory.CreateResult? {
         val url = book.bookUrl
-        when {
+        return when {
             url.startsWith(BookType.webDavTag) || url.startsWith("http") -> createRemote(book)
             else -> createLocal(book)
         }
-    }.onFailure {
-        AppLog.put("读取Cbz文件失败\n${it.message}", it)
-    }.getOrNull()
+    }
 
     private fun createRemote(book: Book): ZipFileWrapperFactory.CreateResult {
         val url = book.getRemoteUrl() ?: book.bookUrl
         // 带 serverID 的路径按该服务器解析 (失败原样抛出); 只有无 serverID 才回落默认配置
-        val webDav = AppWebDavShared.webDavForPath(url)
-            ?: throw WebDavException("No Auth")
+        val webDav = runBlockingInScope(EmptyCoroutineContext) {
+            AppWebDavShared.webDavForPathAwait(url)
+        } ?: throw WebDavException("No Auth")
         var eocd = 0L
         var central = 0L
         var size = 0L

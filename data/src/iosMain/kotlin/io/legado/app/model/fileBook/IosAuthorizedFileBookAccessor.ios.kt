@@ -17,7 +17,6 @@ import io.legado.app.utils.IosSecurityScopeLease
 import io.legado.app.utils.IosSecurityScopedStorage
 import io.legado.app.utils.atomicWriteTempPath
 import io.legado.app.utils.canonicalizeUri
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -74,19 +73,18 @@ private const val AV_HTTP_HEADER_FIELDS_KEY = "AVURLAssetHTTPHeaderFieldsKey"
 class IosAuthorizedFileBookAccessor : NativeFileBookAccessor() {
 
     /**
-     * 书文件读不到时按压缩包名找回原压缩包重新解压后打开 (对照原版 `BaseFileBook.getBookInputStream`
-     * 的 `Book.getArchiveUri` 回退分支); 回退内重新导入与再打开仍回到本授权实例的叶子原语。
+     * 四端共用回退链: 先本地授权读取, 失败按压缩包名重新解包, 再 WebDav 下载后重开。
+     * 非 `file:` 引用 (含 `webDav::`) 同样走回退链, 允许远端下载后转为本地引用再打开。
      */
-    override fun getBookInputStream(book: Book, parent: Job?): InputStream {
-        // 非本地 file: 引用不进入本地授权/协调层 (基类直接按路径打开), 与旧委托实现口径一致
-        if (!book.bookUrl.startsWith("file:")) return super.getBookInputStream(book, parent)
-        val opened = runCatching { openReadableStream(localFilePathOf(book), parent) }
-        opened.getOrNull()?.let { return it }
-        val failure = opened.exceptionOrNull()!!
-        if (failure is CancellationException) throw failure
-        reopenFromArchive(book, parent)?.let { return it }
-        throw failure
-    }
+    override fun getBookInputStream(book: Book, parent: Job?): InputStream =
+        openBookInputStreamWithFallbacks(
+            book = book,
+            parent = parent,
+            openLocal = { b ->
+                val path = localFilePathOf(b)
+                if (b.bookUrl.startsWith("file:")) openReadableStream(path, parent) else openLocalFile(path)
+            },
+        )
 
     override fun <T> withReadableFile(
         stablePath: String,
