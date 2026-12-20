@@ -19,9 +19,9 @@ import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Foundation.dataWithContentsOfURL
 import platform.UIKit.UIDocumentPickerDelegateProtocol
-import platform.UIKit.UIDocumentPickerMode
 import platform.UIKit.UIDocumentPickerViewController
 import platform.UniformTypeIdentifiers.UTType
+import platform.UniformTypeIdentifiers.UTTypeFolder
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
@@ -171,10 +171,10 @@ fun pickDocumentContent(url: NSURL): ByteArray? {
  * 弹 [UIDocumentPickerViewController] 选目录 (书籍保存位置等场景), 返回选中的 [NSURL]。
  *
  * 与 [pickDocuments] 区别:
- * - **模式**: 用 [UIDocumentPickerMode.Open] (Import 模式不支持目录);
- * - **UTI**: "public.folder" 过滤可选目录 (kUTTypeFolder);
+ * - **模式**: 只打开不拷贝 (asCopy = false);
+ * - **类型**: [UTTypeFolder] 过滤可选目录;
  * - **单选**: 目录选择不允许多选 (allowsMultipleSelection = false);
- * - **Security-Scoped**: Open 模式返回的 [NSURL] 是 security-scoped URL,
+ * - **Security-Scoped**: 返回的 [NSURL] 是 security-scoped URL,
  *   调用方访问前需 `startAccessingSecurityScopedResource()`, 用完 `stopAccessingSecurityScopedResource()`;
  *   持久化访问 (app 重启后) 需 `bookmarkData()` 保存 bookmark, 下次 `startAccessingSecurityScopedBookmark` 恢复。
  *
@@ -201,10 +201,9 @@ suspend fun pickDirectory(): NSURL? {
             if (block.isActive) block.resumeWithException(IOException("顶层视图不可呈现, 无法弹出目录选择面板"))
             return@dispatch_async
         }
-        @Suppress("DEPRECATION")
         val picker = UIDocumentPickerViewController(
-            documentTypes = listOf("public.folder"),
-            inMode = UIDocumentPickerMode.UIDocumentPickerModeOpen,
+            forOpeningContentTypes = listOf(UTTypeFolder),
+            asCopy = false,
         )
         picker.allowsMultipleSelection = false
         pickerRef = picker

@@ -128,7 +128,10 @@ object IosSecurityScopedStorage {
     fun addDir(url: NSURL, usage: DirUsage): String? {
         val path = url.path ?: return null
         val started = url.startAccessingSecurityScopedResource()
-        if (!started && !isSandboxPath(canonicalPath(path))) return null
+        if (!started && !isSandboxPath(canonicalPath(path))) {
+            AppLog.put("目录访问授权启动失败: $path")
+            return null
+        }
         val bookmark = try {
             bookmarkString(url)
         } finally {
@@ -228,7 +231,10 @@ object IosSecurityScopedStorage {
 
     /** 在有效 scope 内重建陈旧 bookmark; scope 起不来 (授权已撤销) 返回 null。 */
     private fun renewBookmark(url: NSURL): String? {
-        if (!url.startAccessingSecurityScopedResource()) return null
+        if (!url.startAccessingSecurityScopedResource()) {
+            AppLog.put("重建目录访问授权失败: ${url.path}")
+            return null
+        }
         return try {
             bookmarkString(url)
         } finally {
@@ -256,7 +262,10 @@ object IosSecurityScopedStorage {
     fun setImportRoot(url: NSURL): String? {
         val path = url.path ?: return null
         val started = url.startAccessingSecurityScopedResource()
-        if (!started && !isSandboxPath(canonicalPath(path))) return null
+        if (!started && !isSandboxPath(canonicalPath(path))) {
+            AppLog.put("导入目录访问授权启动失败: $path")
+            return null
+        }
         val bookmark = try {
             bookmarkString(url)
         } finally {
@@ -491,13 +500,19 @@ object IosSecurityScopedStorage {
     /** URL → minimal bookmark 的 Base64 字符串; 失败返回 null。 */
     private fun bookmarkString(url: NSURL): String? = memScoped {
         val err = alloc<ObjCObjectVar<NSError?>>()
-        url.bookmarkDataWithOptions(
+        val data = url.bookmarkDataWithOptions(
             options = NSURLBookmarkCreationMinimalBookmark,
             includingResourceValuesForKeys = null,
             relativeToURL = null,
             error = err.ptr,
         )
-    }?.base64EncodedStringWithOptions(0u)
+        if (data == null) {
+            AppLog.put("目录 bookmark 创建失败: ${url.path}\n${err.value?.localizedDescription}")
+            null
+        } else {
+            data.base64EncodedStringWithOptions(0u)
+        }
+    }
 
     /** Base64 bookmark → (URL, 是否陈旧); 解析失败返回 null。 */
     private fun resolveBookmark(encoded: String): Pair<NSURL, Boolean>? {

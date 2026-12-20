@@ -311,7 +311,7 @@ private class AndroidFilePickerService(
     }
 
     // 选目录: OpenDocumentTree (对照 app 端 HandleFileDialog.selectDocTree),
-    // 选中后 takePersistableUriPermission 保证重启后仍可访问;
+    // 选中后 takePersistableUriPermission 保证重启后仍可访问, 持久授权失败即提示并返回 null (不登记);
     // SAF 权限按树 URI 授予、本身没有用途维度, 故选中后按 [usage] 登记用途, 供本地书文件访问校验
     override val supportsDirWrite: Boolean = true
 
@@ -325,7 +325,7 @@ private class AndroidFilePickerService(
     override suspend fun pickDirectory(usage: DirUsage): String? {
         val uri = withContext(Dispatchers.Main) { openDocumentTreePicker.launch(null) }
             ?: return null
-        withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             val modeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             try {
@@ -333,11 +333,13 @@ private class AndroidFilePickerService(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                AppLog.put("AndroidFilePickerService.pickDirectory takePersistableUriPermission 失败: ${e.localizedMessage}")
+                AppLog.put("AndroidFilePickerService.pickDirectory takePersistableUriPermission 失败: ${e.localizedMessage}", e)
+                activity.toastOnUi("无法保存目录的访问授权，请重新选择目录")
+                return@withContext null
             }
             AndroidDirAuthorizations.remember(uri.toString(), usage)
+            uri.toString()
         }
-        return uri.toString()
     }
 
     /** 提供方给的显示名 (查不到返回 null)。 */

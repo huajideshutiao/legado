@@ -943,10 +943,18 @@ object OhosPlatformCapabilities : NativePlatformCapabilities {
     // 对照 Android onPickFolder / selectFolder.launch;
     // 复用 OhosPlatformServices.pickDirectory (DocumentViewPicker 选目录 + 授权持久化 +
     // fileUri 官方转换, 记入授权表供重启后激活), 用户取消/桥接未就绪返回 null 保持原目录不动,
-    // 真实失败原异常上抛; 目录按 [DirUsage.BookTree] 登记 (导入页浏览与导入的都是书籍文件)
+    // 真实失败记日志并提示; 目录按 [DirUsage.BookTree] 登记 (导入页浏览与导入的都是书籍文件)
     override fun pickImportFolder() {
         scope.launch {
-            val path = services.files.pickDirectory(DirUsage.BookTree) ?: return@launch
+            val path = try {
+                services.files.pickDirectory(DirUsage.BookTree)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("导入目录选择器打开失败: ${e.message}", e)
+                Toasters.get().toast("无法打开目录选择器: ${e.message ?: e}")
+                return@launch
+            } ?: return@launch
             // 真实回执到手后的消费资格核验: 已取消不换根 (记授权已在选目录消费点拦截)
             currentCoroutineContext().ensureActive()
             NativeImportBook.setRoot(path)

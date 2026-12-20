@@ -499,11 +499,23 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
     // 这里直接拿 NSURL 交授权表, 否则读取授权目录内容会失败
     override fun pickImportFolder() {
         scope.launch {
-            val url = pickDirectoryDocument() ?: return@launch
+            val url = try {
+                pickDirectoryDocument()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("导入目录选择器打开失败: ${e.message}", e)
+                Toasters.get().toast("无法打开目录选择器: ${e.message ?: e}")
+                return@launch
+            } ?: return@launch
             // 真实回执到手后的消费资格核验: 已取消不换根 (记授权在 setImportRoot 内完成)
             currentCoroutineContext().ensureActive()
             // 授权表负责: 释放上一目录 scope → 起新 scope → 落 bookmark (换目录不留悬空授权)
-            val path = IosSecurityScopedStorage.setImportRoot(url) ?: return@launch
+            val path = IosSecurityScopedStorage.setImportRoot(url) ?: run {
+                AppLog.put("导入目录无法保存访问授权: ${url.path}")
+                Toasters.get().toast("无法访问所选目录，请重新选择")
+                return@launch
+            }
             NativeImportBook.setRoot(path)
         }
     }
@@ -530,7 +542,13 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
                 if (url == null) {
                     null to null
                 } else {
-                    IosSecurityScopedStorage.addDir(url, DirUsage.BookTree) to null
+                    val path = IosSecurityScopedStorage.addDir(url, DirUsage.BookTree)
+                    if (path == null) {
+                        AppLog.put("书籍目录无法保存访问授权: ${url.path}")
+                        null to IllegalStateException("无法访问所选目录，请重新选择")
+                    } else {
+                        path to null
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
