@@ -36,8 +36,7 @@ class CronetInterceptor(private val cookieJar: CookieJar) : Interceptor {
         if (original.tag(WebDavRequestTag::class.java) != null) {
             return chain.proceed(original)
         }
-        //Cronet未初始化
-        if (!CronetLoader.install() || cronetEngine == null) {
+        if (cronetEngine == null) {
             return chain.proceed(original)
         }
         val cronetException: Exception

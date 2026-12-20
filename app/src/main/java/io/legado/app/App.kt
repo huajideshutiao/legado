@@ -10,6 +10,8 @@ import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.os.Build
+import com.google.android.gms.net.CronetProviderInstaller
+import com.google.android.gms.tasks.Tasks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import io.legado.app.base.AppContextWrapper
@@ -128,6 +130,7 @@ import io.legado.app.web.utils.registerAndroidWebStrings
 import io.legado.app.web.utils.registerComposeWebAssetSource
 import kotlinx.coroutines.launch
 import java.net.URL
+import java.util.concurrent.TimeUnit
 
 class App : Application() {
 
@@ -362,18 +365,20 @@ class App : Application() {
             DispatchersMonitor.init()
         }
         Coroutine.async {
-            if (AppConfig.isCronet) {
-                Cronet.preDownload(null)
-                // 尝试初始化 GMS Cronet Provider
-                try {
-                    val installer =
-                        Class.forName("com.google.android.gms.net.CronetProviderInstaller")
-                    installer.getMethod("installWithSharedLibrary", Context::class.java)
-                        .invoke(null, this@App)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    LogUtils.d("App", "GMS Cronet not available: ${e.message}")
+            launch {
+                if (AppConfig.isCronet) {
+                    // 先等 GMS Provider 安装结果再 preDownload, 避免外部引擎未就绪就锁死初始化结果
+                    try {
+                        val task = CronetProviderInstaller.installProvider(this@App)
+                        Tasks.await(task, 10L, TimeUnit.SECONDS)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    } catch (e: Throwable) {
+                        LogUtils.d("App", "GMS Cronet not available: ${e.message}")
+                    }
+                    Cronet.preDownload(null)
                 }
             }
             // 注册 CookieStoreProvider / CookieJarBridge 已上移 onCreate 同步段 (见前文)

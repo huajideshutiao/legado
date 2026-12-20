@@ -20,6 +20,10 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                     ComposeWordBoundaryFix::class.java,
                     InstrumentationScope.ALL,
                 ) {}
+                variant.instrumentation.transformClassesWith(
+                    CronetLibraryLoaderFix::class.java,
+                    InstrumentationScope.ALL,
+                ) {}
                 variant.instrumentation.setAsmFramesComputationMode(
                     FramesComputationMode.COMPUTE_FRAMES_FOR_INSTRUMENTED_METHODS
                 )

@@ -20,23 +20,33 @@ import org.json.JSONObject
 
 internal const val BUFFER_SIZE = 32 * 1024
 
+private val engineLock = Any()
+
+@Volatile
 private var cronetEngineCache: ExperimentalCronetEngine? = null
+
+@Volatile
 private var cronetEngineInitialized = false
 
 val cronetEngine: ExperimentalCronetEngine?
     get() {
-        if (cronetEngineInitialized) {
-            return cronetEngineCache
-        }
-        synchronized(App.instance) {
-            if (cronetEngineInitialized) {
-                return cronetEngineCache
+        if (cronetEngineInitialized) return cronetEngineCache
+        return synchronized(engineLock) {
+            if (!cronetEngineInitialized) {
+                cronetEngineCache = createCronetEngine()
+                cronetEngineInitialized = true
             }
-            cronetEngineInitialized = true
-            cronetEngineCache = createCronetEngine()
-            return cronetEngineCache
+            cronetEngineCache
         }
     }
+
+internal fun initializeCronetEngineAfterSoDownload(): Boolean = synchronized(engineLock) {
+    if (!cronetEngineInitialized || cronetEngineCache == null) {
+        cronetEngineCache = createCronetEngine()
+        cronetEngineInitialized = true
+    }
+    cronetEngineCache != null
+}
 
 private fun createCronetEngine(): ExperimentalCronetEngine? {
     val providers = CronetProvider.getAllProviders(App.instance)
@@ -59,15 +69,14 @@ private fun createCronetEngine(): ExperimentalCronetEngine? {
         }
     }
 
-    // 2. 尝试使用下载的 146 SO
+    // 2. 尝试使用已下载的本版本 SO
     if (CronetLoader.isSoDownloaded()) {
         providers.find { it.name == CronetProvider.PROVIDER_NAME_APP_PACKAGED }?.let { provider ->
             try {
                 val builder = provider.createBuilder() as ExperimentalCronetEngine.Builder
                 builder.applyConfig()
-                builder.setLibraryLoader(CronetLoader)
                 val engine = builder.build()
-                LogUtils.d("Cronet", "Using Downloaded 146 SO")
+                LogUtils.d("Cronet", "Using Downloaded SO")
                 return engine
             } catch (e: Throwable) {
                 LogUtils.d("Cronet", "Downloaded SO build failed: ${e.message}")
@@ -75,8 +84,6 @@ private fun createCronetEngine(): ExperimentalCronetEngine? {
         }
     }
 
-    // 3. 既无系统支持也无 SO，触发预下载
-    CronetLoader.preDownload(null)
     return null
 }
 
