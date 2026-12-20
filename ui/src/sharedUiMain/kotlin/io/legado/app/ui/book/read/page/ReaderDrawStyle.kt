@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.merge
 data class ReaderDrawStyle(
     val contentStyle: TextStyle,
     val titleStyle: TextStyle,
+    val rubyStyle: TextStyle,
     val letterSpacingEm: Float,
     val textColor: Color,
     val accentColor: Color,
@@ -166,6 +167,7 @@ private fun buildReaderDrawStyle(
             fontWeight = titleWeight,
             color = tipColor,
         ),
+        rubyStyle = contentStyle.copy(fontSize = contentSize * 0.5f),
         letterSpacingEm = letterSpacing,
         textColor = textColor,
         accentColor = accentColor,

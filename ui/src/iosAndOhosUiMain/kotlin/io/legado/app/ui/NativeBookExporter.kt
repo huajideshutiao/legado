@@ -14,6 +14,7 @@ import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.utils.File
 import io.legado.app.utils.HtmlFormatter
+import io.legado.app.utils.stripInlineAnnotations
 import io.legado.app.utils.textCharsetCodec
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -98,7 +99,7 @@ internal object NativeBookExporter {
                     val text = if (includeTitle) {
                         processed.textList.mapIndexed { index, part ->
                             if (index == 0) part.replace("🔒", "") else part
-                        }.joinToString("\n")
+                        }.joinToString("\n").stripInlineAnnotations()
                     } else processed.toString()
                     writeText("\n\n$text")
                 }

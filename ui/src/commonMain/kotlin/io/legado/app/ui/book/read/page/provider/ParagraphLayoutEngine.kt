@@ -26,6 +26,7 @@ import kotlin.concurrent.Volatile
  * @param hangFirstPunctuation 段首标点悬挂开关（决定 [LineMetrics.indentWidth] 是否让出首簇宽度）
  * @param centerTitle 标题是否居中（烘进 [LineMetrics.centerTitle]，随 titleMode 变化）
  * @param reviewChar 段评占位字符（烘进 [LineMetrics.reviewChar]）
+ * @param rubies 行内注音区间（撑宽影响断行，必须进键）
  */
 data class ParagraphCacheKey(
     val text: String,
@@ -40,6 +41,14 @@ data class ParagraphCacheKey(
     val hangFirstPunctuation: Boolean = false,
     val centerTitle: Boolean = false,
     val reviewChar: String = "",
+    val rubies: List<RubySpan> = emptyList(),
+)
+
+/** 半开簇区间 `[startWord, endWord)`。 */
+data class LineRuby(
+    val startWord: Int,
+    val endWord: Int,
+    val annotation: String,
 )
 
 /**
@@ -73,6 +82,7 @@ data class ParagraphCacheKey(
  * @param reviewCount 段评数量
  * @param drawOffsets 逐簇绘制 X 偏移（px，与 [words]/[widths] 同长）：裁左半的开始夹注标点为
  *   `-汉字宽/2`，其余为 0；全零时为 null（不占内存）。只影响绘制，不影响列命中盒。
+ * @param rubies 本行内注音区间（下标为 [words] 内簇下标）
  */
 data class LineMetrics(
     val lineIndex: Int,
@@ -98,6 +108,7 @@ data class LineMetrics(
     val reviewChar: String = "",
     val reviewCount: Int = 0,
     val drawOffsets: List<Float>? = null,
+    val rubies: List<LineRuby> = emptyList(),
 ) {
     val charSize: Int get() = text.length
 }
@@ -282,6 +293,8 @@ object ParagraphLayoutEngine {
      * @param fontKey 字体特征键（用于缓存查找）
      * @param hangFirstPunctuation 段首标点悬挂：首行缩进后的首簇是开始夹注标点时，该符号挂进缩进空间，
      *   使被夹注正文与其它行起点齐平（默认 false = 现状）
+     * @param rubies 行内注音区间（相对 [text] 的 UTF-16 下标）
+     * @param rubyMeasurer 注音度量器；为 null 时只落区间不撑宽
      * @return 包含该段各行切片与度量数据的 [ParagraphLineMetrics]
      */
     fun layoutParagraph(
@@ -303,6 +316,8 @@ object ParagraphLayoutEngine {
         cache: ParagraphLayoutCache? = null,
         fontKey: String = "",
         hangFirstPunctuation: Boolean = false,
+        rubies: List<RubySpan> = emptyList(),
+        rubyMeasurer: TextMeasurer? = null,
     ): ParagraphLineMetrics {
         if (text.isEmpty()) {
             return ParagraphLineMetrics.EMPTY
@@ -330,6 +345,7 @@ object ParagraphLayoutEngine {
                 hangFirstPunctuation = hangFirstPunctuation,
                 centerTitle = centerTitle,
                 reviewChar = reviewChar,
+                rubies = rubies,
             )
         } else null
 
@@ -348,6 +364,34 @@ object ParagraphLayoutEngine {
             return ParagraphLineMetrics.EMPTY
         }
 
+        var rubyOffsets: FloatArray? = null
+        val rubyLines: List<LineRuby> = if (rubies.isEmpty()) emptyList() else {
+            val list = ArrayList<LineRuby>(rubies.size)
+            for (span in rubies) {
+                val range = clusterRangeOf(words, span.start, span.end) ?: continue
+                list.add(LineRuby(range.first, range.last + 1, span.annotation))
+                val rm = rubyMeasurer ?: continue
+                var baseWidth = 0f
+                for (i in range) baseWidth += split.widths[i]
+                if (baseWidth <= 0f) continue
+                val rtWidth = rm.measureWidth(span.annotation)
+                if (rtWidth <= baseWidth) continue
+                val extra = rtWidth - baseWidth
+                for (i in range) {
+                    val old = split.widths[i]
+                    val add = extra * old / baseWidth
+                    split.widths[i] = old + add
+                    val offset = add / 2f
+                    if (offset != 0f) {
+                        val offsets = rubyOffsets ?: FloatArray(words.size)
+                        offsets[i] += offset
+                        rubyOffsets = offsets
+                    }
+                }
+            }
+            list
+        }
+
         // 阶段 0：相邻标点挤压。必须在 breakLines 之前完成 —— clreq 6.1.1：挤压会影响换行位置，
         // 先挤进才能少退字；放到断行之后就只剩负字距硬塞（迁移前的错路）。
         val cnWidth = cnCharWidth(measurer)
@@ -356,7 +400,10 @@ object ParagraphLayoutEngine {
         // 故与挤压并列在断行之前定稿。
         val widths = JustifySpacing.insertHanWestSpacing(words, squeezed.widths, cnWidth)
             ?: squeezed.widths
-        val baseOffsets = squeezed.drawOffsets
+        val baseOffsets = rubyOffsets?.let { ruby ->
+            val trimmed = squeezed.drawOffsets
+            FloatArray(words.size) { (trimmed?.get(it) ?: 0f) + ruby[it] }.asList()
+        } ?: squeezed.drawOffsets
 
         val lineRanges = breakLines(
             text = text,
@@ -367,10 +414,12 @@ object ParagraphLayoutEngine {
             indentLength = paragraphIndent.length,
             visibleWidth = visibleWidth,
             cnCharWidth = cnWidth,
+            rubies = rubyLines.takeIf { it.isNotEmpty() },
         )
 
         val useGeomIndent = indentCharWidth > 0f
         val lines = ArrayList<LineMetrics>(lineRanges.size)
+        val rubyAttached = BooleanArray(rubyLines.size)
         var imageOffset = 0
 
         for ((lineIdx, range) in lineRanges.withIndex()) {
@@ -436,6 +485,22 @@ object ParagraphLayoutEngine {
             val desiredWidth = adjustedWidths.fastSum() - trailingSpacingOf(measurer, adjustedWidths)
             val isLastLine = lineIdx == lineRanges.lastIndex
             val lineText = lineWords.joinToString("")
+            val lineRubies: List<LineRuby> = if (rubyLines.isEmpty()) emptyList() else {
+                val adjustedStart = range.first + indentLength
+                val adjustedEnd = range.last + 1
+                val list = ArrayList<LineRuby>(rubyLines.size)
+                for (rubyIndex in rubyLines.indices) {
+                    if (rubyAttached[rubyIndex]) continue
+                    val ruby = rubyLines[rubyIndex]
+                    val s = maxOf(ruby.startWord, adjustedStart)
+                    val e = minOf(ruby.endWord, adjustedEnd)
+                    if (s < e) {
+                        list.add(LineRuby(s - adjustedStart, e - adjustedStart, ruby.annotation))
+                        rubyAttached[rubyIndex] = true
+                    }
+                }
+                list
+            }
 
             lines.add(
                 LineMetrics(
@@ -459,6 +524,7 @@ object ParagraphLayoutEngine {
                     reviewChar = reviewChar,
                     reviewCount = if (isLastLine) reviewCount else 0,
                     drawOffsets = adjustedOffsets,
+                    rubies = lineRubies,
                 ),
             )
         }
@@ -525,6 +591,7 @@ object ParagraphLayoutEngine {
      * @param isFirstLine 段落首行（true 时首行回退不越过缩进，避免切出「只有缩进」的空行）
      * @param indentLength 缩进字符数（[isFirstLine] 时作为首行回退下限）
      * @param cnCharWidth 汉字基准宽（px），>0 时启用行末标点裁半回馈（clreq 6.1.1 先挤进）
+     * @param rubies 需避免内部断行的注音区间（半开簇下标；null 不限制）
      */
     fun breakLines(
         text: String,
@@ -535,11 +602,18 @@ object ParagraphLayoutEngine {
         indentLength: Int,
         visibleWidth: Int,
         cnCharWidth: Float = 0f,
+        rubies: List<LineRuby>? = null,
     ): List<IntRange> {
+        val rawOpportunities = measurer.lineBreakOpportunities(text)
+        val opportunities = if (rubies.isNullOrEmpty()) {
+            rawOpportunities
+        } else {
+            guardRubyBreakOpportunities(rawOpportunities, words, widths, visibleWidth, rubies)
+        }
         val breaker = LineBreaker(
             words = words,
             widths = widths,
-            opportunities = measurer.lineBreakOpportunities(text),
+            opportunities = opportunities,
             indentSize = if (isFirstLine) indentLength else 0,
             width = visibleWidth,
             letterSpacingPx = measurer.letterSpacingPx,
@@ -552,6 +626,67 @@ object ParagraphLayoutEngine {
             if (end >= start) result.add(start..end)
         }
         return result
+    }
+
+    private fun guardRubyBreakOpportunities(
+        raw: IntArray?,
+        words: List<String>,
+        widths: List<Float>,
+        visibleWidth: Int,
+        rubies: List<LineRuby>,
+    ): IntArray? {
+        val limit = visibleWidth.toFloat()
+        var blocked: BooleanArray? = null
+        for (ruby in rubies) {
+            val start = ruby.startWord.coerceIn(0, words.size)
+            val end = ruby.endWord.coerceIn(start, words.size)
+            if (end - start < 2) continue
+            var sum = 0f
+            for (i in start until end) sum += widths[i]
+            if (sum > limit) continue
+            val flags = blocked ?: BooleanArray(words.size)
+            for (c in start + 1 until end) flags[c] = true
+            blocked = flags
+        }
+        val flags = blocked ?: return raw
+        val protectedOffsets = HashSet<Int>()
+        var offset = 0
+        for (c in words.indices) {
+            if (c > 0 && flags[c]) protectedOffsets.add(offset)
+            offset += words[c].length
+        }
+        if (protectedOffsets.isEmpty()) return raw
+        if (raw != null) return raw.filter { it !in protectedOffsets }.toIntArray()
+        val result = ArrayList<Int>(words.size + 1)
+        result.add(0)
+        offset = 0
+        for (c in words.indices) {
+            if (c > 0 && offset !in protectedOffsets) result.add(offset)
+            offset += words[c].length
+        }
+        result.add(offset)
+        return result.toIntArray()
+    }
+
+    /**
+     * 把 [text] 中 UTF-16 下标区间 `[start, end)` 映射到 [words] 的字素簇下标区间。
+     */
+    private fun clusterRangeOf(words: List<String>, start: Int, end: Int): IntRange? {
+        if (start >= end) return null
+        var offset = 0
+        var first = -1
+        var last = -1
+        for (i in words.indices) {
+            val clusterStart = offset
+            val clusterEnd = offset + words[i].length
+            offset = clusterEnd
+            if (clusterEnd > start && clusterStart < end) {
+                if (first == -1) first = i
+                last = i
+            }
+            if (clusterStart >= end) break
+        }
+        return if (first == -1) null else first..last
     }
 
     /**

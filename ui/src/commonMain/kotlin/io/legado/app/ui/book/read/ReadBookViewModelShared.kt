@@ -2812,6 +2812,15 @@ class ReadBookViewModelShared(
                 letterSpacingPx = cfg.letterSpacingPx,
                 descent = cfg.titleSizePx * 0.2f,
             )
+        val rubySizePx = cfg.textSizePx * 0.5f
+        val rubySpacingPx = cfg.letterSpacingPx * 0.5f
+        val rubyMeasurer = TextMeasurerProviders
+            .createOrNull(rubySizePx, rubySpacingPx, cfg.textFontPath, cfg.contentWeight)
+            ?: SimpleTextMeasurer(
+                textSizePx = rubySizePx,
+                letterSpacingPx = rubySpacingPx,
+                descent = rubySizePx * 0.2f,
+            )
         return SimpleChapterLayout(
             measurer = measurer,
             visibleWidth = cfg.visibleWidth,
@@ -2847,6 +2856,7 @@ class ReadBookViewModelShared(
             layoutCache = paragraphLayoutCache,
             contentWeight = cfg.contentWeight,
             titleWeight = cfg.titleWeight,
+            rubyMeasurer = rubyMeasurer,
         )
     }
 

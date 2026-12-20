@@ -1,6 +1,7 @@
 package io.legado.app.help.book
 
 import io.legado.app.data.entities.ReplaceRule
+import io.legado.app.utils.stripInlineAnnotations
 
 data class BookContent(
     val sameTitleRemoved: Boolean,
@@ -10,7 +11,7 @@ data class BookContent(
 ) {
 
     override fun toString(): String {
-        return textList.joinToString("\n")
+        return textList.joinToString("\n").stripInlineAnnotations()
     }
 
 }

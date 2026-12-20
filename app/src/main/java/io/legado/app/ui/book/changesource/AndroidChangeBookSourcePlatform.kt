@@ -74,9 +74,9 @@ class AndroidChangeBookSourcePlatform : ChangeBookSourcePlatform {
      * includeTitle 传 false, 与原 `contentProcessor.getContent(oldBook, chapter, content, false)` 一致。
      *
      * 注: [ContentProcessor.getContent] 返回 [BookContent] (非 CharSequence), 接口要求
-     * [CharSequence]; [BookContent.toString] 实现为 `textList.joinToString("\n")`,
+     * [CharSequence]; [BookContent.toString] 拼接 `textList` 并去除内联注音标记，
      * 与 shared 调用方 [ChangeBookSourceViewModelShared.loadWordCount] 中
-     * `platform.processContent(...).toString()` 语义一致 (取拼接后的正文文本)。
+     * `platform.processContent(...).toString()` 语义一致 (取去标记后的正文文本)。
      */
     override fun processContent(
         oldBook: Book, chapter: BookChapter, content: String, includeTitle: Boolean

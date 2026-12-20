@@ -3,6 +3,7 @@ package io.legado.app.ui.book.read.page.provider
 import io.legado.app.data.entities.Book
 import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
+import io.legado.app.ui.book.read.page.entities.TextRuby
 import io.legado.app.ui.book.read.page.entities.column.BaseColumn
 import io.legado.app.ui.book.read.page.entities.column.ImageColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
@@ -47,6 +48,8 @@ data class PaginationConfig(
      */
     val cnCharWidth: Float = 0f,
     val columnFactory: ColumnFactory? = null,
+    /** 注音行高（px）= 注音度量器的 `descent - ascent + leading`；仅含注音的行占用。 */
+    val rubyHeight: Float = 0f,
 )
 
 /**
@@ -388,8 +391,9 @@ object PaginationEngine {
             } else {
                 // 正文普通段落
                 for ((lineIdx, line) in paragraph.lines.withIndex()) {
-                    prepareNextPageIfNeed(durY + line.textHeight)
-                    val textLine = TextLine(isTitle = false)
+                    val rubyHeight = if (line.rubies.isNotEmpty()) config.rubyHeight else 0f
+                    prepareNextPageIfNeed(durY + rubyHeight + line.textHeight)
+                    val textLine = TextLine(isTitle = false, rubyHeight = rubyHeight)
                     textLine.paragraphNum = line.paragraphNum
 
                     val indentX = if (line.indentLength > 0 && line.indentWidth > 0f) {
@@ -409,17 +413,30 @@ object PaginationEngine {
                             lineImgList, line.drawOffsets,
                         )
                     }
+                    if (line.rubies.isNotEmpty()) {
+                        val columns = textLine.columns
+                        val indentColumns = if (line.indentLength > 0 && line.indentWidth > 0f) {
+                            line.indentLength
+                        } else 0
+                        val rubies = ArrayList<TextRuby>(line.rubies.size)
+                        for (ruby in line.rubies) {
+                            val first = columns.getOrNull(indentColumns + ruby.startWord) ?: continue
+                            val last = columns.getOrNull(indentColumns + ruby.endWord - 1) ?: continue
+                            rubies.add(TextRuby(first.start, last.end, ruby.annotation))
+                        }
+                        textLine.rubies = rubies
+                    }
                     if (config.doublePage) textLine.isLeftLine = absStartX < config.viewWidth / 2
                     textLine.text = line.text
                     textLine.lineTop = config.paddingTop + durY
-                    textLine.lineBottom = textLine.lineTop + line.textHeight
+                    textLine.lineBottom = textLine.lineTop + rubyHeight + line.textHeight
                     textLine.lineBase = textLine.lineBottom - line.descent
                     textLine.isParagraphEnd = line.isParagraphEnd
                     textLine.chapterPosition = calcChapterPosition(stringBuilder.length)
                     textLine.pagePosition = stringBuilder.length
                     stringBuilder.append(line.text)
                     pendingTextPage.addLine(textLine)
-                    durY += line.textHeight * config.lineSpacingExtra
+                    durY += line.textHeight * config.lineSpacingExtra + rubyHeight
                     if (pendingTextPage.height < durY) pendingTextPage.height = durY
                 }
                 durY += paragraph.textHeight * config.paragraphSpacing / 10f

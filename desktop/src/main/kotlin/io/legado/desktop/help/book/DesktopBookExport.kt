@@ -177,7 +177,7 @@ private object DesktopExportBookDeps : ExportBookDeps {
         useReplace = useReplace,
         chineseConvert = chineseConvert,
         reSegment = reSegment,
-    ).textList.joinToString("\n")
+    ).toString()
 
     private fun File.toTemplateFileInfo(): ExportBookEpubShared.TemplateFileInfo =
         ExportBookEpubShared.TemplateFileInfo(

@@ -25,6 +25,8 @@ data class TextLine(
     var indentSize: Int = 0,
     var exceed: Boolean = false,
     var onlyTextColumn: Boolean = true,
+    var rubies: List<TextRuby> = emptyList(),
+    val rubyHeight: Float = 0f,
 ) {
 
     val columns: List<BaseColumn> get() = textColumns

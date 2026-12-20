@@ -19,6 +19,7 @@ import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.root.BookContentKey
 import io.legado.app.utils.StringUtils
+import io.legado.app.utils.stripInlineAnnotations
 import io.legado.app.utils.concurrent.newConcurrentMap
 import io.legado.app.utils.concurrent.newConcurrentSet
 import io.legado.app.utils.onEachParallel
@@ -423,7 +424,9 @@ object BookHelpShared {
     suspend fun upEpubWordCount(book: Book, chapter: BookChapter, content: String) {
         if (!book.isEpub || chapter.isVolume || !AppConfigProviders.get().tocCountWords) return
         if (content.startsWith(FileBook.CONTENT_ERROR_PREFIX) || !chapter.wordCount.isNullOrEmpty()) return
-        val wordCount = StringUtils.wordCountFormat(Ksoup.parse(content).text().length)
+        val wordCount = StringUtils.wordCountFormat(
+            Ksoup.parse(content.stripInlineAnnotations()).text().length
+        )
         chapter.wordCount = wordCount
         BookSessionStore.withCatalogWrite(book.bookUrl) {
             AppDbProviders.get().bookChapterDao.upWordCount(

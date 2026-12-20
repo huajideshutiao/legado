@@ -231,11 +231,13 @@ internal class TextLayoutCache(
     internal val contentCharLayouts: HashMap<String, ColumnLayout>,
     internal val titleCharLayouts: HashMap<String, ColumnLayout>,
     internal val reviewLayouts: HashMap<String, ColumnLayout>,
+    internal val rubyLayouts: HashMap<String, TextLayoutResult>,
     private val textMeasurer: TextMeasurer,
     private val style: ReaderDrawStyle,
     private val density: Density,
-    private val contentBaseline: Float,
+    internal val contentBaseline: Float,
     private val titleBaseline: Float,
+    internal val rubyBaseline: Float,
     private val contentSpacingHalf: Float,
     private val titleSpacingHalf: Float,
 ) : TextLayoutCacheHandle {
@@ -245,12 +247,14 @@ internal class TextLayoutCache(
         contentCharLayouts.clear()
         titleCharLayouts.clear()
         reviewLayouts.clear()
+        rubyLayouts.clear()
     }
 
     override fun recycle() {
         contentCharLayouts.clear()
         titleCharLayouts.clear()
         reviewLayouts.clear()
+        rubyLayouts.clear()
     }
 
     /** 构建时的样式/密度快照是否与当前一致（一致才可复用） */
@@ -312,6 +316,14 @@ internal class TextLayoutCache(
         return columnLayout
     }
 
+    fun measureRuby(text: String): TextLayoutResult {
+        val cached = rubyLayouts[text]
+        if (cached != null) return cached
+        val layout = textMeasurer.measure(text, style.rubyStyle)
+        rubyLayouts[text] = layout
+        return layout
+    }
+
     companion object {
         /** 增量预热每批实际 measure 的字符数（批间 yield 让出主线程） */
         private const val COLUMN_BATCH = 64
@@ -320,6 +332,7 @@ internal class TextLayoutCache(
         private class BaselineValues(
             val contentBaseline: Float,
             val titleBaseline: Float,
+            val rubyBaseline: Float,
             val contentSpacingHalf: Float,
             val titleSpacingHalf: Float,
         ) {
@@ -333,6 +346,7 @@ internal class TextLayoutCache(
                     // 行基线 lineBase 需减去首行 baseline 偏移得到框顶 y (与 app 端 drawText(x, lineBase) 不同)
                     val contentBaseline = textMeasurer.measure("水", style.contentStyle).getLineBaseline(0)
                     val titleBaseline = textMeasurer.measure("水", style.titleStyle).getLineBaseline(0)
+                    val rubyBaseline = textMeasurer.measure("水", style.rubyStyle).getLineBaseline(0)
                     // letterSpacing 是 em（字号倍数），折算像素补偿量：fontSizePx * em * 0.5
                     // （组合阶段无 DrawScope.toPx, 用传入密度换算）
                     val contentSpacingHalf = with(density) {
@@ -341,7 +355,13 @@ internal class TextLayoutCache(
                     val titleSpacingHalf = with(density) {
                         style.titleStyle.fontSize.toPx() * style.letterSpacingEm * 0.5f
                     }
-                    return BaselineValues(contentBaseline, titleBaseline, contentSpacingHalf, titleSpacingHalf)
+                    return BaselineValues(
+                        contentBaseline,
+                        titleBaseline,
+                        rubyBaseline,
+                        contentSpacingHalf,
+                        titleSpacingHalf,
+                    )
                 }
             }
         }
@@ -357,11 +377,13 @@ internal class TextLayoutCache(
                 contentCharLayouts = HashMap(),
                 titleCharLayouts = HashMap(),
                 reviewLayouts = HashMap(),
+                rubyLayouts = HashMap(),
                 textMeasurer = textMeasurer,
                 style = style,
                 density = density,
                 contentBaseline = values.contentBaseline,
                 titleBaseline = values.titleBaseline,
+                rubyBaseline = values.rubyBaseline,
                 contentSpacingHalf = values.contentSpacingHalf,
                 titleSpacingHalf = values.titleSpacingHalf,
             )
@@ -385,11 +407,13 @@ internal class TextLayoutCache(
                 contentCharLayouts = HashMap(),
                 titleCharLayouts = HashMap(),
                 reviewLayouts = HashMap(),
+                rubyLayouts = HashMap(),
                 textMeasurer = textMeasurer,
                 style = style,
                 density = density,
                 contentBaseline = values.contentBaseline,
                 titleBaseline = values.titleBaseline,
+                rubyBaseline = values.rubyBaseline,
                 contentSpacingHalf = values.contentSpacingHalf,
                 titleSpacingHalf = values.titleSpacingHalf,
             )
@@ -417,6 +441,12 @@ internal class TextLayoutCache(
                         else -> Unit // ButtonColumn 等暂无绘制
                     }
                 }
+                for (ruby in textLine.rubies) {
+                    if (!cache.rubyLayouts.containsKey(ruby.text)) {
+                        cache.measureRuby(ruby.text)
+                        if (++measured % COLUMN_BATCH == 0) yield()
+                    }
+                }
             }
             return cache
         }
@@ -441,6 +471,11 @@ internal class TextLayoutCache(
                             }
                         }
                         else -> Unit // ButtonColumn 等暂无绘制
+                    }
+                }
+                for (ruby in textLine.rubies) {
+                    if (!cache.rubyLayouts.containsKey(ruby.text)) {
+                        cache.measureRuby(ruby.text)
                     }
                 }
             }
@@ -665,6 +700,24 @@ private fun DrawScope.drawBasePageContent(
             it.chapterIndex == textPage.chapterIndex &&
                 textLine.chapterPosition < it.endExclusive &&
                 textLine.chapterPosition + textLine.charSize > it.start
+        }
+        if (textLine.rubies.isNotEmpty()) {
+            val rubyBottom = lineBase - layoutCache.contentBaseline -
+                textPage.contentPaintTextHeight * 0.05f
+            val rubyColor = if (isReadAloud || hasSearchResult || hasHighlightResult) {
+                style.accentColor
+            } else {
+                style.textColor
+            }
+            for (ruby in textLine.rubies) {
+                val layout = layoutCache.measureRuby(ruby.text)
+                val width = layout.size.width.toFloat()
+                val height = layout.size.height.toFloat()
+                val x = (ruby.start + ruby.end - width) / 2f
+                val y = rubyBottom - height
+                if (x >= size.width || y >= size.height) continue
+                drawText(layout, topLeft = Offset(x, y), color = rubyColor)
+            }
         }
         if (style.isEInk && (isReadAloud || hasSearchResult || hasHighlightResult)) {
             drawLineUnderline(

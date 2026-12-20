@@ -4,6 +4,10 @@ import io.legado.app.help.book.BookContent
 import io.legado.app.utils.EscapeUtils
 import io.legado.app.utils.scan.TagScan
 
+private const val RUBY_START = '\uFFF9'
+private const val RUBY_SEP = '\uFFFA'
+private const val RUBY_END = '\uFFFB'
+
 /**
  * 章节正文轻量解析器的共享实现。
  *
@@ -19,17 +23,24 @@ object ChapterContentParserShared {
         return bookContent.textList.map { content ->
             if (content.isEmpty()) return@map ParsedParagraph("", emptyList())
             if (content.indexOf('<') == -1) {
-                return@map ParsedParagraph(decodeHtml(content), emptyList())
+                if (content.indexOf(RUBY_START) == -1) {
+                    return@map ParsedParagraph(decodeHtml(content), emptyList())
+                }
+                val rubies = ArrayList<RubySpan>()
+                val textBuilder = StringBuilder(content.length)
+                appendTextChunk(content, 0, content.length, textBuilder, rubies)
+                return@map ParsedParagraph(textBuilder.toString(), emptyList(), rubies)
             }
 
             val images = mutableListOf<ImgData>()
+            val rubies = ArrayList<RubySpan>()
             val textBuilder = StringBuilder(content.length)
             var cursor = 0
             //发现规则与 [extractImages] 共用 TagScan.forEachTag：旧实现本函数另写一遍
             //indexOf('<')/indexOf('>') 发现循环，两端口径会分叉（引号内的 `>`、`<a<img ...>`）
             TagScan.forEachTag(content) { tagStart, tagEnd, name ->
                 if (tagStart > cursor) {
-                    textBuilder.append(content, cursor, tagStart)
+                    appendTextChunk(content, cursor, tagStart, textBuilder, rubies)
                 }
                 val tagContent = content.substring(tagStart + 1, tagEnd)
                 if (TagScan.isImgTag(name)) {
@@ -59,10 +70,10 @@ object ChapterContentParserShared {
             //最后一个标签之后的正文、以及回调不到的残缺标签 (无闭合 `>`) 都要原样保留:
             //forEachTag 正常扫完返回串长、遇残缺标签返回那个 `<`, 两种情况都从 cursor 补到串尾
             if (cursor < content.length) {
-                textBuilder.append(content, cursor, content.length)
+                appendTextChunk(content, cursor, content.length, textBuilder, rubies)
             }
 
-            ParsedParagraph(decodeHtml(textBuilder.toString()), images)
+            ParsedParagraph(textBuilder.toString(), images, rubies)
         }
     }
 
@@ -86,6 +97,52 @@ object ChapterContentParserShared {
             }
         }
         return images
+    }
+
+    private fun appendTextChunk(
+        content: String,
+        from: Int,
+        to: Int,
+        textBuilder: StringBuilder,
+        rubies: MutableList<RubySpan>,
+    ) {
+        var special = false
+        for (i in from until to) {
+            val c = content[i]
+            if (c == '&' || c == RUBY_START) {
+                special = true
+                break
+            }
+        }
+        if (!special) {
+            textBuilder.append(content, from, to)
+            return
+        }
+        val decoded = decodeHtml(content.substring(from, to))
+        if (decoded.indexOf(RUBY_START) == -1) {
+            textBuilder.append(decoded)
+            return
+        }
+        var cursor = 0
+        var search = 0
+        val n = decoded.length
+        while (search < n) {
+            val start = decoded.indexOf(RUBY_START, search)
+            if (start == -1) break
+            val sep = decoded.indexOf(RUBY_SEP, start + 1)
+            val end = if (sep == -1) -1 else decoded.indexOf(RUBY_END, sep + 1)
+            if (sep == -1 || end == -1) {
+                search = start + 1
+                continue
+            }
+            textBuilder.append(decoded, cursor, start)
+            val spanStart = textBuilder.length
+            textBuilder.append(decoded, start + 1, sep)
+            rubies.add(RubySpan(spanStart, textBuilder.length, decoded.substring(sep + 1, end)))
+            cursor = end + 1
+            search = cursor
+        }
+        textBuilder.append(decoded, cursor, n)
     }
 
     private fun decodeHtml(html: String): String {

@@ -72,7 +72,7 @@ object TextMeasurerProviders {
 
     private val tablesLock = SynchronizedObject()
 
-    /** 正文 + 标题 = 2 组参数，留 4 张够换一次字号 / 字体时新旧并存。 */
+    /** 正文、标题、注音共 3 张参数表，留 6 张够换一次字号 / 字体时两套新旧并存。 */
     private val tables = ArrayList<AdvanceTable>(TABLE_CACHE_SIZE)
 
     /** 宿主启动早期注册一次（任何章节排版之前）。 */
@@ -138,7 +138,7 @@ object TextMeasurerProviders {
 typealias TextMeasurerFactory =
         (textSizePx: Float, letterSpacingPx: Float, fontPath: String, weight: Int) -> TextMeasurer
 
-private const val TABLE_CACHE_SIZE = 4
+private const val TABLE_CACHE_SIZE = 6
 
 /** [AdvanceTable.fill] 结果：全命中 / 有未测码位 / 必须直调平台。 */
 private const val FILLED = 0

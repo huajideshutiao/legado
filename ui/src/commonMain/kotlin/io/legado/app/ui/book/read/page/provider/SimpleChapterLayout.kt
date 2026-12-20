@@ -25,6 +25,13 @@ import kotlin.coroutines.coroutineContext
 data class ParsedParagraph(
     val text: String,
     val images: List<ImgData> = emptyList(),
+    val rubies: List<RubySpan> = emptyList(),
+)
+
+data class RubySpan(
+    val start: Int,
+    val end: Int,
+    val annotation: String,
 )
 
 /**
@@ -83,6 +90,7 @@ class SimpleChapterLayout(
     val titleWeight: Int = 700,
     /** 段首标点悬挂（默认 false = 引号占正文首半字，与迁移前一致）。 */
     val hangFirstPunctuation: Boolean = false,
+    val rubyMeasurer: TextMeasurer = measurer,
 ) {
 
     /**
@@ -243,6 +251,7 @@ class SimpleChapterLayout(
             // 两端对齐各档余量上限的基准（clreq 6.2.2.4），与 Phase 1 挤压取同一个汉字宽
             cnCharWidth = ParagraphLayoutEngine.cnCharWidth(measurer),
             columnFactory = SimpleColumnFactory(),
+            rubyHeight = rubyMeasurer.descent - rubyMeasurer.ascent + rubyMeasurer.leading,
         )
 
         return PaginationEngine.paginate(
@@ -278,15 +287,41 @@ class SimpleChapterLayout(
                 if (lineEndIndex == -1) lineEndIndex = contentLength
 
                 val rawLine = contentText.substring(lineStartIndex, lineEndIndex)
+                val rawEnd = lineStartIndex + rawLine.length
                 val startsWithImage = srcReplaceChar.isNotEmpty() &&
                     rawLine.trimStart(' ', '　').startsWith(srcReplaceChar)
 
-                val line = when {
-                    startsWithImage && !isTextImageStyle -> rawLine.trimStart(' ', '　')
-                    rawLine.startsWith("　　") -> paragraphIndent + rawLine.substring(2)
-                    paragraphIndent.isNotEmpty() && rawLine.isNotEmpty() ->
-                        paragraphIndent + rawLine.trimStart(' ', '　')
-                    else -> rawLine
+                val line: String
+                val prefixLen: Int
+                val sourceBase: Int
+                when {
+                    startsWithImage && !isTextImageStyle -> {
+                        val trimmed = rawLine.trimStart(' ', '　')
+                        line = trimmed
+                        prefixLen = 0
+                        sourceBase = rawEnd - trimmed.length
+                    }
+                    rawLine.startsWith("　　") -> {
+                        line = paragraphIndent + rawLine.substring(2)
+                        prefixLen = paragraphIndent.length
+                        sourceBase = lineStartIndex + 2
+                    }
+                    paragraphIndent.isNotEmpty() && rawLine.isNotEmpty() -> {
+                        val trimmed = rawLine.trimStart(' ', '　')
+                        line = paragraphIndent + trimmed
+                        prefixLen = paragraphIndent.length
+                        sourceBase = rawEnd - trimmed.length
+                    }
+                    else -> {
+                        line = rawLine
+                        prefixLen = 0
+                        sourceBase = lineStartIndex
+                    }
+                }
+                val lineRubies: List<RubySpan> = if (parsedLine.rubies.isEmpty()) {
+                    emptyList()
+                } else {
+                    mapRubySpans(parsedLine.rubies, sourceBase, rawEnd, prefixLen)
                 }
 
                 paragraphSeq++
@@ -326,6 +361,8 @@ class SimpleChapterLayout(
                         srcReplaceChar = srcReplaceChar,
                         cache = if (lineImgs.isEmpty()) layoutCache else null,
                         fontKey = bodyFontKey,
+                        rubies = lineRubies,
+                        rubyMeasurer = rubyMeasurer,
                     )
                     result.add(metrics)
                 } else {
@@ -333,10 +370,11 @@ class SimpleChapterLayout(
                     val hasNonEmbeddedImage = srcReplaceChar.isNotEmpty() && line.contains(srcReplaceChar)
                     var isFirstSegment = true
                     val tmp = StringBuilder()
+                    var tmpSourceStart = 0
 
-                    lineWithReview.forEach { char ->
+                    lineWithReview.forEachIndexed { idx, char ->
                         if (srcReplaceChar.isNotEmpty() && char == srcReplaceChar[0]) {
-                            val img = imgList.removeFirstOrNull() ?: return@forEach
+                            val img = imgList.removeFirstOrNull() ?: return@forEachIndexed
                             if (img.style.equals("TEXT", true)) {
                                 embeddedImages.add(img)
                                 tmp.append(char)
@@ -358,6 +396,8 @@ class SimpleChapterLayout(
                                         srcReplaceChar = srcReplaceChar,
                                         cache = if (embeddedImages.isEmpty()) layoutCache else null,
                                         fontKey = bodyFontKey,
+                                        rubies = sliceRubySpans(lineRubies, tmpSourceStart, idx),
+                                        rubyMeasurer = rubyMeasurer,
                                     )
                                     result.add(metrics)
                                     tmp.clear()
@@ -392,6 +432,7 @@ class SimpleChapterLayout(
                                     paragraphNum = paragraphSeq,
                                 )
                                 result.add(imgMetrics)
+                                tmpSourceStart = idx + 1
                             }
                         } else {
                             tmp.append(char)
@@ -416,12 +457,42 @@ class SimpleChapterLayout(
                             srcReplaceChar = srcReplaceChar,
                             cache = if (embeddedImages.isEmpty()) layoutCache else null,
                             fontKey = bodyFontKey,
+                            rubies = sliceRubySpans(lineRubies, tmpSourceStart, lineWithReview.length),
+                            rubyMeasurer = rubyMeasurer,
                         )
                         result.add(metrics)
                     }
                 }
                 lineStartIndex = lineEndIndex + 1
             }
+        }
+        return result
+    }
+
+    private fun mapRubySpans(
+        spans: List<RubySpan>,
+        sourceBase: Int,
+        sourceEnd: Int,
+        prefixLen: Int,
+    ): List<RubySpan> {
+        val result = ArrayList<RubySpan>(spans.size)
+        for (span in spans) {
+            val s = maxOf(span.start, sourceBase)
+            val e = minOf(span.end, sourceEnd)
+            if (s < e) {
+                result.add(RubySpan(prefixLen + s - sourceBase, prefixLen + e - sourceBase, span.annotation))
+            }
+        }
+        return result
+    }
+
+    private fun sliceRubySpans(spans: List<RubySpan>, from: Int, to: Int): List<RubySpan> {
+        if (spans.isEmpty() || from >= to) return emptyList()
+        val result = ArrayList<RubySpan>(spans.size)
+        for (span in spans) {
+            val s = maxOf(span.start, from)
+            val e = minOf(span.end, to)
+            if (s < e) result.add(RubySpan(s - from, e - from, span.annotation))
         }
         return result
     }
