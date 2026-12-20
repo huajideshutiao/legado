@@ -288,6 +288,8 @@ dependencies {
     // 仪器化测试的 TvBox 端到端用例直接起本地 Web 服务器 (Web 实现在 core/data, 运行时经它们入包)
     androidTestImplementation(libs.nanohttpd.nanohttpd)
     androidTestImplementation(libs.nanohttpd.websocket)
+    // 基线 profile 采集: generateBaselineProfile 从 :benchmark 采集并写回 app/src/appRelease/generated/baselineProfiles/
+    baselineProfile(project(":benchmark"))
 
     implementation(libs.kotlin.stdlib)
     implementation(libs.bundles.coroutines)

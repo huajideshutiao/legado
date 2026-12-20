@@ -28,6 +28,7 @@ private const val PACKAGE_NAME = "shutiao.reader.release"
 // 底部导航 tab 图标 contentDescription
 private const val TAB_BOOKSHELF = "书架"
 private const val TAB_MY = "我的"
+private const val MAIN_TAB_WAIT_MS = 15_000L
 
 // 首启拦截链 (均只出现一次, 已初始化后不再出现)
 private const val PRIVACY_AGREE = "同意"
@@ -61,8 +62,9 @@ class BaselineProfileGenerator {
             startActivityAndWait()
             settleFirstRun()
             // 冷启动落点即书架 tab
-            device.wait(Until.hasObject(By.desc(TAB_BOOKSHELF)), 15_000)
-            device.findObject(By.desc(TAB_BOOKSHELF)).click()
+            checkNotNull(device.wait(Until.findObject(By.desc(TAB_BOOKSHELF)), MAIN_TAB_WAIT_MS)) {
+                "冷启动后未出现「书架」tab, 检查是否锁屏或启动崩溃"
+            }.click()
             device.waitForIdle()
             // 书架滚动 (列表/网格样式均渲染; 空书架滑动无害)
             repeat(2) {
@@ -85,11 +87,14 @@ class BaselineProfileGenerator {
             pressHome()
             startActivityAndWait()
             settleFirstRun()
-            device.wait(Until.hasObject(By.desc(TAB_MY)), 15_000)
-            device.findObject(By.desc(TAB_MY)).click()
-            // 「书源」分类在 MyConfigScreen 靠后, 滚动查找
+            checkNotNull(device.wait(Until.findObject(By.desc(TAB_MY)), MAIN_TAB_WAIT_MS)) {
+                "冷启动后未出现「我的」tab, 检查是否锁屏或启动崩溃"
+            }.click()
+            // 「书源管理」位置随布局变化, 可能需滚动
             scrollUntilFound("书源管理", maxSwipes = 6)
-            device.findObject(By.text("书源管理")).click()
+            checkNotNull(device.findObject(By.text("书源管理"))) {
+                "「我的」页未找到「书源管理」"
+            }.click()
             // 就绪信号 = 行内「编辑」按钮出现 (列表加载完);
             // 顶栏「更多菜单」随页面骨架立即出现, 不能作为列表就绪信号
             if (device.wait(Until.hasObject(By.desc(EDIT)), 15_000)) {
@@ -158,10 +163,11 @@ class BaselineProfileGenerator {
         }
     }
 
-    /** 滚动直到目标文字可见 (用于「我的」页定位书源分类)。 */
+    /** 滚动直到目标文字可见 (用于「我的」页定位书源分类)。
+     *  目标可能已在首屏: 先等页面渲染, 未出现才滑动, 避免过早滑动把目标滑出屏幕。 */
     private fun MacrobenchmarkScope.scrollUntilFound(text: String, maxSwipes: Int) {
         var swipes = 0
-        while (device.findObject(By.text(text)) == null && swipes < maxSwipes) {
+        while (!device.wait(Until.hasObject(By.text(text)), 3_000) && swipes < maxSwipes) {
             swipeScrollableUp()
             device.waitForIdle()
             swipes++
