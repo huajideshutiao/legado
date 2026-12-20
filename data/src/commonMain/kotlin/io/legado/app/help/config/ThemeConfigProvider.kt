@@ -17,7 +17,7 @@ import kotlin.concurrent.Volatile
  *
  * 对照 app 端 `io.legado.app.help.config.ThemeConfig.Config`:
  * - app 端 `ThemeConfig` 单例依赖大量 Android 专属资源 (Context / ThemeStore /
- *   AppCompatDelegate / AppConfig / SharedPreferences / File / Drawable / NinePatch /
+ *   AppConfig / SharedPreferences / File / Drawable / NinePatch /
  *   BookCover 等), 无法整体下沉 commonMain;
  * - 但其嵌套 `Config` data class 仅含 6 个简单字段 (themeName/isNightTheme/
  *   primaryColor/accentColor/backgroundColor/bottomBackground) + 1 个运行时标记

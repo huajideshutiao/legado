@@ -52,15 +52,9 @@ fun Context.getSecondaryTextColor(dark: Boolean): Int {
 @ColorInt
 fun Context.getSecondaryDisabledTextColor(dark: Boolean): Int {
     return if (dark) {
-        ContextCompat.getColor(
-            this,
-            androidx.appcompat.R.color.secondary_text_disabled_material_light
-        )
+        ContextCompat.getColor(this, R.color.md_disabled_text_light)
     } else {
-        ContextCompat.getColor(
-            this,
-            androidx.appcompat.R.color.secondary_text_disabled_material_dark
-        )
+        ContextCompat.getColor(this, R.color.md_disabled_text_dark)
     }
 }
 

@@ -5,9 +5,9 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import android.view.MotionEvent
+import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.compose.setContent
-import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -57,7 +57,7 @@ abstract class BaseComposeActivity(
     private val theme: Theme = Theme.Auto,
     private val toolBarTheme: Theme = Theme.Auto,
     private val imageBg: Boolean = true
-) : AppCompatActivity() {
+) : ComponentActivity() {
 
     /** 本宿主的文件选择会话: onCreate 内随宿主建立, 随宿主存亡; 动态入口只发起请求。 */
     val handleFileSession by lazy { HandleFileSession(this) }

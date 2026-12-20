@@ -46,7 +46,6 @@ atomicfu = "0.33.0"
 
 # ===== AndroidX / Google 官方库 =====
 core = "1.20.0"
-appcompat = "1.8.0"
 activity = "1.13.0"
 lifecycle = "2.11.1"
 media = "1.8.0"
@@ -188,7 +187,6 @@ skiko-awt = { module = "org.jetbrains.skiko:skiko-awt", version.ref = "skiko" }
 
 # ===== AndroidX / Google 官方库 =====
 core-ktx = { module = "androidx.core:core-ktx", version.ref = "core" }
-appcompat-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "appcompat" }
 vectordrawable-animated = { module = "androidx.vectordrawable:vectordrawable-animated", version = "1.1.0" }
 lifecycle-service = { module = "androidx.lifecycle:lifecycle-service", version.ref = "lifecycle" }
 media-media = { module = "androidx.media:media", version.ref = "media" }

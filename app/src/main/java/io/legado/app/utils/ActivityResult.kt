@@ -1,7 +1,7 @@
 package io.legado.app.utils
 
+import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContract
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityOptionsCompat
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.ensureActive
@@ -10,7 +10,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-fun <I, O> AppCompatActivity.registerForActivityResult(contract: ActivityResultContract<I, O>): ActivityResultLauncherAwait<I, O> {
+fun <I, O> ComponentActivity.registerForActivityResult(contract: ActivityResultContract<I, O>): ActivityResultLauncherAwait<I, O> {
     // 同一 launcher 串行: 新调用排队等旧调用真实回传; 排队时取消不启动系统调用,
     // 已启动后取消不提前解锁 (占用至真实回传), 旧结果只结束旧等待
     val mutex = Mutex()

@@ -4,9 +4,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.annotation.ColorInt
 import androidx.core.content.edit
-import androidx.core.graphics.toColorInt
 import io.legado.app.App
+import io.legado.app.R
 import io.legado.app.lib.theme.ThemeStore.saveTheme
+import io.legado.app.utils.getCompatColor
 
 /**
  * 主题存储，基于 SharedPreferences 的全局主题管理。
@@ -60,12 +61,6 @@ object ThemeStore {
     val navigationBarColor: Int
         get() = values().navigationBarColor
 
-    val textColorPrimary: Int
-        get() = values().textColorPrimary
-
-    val textColorSecondary: Int
-        get() = values().textColorSecondary
-
     // ===== 内部实现 =====
 
     /** 获取缓存的或从 SharedPreferences 加载的全部主题值 */
@@ -94,26 +89,13 @@ object ThemeStore {
             primaryColor = bgColor,
             accentColor = p.getInt(
                 ThemeStorePrefKeys.KEY_ACCENT_COLOR,
-                ThemeUtils.resolveColor(
-                    App.instance,
-                    androidx.appcompat.R.attr.colorAccent,
-                    // Arco: 极端兜底色对齐 arcoblue-6（colorAccent attr 解析失败时才触发）
-                    "#165DFF".toColorInt()
-                )
+                App.instance.getCompatColor(R.color.arco_primary)
             ),
             backgroundColor = bgColor,
             bottomBackground = bottomBgColor,
             statusBarColor = p.getInt(ThemeStorePrefKeys.KEY_STATUS_BAR_COLOR, bgColor),
             navigationBarColor = p.getInt(
                 ThemeStorePrefKeys.KEY_NAVIGATION_BAR_COLOR, bottomBgColor
-            ),
-            textColorPrimary = p.getInt(
-                ThemeStorePrefKeys.KEY_TEXT_COLOR_PRIMARY,
-                ThemeUtils.resolveColor(App.instance, android.R.attr.textColorPrimary)
-            ),
-            textColorSecondary = p.getInt(
-                ThemeStorePrefKeys.KEY_TEXT_COLOR_SECONDARY,
-                ThemeUtils.resolveColor(App.instance, android.R.attr.textColorSecondary)
             )
         )
     }
@@ -132,8 +114,6 @@ object ThemeStore {
         @param:ColorInt val backgroundColor: Int,
         @param:ColorInt val bottomBackground: Int,
         @param:ColorInt val statusBarColor: Int,
-        @param:ColorInt val navigationBarColor: Int,
-        @param:ColorInt val textColorPrimary: Int,
-        @param:ColorInt val textColorSecondary: Int
+        @param:ColorInt val navigationBarColor: Int
     )
 }

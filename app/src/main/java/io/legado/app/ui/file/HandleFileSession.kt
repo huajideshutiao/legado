@@ -4,9 +4,9 @@ import android.app.Dialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
@@ -39,7 +39,7 @@ import kotlinx.coroutines.sync.Mutex
  *   不凭保存状态生造消费资格。
  * - 不会释放一个当前调用未持有的锁。
  */
-class HandleFileSession(private val activity: AppCompatActivity) {
+class HandleFileSession(private val activity: ComponentActivity) {
 
     /** 请求纯状态的宿主权威: 与宿主同 ViewModelStore, 随宿主存亡。 */
     private val requestHost: HandleFileRequestHost =

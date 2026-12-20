@@ -2,7 +2,7 @@
 
 package io.legado.app.utils
 
-import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.ComponentActivity
 import androidx.lifecycle.LifecycleService
 
 /**
@@ -15,7 +15,7 @@ import androidx.lifecycle.LifecycleService
  * 避免与 shared 模块的 EventBusExtensionsKt.class 同名冲突导致符号遮蔽。
  */
 
-inline fun <reified EVENT : Any> AppCompatActivity.observeEvent(
+inline fun <reified EVENT : Any> ComponentActivity.observeEvent(
     vararg tags: String,
     noinline observer: (EVENT) -> Unit
 ) {
@@ -24,7 +24,7 @@ inline fun <reified EVENT : Any> AppCompatActivity.observeEvent(
     }
 }
 
-inline fun <reified EVENT : Any> AppCompatActivity.observeEventSticky(
+inline fun <reified EVENT : Any> ComponentActivity.observeEventSticky(
     vararg tags: String,
     noinline observer: (EVENT) -> Unit
 ) {

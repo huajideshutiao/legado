@@ -1,14 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="arco_bg_page">#FFF8F8F8</color>
-    <!-- Arco Design 风格：主色统一为 arcoblue-6，accent 与 primary 一致 -->
-    <color name="primary">@color/arco_primary</color>
-    <color name="primaryDark">@color/arco_primary_active</color>
-    <color name="accent">@color/arco_primary</color>
 
     <color name="transparent">#00000000</color>
-
-    <color name="menu_color_default">#383838</color>
 
     <!--statusBarBackground-->
 
@@ -23,12 +17,16 @@
     <!--DARK-->
 
     <!-- ==================== Arco Design Light 色板 ==================== -->
-    <!-- 主色 arcoblue 系列 -->
-    <color name="arco_primary">#FF165DFF</color>
+    <!-- 主色 arcoblue 系列: _light/_dark 为固定日/夜值, 供 AppTheme.Light/Dark 主题引用; 不带后缀的同名随系统 night 切换 -->
+    <color name="arco_primary_light">#FF165DFF</color>
+    <color name="arco_primary_dark">#FF3C7EFF</color>
+    <color name="arco_primary">@color/arco_primary_light</color>
     <color name="arco_primary_active">#FF0E42D2</color>
     <!-- 填充色 fill-1/2/3（去掉 Arco 原本的冷偏，保证用户任意 accentColor 不打架） -->
     <color name="arco_fill_1">#FFF8F8F8</color>
-    <color name="arco_fill_2">#FFF3F3F3</color>
+    <color name="arco_fill_2_light">#FFF3F3F3</color>
+    <color name="arco_fill_2_dark">#FF232323</color>
+    <color name="arco_fill_2">@color/arco_fill_2_light</color>
     <!-- 边框 -->
     <!-- 页面/卡片背景 -->
     <!-- ThemeConfig 默认色引用（light） -->
@@ -36,6 +34,7 @@
     <color name="arco_default_bg">@color/arco_bg_page</color>
     <color name="arco_default_bbg">@color/arco_fill_2</color>
 
-    <!-- ActionMode 浮动菜单背景色（默认使用 Arco fill-2，动态主题会覆盖） -->
-    <color name="bottomBackground">@color/arco_fill_2</color>
+    <!-- 系统文本选择浮窗文字色: 固定日/夜值, 由 AppTheme.Light/Dark 主题引用 -->
+    <color name="menu_text_light">#383838</color>
+    <color name="menu_text_dark">#FFB7B7B7</color>
 </resources>

@@ -3,6 +3,7 @@ package io.legado.app.ui.file
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -23,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.base.ComposeDialog
 import io.legado.app.help.coroutine.Coroutine
@@ -45,7 +45,7 @@ import io.legado.app.utils.toastOnUi
 import java.io.File
 
 class FilePickerDialog private constructor(
-    activity: AppCompatActivity,
+    activity: ComponentActivity,
     private val callback: CallBack,
     private val mode: Int,
     private val title: String?,
@@ -54,7 +54,7 @@ class FilePickerDialog private constructor(
 
     companion object {
         fun show(
-            activity: AppCompatActivity,
+            activity: ComponentActivity,
             mode: Int = FILE,
             title: String? = null,
             initPath: String? = null,

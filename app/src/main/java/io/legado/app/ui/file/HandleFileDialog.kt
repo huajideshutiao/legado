@@ -4,7 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.webkit.MimeTypeMap
-import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.core.net.toUri
 import io.legado.app.App
@@ -29,7 +29,7 @@ import java.io.File
  * 随请求收口与宿主销毁关闭; 弹窗内发起的手工输入子弹窗与权限请求同随请求收口。
  */
 internal class HandleFileDialog(
-    private val activity: AppCompatActivity,
+    private val activity: ComponentActivity,
     private val request: HandleFileSession.Request,
 ) : ComposeDialog(activity, applyFilletBackground = false),
     FilePickerDialog.CallBack {

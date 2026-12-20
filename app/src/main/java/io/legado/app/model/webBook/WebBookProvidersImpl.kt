@@ -473,7 +473,7 @@ object WebBookProvidersImpl :
         ThemeConfig.applyDayNight(App.instance)
     }
 
-    /** 包装无参 ThemeConfig.applyDayNight (initNightMode + applyTheme + postEvent, 不写 themeMode) */
+    /** 包装无参 ThemeConfig.applyDayNight (applyTheme + postEvent, 不写 themeMode) */
     override fun applyThemeMode() {
         ThemeConfig.applyDayNight(App.instance)
     }

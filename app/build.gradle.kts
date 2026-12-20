@@ -117,6 +117,8 @@ android {
     }
     androidResources {
         localeFilters += listOf("en", "zh", "zh-rHK", "zh-rTW")
+        // 位图每个资源只留最接近 xxhdpi 的一份密度副本, nodpi 与 mipmap 不受影响
+        additionalParameters += listOf("--preferred-density", "xxhdpi")
     }
     buildTypes {
         release {
@@ -219,7 +221,7 @@ android {
             "OldTargetApi",
             // AGP 8.13.2 是刻意保持 (AGP 9 破坏性变更, 见 build-logic 注释), 暂不升级
             "AndroidGradlePluginVersion",
-            // media3/appcompat 私有资源: 依赖版本固定, 资源稳定存在, 保留引用
+            // media3 私有资源: 依赖版本固定, 资源稳定存在, 保留引用
             "PrivateResource",
         )
     }
@@ -295,7 +297,6 @@ dependencies {
     implementation(libs.androidx.profileinstaller)
 
     implementation(libs.core.ktx)
-    implementation(libs.appcompat.appcompat)
 
     implementation(libs.runtime)
     implementation(libs.foundation)

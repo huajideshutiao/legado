@@ -154,18 +154,6 @@
 -dontwarn com.google.re2j.**
 
 ############################
-# AndroidX appcompat 私有 API（ChangeBookSourceDialog / MenuExtensions 反射使用）
-############################
--keepclassmembers class androidx.appcompat.widget.Toolbar {
-    *** mNavButtonView;
-}
--keepnames class androidx.appcompat.view.menu.SubMenuBuilder
--keep class androidx.appcompat.view.menu.MenuBuilder {
-    *** setOptionalIconsVisible(...);
-    *** getNonActionItems();
-}
-
-############################
 # AndroidX documentfile：FileDocExtensions 通过 Class.forName 反射构造
 ############################
 -keep class androidx.documentfile.provider.TreeDocumentFile {

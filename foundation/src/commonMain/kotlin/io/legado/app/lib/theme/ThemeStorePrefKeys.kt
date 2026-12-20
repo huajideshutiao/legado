@@ -24,9 +24,6 @@ object ThemeStorePrefKeys {
     const val KEY_STATUS_BAR_COLOR = "status_bar_color"
     const val KEY_NAVIGATION_BAR_COLOR = "navigation_bar_color"
 
-    const val KEY_TEXT_COLOR_PRIMARY = "text_color_primary"
-    const val KEY_TEXT_COLOR_SECONDARY = "text_color_secondary"
-
     const val KEY_BACKGROUND_COLOR = "backgroundColor"
     const val KEY_BOTTOM_BACKGROUND = "bottomBackground"
 }

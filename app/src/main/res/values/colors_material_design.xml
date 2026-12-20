@@ -17,4 +17,8 @@
     <!-- Grey -->
     <color name="md_grey_50">#FAFAFA</color>
 
+    <!-- 禁用文字色，沿用原 appcompat 的 secondary_text_disabled_material_* 取值 -->
+    <color name="md_disabled_text_light">#24000000</color>
+    <color name="md_disabled_text_dark">#36FFFFFF</color>
+
 </resources>
