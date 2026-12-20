@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Checkbox
 import androidx.compose.material.CheckboxDefaults
@@ -51,7 +52,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -420,7 +420,7 @@ fun AppUnderlineTextField(
     placeholder: String? = null,
     readOnly: Boolean = false,
     singleLine: Boolean = false,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
+    visualTransformation: OutputTransformation? = null,
     trailingIcon: @Composable (() -> Unit)? = null,
 ) {
     AppTextField(

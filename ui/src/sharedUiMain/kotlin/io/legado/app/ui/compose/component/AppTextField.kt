@@ -92,7 +92,7 @@ fun AppTextField(
     singleLine: Boolean = false,
     maxLines: Int = Int.MAX_VALUE,
     minLines: Int = 1,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
+    visualTransformation: OutputTransformation? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     textStyle: TextStyle = LocalTextStyle.current.copy(fontSize = 16.sp),
@@ -142,7 +142,7 @@ fun AppTextField(
     singleLine: Boolean = false,
     maxLines: Int = Int.MAX_VALUE,
     minLines: Int = 1,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
+    visualTransformation: OutputTransformation? = null,
     inputTransformation: InputTransformation? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
@@ -194,7 +194,7 @@ fun AppTextField(
     singleLine: Boolean = false,
     maxLines: Int = Int.MAX_VALUE,
     minLines: Int = 1,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
+    visualTransformation: OutputTransformation? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     textStyle: TextStyle = LocalTextStyle.current.copy(fontSize = 16.sp),
@@ -245,7 +245,7 @@ private fun AppTextFieldVisual(
     singleLine: Boolean,
     maxLines: Int,
     minLines: Int,
-    visualTransformation: VisualTransformation,
+    visualTransformation: OutputTransformation?,
     inputTransformation: InputTransformation?,
     keyboardOptions: KeyboardOptions,
     keyboardActions: KeyboardActions,
@@ -279,17 +279,6 @@ private fun AppTextFieldVisual(
             fontSize = effectiveFontSize,
             lineHeight = effectiveFontSize * 1.5f,
         )
-        // 呈现变换实例稳定 (remember): BasicTextField 内部按 (state, codepointTransformation,
-        // outputTransformation) remember TransformedTextFieldState, 实例一变就重建 TextLayoutState
-        // 缓存 → 全文重变换+重布局。内联新建实例会让每次重组都全量重算 (无变换字段也中招);
-        // VisualTransformation.None (单例) 时传 null, 字段走无变换路径。
-        val outputTransformation = remember(visualTransformation) {
-            if (visualTransformation === VisualTransformation.None) {
-                null
-            } else {
-                visualTransformation.asOutputTransformation()
-            }
-        }
         BasicTextField(
             state = state,
             modifier = Modifier
@@ -319,7 +308,7 @@ private fun AppTextFieldVisual(
             } else {
                 TextFieldLineLimits.MultiLine(minLines, maxLines)
             },
-            outputTransformation = outputTransformation,
+            outputTransformation = visualTransformation,
             interactionSource = interactionSource,
             cursorBrush = SolidColor(colors.cursorColor(isError).value),
             decorator = TextFieldDecorator { innerTextField ->
@@ -327,7 +316,6 @@ private fun AppTextFieldVisual(
                     text = decorationText,
                     innerTextField = innerTextField,
                     enabled = enabled,
-                    visualTransformation = visualTransformation,
                     interactionSource = interactionSource,
                     isError = isError,
                     label = label,
@@ -426,7 +414,6 @@ internal fun AppDecorationBox(
     text: String,
     innerTextField: @Composable () -> Unit,
     enabled: Boolean,
-    visualTransformation: VisualTransformation,
     interactionSource: InteractionSource,
     isError: Boolean,
     label: String?,
@@ -451,7 +438,7 @@ internal fun AppDecorationBox(
         )
     },
 ) {
-    TextFieldDefaults.TextFieldDecorationBox(
+    @Suppress("DEPRECATION") TextFieldDefaults.TextFieldDecorationBox(
         value = text,
         innerTextField = innerTextField,
         enabled = enabled,
@@ -461,7 +448,7 @@ internal fun AppDecorationBox(
         // 落点相差 6dp。固定顶距分支让所有字段的静止 label 恒在 16dp (距指示线 10dp)、正文底恒
         // 在字段底留白处 (距指示线 4dp), 与原版下划线形态及项目 CodeTextField 几何一致。
         singleLine = false,
-        visualTransformation = visualTransformation,
+        visualTransformation = VisualTransformation.None,
         interactionSource = interactionSource,
         isError = isError,
         label = label?.let { { Text(it) } },
@@ -553,40 +540,32 @@ internal fun KeyboardActions.toKeyboardActionHandler(imeAction: ImeAction): Keyb
     }
 }
 
-/**
- * 旧 [VisualTransformation] → 新版 [OutputTransformation] 适配。
- *
- * 项目内使用场景均为等长变换 (PasswordVisualTransformation 掩码 1:1), 直接整体替换缓冲区文本,
- * 选区/光标位置不变, 无需偏移映射。非等长变换 (增删字符) 不适用, 需另行实现 offsetMapping。
- */
-internal fun VisualTransformation.asOutputTransformation(): OutputTransformation {
-    val visualTransformation = this
-    return OutputTransformation {
-        val original = asCharSequence().toString()
-        val transformedText = visualTransformation.filter(AnnotatedString(original)).text
-        if (transformedText.text != original) {
-            replace(0, length, transformedText)
+internal val PasswordOutputTransformation = OutputTransformation {
+    val original = asCharSequence().toString()
+    for (index in original.indices.reversed()) {
+        if (original[index] != '\u2022') {
+            replace(index, index + 1, "\u2022")
         }
     }
 }
 
 /**
- * 旧 [VisualTransformation] (纯样式着色, 文本不变) → 新版 [OutputTransformation] 适配。
+ * 旧视觉变换 (纯样式着色, 文本不变) → 新版 [OutputTransformation] 适配。
  *
  * 缓冲区是字符存储, replace 注入 AnnotatedString 会丢弃 span 样式; 正确做法是把
  * 变换产出的 SpanStyle 区间逐段 [TextFieldBuffer.addStyle] 到呈现缓冲区
  * (布局层合并 outputAnnotations 渲染)。语法高亮/查找高亮等"只上色不改字"场景用这个;
- * 文本本身变化的变换 (密码掩码) 用 [asOutputTransformation]。
+ * 文本本身变化的密码掩码由 [PasswordOutputTransformation] 处理。
  *
  * 变换本体在转换时现读 ([transformation] 通常是 rememberUpdatedState 的读取器):
  * 着色结果变化只让字段内部的呈现文本失效重算, OutputTransformation 实例保持不变 ——
  * 换实例会让 BasicTextField 重建 TransformedTextFieldState/TextLayoutState, 布局缓存清零。
  */
 internal fun asHighlightOutputTransformation(
-    transformation: () -> VisualTransformation,
+    transformation: () -> (AnnotatedString) -> AnnotatedString,
 ): OutputTransformation =
     OutputTransformation {
-        val annotated = transformation().filter(AnnotatedString(asCharSequence().toString())).text
+        val annotated = transformation()(AnnotatedString(asCharSequence().toString()))
         annotated.spanStyles.forEach { span ->
             addStyle(span.item, span.start.coerceIn(0, length), span.end.coerceIn(0, length))
         }

@@ -35,12 +35,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import io.legado.app.constant.AppLog
 import io.legado.app.ui.compose.component.AlertButton
 import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.component.AppTextField
+import io.legado.app.ui.compose.component.PasswordOutputTransformation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
@@ -113,7 +112,7 @@ private fun DesktopMangaPrefTextEditorSession(
             onDispose { w.release() }
         }
         val scope = rememberCoroutineScope()
-        val maskedTransformation = remember { PasswordVisualTransformation() }
+        val maskedTransformation = PasswordOutputTransformation
         val okText = stringResource(Res.string.ok)
         val cancelText = stringResource(Res.string.cancel)
         AppAlertDialog(
@@ -153,7 +152,7 @@ private fun DesktopMangaPrefTextEditorSession(
                 ) {
                     maskedTransformation
                 } else {
-                    VisualTransformation.None
+                    null
                 },
                 inputTransformation = w.editText.inputTransformation,
                 modifier = Modifier.fillMaxWidth(),

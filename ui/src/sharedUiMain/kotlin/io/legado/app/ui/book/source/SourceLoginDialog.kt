@@ -25,7 +25,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
@@ -52,6 +51,7 @@ import io.legado.app.ui.compose.component.AppFilletTextButton
 import io.legado.app.ui.compose.component.AppSingleChoiceMenu
 import io.legado.app.ui.compose.component.AppSwitchRow
 import io.legado.app.ui.compose.component.AppUnderlineTextField
+import io.legado.app.ui.compose.component.PasswordOutputTransformation
 import io.legado.app.ui.compose.component.GridPackLayout
 import io.legado.app.ui.compose.component.toGridPackSpec
 import io.legado.app.ui.compose.theme.AppTheme
@@ -453,7 +453,7 @@ private fun LoginRow(
             value = loginData[rowUi.name] ?: "",
             onValueChange = { loginData[rowUi.name] = it },
             label = rowUi.name,
-            visualTransformation = PasswordVisualTransformation(),
+            visualTransformation = PasswordOutputTransformation,
             singleLine = true,
             modifier = modifier
         )

@@ -82,9 +82,6 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.input.OffsetMapping
-import androidx.compose.ui.text.input.TransformedText
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
@@ -152,7 +149,7 @@ internal data class SearchInput(
 
 /**
  * 查找高亮状态 (屏幕级共享): 匹配区间由宿主屏幕的查找目标 (find/update) 与文本刷新
- * 绑定 ([CodeEditorSearchHighlightBinding]) 写入, [CodeTextField] 的 VisualTransformation
+ * 绑定 ([CodeEditorSearchHighlightBinding]) 写入, [CodeTextField] 的输出变换
  * 消费并叠加渲染 (对齐原版 CodeView 的 searchHighlightColor 全量黄底): 当前命中改用
  * 长按选择的半透明 accent 底强调。
  * 属性全 State 委托, 标 @Stable: 宿主重组时含本对象的调用点可跳过。
@@ -953,7 +950,6 @@ fun CodeTextField(
                         innerTextField = fieldContent,
                         enabled = enabled,
                         // 装饰盒仅用于测量/占位, 着色已在 BasicTextField 内生效
-                        visualTransformation = VisualTransformation.None,
                         interactionSource = interactionSource,
                         isError = isError,
                         label = label,
@@ -1377,9 +1373,7 @@ fun CodeTextField(
 }
 
 /**
- * 语法着色 [VisualTransformation] + 查找高亮叠加。
- *
- * VisualTransformation.filter 是同步 API, 无法 await 后台结果, 因此着色统一走
+ * 着色函数同步执行，无法 await 后台结果，因此着色统一走
  * "先旧后新" (对齐原版 postDelayed(highlightRunnable, 150) 的延迟高亮):
  * 文本变化后先返回按变更偏移近似平移的旧 span (取自全文基线, 覆盖本次显示范围),
  * 后台重算由字段组合的 LaunchedEffect 经缓存 recompute 驱动 (防抖/取消/串行由协程
@@ -1392,8 +1386,8 @@ private fun rememberCodeHighlightTransformation(
     search: CodeSearchHighlightState?,
     renderRange: IntRange,
     layoutReady: Boolean,
-): VisualTransformation {
-    if (cache == null && search == null) return VisualTransformation.None
+): (AnnotatedString) -> AnnotatedString {
+    if (cache == null && search == null) return { it }
     val version = cache?.version ?: 0
     val searchVersion = search?.version
     // 当前命中的强调底色对齐长按选择 (同一半透明 accent): 底色压在语法着色上,
@@ -1405,7 +1399,7 @@ private fun rememberCodeHighlightTransformation(
         var overlayText: String? = null
         var overlaySearchVersion: Int = -1
         var overlayResult: AnnotatedString? = null
-        VisualTransformation { text ->
+        { text ->
             val base = cache?.highlight(text.text, renderRange, layoutReady) ?: text
             val searchOverlay =
                 search?.takeIf { it.keyword.isNotEmpty() && it.ranges.isNotEmpty() }
@@ -1440,7 +1434,7 @@ private fun rememberCodeHighlightTransformation(
                     overlayResult = it
                 }
             }
-            TransformedText(result, OffsetMapping.Identity)
+            result
         }
     }
 }
@@ -1477,7 +1471,7 @@ internal class CodeHighlightCache internal constructor(
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
 
-    /** 着色结果落盘后自增, 供 Compose 侧重建 VisualTransformation 触发重绘 */
+    /** 着色结果落盘后自增, 供 Compose 侧触发重绘 */
     var version by mutableIntStateOf(0)
         private set
 

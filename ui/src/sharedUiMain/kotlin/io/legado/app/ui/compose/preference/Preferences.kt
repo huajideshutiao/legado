@@ -48,8 +48,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,6 +58,7 @@ import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.component.AppSwitch
 import io.legado.app.ui.compose.component.listItemFocus
 import io.legado.app.ui.compose.component.AppUnderlineTextField
+import io.legado.app.ui.compose.component.PasswordOutputTransformation
 import io.legado.app.ui.compose.platform.rememberColor
 import io.legado.app.ui.compose.platform.rememberNavigationBarPaddingValues
 import io.legado.app.ui.compose.theme.AppTheme
@@ -290,9 +289,9 @@ fun PreferenceScope.editTextPreference(
                 onValueChange = { text = it },
                 singleLine = true,
                 visualTransformation = if (isPassword) {
-                    PasswordVisualTransformation()
+                    PasswordOutputTransformation
                 } else {
-                    VisualTransformation.None
+                    null
                 },
                 modifier = Modifier.fillMaxWidth(),
             )

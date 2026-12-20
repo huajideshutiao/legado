@@ -40,8 +40,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.help.compat.CatVodDialogOptions
@@ -54,6 +52,7 @@ import io.legado.app.ui.compose.component.AppDialogSizes
 import io.legado.app.ui.compose.component.AppDropdownField
 import io.legado.app.ui.compose.component.AppTextButton
 import io.legado.app.ui.compose.component.AppTextField
+import io.legado.app.ui.compose.component.PasswordOutputTransformation
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import kotlinx.coroutines.CancellationException
@@ -333,7 +332,7 @@ private fun CatVodDialogInput(
                         else -> KeyboardType.Text
                     },
                 ),
-                visualTransformation = if (input.type == "password") PasswordVisualTransformation() else VisualTransformation.None,
+                visualTransformation = if (input.type == "password") PasswordOutputTransformation else null,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
