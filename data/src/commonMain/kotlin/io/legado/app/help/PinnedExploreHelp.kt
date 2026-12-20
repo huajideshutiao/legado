@@ -8,6 +8,8 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.toJson
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 
 /**
  * 发现页置顶条目管理。
@@ -20,36 +22,44 @@ object PinnedExploreHelp {
     const val FILE_NAME = "exploreFavorites.json"
 
     private var pinnedExplores: List<PinnedExplore>? = null
+    private val lock = SynchronizedObject()
 
-    fun getPinnedExplores(): List<PinnedExplore> {
-        if (pinnedExplores == null) {
-            pinnedExplores = GSON.fromJsonArray<PinnedExplore>(FilesJsonStore.readText(FILE_NAME))
-                .getOrNull() ?: emptyList()
-        }
-        return pinnedExplores!!
+    private fun loadLocked(): List<PinnedExplore> {
+        pinnedExplores?.let { return it }
+        val loaded = GSON.fromJsonArray<PinnedExplore>(FilesJsonStore.readText(FILE_NAME))
+            .getOrNull() ?: emptyList()
+        pinnedExplores = loaded
+        return loaded
     }
 
+    fun getPinnedExplores(): List<PinnedExplore> = synchronized(lock) { loadLocked() }
+
     fun addPinnedExplore(pinned: PinnedExplore) {
-        val favorites = getPinnedExplores().toMutableList()
-        favorites.add(pinned)
-        pinnedExplores = favorites
-        FilesJsonStore.writeText(FILE_NAME, GSON.toJson(favorites))
+        synchronized(lock) {
+            val favorites = loadLocked().toMutableList()
+            favorites.add(pinned)
+            pinnedExplores = favorites
+            FilesJsonStore.writeText(FILE_NAME, GSON.toJson(favorites))
+        }
         postEvent(EventBus.UP_EXPLORE_PINNED, "add")
     }
 
     fun removePinnedExplore(pinned: PinnedExplore) {
-        val favorites = getPinnedExplores().toMutableList()
-        val index = favorites.indexOf(pinned)
-        if (index != -1) {
-            favorites.removeAt(index)
+        val index = synchronized(lock) {
+            val favorites = loadLocked().toMutableList()
+            val idx = favorites.indexOf(pinned)
+            if (idx == -1) return@synchronized -1
+            favorites.removeAt(idx)
             pinnedExplores = favorites
             FilesJsonStore.writeText(FILE_NAME, GSON.toJson(favorites))
-            postEvent(EventBus.UP_EXPLORE_PINNED, "remove:$index")
+            idx
         }
+        if (index != -1) postEvent(EventBus.UP_EXPLORE_PINNED, "remove:$index")
     }
 
-    /** 恢复备份写回文件后清内存缓存 (见 RestoreShared) */
+    /** 恢复备份写回文件后清内存缓存, 通知发现页重取快照 (见 RestoreShared) */
     fun invalidate() {
-        pinnedExplores = null
+        synchronized(lock) { pinnedExplores = null }
+        postEvent(EventBus.UP_EXPLORE_PINNED, "invalidate")
     }
 }

@@ -1,14 +1,17 @@
 package io.legado.desktop.help.storage
 
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.EventBus
 import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.config.LocalConfigKeys
 import io.legado.app.help.config.PreferenceProviders
+import io.legado.app.help.extension.MangaExtensionManager
 import io.legado.app.help.storage.BackupRestoreHook
 import io.legado.app.help.storage.BackupRestoreHooks
 import io.legado.app.help.toast.Toasters
 import io.legado.app.ui.compose.platform.syncGetString
 import io.legado.app.utils.ignoreError
+import io.legado.app.utils.postEvent
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -28,9 +31,11 @@ object DesktopBackupRestoreHook : BackupRestoreHook {
         markLastBackup()
     }
 
-    /** 恢复完成提示 (app 端还会切启动图标 + applyDayNight, 桌面端无对应能力)。 */
+    /** 恢复完成: 重载扩展内存态 (对齐 app 端) + 提示 (app 端还会切图标 + applyDayNight, 桌面无对应能力)。 */
     override suspend fun onRestoreFinished() {
+        MangaExtensionManager.onRestoreFinished()
         ignoreError { Toasters.get().toast(syncGetString("restore_success")) }
+        postEvent(EventBus.RECREATE, "")
     }
 
     /** 备份收尾: 上传阅读背景图 (逻辑已下沉 [AppWebDavShared.upBgs], 桌面端直接复用)。 */

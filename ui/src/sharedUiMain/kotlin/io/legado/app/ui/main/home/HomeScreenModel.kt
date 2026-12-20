@@ -75,18 +75,49 @@ class HomeScreenModel : ScreenModel, HomeUiActions {
     init {
         observeViewModelShared()
         observeHomeEvents()
+        observeHomeTabsInvalidated()
         viewModelShared.initTabs()
+    }
+
+    /** 恢复/迁移写回 homeTabs.json 后缓存失效, 配置变化时重置会话并重推 tabsFlow */
+    private fun observeHomeTabsInvalidated() {
+        scope.launch {
+            FlowBus.with(EventBus.UP_HOME_TABS).collect {
+                viewModelShared.resetTabs()
+            }
+        }
     }
 
     // ─── StateFlow → HomeUiState 投影 (对照 HomeTabState 的 6 个 Observer) ─────────
 
-    /** tabsFlow: 刷新 tabs + 预填 tabSections (对照 HomeTabState.onTabs) */
+    /** tabsFlow: 刷新 tabs + 预填 tabSections, 同时剪除已移除 tab/section 的旧投影 */
     private fun observeTabs() = scope.launch {
         viewModelShared.tabsFlow.collect { tabs ->
             if (tabs != null) {
                 val newTabSections =
                     tabs.associate { it.title to HomeTabHelpShared.getSections(it.title) }
-                _state.update { it.copy(tabs = tabs, tabSections = newTabSections) }
+                val liveTabs = tabs.mapNotNullTo(HashSet()) { tab ->
+                    tab.title.takeIf { viewModelShared.hasTabState(it) }
+                }
+                val validKeys = HashSet<String>()
+                newTabSections.forEach { (title, sections) ->
+                    if (title in liveTabs) {
+                        sections.forEach { validKeys.add(homeSectionKey(title, it.id)) }
+                    }
+                }
+                _state.update {
+                    it.copy(
+                        tabs = tabs,
+                        currentPage = it.currentPage.coerceIn(0, tabs.lastIndex.coerceAtLeast(0)),
+                        tabSections = newTabSections,
+                        sectionBooks = it.sectionBooks.filterKeys { k -> k in validKeys },
+                        sectionLoading = it.sectionLoading.filterKeys { k -> k in validKeys },
+                        sectionError = it.sectionError.filterKeys { k -> k in validKeys },
+                        sectionInvalidated = it.sectionInvalidated.filterKeys { k -> k in validKeys },
+                        sectionOptions = it.sectionOptions.filterKeys { k -> k in validKeys },
+                        infiniteHasMore = it.infiniteHasMore.filterKeys { k -> k in liveTabs },
+                    )
+                }
             }
         }
     }

@@ -22,6 +22,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -148,7 +150,7 @@ class HomeViewModelShared(
         tabStates[tabTitle]
     }
 
-    private fun hasTabState(tabTitle: String): Boolean = synchronized(registryLock) {
+    fun hasTabState(tabTitle: String): Boolean = synchronized(registryLock) {
         tabStates.containsKey(tabTitle)
     }
 
@@ -196,9 +198,77 @@ class HomeViewModelShared(
 
     // ─── 加载入口 ────────────────────────────────────────────────────────
 
+    private var loadTabsJob: Job? = null
+
+    /** 调用方须持有 [registryLock]。 */
+    private fun startLoadTabsLocked() {
+        val job = scope.launch(IoDispatcher, start = CoroutineStart.LAZY) {
+            val tabs = HomeTabHelpShared.getTabs()
+            val context = currentCoroutineContext()
+            context.ensureActive()
+            val currentJob = context[Job]
+            synchronized(registryLock) {
+                if (loadTabsJob === currentJob) {
+                    _tabsFlow.value = tabs
+                }
+            }
+        }
+        loadTabsJob = job
+        job.start()
+    }
+
     fun initTabs() {
-        scope.launch(IoDispatcher) {
-            _tabsFlow.value = HomeTabHelpShared.getTabs()
+        synchronized(registryLock) {
+            loadTabsJob?.cancel()
+            startLoadTabsLocked()
+        }
+    }
+
+    /**
+     * 主页分组恢复/写回后重读配置: 仅当分组/展示项实际变化时才取消在飞请求并清空 [tabStates],
+     * 由新的 [tabsFlow] 发射驱动可见页重新加载; 配置未变化时保留当前状态不清空界面。
+     */
+    fun resetTabs() {
+        synchronized(registryLock) {
+            loadTabsJob?.cancel()
+            val job = scope.launch(IoDispatcher, start = CoroutineStart.LAZY) {
+                val tabs = HomeTabHelpShared.getTabs()
+                val context = currentCoroutineContext()
+                context.ensureActive()
+                val currentJob = context[Job]
+                synchronized(registryLock) {
+                    if (loadTabsJob !== currentJob) return@synchronized
+                    if (_tabsFlow.value == tabs) return@synchronized
+                    val states = tabStates.values.toList()
+                    tabStates.clear()
+                    states.forEach { state ->
+                        synchronized(state.stateLock) {
+                            state.initialized = false
+                            state.sectionJobs.values.forEach { it.cancel() }
+                            state.sectionJobs.clear()
+                            state.sectionGenerations.keys.toList().forEach { key ->
+                                state.sectionGenerations[key] = (state.sectionGenerations[key] ?: 0) + 1
+                            }
+                            state.infiniteJob?.cancel()
+                            state.infiniteJob = null
+                            state.infiniteGeneration++
+                            state.infinitePaused = true
+                            state.infiniteLoading = false
+                            state.loadingSet.clear()
+                            state.sectionBooksMap.clear()
+                            state.sectionOptionsMap.clear()
+                            state.sectionInvalidated.clear()
+                            state.infiniteBookMap.clear()
+                            state.infinitePager.reset()
+                            state.infiniteSection = null
+                            state.sectionConfigs.clear()
+                        }
+                    }
+                    _tabsFlow.value = tabs
+                }
+            }
+            loadTabsJob = job
+            job.start()
         }
     }
 
@@ -760,8 +830,9 @@ class HomeViewModelShared(
                 }
             }
         }
-        scope.launch(IoDispatcher) {
-            _tabsFlow.value = HomeTabHelpShared.getTabs()
+        synchronized(registryLock) {
+            loadTabsJob?.cancel()
+            startLoadTabsLocked()
         }
     }
 }

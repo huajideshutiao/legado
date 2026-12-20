@@ -153,7 +153,8 @@ object RestoreShared {
                 backups.forEach { b ->
                     if (b.bookName.isEmpty()) return@forEach
                     if (b.startSec > 0 && b.endSec > b.startSec) {
-                        rawRecords.add(ReadRecord(b.bookName, b.day, b.startSec, b.endSec))
+                        val day = if (b.day != 0) b.day else ReadRecord.dayKey(b.startSec)
+                        rawRecords.add(ReadRecord(b.bookName, day, b.startSec, b.endSec))
                     } else if (b.readTime > 0) {
                         val endSec0 = if (b.lastRead > 0) b.lastRead / 1000 else nowSec
                         val day0 = if (b.day != 0) b.day else ReadRecord.dayKey(endSec0)

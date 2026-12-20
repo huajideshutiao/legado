@@ -1,11 +1,13 @@
 package io.legado.app.help
 
+import io.legado.app.constant.EventBus
 import io.legado.app.data.entities.HomeSection
 import io.legado.app.data.entities.HomeTab
 import io.legado.app.help.HomeTabHelpShared.FILE_NAME
 import io.legado.app.help.storage.FilesJsonStore
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
+import io.legado.app.utils.postEvent
 import io.legado.app.utils.toJson
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -142,8 +144,9 @@ object HomeTabHelpShared {
         FilesJsonStore.writeText(FILE_NAME, GSON.toJson(list))
     }
 
-    /** 恢复备份写回文件后清内存缓存 (见 RestoreShared) */
-    fun invalidate() = synchronized(lock) {
-        tabs = null
+    /** 恢复备份写回文件后清内存缓存, 通知主页重拉 tabs (见 RestoreShared) */
+    fun invalidate() {
+        synchronized(lock) { tabs = null }
+        postEvent(EventBus.UP_HOME_TABS, "invalidate")
     }
 }

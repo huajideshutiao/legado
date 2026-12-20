@@ -30,6 +30,8 @@ object EventBus {
     const val UP_MANGA_CONFIG = "upMangaConfig"
     const val PLAY_MODE_CHANGED = "playModeChanged"
     const val UP_EXPLORE_PINNED = "upExplorePinned"
+    /** 主页分组备份/迁移写回文件后缓存失效, 通知主页重拉 tabs (无 payload) */
+    const val UP_HOME_TABS = "upHomeTabs"
     const val REFRESH_LOGIN_UI = "refreshLoginUi"
     const val REFRESH_EXPLORE = "refreshExplore"
     const val REFRESH_BOOK_INFO = "refreshBookInfo"
