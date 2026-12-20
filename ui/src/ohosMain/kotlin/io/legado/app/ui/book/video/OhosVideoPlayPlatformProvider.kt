@@ -18,14 +18,19 @@ import androidx.compose.ui.interop.ArkUIView2
 import androidx.compose.ui.napi.js
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.toast.Toasters
 import io.legado.app.napi.OhosNativeBridge
 import io.legado.app.utils.KS_JSON
 import kotlinx.atomicfu.atomic
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 /**
@@ -36,6 +41,8 @@ import kotlinx.serialization.Serializable
  * 与 OhosAudioPlayCommander ("audioBook") / OhosHttpTtsPlayer ("httpTts") 各持独立 AVPlayer 实例。
  */
 object OhosVideoPlayPlatformProvider : VideoPlayPlatformProvider {
+
+    private val mainScope = CoroutineScope(SupervisorJob() + mainDispatcher)
 
     override fun createController(
         screenModel: VideoPlayScreenModel,
@@ -215,10 +222,12 @@ object OhosVideoPlayPlatformProvider : VideoPlayPlatformProvider {
      * 不是当前面的迟到事件是卸载/旧面取消, 静默丢弃 (就绪事实本就属于该面自身)。
      */
     internal fun onPipSurfaceReady(surfaceId: String?, owner: Long?) {
-        val binding = owner
-            ?.let { lease -> currentOwner?.takeIf { it.ownerLease == lease }?.pipBinding }
-            ?: return
-        surfaceId?.let { binding.surfaceId = it }
+        mainScope.launch {
+            val binding = owner
+                ?.let { lease -> currentOwner?.takeIf { it.ownerLease == lease }?.pipBinding }
+                ?: return@launch
+            surfaceId?.let { binding.surfaceId = it }
+        }
     }
 
     /** 画中画真实态 (ArkTS PiPWindow stateChange 事件驱动, Compose 可观察)。 */
@@ -277,6 +286,18 @@ object OhosVideoPlayPlatformProvider : VideoPlayPlatformProvider {
      * 非终态事件不预清在窗事实, 绑定保留到真实 STOPPED。
      */
     internal fun onPipStateEvent(
+        isPip: Boolean?,
+        message: String?,
+        surfaceId: String?,
+        owner: Long?,
+        terminal: Boolean?,
+    ) {
+        mainScope.launch {
+            handlePipStateEvent(isPip, message, surfaceId, owner, terminal)
+        }
+    }
+
+    private fun handlePipStateEvent(
         isPip: Boolean?,
         message: String?,
         surfaceId: String?,
@@ -387,6 +408,7 @@ class OhosVideoPlayerController(
 
     /** 本逻辑播放面的稳定身份 (同面换书/换章不变; 媒体槽与画面记录按它归属)。 */
     internal val ownerLease: Long = OhosVideoPlayPlatformProvider.nextOwnerLease()
+    private val eventScope = CoroutineScope(SupervisorJob() + mainDispatcher)
 
     /** 本面实际的画中画绑定 (RenderSurface 组合内建立并挂上; 面卸载/页面释放即解除)。 */
     internal var pipBinding: PipSurfaceBinding? by mutableStateOf(null)
@@ -731,6 +753,7 @@ class OhosVideoPlayerController(
     override fun seekForward() = seekBy(10000)
 
     override fun release() {
+        eventScope.cancel()
         if (brightness >= 0f) {
             OhosNativeBridge.setWindowBrightness(-1f)
             brightness = -1f
@@ -767,6 +790,12 @@ class OhosVideoPlayerController(
         val event = runCatching {
             KS_JSON.decodeFromString(MediaEvent.serializer(), eventJson)
         }.getOrNull() ?: return
+        eventScope.launch {
+            handleMediaEvent(event)
+        }
+    }
+
+    private fun handleMediaEvent(event: MediaEvent) {
         // 别面事件一律丢弃: 交接期新旧控制器都注册了同一 playerId, 旧面事件不得改新面状态
         if (event.owner != null && event.owner != ownerLease) return
         // 无源 (stop / release / 出错后) 一律丢弃: tsfn 投递是异步的, 刚停掉的旧实例还会排队的

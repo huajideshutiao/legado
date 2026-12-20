@@ -7,14 +7,17 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.Status
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookProgress
 import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.toast.Toasters
 import io.legado.app.model.AudioPlayShared
 import io.legado.app.model.AudioPlayShared.isCatalogReadyFor
 import io.legado.app.model.Lrc
 import io.legado.app.model.audioCoverFallback
+import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.root.AppRoute
@@ -141,7 +144,7 @@ object AudioPlayPlatformProviders {
 class AudioPlayScreenModel : ScreenModel {
 
     // 自管 scope (ScreenModelStore 调 onCleared 时取消); 异常兜底见 screenModelScope
-    private val scope = screenModelScope("音频播放") {
+    private val scope = screenModelScope("音频播放", mainDispatcher) {
         postEvent(EventBus.AUDIO_LOADING, false)
     }
 
@@ -383,7 +386,7 @@ class AudioPlayScreenModel : ScreenModel {
             previousInit?.cancel()
             previousInit?.join()
             if (handoffSnapshot != null) {
-                withContext(NonCancellable) { AudioPlayShared.saveReadSnapshot(handoffSnapshot) }
+                withContext(NonCancellable) { AudioPlayShared.saveHandoff(handoffSnapshot) }
             }
             withContext(mainDispatcher) {
                 ensureActive()
@@ -467,12 +470,16 @@ class AudioPlayScreenModel : ScreenModel {
                         postEvent(EventBus.AUDIO_LOADING, false)
                         // 发出本次装载前先取消旧任务并登记未启动的 LAZY 同步; 显式定位/试读不拉云。
                         val syncJob = if (!explicit && AudioPlayShared.inBookshelf) {
-                            AudioPlayShared.launchProgressSync(scope, mainDispatcher) {
+                            AudioPlayShared.launchProgressSync(scope, IoDispatcher) {
                                 val syncContextJob = coroutineContext.job
+                                var newerProgress: BookProgress? = null
                                 AppWebDavShared.syncProgress(
                                     book = loaded.book.sessionCopy(),
                                     manual = false,
-                                    onNewProgress = { progress ->
+                                    onNewProgress = { progress -> newerProgress = progress },
+                                )
+                                newerProgress?.let { progress ->
+                                    withContext(mainDispatcher) {
                                         ensureActive()
                                         if (isAcceptedContent(loaded.book) &&
                                             acceptedContentKey?.let(::isCatalogReadyFor) == true &&
@@ -480,8 +487,8 @@ class AudioPlayScreenModel : ScreenModel {
                                         ) {
                                             Toasters.get().toast("已同步最新音频播放进度")
                                         }
-                                    },
-                                )
+                                    }
+                                }
                             }
                         } else null
                         if (!handled && AudioPlayShared.status == Status.STOP) {
@@ -579,7 +586,7 @@ class AudioPlayScreenModel : ScreenModel {
 
     override fun onCleared() {
         // 退出前固定实际已生效目标的进度快照
-        val snapshot = AudioPlayShared.progressSnapshot()
+        val snapshot = AudioPlayShared.progressSnapshot(forHandoff = true)
         val status = AudioPlayShared.status
         // 先取消本页初始化/加载任务: 取消中的旧请求在 openPlayback 内自行清理绑定,
         // 不会在下面解绑之后又把内容绑回来
@@ -592,8 +599,8 @@ class AudioPlayScreenModel : ScreenModel {
         if (AudioPlayShared.inBookshelf && snapshot != null) {
             Coroutine.async {
                 // 退出最终落库: 很小的不可取消段 (只写库), 之后才上云
-                withContext(NonCancellable) { AudioPlayShared.saveReadSnapshot(snapshot) }
-                AppWebDavShared.syncProgress(book = snapshot.book, manual = false)
+                withContext(NonCancellable) { ChapterProgressStore.saveAwait(snapshot) }
+                ChapterProgressStore.uploadSaved(snapshot.book.bookUrl)
             }.onError {
                 AppLog.put("上传音频进度失败\n${it.message}", it)
             }

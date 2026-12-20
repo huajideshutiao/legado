@@ -1,5 +1,7 @@
 package io.legado.desktop.audio
 
+import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.media.NowPlayingLyricSink
 import io.legado.app.help.media.SystemMediaControl
 import io.legado.app.model.AudioPlayCommanders
@@ -11,10 +13,10 @@ import io.legado.app.model.audio.LyricPublisher
 import io.legado.app.model.audio.NowPlayingSessionHost
 import io.legado.app.ui.compose.platform.syncGetString
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 /**
  * 桌面端 AudioPlay 宿主 (对应 app 端 AudioPlayService 的平台部分)。
@@ -32,7 +34,7 @@ import kotlinx.coroutines.ensureActive
  */
 class DesktopAudioPlayProvider : NowPlayingSessionHost() {
 
-    override val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    override val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
 
     private val player = DesktopAudioPlayer()
 
@@ -51,13 +53,15 @@ class DesktopAudioPlayProvider : NowPlayingSessionHost() {
      * (DesktopAnalyzeUrl) 的完整 JS 扩展面, url 内 `<js>` 才能调 java.createSymmetricCrypto 等。
      */
     override suspend fun startPlayback(request: AudioPlayRequest) {
-        val (mediaUrl, headers) = AnalyzeUrlFactories.create(
-            rawUrl = request.url,
-            source = request.bookSource,
-            ruleData = request.book,
-            chapter = request.chapter,
-            coroutineContext = currentCoroutineContext(),
-        ).resolveMedia()
+        val (mediaUrl, headers) = withContext(IoDispatcher) {
+            AnalyzeUrlFactories.create(
+                rawUrl = request.url,
+                source = request.bookSource,
+                ruleData = request.book,
+                chapter = request.chapter,
+                coroutineContext = currentCoroutineContext(),
+            ).resolveMedia()
+        }
         // 解析直链要走书源 JS 与网络, 期间可能已被取消 (退出播放页/切章): 取消后不该再动引擎,
         // 否则会白建一个引擎实例 (未装媒体组件时还会弹出下载确认)
         currentCoroutineContext().ensureActive()

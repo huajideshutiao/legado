@@ -41,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -123,13 +124,16 @@ class OhosAudioPlayCommander : NowPlayingSessionHost() {
         if (!OhosNativeBridge.isMediaBridgeReady()) {
             throw IllegalStateException("napi media 桥未就绪, 无法播放音频")
         }
-        val (mediaUrl, headers) = AnalyzeUrlFactories.create(
-            rawUrl = request.url,
-            source = request.bookSource,
-            ruleData = request.book,
-            chapter = request.chapter,
-            coroutineContext = currentCoroutineContext(),
-        ).resolveMedia()
+        val (mediaUrl, headers) = withContext(IoDispatcher) {
+            AnalyzeUrlFactories.create(
+                rawUrl = request.url,
+                source = request.bookSource,
+                ruleData = request.book,
+                chapter = request.chapter,
+                coroutineContext = currentCoroutineContext(),
+            ).resolveMedia()
+        }
+        currentCoroutineContext().ensureActive()
         resolvedUrl = mediaUrl
         resolvedHeaders = headers
         // 本地音频: 桥侧只认本地 fd 源, 先激活目录授权并把 file:// 还原为路径; 不走网络流播
@@ -139,7 +143,10 @@ class OhosAudioPlayCommander : NowPlayingSessionHost() {
             } else {
                 mediaUrl
             }
-            val authorizedPath = OhosDirAuthorizations.ensureActivatedFor(path, DirUsage.BookTree)
+            val authorizedPath = withContext(IoDispatcher) {
+                OhosDirAuthorizations.ensureActivatedFor(path, DirUsage.BookTree)
+            }
+            currentCoroutineContext().ensureActive()
             val installed = synchronized(attemptLock) {
                 if (streamAttemptId != request.id) {
                     false

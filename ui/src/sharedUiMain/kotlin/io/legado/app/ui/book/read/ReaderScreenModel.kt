@@ -350,7 +350,7 @@ class ReaderScreenModel(
 ) : ScreenModel {
 
     // 自管 scope（与 TocScreenModel 一致，异常兜底见 screenModelScope）
-    private val scope = screenModelScope("阅读")
+    private val scope = screenModelScope("阅读", mainDispatcher)
 
     private val readBook = ReadBookShared()
 
@@ -488,18 +488,13 @@ class ReaderScreenModel(
         // 媒体按钮: 按菜单可见性分流, 可见时弹朗读面板否则直切 (对照 app 端 MEDIA_BUTTON 观察者)
         scope.launch {
             ReadBookEvents.mediaButton.collect { _ ->
-                // 菜单状态/控制器只在主线程读: 本收集器跑在自管 scope (Default), 直接读会触发
-                // 控制器构造 (Android 菜单状态构造即起订阅并改 provider 活状态) 与 UI 状态跨线程写
-                withContext(mainDispatcher) {
-                    // 先切主线程再读菜单状态 (不在后台线程隐式构造/读写)
-                    val menu = menuStateOrNull
-                    if (menu != null && menu.isVisible) {
-                        postDialogEvent(ReaderDialogEvent.ReadAloud)
-                    } else {
-                        // 无 UI 绑定 (组合间隙/已释放) 也照常切换朗读: 业务不因读不到菜单被吞
-                        if (menu?.autoPage == true) menu.clickAutoPage()
-                        viewModel.toggleReadAloud()
-                    }
+                val menu = menuStateOrNull
+                if (menu != null && menu.isVisible) {
+                    postDialogEvent(ReaderDialogEvent.ReadAloud)
+                } else {
+                    // 无 UI 绑定 (组合间隙/已释放) 也照常切换朗读: 业务不因读不到菜单被吞
+                    if (menu?.autoPage == true) menu.clickAutoPage()
+                    viewModel.toggleReadAloud()
                 }
             }
         }
@@ -525,9 +520,7 @@ class ReaderScreenModel(
                 _clockText.value = formatTimeOfDay(systemCurrentTimeMillis())
                 // 桌面端无 BATTERY_CHANGED 广播, 电池随同一整分轮询读取 (对照原版 BATTERY_CHANGED 事件语义);
                 // 没有已接纳宿主时不轮询 (不在无绑定时报电量)
-                withContext(mainDispatcher) {
-                    binding?.let { bound -> _batteryLevel.value = bound.battery() }
-                }
+                binding?.let { bound -> _batteryLevel.value = bound.battery() }
                 delay(60_000L)
             }
         }
@@ -645,25 +638,30 @@ class ReaderScreenModel(
         val chapter = currentChapter ?: return
         val source = viewModel.bookSource.value ?: return
         scope.launch {
-            runCatching {
-                val payAction = source.contentRule.payAction
-                if (payAction.isNullOrBlank()) error("no pay action")
-                // 工厂经各端注册的 AnalyzeRule 子类, 保平台 JS 扩展面 (对照原版 new AnalyzeRule(book, source))
-                val analyzeRule = AnalyzeRuleFactories.create(source = source)
-                analyzeRule.setBaseUrl(chapter.url)
-                analyzeRule.chapter = chapter
-                analyzeRule.evalJS(payAction).toString()
-            }.onSuccess { result ->
-                when {
-                    result.isAbsUrl() -> onOpenUrl(result)
-                    result.isTrue() -> {
-                        // 购买成功后刷新目录 (对照原版: curTextChapter=null + delContent + loadChapterList)
-                        BookStorageProviders.get().delContent(book, chapter)
-                        viewModel.loadChapterList(book)
-                    }
+            val outcome = withContext(IoDispatcher) {
+                runCatching {
+                    val payAction = source.contentRule.payAction
+                    if (payAction.isNullOrBlank()) error("no pay action")
+                    // 工厂经各端注册的 AnalyzeRule 子类, 保平台 JS 扩展面 (对照原版 new AnalyzeRule(book, source))
+                    val analyzeRule = AnalyzeRuleFactories.create(source = source)
+                    analyzeRule.setBaseUrl(chapter.url)
+                    analyzeRule.chapter = chapter
+                    analyzeRule.evalJS(payAction).toString()
                 }
-            }.onFailure {
+            }
+            outcome.onFailure {
                 AppLog.put("执行购买操作出错\n${it.stackTraceStr}", it, true)
+            }
+            val result = outcome.getOrNull() ?: return@launch
+            when {
+                result.isAbsUrl() -> onOpenUrl(result)
+                result.isTrue() -> {
+                    // 购买成功后刷新目录 (对照原版: curTextChapter=null + delContent + loadChapterList)
+                    withContext(IoDispatcher) {
+                        BookStorageProviders.get().delContent(book, chapter)
+                    }
+                    viewModel.loadChapterList(book)
+                }
             }
         }
     }
@@ -838,23 +836,23 @@ class ReaderScreenModel(
         chapterIndex: Int?,
         chapterPos: Int?,
         tocSelection: ChapterSelection? = null,
-    ) {
+    ) = withContext(mainDispatcher) {
         val key = ref.contentKey
         val selection = tocSelection?.takeIf { it.bookKey == key && it.chapterUrl.isNotEmpty() }
         val index = chapterIndex?.takeIf { it >= 0 }
         val replace = acceptedContentKey != key
         val ready = isCatalogReadyFor(key)
-        if (!replace && selection == null && index == null && (ready || contentRequests.value != null)) return
-        val locate = readBook.progressState {
-            acceptedContentKey = key
-            pendingLocate = if (selection != null || index != null) {
-                Locate(
-                    index, selection?.position ?: chapterPos ?: 0, selection,
-                    replace || !ready,
-                )
-            } else null
-            pendingLocate
+        if (!replace && selection == null && index == null && (ready || contentRequests.value != null)) {
+            return@withContext
         }
+        acceptedContentKey = key
+        pendingLocate = if (selection != null || index != null) {
+            Locate(
+                index, selection?.position ?: chapterPos ?: 0, selection,
+                replace || !ready,
+            )
+        } else null
+        val locate = pendingLocate
         if (replace || !ready && contentRequests.value == null) {
             contentRequests.value = ContentRequest(ref)
         } else if (ready && locate != null) {
@@ -867,30 +865,53 @@ class ReaderScreenModel(
         readBook.chapterList.value.isNotEmpty() &&
             readBook.bookValue?.let { BookContentKey(it.bookUrl, it.origin) } == key
 
-    /** 首装、复用和页内选章共用。门内按最新目录取真实章址，完成写入才切换正文。 */
+    /** 首装、复用和页内选章共用。主线程按最新目录取真实章址，完成写入才切换正文。 */
     private suspend fun applyPendingLocate(locate: Locate): Boolean {
         val selection = locate.selection
-        val located = try {
-            withContext(IoDispatcher) {
-                readBook.progressGate().withLock {
-                    if (pendingLocate !== locate) return@withLock null
-                    val snapshot = BookSessionStore.current(readBook)?.current ?: return@withLock null
-                    if (snapshot.key != acceptedContentKey) return@withLock null
-                    val chapter = if (selection != null) {
-                        if (snapshot.key != selection.bookKey) return@withLock null
-                        snapshot.chapters.firstOrNull { it.url == selection.chapterUrl }
-                    } else locate.index?.let(snapshot.chapters::getOrNull)
-                    if (chapter == null || chapter.url.isEmpty()) return@withLock null
+        val located: Pair<BookChapter, Boolean>? = try {
+            if (selection == null) {
+                withContext(mainDispatcher) noSelection@{
+                    if (pendingLocate !== locate) return@noSelection null
+                    val snapshot = BookSessionStore.current(readBook)?.current ?: return@noSelection null
+                    if (snapshot.key != acceptedContentKey) return@noSelection null
+                    val chapter = locate.index?.let(snapshot.chapters::getOrNull)
+                    if (chapter == null || chapter.url.isEmpty()) return@noSelection null
                     val moved = viewModel.positionChanged(chapter.index, locate.pos)
-                    if (selection != null) {
-                        withContext(NonCancellable) {
-                            ChapterProgressStore.writeSelection(snapshot.book, chapter.url, locate.pos)
-                            readBook.clearActiveChapterLocked()
-                        }
-                    } else if (moved && viewModel.publishedIdentity == snapshot.key) {
+                    if (moved && viewModel.publishedIdentity == snapshot.key) {
                         readBook.saveCurrentBookProgress()
                     }
                     chapter to (moved || locate.replaceContent)
+                }
+            } else {
+                val validated = withContext(mainDispatcher) validate@{
+                    if (pendingLocate !== locate) return@validate null
+                    val snapshot = BookSessionStore.current(readBook)?.current ?: return@validate null
+                    if (snapshot.key != acceptedContentKey) return@validate null
+                    if (snapshot.key != selection.bookKey) return@validate null
+                    val chapter = snapshot.chapters.firstOrNull { it.url == selection.chapterUrl }
+                        ?: return@validate null
+                    if (chapter.url.isEmpty()) return@validate null
+                    snapshot to chapter
+                }
+                if (validated == null) {
+                    null
+                } else {
+                    val (snapshot, chapter) = validated
+                    withContext(NonCancellable) {
+                        ChapterProgressStore.writeSelection(snapshot.book, chapter.url, locate.pos)
+                        withContext(mainDispatcher) verify@{
+                            if (pendingLocate !== locate) return@verify null
+                            val current = BookSessionStore.current(readBook)?.current ?: return@verify null
+                            if (current.key != snapshot.key || acceptedContentKey != snapshot.key) {
+                                return@verify null
+                            }
+                            val chapterNow = current.chapters.firstOrNull { it.url == selection.chapterUrl }
+                                ?: return@verify null
+                            val movedNow = viewModel.positionChanged(chapterNow.index, locate.pos)
+                            readBook.clearActiveChapter()
+                            chapterNow to (movedNow || locate.replaceContent)
+                        }
+                    }
                 }
             }
         } catch (e: CancellationException) {
@@ -900,7 +921,7 @@ class ReaderScreenModel(
             null
         }
         if (located == null) {
-            return readBook.progressState {
+            return withContext(mainDispatcher) {
                 if (pendingLocate !== locate) true else {
                     pendingLocate = null
                     false
@@ -908,13 +929,15 @@ class ReaderScreenModel(
             }
         }
         val (chapter, openContent) = located
-        if (openContent) {
-            viewModel.openChapterByUrl(
-                chapterUrl = chapter.url,
-                durChapterPos = locate.pos,
-            )
+        withContext(mainDispatcher) {
+            if (openContent) {
+                viewModel.openChapterByUrl(
+                    chapterUrl = chapter.url,
+                    durChapterPos = locate.pos,
+                )
+            }
+            if (pendingLocate === locate) pendingLocate = null
         }
-        readBook.progressState { if (pendingLocate === locate) pendingLocate = null }
         return true
     }
 
@@ -954,7 +977,7 @@ class ReaderScreenModel(
         // 2) 最后一次进度快照落库: 很小的不可取消段, 内部切 IO; 网络不进本段
         if (handoffSnapshot != null) {
             withContext(NonCancellable) {
-                withContext(IoDispatcher) { ChapterProgressStore.save(handoffSnapshot) }
+                ChapterProgressStore.saveAwait(handoffSnapshot)
             }
             viewModel.uploadHandoffProgress(handoffSnapshot)
         }
@@ -982,7 +1005,7 @@ class ReaderScreenModel(
                 val isSameBook = previousIdentity == requestKey
                 readBook.upMsg(null)
                 viewModel.acceptLoadedSession(session, loaded, isContentSwitch)
-                val locate = readBook.progressState { pendingLocate }
+                val locate = pendingLocate
                 if (locate == null || !applyPendingLocate(locate)) {
                     val index = request.chapterIndex ?: loaded.book.durChapterIndex
                     if (request.chapterIndex != null && readBook.durChapterIndexValue != index) {
@@ -1031,7 +1054,7 @@ class ReaderScreenModel(
         }
         // 首装失败尚未接观察: 目录刷新不会触发内容接纳, 必须重走完整内容请求并保留选择。
         val ref = session.current.book.sessionCopy().toRouteRef()
-        readBook.progressState { acceptedContentKey = ref.contentKey }
+        acceptedContentKey = ref.contentKey
         readBook.upMsg(appString(AppStringKey.toc_updateing))
         contentRequests.value = ContentRequest(ref)
     }
@@ -1054,7 +1077,9 @@ class ReaderScreenModel(
         val session = BookSessionStore.current(readBook) ?: return
         val oldKey = session.current.key
         scope.launch {
-            val newUrl = PlatformCapabilityProviders.get().findBookFileInDir(dirUri, book.originName)
+            val newUrl = withContext(IoDispatcher) {
+                PlatformCapabilityProviders.get().findBookFileInDir(dirUri, book.originName)
+            }
             // 身份校验先于任何当前书消息/编辑: 异步旧结果不污染新书。
             if (session !== BookSessionStore.current(readBook) || session.current.key != oldKey) {
                 return@launch
@@ -1066,7 +1091,7 @@ class ReaderScreenModel(
             // 编辑前不改 acceptedContentKey; 以当前会话书为底只改本地书址。
             val edited = session.current.book.sessionCopy().apply { bookUrl = newUrl }
             try {
-                val saved = session.editBook(edited)
+                val saved = withContext(IoDispatcher) { session.editBook(edited) }
                 if (session !== BookSessionStore.current(readBook)) return@launch
                 // 成功清旧消息 (上次打开失败/找不到文件等)，以编辑保存结果作为实际身份。
                 readBook.upMsg(null)
@@ -1074,7 +1099,7 @@ class ReaderScreenModel(
                 // 已观察且改址: 会话状态观察负责切换实际引擎, 不再重复发起装载;
                 // 同址权限恢复保留重载, 未观察到(首装失败等)重走完整内容请求。
                 if (!viewModel.isSessionObserved(session) || ref.contentKey == oldKey) {
-                    readBook.progressState { acceptedContentKey = ref.contentKey }
+                    acceptedContentKey = ref.contentKey
                     contentRequests.value = ContentRequest(ref)
                 }
             } catch (e: CancellationException) {
@@ -1097,12 +1122,15 @@ class ReaderScreenModel(
         val key = session.state.value.key
         scope.launch {
             // 对照原版 getTextEnabledSources() = appDb.bookSourceDao.allTextEnabledPart
-            val sources = AppDbProviders.get().bookSourceDao.allTextEnabledPart()
+            val sources = withContext(IoDispatcher) {
+                AppDbProviders.get().bookSourceDao.allTextEnabledPart()
+            }
             flow {
                 for (source in sources) {
-                    AppDbProviders.get().bookSourceDao.getBookSource(source.bookSourceUrl)?.let {
-                        emit(it)
+                    val loaded = withContext(IoDispatcher) {
+                        AppDbProviders.get().bookSourceDao.getBookSource(source.bookSourceUrl)
                     }
+                    if (loaded != null) emit(loaded)
                 }
             }.onStart {
                     // 对照原版 onSourceChanging(R.string.source_auto_changing); 只对发起的当前书显示
@@ -1110,20 +1138,22 @@ class ReaderScreenModel(
                         readBook.upMsg("自动换源中…")
                     }
                 }.mapParallelSafe(AppConfigProviders.get().threadCount, sources.size) { source ->
-                    val book = WebBook.preciseSearchAwait(source, name, author).getOrThrow()
-                    if (book.tocUrl.isEmpty()) {
-                        WebBook.getBookInfoAwait(source, book)
+                    withContext(IoDispatcher) {
+                        val book = WebBook.preciseSearchAwait(source, name, author).getOrThrow()
+                        if (book.tocUrl.isEmpty()) {
+                            WebBook.getBookInfoAwait(source, book)
+                        }
+                        val toc = WebBook.getChapterListAwait(source, book).getOrThrow()
+                        val chapter = toc.getOrElse(book.durChapterIndex) { toc.last() }
+                        val nextChapter = toc.getOrElse(chapter.index + 1) { toc.first() }
+                        WebBook.getContentAwait(
+                            bookSource = source,
+                            book = book,
+                            bookChapter = chapter,
+                            nextChapterUrl = nextChapter.url
+                        )
+                        Triple(book, toc, source)
                     }
-                    val toc = WebBook.getChapterListAwait(source, book).getOrThrow()
-                    val chapter = toc.getOrElse(book.durChapterIndex) { toc.last() }
-                    val nextChapter = toc.getOrElse(chapter.index + 1) { toc.first() }
-                    WebBook.getContentAwait(
-                        bookSource = source,
-                        book = book,
-                        bookChapter = chapter,
-                        nextChapterUrl = nextChapter.url
-                    )
-                    Triple(book, toc, source)
                 }.take(1).onEach { (book, toc, source) ->
                     // 对照原版 changeTo(curBookSource!!, book, toc): 新书源即搜索命中的 source,
                     // 落地语义同手动 changeTo (迁移+落库+重装); 必须等待提交完成，
@@ -1185,7 +1215,7 @@ class ReaderScreenModel(
         toc: List<BookChapter>,
     ) {
         val oldBook = session.current.book.sessionCopy()
-        val loaded = session.changeSource(source, newBook, toc)
+        val loaded = withContext(IoDispatcher) { session.changeSource(source, newBook, toc) }
         val current = session === BookSessionStore.current(readBook)
         if (current) readBook.upMsg(null)
         onBookSourceChangeCommitted(oldBook, loaded.book)
@@ -1193,7 +1223,7 @@ class ReaderScreenModel(
         // 未观察到(首装失败等): 按实际结果并入完整内容请求。
         if (current && !viewModel.isSessionObserved(session)) {
             val ref = loaded.book.toRouteRef()
-            readBook.progressState { acceptedContentKey = ref.contentKey }
+            acceptedContentKey = ref.contentKey
             contentRequests.value = ContentRequest(ref)
         }
     }
@@ -1455,11 +1485,12 @@ class ReaderScreenModel(
                 bookText = range.text
                 type = Bookmark.TYPE_UNDERLINE
             }
-            runCatching { AppDbProviders.get().bookmarkDao.insert(bookmark) }
-                .onSuccess {
-                    underlineBubble = UnderlineBubbleState(bookmark, bubbleAnchor)
-                }
-                .onFailure { AppLog.put("保存批注失败\n${it.message}", it) }
+            val outcome = withContext(IoDispatcher) {
+                runCatching { AppDbProviders.get().bookmarkDao.insert(bookmark) }
+            }
+            outcome.onSuccess {
+                underlineBubble = UnderlineBubbleState(bookmark, bubbleAnchor)
+            }.onFailure { AppLog.put("保存批注失败\n${it.message}", it) }
         }
     }
 
@@ -1494,9 +1525,12 @@ class ReaderScreenModel(
         val bubble = underlineBubble ?: return
         underlineBubble = bubble.copy(bookmark = bubble.bookmark.copy(color = color))
         scope.launch {
-            runCatching {
-                AppDbProviders.get().bookmarkDao.updateColor(bubble.bookmark.time, color)
-            }.onFailure { AppLog.put("批注换色失败\n${it.message}", it) }
+            val outcome = withContext(IoDispatcher) {
+                runCatching {
+                    AppDbProviders.get().bookmarkDao.updateColor(bubble.bookmark.time, color)
+                }
+            }
+            outcome.onFailure { AppLog.put("批注换色失败\n${it.message}", it) }
         }
     }
 
@@ -1504,9 +1538,12 @@ class ReaderScreenModel(
         val bubble = underlineBubble ?: return
         underlineBubble = bubble.copy(bookmark = bubble.bookmark.copy(lineStyle = lineStyle))
         scope.launch {
-            runCatching {
-                AppDbProviders.get().bookmarkDao.updateLineStyle(bubble.bookmark.time, lineStyle)
-            }.onFailure { AppLog.put("批注换线型失败\n${it.message}", it) }
+            val outcome = withContext(IoDispatcher) {
+                runCatching {
+                    AppDbProviders.get().bookmarkDao.updateLineStyle(bubble.bookmark.time, lineStyle)
+                }
+            }
+            outcome.onFailure { AppLog.put("批注换线型失败\n${it.message}", it) }
         }
     }
 
@@ -1514,9 +1551,12 @@ class ReaderScreenModel(
         val bubble = underlineBubble ?: return
         underlineBubble = bubble.copy(bookmark = bubble.bookmark.copy(content = content))
         scope.launch {
-            runCatching {
-                AppDbProviders.get().bookmarkDao.updateContent(bubble.bookmark.time, content)
-            }.onFailure { AppLog.put("保存批注失败\n${it.message}", it) }
+            val outcome = withContext(IoDispatcher) {
+                runCatching {
+                    AppDbProviders.get().bookmarkDao.updateContent(bubble.bookmark.time, content)
+                }
+            }
+            outcome.onFailure { AppLog.put("保存批注失败\n${it.message}", it) }
         }
     }
 
@@ -1524,8 +1564,10 @@ class ReaderScreenModel(
         val bubble = underlineBubble ?: return
         underlineBubble = null
         scope.launch {
-            runCatching { AppDbProviders.get().bookmarkDao.delete(bubble.bookmark) }
-                .onFailure { AppLog.put("删除批注失败\n${it.message}", it) }
+            val outcome = withContext(IoDispatcher) {
+                runCatching { AppDbProviders.get().bookmarkDao.delete(bubble.bookmark) }
+            }
+            outcome.onFailure { AppLog.put("删除批注失败\n${it.message}", it) }
         }
     }
 

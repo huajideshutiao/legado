@@ -12,6 +12,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.model.chapter.ChapterLoadState
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
 import io.legado.app.ui.book.manga.config.MangaFooterConfig
@@ -33,6 +34,7 @@ import io.legado.app.utils.formatTimeOfDay
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.utils.toJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -71,7 +73,7 @@ private fun sharedFlowImages(content: String): Flow<String> =
  */
 class MangaReaderScreenModel : ScreenModel {
 
-    private val scope = screenModelScope("漫画阅读")
+    private val scope = screenModelScope("漫画阅读", mainDispatcher)
 
     interface Platform {
         fun flowImages(bookChapter: BookChapter, content: String): Flow<String> =
@@ -218,10 +220,8 @@ class MangaReaderScreenModel : ScreenModel {
             requestJumpTo(index, page)
         }
         // VM 状态流 → UiState 的增量合并。
-        // 必须走 update{} 原子读改写: scope 是 Dispatchers.Default 线程池, 本收集器与
-        // errorMsg/durChapterPos 两个收集器、以及 UI 线程的 dispatch() 直写并发操作同一个
-        // _state。原来 `_state.value = <combine 内 copy 出的快照>` 是非原子读改写, 会整字段
-        // 丢更新 (丢掉 horizontal 就是"翻页后横竖模式跳回")。
+        // scope 统一 mainDispatcher 后收集器与 UI 直写在主线程串行; _state 仍走 update{}
+        // 原子读改写, 避免嵌套 update 重试时重复读取捕获值或覆盖并发字段。
         // contentEpoch 必须参与本次发射: 它是「内容确实重建了」的身份信号 (身份而非内容,
         // 见 MangaReaderViewModelShared.contentEpoch)。内容层据此重启定位 effect —— 光靠
         // items 不行, 列表是 data class 实例, 新旧逐元素相等时 Compose 的 key 判等成立,
@@ -324,12 +324,9 @@ class MangaReaderScreenModel : ScreenModel {
         _batteryLevel.value = platform?.getBatteryLevel() ?: 100
     }
 
-    /**
-     * 当前共享 owner 是否与期望一致 (只读: 仅读共享当前值, 不进锁/不递增 token/无 IO)。
-     * 供拖动定位 resolve 生效一刻核对真实当前 owner, 也供中心事件入口整条丢弃迟到事件。
-     */
+    /** 主线程核对期望 owner 是否仍是当前共享内容。 */
     fun isOwnerCurrent(owner: ChapterMoveOwner): Boolean =
-        shared.matchesOwner(owner)
+        shared.isCurrentOwner(owner)
 
     /**
      * 居中页变化 (对照 app 端 ReadMangaActivity.initRenderLayer 的 onCenterItemChanged):
@@ -352,7 +349,7 @@ class MangaReaderScreenModel : ScreenModel {
         if (reanchored) {
             if (durIndex == item.chapterIndex) {
                 if (item is MangaPage) {
-                    // 显示快照/预下载都在 owner 被同锁 setter 接受后提交, 拒绝零副作用
+                    // 显示快照/预下载都在 owner 被主线程同步 setter 接受后提交, 拒绝零副作用
                     if (shared.setDurChapterPos(item.index, owner)) {
                         updateCenterPageDisplay(item)
                         shared.curPageChanged()
@@ -440,8 +437,8 @@ class MangaReaderScreenModel : ScreenModel {
     /**
      * SeekBar 拖动定位 (对照 app 端 skipToPage: 列表定位在 Content 内完成)。
      *
-     * 页位置写入交给 shared 的 owner 版本: 申请冻结身份作为 owner 同锁内核验并写入,
-     * 核验与写入原子; 活动状态已变/页号越界/位置未变均丢弃。
+     * 页位置写入交给 shared 的 owner 版本: 冻结身份作为 owner 在主线程核验并写入,
+     * 核验与写入同步完成; 活动状态已变/页号越界/位置未变均丢弃。
      */
     fun seekToPage(index: Int, owner: ChapterMoveOwner) {
         shared.setDurChapterPos(index, owner)
@@ -456,12 +453,15 @@ class MangaReaderScreenModel : ScreenModel {
      * 全部由 Session 负责; 实际引擎切换跟随 Session state 的内容键变化。
      */
     fun changeTo(source: BookSource, newBook: Book, toc: List<BookChapter>) {
-        scope.launch {
-            runCatching { shared.changeSource(source, newBook, toc) }
-                .onFailure {
-                    currentCoroutineContext().ensureActive()
-                    AppLog.put("换源失败\n$it", it, true)
-                }
+        scope.launch(mainDispatcher) {
+            try {
+                shared.changeSource(source, newBook, toc)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                currentCoroutineContext().ensureActive()
+                AppLog.put("换源失败\n$e", e, true)
+            }
         }
     }
 

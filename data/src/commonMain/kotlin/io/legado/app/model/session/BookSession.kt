@@ -20,8 +20,8 @@ import io.legado.app.help.book.isRss
 import io.legado.app.help.book.isWebFile
 import io.legado.app.help.book.updateTo
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.model.CacheBookShared
-import io.legado.app.model.chapter.ChapterProgressWriteGate
 import io.legado.app.model.chapter.ChapterTocUpdater
 import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.webBook.WebBook
@@ -66,12 +66,12 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
     @Volatile
     internal var target: BookSession = this
 
-    private class Reader(val owner: Any, val gate: ChapterProgressWriteGate, val active: () -> TocActiveProgress?)
+    private class Reader(val owner: Any, val active: () -> TocActiveProgress?)
     @Volatile
     private var reader: Reader? = null
 
-    fun attachReader(owner: Any, gate: ChapterProgressWriteGate, active: () -> TocActiveProgress?) {
-        target.reader = Reader(owner, gate, active)
+    fun attachReader(owner: Any, active: () -> TocActiveProgress?) {
+        target.reader = Reader(owner, active)
     }
 
     fun detachReader(owner: Any) = target.removeReader(owner)
@@ -84,9 +84,9 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
         previous.reader = null
     }
 
-    internal suspend fun <T> withReader(block: suspend (TocActiveProgress?) -> T): T {
-        val engine = reader ?: return block(null)
-        return engine.gate.withLock { block(engine.active()) }
+    internal suspend fun activeProgress(): TocActiveProgress? {
+        val provider = reader?.active ?: return null
+        return withContext(mainDispatcher) { provider() }
     }
 
     internal fun update(change: (BookSessionState) -> BookSessionState) = mutable.update(change)

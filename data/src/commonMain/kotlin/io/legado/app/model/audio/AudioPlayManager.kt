@@ -18,6 +18,7 @@ import io.legado.app.help.casUpdate
 import io.legado.app.help.book.BookLoadResult
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.SingleJobSlot
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.model.AudioPlayShared
 import io.legado.app.model.Lrc
 import io.legado.app.model.LrcParser
@@ -26,7 +27,7 @@ import io.legado.app.model.analyzeRule.AnalyzeRuleCore
 import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.audio.AudioPlayManager.Companion.NO_SEEK
 import io.legado.app.model.chapter.ChapterLoadingGuard
-import io.legado.app.model.chapter.updateResourceUrl
+import io.legado.app.model.chapter.ChapterProgressStore
 import io.legado.app.model.session.BookSession
 import io.legado.app.model.session.sessionKey
 import io.legado.app.model.webBook.WebBook.getContentAwait
@@ -95,7 +96,6 @@ class AudioPlayManager(
     /** 前后各一章的直链预解析器 (窗口写死 ±1, 不读 preDownloadNum)。 */
     private val preloader = ResourceUrlPreloader(scope)
 
-    private val gate = AudioPlayShared.progressGate()
     private val coverSlot = SingleJobSlot(scope)
     private val lrcSlot = SingleJobSlot(scope)
 
@@ -305,16 +305,12 @@ class AudioPlayManager(
         preloader.cancel()
     }
 
-    /** 持有进度门禁时摘取失败播放的旧任务，取消动作由调用方在门外执行。 */
-    internal fun detachFailedPlaybackLocked(): () -> Unit {
-        val content = loadGuard.detachOutside(0, clearAll = true)
-        return {
-            content()
-            progressSlot.cancel()
-            coverSlot.cancel()
-            lrcSlot.cancel()
-            preloader.cancel()
-        }
+    internal fun detachFailedPlayback() {
+        loadGuard.detachOutside(0, clearAll = true)()
+        progressSlot.cancel()
+        coverSlot.cancel()
+        lrcSlot.cancel()
+        preloader.cancel()
     }
 
     /**
@@ -324,8 +320,7 @@ class AudioPlayManager(
      * 封面与歌词是显示资源, 不跟着作废。
      */
     fun cancelContentLoad() {
-        val cancel = gate.withLockBlocking { loadGuard.detachOutside(0, clearAll = true) }
-        cancel()
+        loadGuard.detachOutside(0, clearAll = true)()
     }
 
     /**
@@ -376,24 +371,20 @@ class AudioPlayManager(
      * 对标 app 端 `AudioPlayService.loadPlayUrl`。
      */
     fun loadPlayUrl(failed: AudioPlayRequest? = null) {
-        val (cancel, start) = gate.withLockBlocking {
-            if (failed != null && !AudioPlayShared.isCurrentMedia(failed)) return@withLockBlocking null
-            val index = AudioPlayShared.durChapterIndex
-            if (failed == null && loadGuard.currentJob(index) != null) return@withLockBlocking null
-            val target = AudioPlayShared.upDurChapter() ?: return@withLockBlocking null
-            val cancel = loadGuard.detachOutside(index, clearAll = true)
-            if (failed != null) {
-                target.chapterList[index].resourceUrl = null
-                AudioPlayShared.durPlayUrl = ""
-            }
-            val start = loadGuard.register(index) { loadChapter(target, index, failed?.url) }
-            cancel to start
-        } ?: return
+        if (failed != null && !AudioPlayShared.isCurrentMedia(failed)) return
+        val index = AudioPlayShared.durChapterIndex
+        if (failed == null && loadGuard.currentJob(index) != null) return
+        val target = AudioPlayShared.upDurChapter() ?: return
+        val cancel = loadGuard.detachOutside(index, clearAll = true)
+        if (failed != null) {
+            target.chapterList[index].resourceUrl = null
+            AudioPlayShared.durPlayUrl = ""
+        }
+        val start = loadGuard.register(index) { loadChapter(target, index, failed?.url) }
         cancel()
         start()
     }
 
-    /** 书、来源和目录取自同一次接纳。播放器、JS 和邻章请求均在门外执行。 */
     private suspend fun loadChapter(target: BookLoadResult, index: Int, failedUrl: String?) {
         val (book, source, chapters) = target
         val chapter = chapters[index]
@@ -404,13 +395,11 @@ class AudioPlayManager(
             if (current()) AudioPlayShared.skipTo(index + 1)
             return
         }
-        val loading = gate.withLockBlocking {
-            if (!current()) return@withLockBlocking null
-            AudioPlayShared.status = Status.LOADING
-            AudioPlayShared.durCoverUrl = null
-            postEvent(EventBus.AUDIO_STATE, Status.LOADING)
-            beginLoading()
-        } ?: return
+        if (!current()) return
+        AudioPlayShared.status = Status.LOADING
+        AudioPlayShared.durCoverUrl = null
+        postEvent(EventBus.AUDIO_STATE, Status.LOADING)
+        val loading = beginLoading()
         try {
             preloader.cancel()
             session.onResetCoverCache()
@@ -419,14 +408,14 @@ class AudioPlayManager(
             val request = withContext(IoDispatcher) {
                 val load = resolvePlayContent(source, book, chapter, failedUrl)
                 check(load.content.isNotEmpty()) { "未获取到资源链接" }
-                gate.withLock {
-                    if (!current()) return@withLock null
-                    if (!book.isLocalMediaBook() && !load.fromCache) {
-                        chapter.updateResourceUrl(load.content, book, !book.isNotShelf)
-                    }
-                    currentCoroutineContext().ensureActive()
-                    if (!current()) return@withLock null
-                    contentLoadFinish(load.content, book, source, chapter)
+                val active = withContext(mainDispatcher) { current() }
+                if (!active) return@withContext null
+                if (!book.isLocalMediaBook() && !load.fromCache) {
+                    ChapterProgressStore.persistResourceUrl(book, chapter, load.content)
+                }
+                currentCoroutineContext().ensureActive()
+                withContext(mainDispatcher) {
+                    if (!current()) null else contentLoadFinish(load.content, book, source, chapter)
                 }
             } ?: return
             if (!current()) return
@@ -460,7 +449,9 @@ class AudioPlayManager(
             centerIndex = index,
             inBookshelf = !book.isNotShelf,
         ) { target ->
-            getContentAwait(bookSource, book, target, needSave = false, saveTitleOnly = true)
+            withContext(IoDispatcher) {
+                getContentAwait(bookSource, book, target, needSave = false, saveTitleOnly = true)
+            }
         }
     }
 
@@ -499,12 +490,9 @@ class AudioPlayManager(
                 book.getDisplayCover()
             }
         }
-        val accepted = gate.withLockBlocking {
-            if (!AudioPlayShared.isCurrentChapter(book.sessionKey, chapter.url)) return@withLockBlocking false
-            AudioPlayShared.durCoverUrl = coverUrl
-            true
-        }
-        if (accepted && !coverUrl.isNullOrBlank()) {
+        if (!AudioPlayShared.isCurrentChapter(book.sessionKey, chapter.url)) return@restart
+        AudioPlayShared.durCoverUrl = coverUrl
+        if (!coverUrl.isNullOrBlank()) {
             postEvent(EventBus.AUDIO_COVER, coverUrl)
             session.onLoadCover(coverUrl)
         }
@@ -531,11 +519,9 @@ class AudioPlayManager(
                 val raw = rule.evalJS(subContent) as? List<*> ?: return@withContext null
                 LrcParser.parse(raw)
             } ?: return@restart
-            gate.withLockBlocking {
-                if (AudioPlayShared.isCurrentChapter(book.sessionKey, chapter.url) &&
-                    lrc.lines.isNotEmpty() && AudioPlayShared.durLrc.value?.lines != lrc.lines
-                ) AudioPlayShared.durLrc.value = lrc
-            }
+            if (AudioPlayShared.isCurrentChapter(book.sessionKey, chapter.url) &&
+                lrc.lines.isNotEmpty() && AudioPlayShared.durLrc.value?.lines != lrc.lines
+            ) AudioPlayShared.durLrc.value = lrc
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -167,7 +167,7 @@ object BookSessionStore {
         }
     }
 
-    /** 调用方已在活动引擎的进度门禁内，不能反向等待目录提交。 */
+    /** 调用方持书址目录锁；不能反向等待目录提交。 */
     fun publishProgress(book: Book, chapterUrl: String, selectionPos: Int? = null) {
         val session = find(book.sessionKey)
         if (selectionPos != null) checkNotNull(session) { "书籍会话已结束" }

@@ -22,6 +22,7 @@ import io.legado.app.model.ReadBookShared
 import io.legado.app.model.session.BookSession
 import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.session.sessionCopy
+import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.ui.book.audio.HeadlessAudioPlay
 import io.legado.app.ui.root.AppNavigatorProviders
@@ -125,12 +126,12 @@ object HeadlessReadAloud {
      * 按"最近媒体播放"记录解析起播书: 读偏好 + 按 URL 精确查书 + 书型过滤;
      * 无记录/已删/不支持书型返回 null。
      */
-    private suspend fun resolveLastMediaPlayBook(): Book? {
+    private suspend fun resolveLastMediaPlayBook(): Book? = withContext(IoDispatcher) {
         val bookUrl = PreferenceProviders.get()
             .getStringOrNull(PreferKey.lastMediaPlayBookUrl)
-            ?.takeIf { it.isNotEmpty() } ?: return null
-        val book = AppDbProviders.get().bookDao.getBook(bookUrl) ?: return null
-        return if (book.isAudio || book.isType(BookType.text)) book else null
+            ?.takeIf { it.isNotEmpty() } ?: return@withContext null
+        val book = AppDbProviders.get().bookDao.getBook(bookUrl) ?: return@withContext null
+        if (book.isAudio || book.isType(BookType.text)) book else null
     }
 
     /**
@@ -161,14 +162,16 @@ object HeadlessReadAloud {
      * 文本书走无头朗读装载; 其余书型/无记录/书已删不动作。
      */
     private fun launchFromRecord() {
-        val scope = screenModelScope("直接起播")
+        val scope = screenModelScope("直接起播", mainDispatcher)
         scope.launch {
-            val book = resolveLastMediaPlayBook() ?: return@launch
-            when {
-                book.isAudio -> HeadlessAudioPlay.start(book)
-                else -> withContext(mainDispatcher) {
-                    if (ActiveReadBookRegistry.current == null) launchSession(book)
+            try {
+                val book = resolveLastMediaPlayBook() ?: return@launch
+                when {
+                    book.isAudio -> HeadlessAudioPlay.start(book)
+                    else -> if (ActiveReadBookRegistry.current == null) launchSession(book)
                 }
+            } finally {
+                scope.cancel()
             }
         }
     }
@@ -188,7 +191,7 @@ object HeadlessReadAloud {
     }
 
     private fun newSession(): Session {
-        val scope = screenModelScope("无头朗读")
+        val scope = screenModelScope("无头朗读", mainDispatcher)
         val readBook = ReadBookShared()
         val viewModel = ReadBookViewModelShared(readBook, scope)
         return Session(scope, readBook, viewModel)
@@ -205,7 +208,7 @@ object HeadlessReadAloud {
         seedBook: Book?,
     ) {
         val loaded = try {
-            bound.ensureLoaded()
+            withContext(IoDispatcher) { bound.ensureLoaded() }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -219,15 +222,13 @@ object HeadlessReadAloud {
         }
         if (seedBook != null) {
             // 退出页面的实际进度是真实进度: 接管后覆盖会话里可能落后的进度字段
-            created.readBook.progressState {
-                created.readBook.bookValue?.let { target ->
-                    target.durChapterIndex = seedBook.durChapterIndex
-                    target.durChapterPos = seedBook.durChapterPos
-                    target.durChapterTitle = seedBook.durChapterTitle
-                }
-                created.readBook.durChapterIndexValue = seedBook.durChapterIndex
-                created.readBook.durChapterPosValue = seedBook.durChapterPos
+            created.readBook.bookValue?.let { target ->
+                target.durChapterIndex = seedBook.durChapterIndex
+                target.durChapterPos = seedBook.durChapterPos
+                target.durChapterTitle = seedBook.durChapterTitle
             }
+            created.readBook.durChapterIndexValue = seedBook.durChapterIndex
+            created.readBook.durChapterPosValue = seedBook.durChapterPos
         }
         loadAndStart(created, fromPage = seedBook != null)
     }
@@ -272,7 +273,9 @@ object HeadlessReadAloud {
             try {
                 readBook.saveReadAwait()
                 val book = readBook.bookValue
-                if (book != null && book.isNotShelf) book.delBookCore()
+                if (book != null && book.isNotShelf) {
+                    withContext(IoDispatcher) { book.delBookCore() }
+                }
             } finally {
                 close(created)
             }
@@ -291,11 +294,9 @@ object HeadlessReadAloud {
      * @return true 表示已交给会话 (临时书的库残留清理也随之交给它)
      */
     fun takeOverFromPage(source: ReadBookShared): Boolean {
-        val seed = source.progressSnapshot {
-            source.bookValue?.sessionCopy()?.apply {
-                durChapterIndex = source.durChapterIndexValue
-                durChapterPos = source.durChapterPosValue
-            }
+        val seed = source.bookValue?.sessionCopy()?.apply {
+            durChapterIndex = source.durChapterIndexValue
+            durChapterPos = source.durChapterPosValue
         } ?: return false
         synchronized(lock) { session }?.let(::close)
         launchSession(seed, resume = true)

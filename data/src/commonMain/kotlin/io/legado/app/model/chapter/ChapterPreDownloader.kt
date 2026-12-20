@@ -1,6 +1,8 @@
 package io.legado.app.model.chapter
 
 import io.legado.app.data.entities.BookChapter
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelChildren
@@ -61,6 +63,7 @@ class ChapterPreDownloader(
     private val syncFailCount: ((chapter: BookChapter) -> Int?)? = null,
     private val download: suspend (chapter: BookChapter, semaphore: Semaphore) -> Unit,
 ) {
+    private val stateLock = SynchronizedObject()
     private val semaphore = Semaphore(PRE_DOWNLOAD_CONCURRENCY)
     private var task: Job? = null
     private var lastWindow: Triple<Int, Int, Int>? = null
@@ -75,19 +78,25 @@ class ChapterPreDownloader(
     /** 切书时清空记账。 */
     fun reset() {
         cancel()
-        downloadedChapters.clear()
-        failChapters.clear()
+        synchronized(stateLock) {
+            downloadedChapters.clear()
+            failChapters.clear()
+        }
     }
 
     /** 记一次成功 (下载回调用)。 */
     fun markDownloaded(index: Int) {
-        downloadedChapters.add(index)
-        failChapters.remove(index)
+        synchronized(stateLock) {
+            downloadedChapters.add(index)
+            failChapters.remove(index)
+        }
     }
 
     /** 记一次失败 (下载回调用)。 */
     fun markFailed(index: Int) {
-        failChapters[index] = (failChapters[index] ?: 0) + 1
+        synchronized(stateLock) {
+            failChapters[index] = (failChapters[index] ?: 0) + 1
+        }
     }
 
     /**
@@ -144,9 +153,10 @@ class ChapterPreDownloader(
         downloadScope.coroutineContext.cancelChildren()
     }
 
-    private fun skip(index: Int): Boolean =
+    private fun skip(index: Int): Boolean = synchronized(stateLock) {
         downloadedChapters.contains(index) ||
             (failChapters[index] ?: 0) >= PRE_DOWNLOAD_MAX_FAIL
+    }
 
     /**
      * 预下载单章 (原版 `downloadIndex`)。
@@ -165,11 +175,13 @@ class ChapterPreDownloader(
             return
         }
         if (hasContent(chapter)) {
-            downloadedChapters.add(chapter.index)
+            synchronized(stateLock) { downloadedChapters.add(chapter.index) }
             return
         }
-        syncFailCount?.invoke(chapter)?.let { failChapters[index] = it }
-        if ((failChapters[index] ?: 0) >= PRE_DOWNLOAD_MAX_FAIL) return
+        syncFailCount?.invoke(chapter)?.let { count ->
+            synchronized(stateLock) { failChapters[index] = count }
+        }
+        if (synchronized(stateLock) { (failChapters[index] ?: 0) >= PRE_DOWNLOAD_MAX_FAIL }) return
         delay(PRE_DOWNLOAD_DELAY_MS)
         download(chapter, semaphore)
     }

@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import io.legado.app.constant.EventBus
 import io.legado.desktop.desktopAppClassLoader
 import io.legado.app.constant.Status
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.image.decodeBytesSampled
 import io.legado.app.help.toast.DesktopTrayNotifier
 import io.legado.app.model.ActiveReadBookRegistry
@@ -875,10 +876,9 @@ object DesktopMediaTray {
             addActionListener { runCommand(action) }
         }
 
-    /** 菜单命令切出 EDT 执行: 播放命令内部会落库/起协程, 不该压在 AWT 事件线程上。 */
     private fun runCommand(action: () -> Unit) {
         val s = monitorScope ?: return
-        s.launch {
+        s.launch(mainDispatcher) {
             try {
                 action()
             } catch (e: CancellationException) {

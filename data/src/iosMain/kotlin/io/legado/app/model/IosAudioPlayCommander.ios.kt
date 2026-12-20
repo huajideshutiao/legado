@@ -5,6 +5,7 @@ package io.legado.app.model
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
+import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.media.AvPlayerItemStatusObserver
 import io.legado.app.help.media.NowPlayingLyricSink
 import io.legado.app.help.media.SystemMediaControl
@@ -30,6 +31,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import platform.AVFoundation.AVPlayer
 import platform.AVFoundation.AVPlayerItem
@@ -73,13 +76,16 @@ class IosAudioPlayCommander : NowPlayingSessionHost() {
 
     /** 直链解析 → AVURLAsset (headers 经 options 注入) → prepare。 */
     override suspend fun startPlayback(request: AudioPlayRequest) {
-        val (mediaUrl, headers) = AnalyzeUrlFactories.create(
-            rawUrl = request.url,
-            source = request.bookSource,
-            ruleData = request.book,
-            chapter = request.chapter,
-            coroutineContext = currentCoroutineContext(),
-        ).resolveMedia()
+        val (mediaUrl, headers) = withContext(IoDispatcher) {
+            AnalyzeUrlFactories.create(
+                rawUrl = request.url,
+                source = request.bookSource,
+                ruleData = request.book,
+                chapter = request.chapter,
+                coroutineContext = currentCoroutineContext(),
+            ).resolveMedia()
+        }
+        currentCoroutineContext().ensureActive()
         avController.setSource(mediaUrl, headers, request.positionMs.toLong(), request.id)
         avController.prepare()
     }

@@ -15,12 +15,9 @@ import io.legado.app.help.book.isPdf
 import io.legado.app.help.book.readSimulating
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.config.ReadBookConfigProviders
-import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
-import io.legado.app.help.coroutine.runBlockingInScope
 import io.legado.app.model.chapter.ChapterProgressSnapshot
 import io.legado.app.model.chapter.ChapterProgressStore
-import io.legado.app.model.chapter.ChapterProgressWriteGate
 import io.legado.app.ui.book.read.ReadBookEvents
 import io.legado.app.ui.book.read.ReadConfigChange
 import io.legado.app.ui.book.read.page.entities.TextChapterShared
@@ -32,10 +29,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
-import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * 跨平台阅读状态核心（app 端 `io.legado.app.model.ReadBook` 单例下沉产物）。
@@ -110,31 +105,18 @@ open class ReadBookShared : CoroutineScope {
     var activeChapterUrl: String? = null
         private set
 
-    /** 普通进度快照的选择意图门禁: 切章/同 URL 重选与普通写入按 owner 串行。 */
-    private val progressWriteGate = ChapterProgressWriteGate()
-
-    /** 目录事务/目录更新读取同一 owner 门禁。 */
-    fun progressGate(): ChapterProgressWriteGate = progressWriteGate
-
-    /** 选择/内容状态变更与进度保存按 owner 在同一门禁内串行。 */
-    fun <T> progressState(block: () -> T): T =
-        progressWriteGate.withLockBlocking(block)
-
-    /** 快照的状态读取在门禁内完成; 落库由快照携带的门禁继续串行。 */
-    fun <T> progressSnapshot(block: () -> T): T = progressWriteGate.withLockBlocking(block)
-
-    /** 旧内容退休: 同一门禁内解除当前章归属, 退休后的普通保存因此取不到快照。 */
-    fun invalidateProgressWrite() = progressState {
+    /** 旧内容退休: 解除当前章归属, 退休后的普通保存因此取不到快照。 */
+    fun invalidateProgressWrite() {
         activeChapterUrl = null
     }
 
     /** 新章正文已接纳: 绑定地址并解除旧章删除造成的保存抑制。 */
-    fun acceptActiveChapter(chapterUrl: String) = progressState {
+    fun acceptActiveChapter(chapterUrl: String) {
         acceptActiveChapterLocked(chapterUrl)
     }
 
-    /** 调用方已持 owner 门禁: 新章选择开始前解除旧章归属 (旧内容在后台仍可显示)。 */
-    fun clearActiveChapterLocked() {
+    /** 新章选择开始前解除旧章归属 (旧内容在后台仍可显示)。 */
+    fun clearActiveChapter() {
         activeChapterUrl = null
     }
 
@@ -265,25 +247,13 @@ open class ReadBookShared : CoroutineScope {
      */
     var callback: ReadBookCallback? = null
 
-    /** 书级 IO 任务 (进度落库等; 章节装载与预下载在 ReadBookViewModelShared)。 */
-    private var backgroundScope = newBookScope("阅读书任务IO", IoDispatcher)
-
-    // region 平台出口: app 端子类覆盖, 其余端用默认实现
-    /**
-     * 后台执行（app 端 `globalExecutor.execute`）。默认走 IO 调度器。
-     */
-    protected open fun runOnBackground(block: () -> Unit) {
-        backgroundScope.launch { block() }
-    }
-    // endregion
-
     /** 接纳会话提供的工作副本，初始化排版与实际进度。 */
     fun acceptPreparedBook(
         book: Book,
         source: BookSource?,
         chapters: List<BookChapter>,
         isContentSwitch: Boolean,
-    ) = progressWriteGate.withLockBlocking {
+    ) {
         val initState = calculateReadBookInitState(
             previousBookUrl = this.bookValue?.bookUrl,
             firstChapterBookUrl = chapterListValue?.firstOrNull()?.bookUrl,
@@ -325,7 +295,6 @@ open class ReadBookShared : CoroutineScope {
      * 不登记为已生效内容, 不碰文件/缓存/播放服务。
      */
     fun resetContentForSwitch(requestedBook: Book) {
-        progressWriteGate.withLockBlocking {
         bookValue = requestedBook
         bookSourceValue = null
         chapterListValue = null
@@ -342,18 +311,16 @@ open class ReadBookShared : CoroutineScope {
         clearTextChapter()
         callback?.upContent()
         ReadBookEvents.postMenuRefresh()
-        }
     }
 
     /** 换内容的既有文件缓存动作 (IO 阶段执行, 不在 Main 提交里做)。 */
     fun clearTextFileCacheForSwitch() = platform.clearTextFileCache()
 
-    /** 换书/退出: 同步取消本书本轮全部 Main/IO 任务; 返回的 Job join 后即真正结束。 */
+    /** 换书/退出: 同步取消本书本轮全部任务; 返回的 Job join 后即真正结束。 */
     fun retireBookTasks(): Job {
         val retired = bookJob
         bookJob = SupervisorJob()
         mainScope = newBookScope("阅读书任务", mainDispatcher)
-        backgroundScope = newBookScope("阅读书任务IO", IoDispatcher)
         retired.cancel()
         return retired
     }
@@ -486,7 +453,7 @@ open class ReadBookShared : CoroutineScope {
 
     fun saveRead() {
         val snapshot = snapshotForSaveRead() ?: return
-        runOnBackground { saveReadNow(snapshot) }
+        ChapterProgressStore.enqueueSave(snapshot)
     }
 
     /**
@@ -495,36 +462,29 @@ open class ReadBookShared : CoroutineScope {
      * 供退出流程在结束进程前确保当前位置已写回库 (异步版会在进程结束前被截断)。
      */
     suspend fun saveReadAwait() {
-        val snapshot = snapshotForSaveRead() ?: return
-        withContext(IoDispatcher) { saveReadNow(snapshot) }
+        val snapshot = withContext(mainDispatcher) { snapshotForSaveRead(forHandoff = true) } ?: return
+        ChapterProgressStore.saveAwait(snapshot)
     }
 
     /** 调用当下固定书/章序/末页编码/已接纳章; 后台落库只写该快照。 */
-    private fun snapshotForSaveRead(): ChapterProgressSnapshot? =
-        progressWriteGate.withLockBlocking {
-            val book = bookValue ?: return@withLockBlocking null
-            val chapterUrl = activeChapterUrl ?: return@withLockBlocking null
-            val index = durChapterIndexValue
-            val chapter = chapterListValue?.firstOrNull { it.url == chapterUrl }
-                ?: return@withLockBlocking null
-            if (chapter.index != index) return@withLockBlocking null
-            ChapterProgressSnapshot(
-                book = book,
-                durChapterPos = durChapterPosValue *
-                    (if (curChapter?.isLastIndex(durPageIndexValue) == true) -1 else 1),
-                chapter = chapter,
-                chapterUrl = chapterUrl,
-                stillCurrent = { activeChapterUrl == chapterUrl },
-                resolveCurrentChapter = {
-                    chapterListValue?.firstOrNull { it.url == chapterUrl }
-                },
-                gate = progressWriteGate,
-            )
-        }
-
-    /** 阅读进度落库本体 (阻塞式 DB 写入, 由调用方选调度器)。 */
-    private fun saveReadNow(snapshot: ChapterProgressSnapshot) {
-        runBlockingInScope(EmptyCoroutineContext) { ChapterProgressStore.save(snapshot) }
+    private fun snapshotForSaveRead(forHandoff: Boolean = false): ChapterProgressSnapshot? {
+        val book = bookValue ?: return null
+        val chapterUrl = activeChapterUrl ?: return null
+        val index = durChapterIndexValue
+        val chapter = chapterListValue?.firstOrNull { it.url == chapterUrl } ?: return null
+        if (chapter.index != index) return null
+        return ChapterProgressSnapshot(
+            book = book,
+            durChapterPos = durChapterPosValue *
+                (if (curChapter?.isLastIndex(durPageIndexValue) == true) -1 else 1),
+            chapter = chapter,
+            chapterUrl = chapterUrl,
+            stillCurrent = { activeChapterUrl == chapterUrl },
+            resolveCurrentChapter = {
+                chapterListValue?.firstOrNull { it.url == chapterUrl }
+            },
+            forHandoff = forHandoff,
+        )
     }
 
     /**
@@ -550,7 +510,7 @@ open class ReadBookShared : CoroutineScope {
             val mapped = list.indexOfFirst { it.url == currentUrl }
             if (mapped >= 0) {
                 durChapterIndexValue = mapped
-                // 目录重排: 同一门禁内把章序与章名同步到书实体, 目录高亮/详情进度不落后于新目录
+                // 目录重排: 同步把章序与章名同步到书实体, 目录高亮/详情进度不落后于新目录
                 list.getOrNull(mapped)?.let { chapter ->
                     bookValue?.let { book ->
                         book.durChapterIndex = mapped
@@ -596,24 +556,22 @@ open class ReadBookShared : CoroutineScope {
     /**
      * 排版完成按窗口位发布 (对照原版 contentUpdate 的 offset 归位)。
      *
-     * 槽位判定与写入同处一个门禁段: 调用方读到的章序可能已被切章改掉, 门外算出的
-     * offset 会把旧章发布成新窗口的邻章 (翻页看到上一话的后一话)。index 不在
+     * 槽位判定与写入同处主线程提交: 调用方读到的章序可能已被切章改掉,
+     * 过时的 offset 会把旧章发布成新窗口的邻章 (翻页看到上一话的后一话)。index 不在
      * "当前章±1" 时什么也不写。
      *
      * @param chapterUrl 非空时校验当前目录该序号仍是同一章址, 防止目录重排/删除后旧任务
-     *   按旧序号把别的章投进新槽; [isCurrent] 供调用方在同一门禁内复核装载任务仍有效。
+     *   按旧序号把别的章投进新槽; [isCurrent] 供调用方复核装载任务仍有效。
      */
     fun publishWindowTextChapter(
         index: Int,
         textChapter: TextChapterShared,
         chapterUrl: String? = null,
         isCurrent: (() -> Boolean)? = null,
-    ): Boolean = progressWriteGate.withLockBlocking {
-        if (chapterUrl != null && chapterListValue?.getOrNull(index)?.url != chapterUrl) {
-            false
-        } else if (isCurrent != null && !isCurrent()) {
-            false
-        } else when (index - durChapterIndexValue) {
+    ): Boolean {
+        if (chapterUrl != null && chapterListValue?.getOrNull(index)?.url != chapterUrl) return false
+        if (isCurrent != null && !isCurrent()) return false
+        return when (index - durChapterIndexValue) {
             -1 -> { prevChapter = textChapter; true }
             0 -> {
                 curChapter = textChapter

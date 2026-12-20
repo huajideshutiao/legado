@@ -26,6 +26,7 @@ import io.legado.app.constant.IntentAction
 import io.legado.app.constant.NotificationId
 import io.legado.app.constant.Status
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.exoplayer.ExoPlayerHelper
 import io.legado.app.help.i18n.androidAppString
 import io.legado.app.help.media.AudioFocusController
@@ -57,9 +58,11 @@ import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 音频播放服务 (播放会话的 Android 宿主)。
@@ -326,17 +329,20 @@ class AudioPlayService : BaseService(), AudioPlaySessionHost {
      * (见 [getMediaItem]); playWhenReady 已由会话置好。
      */
     override suspend fun startPlayback(request: AudioPlayRequest) {
-        val analyzeUrl = AnalyzeUrl(
-            request.url,
-            source = request.bookSource,
-            ruleData = request.book,
-            chapter = request.chapter,
-            coroutineContext = currentCoroutineContext()
-        )
-        // MediaItem.mediaId 是本轮真实装源身份; READY 适配器按当前 item 的 id 回传 tagged readiness。
-        val mediaItem = analyzeUrl.getMediaItem().buildUpon()
-            .setMediaId(request.id.toString())
-            .build()
+        val mediaItem = withContext(IoDispatcher) {
+            val analyzeUrl = AnalyzeUrl(
+                request.url,
+                source = request.bookSource,
+                ruleData = request.book,
+                chapter = request.chapter,
+                coroutineContext = currentCoroutineContext()
+            )
+            // MediaItem.mediaId 是本轮真实装源身份; READY 适配器按当前 item 的 id 回传 tagged readiness。
+            analyzeUrl.getMediaItem().buildUpon()
+                .setMediaId(request.id.toString())
+                .build()
+        }
+        currentCoroutineContext().ensureActive()
         exoPlayer.setMediaItem(mediaItem)
         exoPlayer.seekTo(request.positionMs.toLong())
         exoPlayer.prepare()

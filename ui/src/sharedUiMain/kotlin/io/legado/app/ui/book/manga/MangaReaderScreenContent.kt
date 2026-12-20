@@ -160,7 +160,7 @@ private val mangaMenuKey = listOf(AppShortcut(Key.Menu))
  *   滚动, 不得据此跨章
  * @param onSeekToPage SeekBar 拖动定位到章内页 (对照 app 端 skipToPage); 携带申请冻结的
  *   身份 (页号、章索引、书址、源址、代际), 供接收方在写共享状态时刻核对归属
- * @param isOwnerCurrent 期望 owner 是否与共享实时状态一致 (只读查询, 无锁/token/IO);
+ * @param isOwnerCurrent 期望 owner 是否与共享实时状态一致 (主线程只读查询);
  *   拖动定位 resolve 生效一刻先核对真实当前 owner, 再核对渲染镜像
  * @param onRetry 错误重试
  * @param onRetryAdjacent 前后章占位条重试 (只补装缺失的相邻章, 不重定位当前页)

@@ -5,6 +5,7 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.constant.Status
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.SingleJobSlot
+import io.legado.app.help.coroutine.mainDispatcher
 import io.legado.app.help.media.PhoneCallPauseHandler
 import io.legado.app.help.media.PhoneCallState
 import io.legado.app.help.media.ReadAloudRemoteHost
@@ -18,7 +19,6 @@ import io.legado.app.service.ReadAloudControllerShared
 import io.legado.app.service.ReadAloudControllerShared.ReadAloudState
 import io.legado.app.service.ReadAloudPlanBuilder
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -38,7 +38,7 @@ abstract class ReadAloudHostShared(
     private val ports: ReadAloudHostPorts = ActiveReadAloudHostPorts,
 ) : ReadAloudRemoteHost {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
 
     /** 段落计划构建器 (与 Android 朗读服务共用同一算法, 状态由它持有)。 */
     private val planBuilder = ReadAloudPlanBuilder()
@@ -201,11 +201,13 @@ abstract class ReadAloudHostShared(
      * 平台上没有 onDestroy 时机, 而平台观察者注册一次后全程在, 故用读数代替注销。
      */
     fun onPhoneCallState(state: PhoneCallState) {
-        val prefs = PreferenceProviders.get()
-        val needHandle = prefs.getBoolean(PreferKey.ignoreAudioFocus, false) &&
-            prefs.getBoolean(PreferKey.pauseReadAloudWhilePhoneCalls, false)
-        if (!needHandle) return
-        phoneCallHandler.onCallStateChanged(state)
+        scope.launch {
+            val prefs = PreferenceProviders.get()
+            val needHandle = prefs.getBoolean(PreferKey.ignoreAudioFocus, false) &&
+                prefs.getBoolean(PreferKey.pauseReadAloudWhilePhoneCalls, false)
+            if (!needHandle) return@launch
+            phoneCallHandler.onCallStateChanged(state)
+        }
     }
 
     /** 设定定时关闭 (对照 `ReadAloud.setTimer` → `BaseReadAloudService` 的 SleepTimer)。 */
@@ -257,10 +259,14 @@ abstract class ReadAloudHostShared(
         }
         scope.launch {
             // 字级进度: 长段跨页时按念到的字推进阅读页, 段级进度要等整段念完才动
-            instance.speakPosition.collect { chapterCoordinator.syncSpeakPosition(it) }
+            instance.speakPosition.collect {
+                chapterCoordinator.syncSpeakPosition(it)
+            }
         }
         scope.launch {
-            instance.state.collect { onStateChanged(it) }
+            instance.state.collect {
+                onStateChanged(it)
+            }
         }
         scope.launch {
             instance.lastError.collect { AppLog.put(it) }

@@ -236,7 +236,8 @@ object BookChapterLoader {
                         publish(BookLoadResult(candidate, effectiveSource, list))
                     }
                 }
-                if (active != null) active.withReader { submit(it) } else submit(null)
+                val position = active?.activeProgress()
+                submit(position)
                 val result = checkNotNull(accepted)
                 if (shelf && oldKey != newKey) CacheBookShared.stopFor(oldKey)
                 if (active != null && oldKey != newKey) {
