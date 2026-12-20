@@ -372,7 +372,6 @@ extensions.configure<KotlinMultiplatformAndroidComponentsExtension> {
 }
 
 dependencies {
-    add("kspCommonMainMetadata", libs.room.compiler)
     add("kspAndroid", libs.room.compiler)
     add("kspJvm", libs.room.compiler)
     if (enableIosTarget) {
