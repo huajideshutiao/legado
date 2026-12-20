@@ -60,6 +60,15 @@ import kotlinx.coroutines.withContext
  */
 open class WelcomeActivity : BaseComposeActivity() {
 
+    override val composesContent: Boolean get() = AppConfig.enableWelcome
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (composesContent) return
+        // 避免从桌面启动程序后，会重新实例化入口类的activity
+        if (intent.flags and Intent.FLAG_ACTIVITY_BROUGHT_TO_FRONT != 0) finish() else startMainActivity()
+    }
+
     /** 欢迎图背景（解码结果交 Compose 层绘制），null 表示未设置自定义欢迎图。 */
     private val bgImageState = mutableStateOf<ImageBitmap?>(null)
 
@@ -128,8 +137,6 @@ open class WelcomeActivity : BaseComposeActivity() {
         // 避免从桌面启动程序后，会重新实例化入口类的activity
         if (intent.flags and Intent.FLAG_ACTIVITY_BROUGHT_TO_FRONT != 0) {
             finish()
-        } else if (!AppConfig.enableWelcome) {
-            startMainActivity()
         } else {
             val delayMs = AppConfig.welcomeShowTime.toLong()
             if (delayMs > 0) {

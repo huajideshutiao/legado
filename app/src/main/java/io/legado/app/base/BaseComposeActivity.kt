@@ -62,6 +62,9 @@ abstract class BaseComposeActivity(
     /** 本宿主的文件选择会话: onCreate 内随宿主建立, 随宿主存亡; 动态入口只发起请求。 */
     val handleFileSession by lazy { HandleFileSession(this) }
 
+    /** 是否在 onCreate 挂 Compose 内容; false 时子类自定去向 (欢迎页关闭即转发主界面, 不建组合)。 */
+    protected open val composesContent: Boolean = true
+
     private var needRecreate = false
 
     override fun attachBaseContext(newBase: Context) {
@@ -79,6 +82,7 @@ abstract class BaseComposeActivity(
         // 重建后接回在途请求 (宿主 ViewModel 记录) 并登记各系统通道的进程死亡占用:
         // 无主旧结果只排空, 不交给新请求
         handleFileSession.restoreFrom(savedInstanceState)
+        if (!composesContent) return
         setupSystemBar()
         upBackgroundImage()
         setContent {

@@ -288,7 +288,7 @@ class App : Application() {
         // 须在任何 WebServerManager.start()/stop() 之前注册 (用户触发 Web 服务开关时)
         registerAndroidWebServerPlatform { WebService.serve() }
         registerComposeWebAssetSource()
-        registerAndroidWebStrings(androidAppString("cannot_empty"))
+        registerAndroidWebStrings { androidAppString("cannot_empty") }
         // 注册 AudioPlay 平台 provider (commonMain AudioPlayShared 调用
         // AudioPlayCommanders 派发 Service 命令,
         // 须在 registerAndroidWebBookProviders 之后, 因 AudioPlayShared 依赖 AppDbProviders)
