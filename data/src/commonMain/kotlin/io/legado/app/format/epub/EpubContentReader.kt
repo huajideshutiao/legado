@@ -5,15 +5,16 @@ import com.fleeksoft.ksoup.nodes.Element
 import com.fleeksoft.ksoup.select.Elements
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.utils.Base64Lenient
 import io.legado.app.utils.HtmlFormatter
 import io.legado.app.utils.isDataUrl
 
-/** Native EPUB chapter assembly, following the Android spine and fragment slicing rules. */
+/** EPUB 章节正文装配, 按阅读顺序与 fragment 边界截取。 */
 internal object EpubContentReader {
-    fun read(contents: List<EpubResource>, chapter: BookChapter, deleteTags: Long): String {
+    fun read(readingOrder: List<EpubResource>, chapter: BookChapter, deleteTags: Long): String {
         val nextChapterFirstResourceHref = chapter.getVariable("nextUrl").substringBeforeLast("#")
         val currentChapterFirstResourceHref = chapter.url.substringBeforeLast("#")
-        check(contents.any { it.href == currentChapterFirstResourceHref }) {
+        check(readingOrder.any { it.href == currentChapterFirstResourceHref }) {
             "EPUB 章节资源不在阅读顺序中：${chapter.url}"
         }
         val isLastChapter = nextChapterFirstResourceHref.isBlank()
@@ -23,7 +24,7 @@ internal object EpubContentReader {
         var findChapterFirstSource = false
         val includeNextChapterResource = !endFragmentId.isNullOrBlank()
         // 一些书籍依靠href索引的resource会包含多个章节, 需依据fragmentId截取当前章节内容
-        for (res in contents) {
+        for (res in readingOrder) {
             if (!findChapterFirstSource) {
                 if (currentChapterFirstResourceHref != res.href) continue
                 findChapterFirstSource = true
@@ -108,10 +109,18 @@ internal object EpubContentReader {
                 select("h1, h2, h3, h4, h5, h6").remove()
             }
         }
+        bodyElement.select("svg").forEach { svg ->
+            if (svg.select("image").isNotEmpty()) return@forEach
+            if (svg.attr("xmlns") != "http://www.w3.org/2000/svg") {
+                svg.attr("xmlns", "http://www.w3.org/2000/svg")
+            }
+            val payload = Base64Lenient.encodeToString(svg.outerHtml().encodeToByteArray())
+            svg.replaceWith(Element("img").attr("src", "data:image/svg+xml;base64,$payload"))
+        }
         // SVG <image> 转 <img>
         bodyElement.select("image").forEach {
             it.tagName("img")
-            it.attr("src", it.attr("xlink:href"))
+            it.attr("src", it.attr("href").ifBlank { it.attr("xlink:href") })
         }
         // 解析 img src 为 zip 内绝对路径 (供 getImage 查找)
         bodyElement.select("img").forEach {
@@ -126,5 +135,4 @@ internal object EpubContentReader {
         }
         return bodyElement to endAnchorHit
     }
-
 }

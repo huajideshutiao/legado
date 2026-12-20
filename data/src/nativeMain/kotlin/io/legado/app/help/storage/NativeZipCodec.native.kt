@@ -187,19 +187,6 @@ object NativeZipCodec {
     }
 
     /**
-     * 解压 zip 字节数组为 `entryName -> bytes` 映射 (目录 entry 跳过)。
-     *
-     * 等价 jvmAndAndroidMain 端 `ZipInputStream` 全量读入内存, 供 [unzipEpubEntries] 使用。
-     */
-    fun unzipToMap(zipData: ByteArray): Map<String, ByteArray> {
-        val result = LinkedHashMap<String, ByteArray>()
-        forEachEntry(zipData) { entryName, entryData ->
-            if (entryData != null) result[entryName] = entryData
-        }
-        return result
-    }
-
-    /**
      * 遍历 zip 中央目录, 逐 entry 回调。
      * 目录 entry 回调 `data == null`, 文件 entry 回调解压并校验后的字节。
      */

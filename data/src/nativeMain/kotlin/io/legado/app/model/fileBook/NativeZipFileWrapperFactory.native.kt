@@ -21,7 +21,7 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
 /**
- * 本地 cbz 的 [ZipFileWrapper] 实现 (iOS/鸿蒙共用)。
+ * 本地 cbz/epub 的 [ZipFileWrapper] 实现 (iOS/鸿蒙共用)。
  *
  * 与 JVM 侧 `LocalZipWrapper` (java.util.zip.ZipFile) 等价, 但用 commonMain 的
  * [RemoteZipCore] 做纯 Kotlin zip 解析 —— native 端无 java.util.zip, 这是唯一的
@@ -113,13 +113,13 @@ internal fun FileHandle.readRangeAt(offset: Long, length: Int): ByteArray {
  *
  * # 分支语义与 app 端 `ZipFileWrappers.create` 对齐
  * - WebDAV / HTTP: [RemoteZipWrapper] + WebDav 范围读取 (与 desktop / app 同语义)
- * - 本地 .cbz/.zip: [NativeZipFileWrapper] (路径取 [LocalBookLocators] 解析后的可用引用:
+ * - 本地 .cbz/.zip/.epub: [NativeZipFileWrapper] (路径取 [LocalBookLocators] 解析后的可用引用:
  *   引用失效时按文件名在书籍保存位置/导入目录找回, 只定位不回写 bookUrl)
  * - 其他本地压缩包: native 端无 libarchive 解码库, 返回 null (调用方按失败处理,
  *   与 `NativeArchiveProvider` 对 rar/7z 抛明确异常的口径一致)
  *
  * 在 iOS `IosProviderRegistry` / 鸿蒙 `OhosProviderRegistry` 启动早期注册一次
- * (任何 cbz 解析之前)。
+ * (任何 cbz/epub 解析之前)。
  */
 class NativeZipFileWrapperFactory : ZipFileWrapperFactory {
 
@@ -163,7 +163,7 @@ class NativeZipFileWrapperFactory : ZipFileWrapperFactory {
         // 本地路径取解析后的可用引用 (引用失效时按文件名在书籍保存位置/导入目录找回, 只定位不回写)
         val path = LocalBookLocators.get().getReadableFileRef(book) ?: return null
         val lower = path.lowercase()
-        if (!lower.endsWith(".cbz") && !lower.endsWith(".zip")) return null
+        if (!lower.endsWith(".cbz") && !lower.endsWith(".zip") && !lower.endsWith(".epub")) return null
         val file = File(path)
         if (!file.exists() || !file.isFile) return null
         return ZipFileWrapperFactory.CreateResult(NativeZipFileWrapper(path))

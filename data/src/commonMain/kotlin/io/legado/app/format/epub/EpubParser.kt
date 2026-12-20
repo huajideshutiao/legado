@@ -4,117 +4,66 @@ import com.fleeksoft.ksoup.Ksoup
 import com.fleeksoft.ksoup.nodes.Document
 import com.fleeksoft.ksoup.nodes.Element
 import com.fleeksoft.ksoup.parser.Parser
-import io.documentnode.epub4kmp.domain.Resource
-import io.documentnode.epub4kmp.domain.Resources
-import io.documentnode.epub4kmp.domain.TOCReference
-import io.documentnode.epub4kmp.epub.EpubReader
+import io.legado.app.model.fileBook.ZipEntry
+import io.legado.app.model.fileBook.ZipFileWrapper
+import io.legado.app.utils.Base64Lenient
+import io.legado.app.utils.isDataUrl
+import io.legado.app.utils.readAllAndClose
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 
-/**
- * iOS/鸿蒙的 EPUB4KMP 读取适配层。
- *
- * 解压后由 EpubReader 解析 OPF 元数据、spine 和 NCX，再映射到 Legado 模型。
- * 保留 EPUB 3 nav、cover-image、URI 路径和缺失命名空间的兼容处理；
- * 正文章节切分交给 EpubContentReader。鸿蒙使用同版本源码重编译模块。
- * 远程 EPUB 由调用方下载到本地后读取；不支持 DRM 或多 rendition。
- */
+/** EPUB 解析器 (commonMain, 纯 Kotlin + Ksoup)。 */
 object EpubParser {
 
-    /** URI scheme 前缀 (RFC 3986 scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ))。
-     *  文件级常量: resolvePath 被正文里的每个 <img> 调用, 不能每次现编译正则。 */
+    /** URI scheme 前缀 (RFC 3986 scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ))。 */
     private val URI_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
-    /**
-     * 解析 epub 字节流为 [EpubBook]。
-     *
-     * @param epubData epub 文件完整字节 (zip 格式)
-     * @return 解析后的 [EpubBook]; 解析失败抛 [IllegalStateException]
-     */
-    fun parse(epubData: ByteArray): EpubBook {
-        val entries = unzipEpubEntries(epubData)
-        val opfPath = findOpfPath(entries)
+    fun parse(
+        zip: ZipFileWrapper,
+        lock: SynchronizedObject = SynchronizedObject(),
+        isClosed: () -> Boolean = { false },
+    ): EpubBook {
+        val entries = LinkedHashMap<String, ZipEntry>()
+        for (entry in zip.entries()) {
+            if (entry.name.endsWith("/")) continue
+            entries[zip.displayName(entry) ?: entry.name] = entry
+        }
+        fun readEntry(href: String): ByteArray? {
+            val entry = entries[href] ?: return null
+            return synchronized(lock) {
+                if (isClosed()) return@synchronized null
+                val input = zip.getInputStream(entry)
+                    ?: throw IllegalStateException("EpubParser: cannot read $href")
+                input.readAllAndClose()
+            }
+        }
+        fun readResource(href: String): ByteArray =
+            readEntry(href) ?: throw IllegalStateException("EpubParser: entry not found: $href")
+
+        val opfPath = readEntry("META-INF/container.xml")?.let(::findOpfPath)
             ?: throw IllegalStateException("EpubParser: META-INF/container.xml missing or no rootfile")
-        val opfBytes = entries[opfPath]
+        val opfBytes = readEntry(opfPath)
             ?: throw IllegalStateException("EpubParser: OPF not found at $opfPath")
         val opfDoc = Ksoup.parse(opfBytes.decodeToString(), parser = Parser.xmlParser())
 
         val version = opfDoc.elementsByLocalName("package").firstOrNull()
             ?.attr("version") ?: "2.0"
-        val resources = readManifest(opfDoc, opfPath, entries)
-        val normalizedEntries = entries.mapValues { (href, bytes) ->
-            // The previous reader tolerated OPF/NCX documents missing their
-            // default namespace; EPUB4KMP's DOM lookup requires it.
-            if (href == opfPath || resources[href]?.mediaType == "application/x-dtbncx+xml") {
-                val doc = Ksoup.parse(bytes.decodeToString(), parser = Parser.xmlParser())
-                val root = doc.children().firstOrNull()
-                if (root != null && !root.hasAttr("xmlns") && !root.tagName().contains(':')) {
-                    root.attr("xmlns", if (href == opfPath) "http://www.idpf.org/2007/opf"
-                        else "http://www.daisy.org/z3986/2005/ncx/")
-                    doc.outerHtml().encodeToByteArray()
-                } else bytes
-            } else bytes
-        }
-        // 本次解析内合法且全局唯一的临时资源 ID: 上游 fixResourceId 在 id 为空时按 href
-        // 末段派生，非法首字符或重复 basename 会再依赖 mediaType，未知类型/别名时可能失真或失败。
-        var resourceIdSeq = 0
-        fun temporaryResourceId(): String = "legado_res_${resourceIdSeq++}"
-        val archiveResources = Resources().apply {
-            normalizedEntries.forEach { (href, bytes) ->
-                add(Resource(temporaryResourceId(), bytes, href))
-            }
-            // EPUB4KMP looks up decoded manifest hrefs without collapsing dot
-            // segments. Supply aliases before it makes paths relative to OPF.
-            val opfDir = opfPath.substringBeforeLast('/', "")
-            for (item in opfDoc.elementsByLocalName("manifest").firstOrNull()
-                ?.elementsByLocalName("item").orEmpty()) {
-                val href = item.attr("href")
-                val resolved = resolvePath(opfPath, href)
-                val bytes = normalizedEntries[resolved] ?: continue
-                val decoded = decodeHref(href)
-                val alias = if (opfDir.isEmpty()) decoded else "$opfDir/$decoded"
-                if (alias != resolved) add(Resource(temporaryResourceId(), bytes, alias))
-            }
-        }
-        val parsed = EpubReader().readEpub(archiveResources)
-        check(parsed.opfResource != null) { "EpubParser: package document could not be read" }
-        // EPUB4KMP exposes paths relative to OPF; Legado uses ZIP entry paths.
-        fun resource(href: String?): EpubResource? = href?.let {
-            resources[resolvePath(opfPath, it)]
-        }
-        val metadata = parsed.metadata.let {
-            EpubMetadata(
-                titles = it.getTitles(),
-                authors = it.getAuthors().map { author ->
-                    listOf(author.firstname, author.lastname).filter(String::isNotBlank).joinToString(" ")
-                },
-                descriptions = it.getDescriptions(),
-                publishers = it.getPublishers(),
-                language = it.language,
-            )
-        }
-        val spine = parsed.spine.getSpineReferences().mapNotNull { resource(it.resource?.href) }
+        val resources = readManifest(opfDoc, opfPath, entries, ::readResource)
+        val metadata = readMetadata(opfDoc)
+        val spine = readSpine(opfDoc, resources)
         check(spine.isNotEmpty()) { "EpubParser: no readable spine resources" }
-        val coverImage = coverImageResource(findCoverImage(opfDoc, opfPath, resources), resources)
-            ?: coverImageResource(resource(parsed.coverImage?.href), resources)
-            ?: coverImageResource(resource(parsed.coverPage?.href), resources)
+        val coverResources = LinkedHashMap(resources).apply {
+            for (href in entries.keys) {
+                if (href in this) continue
+                val mediaType = imageMediaType(href) ?: continue
+                put(href, EpubResource(href, mediaType = mediaType, loader = { readResource(href) }))
+            }
+        }
+        val coverImage = coverImageResource(findCoverImage(opfDoc, opfPath, coverResources), coverResources)
+            ?: coverImageResource(spine.firstOrNull(), coverResources)
         val tocResource = findTocResource(opfDoc, resources, version)
-        fun chapter(ref: TOCReference): EpubChapter {
-            val res = resource(ref.resource?.href)
-            val fragment = ref.fragmentId?.let(::decodeHref)
-            return EpubChapter(
-                title = ref.title.orEmpty(),
-                completeHref = res?.href.orEmpty() + (fragment?.let { "#$it" } ?: ""),
-                fragmentId = fragment,
-                resource = res,
-                children = ref.children.map(::chapter),
-            )
-        }
-        // 0.3.0 reads NCX but not EPUB 3 nav documents. Keep the nav compatibility
-        // layer (including unlinked volume headings) above the library's parser.
-        val toc = if (tocResource?.mediaType == "application/xhtml+xml") {
-            readToc(tocResource, resources)
-        } else {
-            parsed.tableOfContents.getTocReferences().map(::chapter)
-        }
+        val toc = tocResource?.let { filterToc(readToc(it, resources), it.href) }.orEmpty()
+        val readingOrder = readingOrder(spine, toc)
 
         return EpubBook(
             version = version,
@@ -122,14 +71,16 @@ object EpubParser {
             metadata = metadata,
             resources = resources,
             spine = spine,
+            readingOrder = readingOrder,
             toc = toc,
             coverImage = coverImage,
-        )
+        ).also {
+            it.entryLoader = { href -> readEntry(href) }
+        }
     }
 
     /** 解析 `META-INF/container.xml` 找到 OPF 路径 (rootfile@full-path)。 */
-    private fun findOpfPath(entries: Map<String, ByteArray>): String? {
-        val containerBytes = entries["META-INF/container.xml"] ?: return null
+    private fun findOpfPath(containerBytes: ByteArray): String? {
         val doc = Ksoup.parse(containerBytes.decodeToString(), parser = Parser.xmlParser())
         // <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
         val rootFile = doc.elementsByLocalName("rootfile").firstOrNull() ?: return null
@@ -137,14 +88,33 @@ object EpubParser {
         return decodeHref(fullPath)
     }
 
+    private fun readMetadata(opfDoc: Document): EpubMetadata {
+        val metadataEl = opfDoc.elementsByLocalName("metadata").firstOrNull()
+        fun values(name: String): List<String> =
+            metadataEl?.elementsByLocalName(name)
+                ?.map { it.text().trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+        return EpubMetadata(
+            titles = values("title"),
+            authors = values("creator"),
+            descriptions = values("description"),
+            publishers = values("publisher"),
+            language = values("language").firstOrNull(),
+        )
+    }
+
     /**
      * 读取 <manifest><item> 列表, 构造 href → [EpubResource] Map。
      *
      * item href 是相对 OPF 位置的路径, [resolvePath] 规范化为 zip 内绝对路径,
-     * 与 entries Map key 对齐。
+     * 与 entries 索引对齐。
      */
     private fun readManifest(
-        opfDoc: Document, opfPath: String, entries: Map<String, ByteArray>
+        opfDoc: Document,
+        opfPath: String,
+        entries: Map<String, ZipEntry>,
+        readResource: (String) -> ByteArray,
     ): Map<String, EpubResource> {
         val manifestEl = opfDoc.elementsByLocalName("manifest").firstOrNull() ?: return emptyMap()
         val result = LinkedHashMap<String, EpubResource>()
@@ -154,46 +124,58 @@ object EpubParser {
             val mediaType = item.attr("media-type").ifBlank { null }
             val properties = item.attr("properties").ifBlank { null }
             val resolvedHref = resolvePath(opfPath, href)
-            val data = entries[resolvedHref] ?: continue
+            if (resolvedHref !in entries) continue
             result[resolvedHref] = EpubResource(
                 href = resolvedHref,
                 id = id,
                 mediaType = mediaType,
                 properties = properties,
-                data = data,
+                loader = { readResource(resolvedHref) },
             )
         }
         return result
     }
 
+    private fun readSpine(
+        opfDoc: Document, resources: Map<String, EpubResource>
+    ): List<EpubResource> {
+        val byId = resources.values.associateBy { it.id }
+        val spine = opfDoc.elementsByLocalName("spine").firstOrNull()
+            ?.elementsByLocalName("itemref")
+            ?.mapNotNull { byId[it.attr("idref")] }
+            .orEmpty()
+        return spine.ifEmpty {
+            resources.values.filter { it.mediaType == "application/xhtml+xml" }
+        }
+    }
+
     /**
      * 查找封面图片资源。
      *
-     * 优先级 (对齐 epublib PackageDocumentReader.findCoverHrefs):
+     * 优先级:
      * 1. epub3 <item properties="cover-image">
-     * 2. epub2 <meta name="cover" content="cover-id"/> → manifest item[id=cover-id]
+     * 2. epub2 <meta name="cover" content="cover-id"/> → manifest item[id=cover-id],
+     *    content 不是资源 id 时按 href 解析
      * 3. <guide><reference type="cover" href="..."/> (仅 epub2, href 指向图片)
      */
     private fun findCoverImage(
         opfDoc: Document, opfPath: String, resources: Map<String, EpubResource>
     ): EpubResource? {
-        // 1. epub3 cover-image properties
         for (res in resources.values) {
             if (res.hasProperty("cover-image")) {
                 return res
             }
         }
-        // 2. epub2 meta name="cover" content="id"
         val metadataEl = opfDoc.elementsByLocalName("metadata").firstOrNull()
         if (metadataEl != null) {
             for (meta in metadataEl.elementsByLocalName("meta")) {
                 if (meta.attr("name") == "cover") {
                     val coverId = meta.attr("content").ifBlank { continue }
                     return resources.values.firstOrNull { it.id == coverId }
+                        ?: resources[resolvePath(opfPath, coverId)]
                 }
             }
         }
-        // 3. guide reference type="cover"
         val guideEl = opfDoc.elementsByLocalName("guide").firstOrNull()
         if (guideEl != null) {
             for (ref in guideEl.elementsByLocalName("reference")) {
@@ -236,7 +218,6 @@ object EpubParser {
     private fun findTocResource(
         opfDoc: Document, resources: Map<String, EpubResource>, version: String
     ): EpubResource? {
-        // 1. epub3 nav properties
         if (version.startsWith("3.")) {
             for (res in resources.values) {
                 if (res.hasProperty("nav")) {
@@ -244,34 +225,36 @@ object EpubParser {
                 }
             }
         }
-        // 2. epub2 spine toc 属性 → manifest item id
         val spineEl = opfDoc.elementsByLocalName("spine").firstOrNull()
         val tocId = spineEl?.attr("toc")?.ifBlank { null }
         if (tocId != null) {
             resources.values.firstOrNull { it.id == tocId }?.let { return it }
         }
-        // 3. 兜底: NCX media-type
         return resources.values.firstOrNull { it.mediaType == "application/x-dtbncx+xml" }
     }
 
     /**
      * 解析目录 (TOC) 为层级 [EpubChapter] 列表。
-     *
-     * - epub3 nav: <nav epub:type="toc"><ol><li><a href="...">title</a><ol>...</ol></li></ol></nav>
-     * - epub2 NCX: <navMap><navPoint><navLabel><text>title</text></navLabel><content src="..."/></navPoint></navMap>
      */
     private fun readToc(
         tocResource: EpubResource, resources: Map<String, EpubResource>
     ): List<EpubChapter> {
-        val xml = tocResource.data.decodeToString()
-        val doc = Ksoup.parse(xml, parser = Parser.xmlParser())
-        // EPUB 3 may also use NCX, so inspect the navigation document.
-        return if (doc.elementsByLocalName("navMap").isNotEmpty()) {
+        val doc = Ksoup.parse(tocResource.data.decodeToString(), parser = Parser.xmlParser())
+        return if (tocResource.mediaType != "application/xhtml+xml" ||
+            doc.elementsByLocalName("navMap").isNotEmpty()
+        ) {
             readNcxToc(doc, tocResource.href, resources)
         } else {
             readNavToc(doc, tocResource.href, resources)
         }
     }
+
+    private fun filterToc(refs: List<EpubChapter>, tocHref: String): List<EpubChapter> =
+        refs.flatMap { ref ->
+            val children = filterToc(ref.children, tocHref)
+            if (ref.resource?.href == tocHref) children
+            else listOf(ref.copy(children = children))
+        }
 
     /** 解析 epub3 nav 元素为层级目录。 */
     private fun readNavToc(
@@ -362,6 +345,22 @@ object EpubParser {
         return result
     }
 
+    private fun readingOrder(
+        spine: List<EpubResource>, toc: List<EpubChapter>
+    ): List<EpubResource> {
+        val seen = spine.mapTo(HashSet()) { it.href }
+        val extra = ArrayList<EpubResource>()
+        fun collect(refs: List<EpubChapter>) {
+            for (ref in refs) {
+                val resource = ref.resource
+                if (resource != null && seen.add(resource.href)) extra.add(resource)
+                collect(ref.children)
+            }
+        }
+        collect(toc)
+        return spine + extra
+    }
+
     /**
      * 规范化相对路径为 zip 内绝对路径 (POSIX 风格)。
      *
@@ -419,6 +418,21 @@ object EpubParser {
         }
     }
 
+    private fun imageMediaType(href: String): String? =
+        when (href.substringAfterLast('.', "").lowercase()) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "gif" -> "image/gif"
+            "bmp" -> "image/bmp"
+            "webp" -> "image/webp"
+            "svg" -> "image/svg+xml"
+            "apng" -> "image/apng"
+            "avif" -> "image/avif"
+            "heic" -> "image/heic"
+            "heif" -> "image/heif"
+            else -> null
+        }
+
     private fun Element.localName(): String = tagName().substringAfter(':')
 
     private fun Element.elementsByLocalName(name: String): List<Element> =
@@ -434,12 +448,7 @@ object EpubParser {
     }
 }
 
-/**
- * EPUB 书籍数据模型 (纯 Kotlin, 无平台依赖)。
- *
- * 与 jvmAndAndroidMain [io.legado.app.lib.epublib.domain.EpubBook] 字段对齐 (子集),
- * 供 [EpubParser] 输出 / ohosMain [io.legado.app.model.fileBook.EpubFile] 消费。
- */
+/** EPUB 书籍数据模型。 */
 data class EpubBook(
     /** EPUB 版本 ("2.0" / "3.0")。 */
     val version: String = "2.0",
@@ -451,11 +460,59 @@ data class EpubBook(
     val resources: Map<String, EpubResource> = emptyMap(),
     /** spine 阅读顺序资源列表。 */
     val spine: List<EpubResource> = emptyList(),
+    /** spine + 目录中引用但不在 spine 的资源 (按目录首次出现顺序)。 */
+    val readingOrder: List<EpubResource> = spine,
     /** 目录 (层级)。 */
     val toc: List<EpubChapter> = emptyList(),
     /** 封面图片资源 (可能为 null)。 */
     val coverImage: EpubResource? = null,
-)
+) {
+    internal var entryLoader: ((String) -> ByteArray?)? = null
+
+    fun imageBytes(href: String): ByteArray? {
+        if (href.isDataUrl()) {
+            val index = href.indexOf(";base64,")
+            if (index < 0) return null
+            return Base64Lenient.decode(href.substring(index + 8))
+        }
+        val hrefWithoutFragment = href.substringBefore('#')
+        val decodedHref = EpubParser.decodeHref(hrefWithoutFragment)
+        val loader = entryLoader
+        if (loader != null) {
+            loader(href)?.let { return it }
+            if (hrefWithoutFragment != href) loader(hrefWithoutFragment)?.let { return it }
+            if (decodedHref != hrefWithoutFragment && decodedHref != href) {
+                loader(decodedHref)?.let { return it }
+            }
+            val fileName = decodedHref.substringAfterLast("/")
+            val matched = if (fileName.isNotEmpty()) {
+                resources.values.find { resource ->
+                    val resourceHref = resource.href
+                    resourceHref.equals(fileName, ignoreCase = true) ||
+                        resourceHref.endsWith("/$fileName", ignoreCase = true)
+                }
+            } else null
+            if (matched != null &&
+                matched.href != href && matched.href != hrefWithoutFragment &&
+                matched.href != decodedHref
+            ) {
+                loader(matched.href)?.let { return it }
+            }
+            return null
+        }
+        resources[href]?.let { return it.data }
+        resources[hrefWithoutFragment]?.let { return it.data }
+        resources[decodedHref]?.let { return it.data }
+        val fileName = decodedHref.substringAfterLast("/")
+        if (fileName.isEmpty()) return null
+        resources.values.find { resource ->
+            val resourceHref = resource.href
+            resourceHref.equals(fileName, ignoreCase = true) ||
+                resourceHref.endsWith("/$fileName", ignoreCase = true)
+        }?.let { return it.data }
+        return null
+    }
+}
 
 /** EPUB 元数据 (Dublin Core 子集)。 */
 data class EpubMetadata(
@@ -465,12 +522,12 @@ data class EpubMetadata(
     val publishers: List<String> = emptyList(),
     val language: String? = null,
 ) {
-    /** 第一个非空 title, 无则空串 (对齐 epublib Metadata.firstTitle)。 */
+    /** 第一个非空 title, 无则空串。 */
     val firstTitle: String get() = titles.firstOrNull { it.isNotBlank() } ?: ""
 }
 
-/** EPUB 资源 (manifest item)。 */
-data class EpubResource(
+/** EPUB 资源 (manifest item), 字节内容首次访问时按需读取并缓存。 */
+class EpubResource(
     /** zip 内绝对路径 (entry 名)。 */
     val href: String,
     /** manifest item id。 */
@@ -479,10 +536,11 @@ data class EpubResource(
     val mediaType: String? = null,
     /** epub3 properties (如 "nav", "cover-image", 可能空格分隔多个)。 */
     val properties: String? = null,
-    /** 资源字节内容。 */
-    val data: ByteArray,
+    private val loader: () -> ByteArray,
 ) {
-    // ByteArray 默认按引用比较, data class equals/hashCode 会失真; 重写为按 href 标识
+    /** 资源字节内容。 */
+    val data: ByteArray by lazy { loader() }
+
     override fun equals(other: Any?): Boolean =
         this === other || (other is EpubResource && href == other.href && id == other.id)
     override fun hashCode(): Int = href.hashCode()

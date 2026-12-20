@@ -1,22 +1,23 @@
 package io.legado.app.format.epub
 
 import io.legado.app.data.entities.BookChapter
-import io.legado.app.help.storage.NativeZipCodec
-import io.legado.app.utils.File
+import io.legado.app.model.fileBook.RangedSource
+import io.legado.app.model.fileBook.RemoteZipWrapper
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
-import okio.FileSystem
 
 /**
- * [EpubParser] 全链回归 (nativeMain: iOS/鸿蒙)。
+ * [EpubParser] 全链回归 (commonMain 解析器, JVM 上运行)。
  *
- * 原先位于 jvmAndAndroidTest, 解析器下沉 nativeMain 后该源集看不到它, 故随之下沉到
- * nativeTest (dependsOn nativeMain)。zip 字节用 [NativeZipCodec] 构造, 不再依赖
- * java.util.zip, 使同一份用例在 iOS/鸿蒙 target 上可运行。
+ * zip 字节用 [ZipOutputStream] 构造, 包成内存 [RangedSource] 的 [RemoteZipWrapper],
+ * 与远程 EPUB 相同地按需读取条目。
  */
 class EpubParserTest {
     @Test
@@ -25,7 +26,7 @@ class EpubParserTest {
             val book = parse(nav = """<nav epub:type="toc"><ol><li><a href="$href">失效目录</a></li></ol></nav>""")
             val chapters = book.chapterList("file:///book.epub")
             assertEquals("OEBPS/chapter.xhtml", chapters.single().url)
-            assertContains(EpubContentReader.read(book.spine, chapters.single(), 0L), "可以阅读的正文")
+            assertContains(EpubContentReader.read(book.readingOrder, chapters.single(), 0L), "可以阅读的正文")
         }
     }
 
@@ -39,10 +40,10 @@ class EpubParserTest {
         assertEquals(2, chapters.size)
         assertEquals("two", chapters.first().endFragmentId)
         assertEquals(chapters.last().url, chapters.first().getVariable("nextUrl"))
-        val first = EpubContentReader.read(book.spine, chapters.first(), 0L)
+        val first = EpubContentReader.read(book.readingOrder, chapters.first(), 0L)
         assertContains(first, "第一段正文")
         assertFalse(first.contains("第二段正文"))
-        assertContains(EpubContentReader.read(book.spine, chapters.last(), 0L), "第二段正文")
+        assertContains(EpubContentReader.read(book.readingOrder, chapters.last(), 0L), "第二段正文")
     }
 
     @Test
@@ -199,7 +200,7 @@ class EpubParserTest {
     @Test
     fun missingChapterResourceReportsFailureInsteadOfBlankContent() {
         assertFailsWith<IllegalStateException> {
-            EpubContentReader.read(parse().spine, BookChapter(url = "missing.xhtml"), 0)
+            EpubContentReader.read(parse().readingOrder, BookChapter(url = "missing.xhtml"), 0)
         }
     }
 
@@ -291,7 +292,7 @@ class EpubParserTest {
             endFragmentId = next?.fragmentId
             next?.let { putVariable("nextUrl", it.completeHref) }
         }
-        return EpubContentReader.read(book.spine, chapter, 0)
+        return EpubContentReader.read(book.readingOrder, chapter, 0)
     }
 
     private val chapter = """<html><head><title>第一章</title></head><body><p id="正文">可以阅读的正文</p></body></html>"""
@@ -328,37 +329,22 @@ class EpubParserTest {
             "OEBPS/chapter.xhtml" to chapter,
             "OEBPS/nav.xhtml" to """<html xmlns:epub="http://www.idpf.org/2007/ops"><body>$nav</body></html>""",
         ).apply { putAll(files) }
-        return EpubParser.parse(zipBytes(entries))
+        val bytes = zipBytes(entries)
+        val source = RangedSource { off, len, _, _ ->
+            bytes.copyOfRange(off.toInt(), (off + len).toInt())
+        }
+        return EpubParser.parse(RemoteZipWrapper(source, "book.epub", bytes.size.toLong()))
     }
 
-    /**
-     * 用 [NativeZipCodec] 把 entry 映射打成 zip 字节。
-     *
-     * 该编解码器的公共接口是"文件路径 → zip 文件", 且目录会被冠上目录名作 entry 前缀,
-     * 故把内容先写到名为 `OEBPS`/`META-INF` 的目录下再分别打包 —— 这样 entry 名与
-     * EPUB 规范要求的 zip 内路径一致。
-     */
     private fun zipBytes(entries: Map<String, String>): ByteArray {
-        val root = FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "legado-epub-parser-test"
-        FileSystem.SYSTEM.deleteRecursively(root, mustExist = false)
-        FileSystem.SYSTEM.createDirectories(root)
-        val srcPaths = mutableListOf<String>()
-        // 按顶层目录名分组: 每组作为一次 zipFiles 的源目录 (entry 前缀即该目录名)
-        entries.entries.groupBy { it.key.substringBefore('/', "") }.forEach { (top, items) ->
-            if (top.isEmpty()) return@forEach
-            val topDir = root / top
-            FileSystem.SYSTEM.createDirectories(topDir)
-            items.forEach { (path, content) ->
-                val relative = path.removePrefix("$top/")
-                val target = if (relative.isEmpty()) topDir else topDir / relative
-                FileSystem.SYSTEM.createDirectories(target.parent ?: topDir)
-                FileSystem.SYSTEM.write(target) { writeUtf8(content) }
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            for ((name, content) in entries) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(content.encodeToByteArray())
+                zip.closeEntry()
             }
-            srcPaths += topDir.toString()
         }
-        val zipPath = root / "book.epub"
-        val ok = NativeZipCodec.zipFiles(srcPaths, zipPath.toString())
-        check(ok) { "NativeZipCodec.zipFiles 失败" }
-        return File(zipPath.toString()).readBytes()
+        return out.toByteArray()
     }
 }
