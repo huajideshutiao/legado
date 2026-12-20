@@ -270,6 +270,7 @@ kotlin {
                         "io/legado/app/help/media/AvPictureInPicturePossibleObserver.ios.kt",
                         "io/legado/app/help/media/AvPlayerBufferingObserver.ios.kt",
                         "io/legado/app/help/media/AvPlayerItemStatusObserver.ios.kt",
+                        "io/legado/app/help/media/IosOutputVolumeObserver.kt",
                     )
                     kotlin.srcDir("src/iosWindowsCheckMain/kotlin")
                 }

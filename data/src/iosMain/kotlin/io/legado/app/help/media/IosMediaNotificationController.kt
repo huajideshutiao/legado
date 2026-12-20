@@ -7,21 +7,13 @@ import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.http.KmpRequestBuilder
 import io.legado.app.help.http.OkHttpClientProviders
 import io.legado.app.help.tts.IosReadAloudHost
-import kotlinx.cinterop.alloc
-import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.addressOf
-import kotlinx.cinterop.memScoped
-import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
-import kotlinx.cinterop.value
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import platform.AVFAudio.AVAudioSession
-import platform.AVFAudio.AVAudioSessionCategoryOptionMixWithOthers
-import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVFAudio.AVAudioSessionInterruptionNotification
 import platform.AVFAudio.AVAudioSessionInterruptionOptionKey
 import platform.AVFAudio.AVAudioSessionInterruptionOptionShouldResume
@@ -31,10 +23,7 @@ import platform.AVFAudio.AVAudioSessionInterruptionTypeKey
 import platform.AVFAudio.AVAudioSessionRouteChangeNotification
 import platform.AVFAudio.AVAudioSessionRouteChangeReasonKey
 import platform.AVFAudio.AVAudioSessionRouteChangeReasonOldDeviceUnavailable
-import platform.AVFAudio.AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
-import platform.AVFAudio.setActive
 import platform.Foundation.NSData
-import platform.Foundation.NSError
 import platform.Foundation.NSNotification
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSNumber
@@ -57,11 +46,11 @@ import platform.MediaPlayer.MPRemoteCommandHandlerStatusSuccess
 import platform.UIKit.UIImage
 
 /**
- * iOS 端系统媒体控制 (NowPlaying 卡片 / RemoteCommandCenter / AVAudioSession)。
+ * iOS 端系统媒体控制 (NowPlaying 卡片 / RemoteCommandCenter)。
  *
- * 归属判定与取值都在 [SystemMediaControl], 这里只做平台三件事: 音频会话开关、远程指令转发、
- * 卡片写入 (封面按 URL 去重加载)。MediaPlayer 与 AVAudioSession 都要求主线程, 而调用方分散在
- * 朗读 (Dispatchers.Default) 与音频 (Dispatchers.Main) 两条协程上, 故一切经 [scope] 串到主线程。
+ * 归属判定与取值都在 [SystemMediaControl], 这里只做平台两件事: 远程指令转发与卡片写入
+ * (封面按 URL 去重加载)。音频会话统一委托 [IosAudioSessionCoordinator] 按主线程串行仲裁;
+ * MediaPlayer 要求主线程, 而调用方分散在朗读与音频两条协程上, 故卡片写入经 [scope] 串到主线程。
  */
 object IosMediaNotificationController : NowPlayingSink {
 
@@ -69,8 +58,6 @@ object IosMediaNotificationController : NowPlayingSink {
 
     /** 以下状态只在 [scope] (主线程) 上读写, 无需同步。 */
     private var commandsRegistered = false
-    private var focusActive = false
-    private var focusExclusive = true
     private var lastCoverUrl: String? = null
     private var artwork: MPMediaItemArtwork? = null
 
@@ -115,49 +102,7 @@ object IosMediaNotificationController : NowPlayingSink {
     }
 
     override fun setAudioFocus(active: Boolean, exclusive: Boolean) {
-        scope.launch { applyAudioSession(active, exclusive) }
-    }
-
-    // ===== 音频会话 =====
-
-    /**
-     * 开关播放类别的音频会话, 对应 app 端 `AudioFocusController` 的 request / abandon。
-     *
-     * 只在真正开播时激活: 启动即激活会掐掉用户正在放的音乐。[exclusive] 为 false 时叠加
-     * MixWithOthers, 即用户开了 `ignoreAudioFocus`, 与其他 App 混音不抢。
-     */
-    @OptIn(kotlinx.cinterop.BetaInteropApi::class)
-    private fun applyAudioSession(active: Boolean, exclusive: Boolean) {
-        if (active == focusActive && exclusive == focusExclusive) return
-        val session = AVAudioSession.sharedInstance()
-        memScoped {
-            val err = alloc<ObjCObjectVar<NSError?>>()
-            if (active) {
-                val options = if (exclusive) 0uL else AVAudioSessionCategoryOptionMixWithOthers
-                if (!session.setCategory(
-                        AVAudioSessionCategoryPlayback,
-                        withOptions = options,
-                        error = err.ptr
-                    )
-                ) {
-                    AppLog.put("iOS 音频会话设置类别失败: ${err.value?.localizedDescription}")
-                    return
-                }
-                if (!session.setActive(true, error = err.ptr)) {
-                    AppLog.put("iOS 音频会话激活失败: ${err.value?.localizedDescription}")
-                    return
-                }
-            } else {
-                // NotifyOthersOnDeactivation: 通知其他 App 恢复播放
-                session.setActive(
-                    false,
-                    withOptions = AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation,
-                    error = err.ptr
-                )
-            }
-        }
-        focusActive = active
-        focusExclusive = exclusive
+        IosAudioSessionCoordinator.setMediaFocus(active, exclusive)
     }
 
     // ===== 远程指令 =====

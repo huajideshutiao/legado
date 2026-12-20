@@ -9,7 +9,8 @@ language = Objective-C
 // 请求 UIApplication 截获硬件音量键事件 (setWantsVolumeButtonEvents:), enabled=NO 时释放。
 // 先 respondsToSelector 验证私有能力存在, 缺失返回 NO, 由调用方经 AppLog 如实记录, 不加回退路径。
 // 私有 setter 的参数类型为 BOOL, 必须按匹配签名经 objc_msgSend 调用 (performSelector 只能传对象);
-// 目标 iOS 版本的可用性与音量/HUD 表现未在本仓库实测。
+// iOS 17.2 起系统不再经此通道下发硬件音量键 (见 IosVolumeKeyInputHost 的 OutputVolumeSource),
+// 本桥仅更早系统使用; 其上的可用性与音量/HUD 表现未在本仓库实测。
 static inline BOOL lg_set_wants_volume_button_events(
     UIApplication * _Nonnull application,
     BOOL enabled

@@ -372,7 +372,7 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
     }
 
     // AVAudioSession 真按 exclusive 切 MixWithOthers (见 IosMediaNotificationController
-    // .setAudioFocus → applyAudioSession), 所以"忽略音频焦点"开关在本端真实生效
+    // .setAudioFocus → IosAudioSessionCoordinator), 所以"忽略音频焦点"开关在本端真实生效
     override val audioFocusSupported: Boolean get() = true
 
     // 跨应用歌词只在系统画中画里成立 (iOS 公开 API 没有 Android 悬浮窗/鸿蒙歌词组件

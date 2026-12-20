@@ -8,7 +8,7 @@ import platform.AVKit.AVPictureInPictureController
  * Windows klib 校验专用 stub (源根 src/iosWindowsCheckMain, 仅非 mac 主机的
  * iosArm64Main/iosSimulatorArm64Main 编译挂载): 真实实现在
  * AvPictureInPicturePossibleObserver.ios.kt / AvPlayerBufferingObserver.ios.kt /
- * AvPlayerItemStatusObserver.ios.kt, 依赖 nskeyvalueobserving cinterop 的
+ * AvPlayerItemStatusObserver.ios.kt / IosOutputVolumeObserver.kt, 依赖 nskeyvalueobserving cinterop 的
  * LegadoKeyValueObservingProtocol (需 Xcode sysroot),
  * Windows 上由本 stub 顶替, 使 TTS/音频/视频播放器消费方通过 klib 语法/签名校验。
  *
@@ -39,4 +39,11 @@ class AvPictureInPicturePossibleObserver(
 ) {
     fun start() {}
     fun dispose() {}
+}
+
+class IosOutputVolumeObserver(
+    @Suppress("unused") private val onChanged: (Float) -> Unit,
+) {
+    fun start() {}
+    fun stop() {}
 }
