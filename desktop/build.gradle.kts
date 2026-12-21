@@ -169,7 +169,10 @@ dependencies {
     implementation(libs.nanohttpd.nanohttpd)
     compileOnly("androidx.annotation:annotation:1.9.1")
     // Compose Multiplatform 桌面端 UI (桌面 swing 集成; shared 已用 compose.material, desktop 不引 md3)
-    implementation(compose.desktop.currentOs)
+    // compose.desktop.currentOs 已弃用，显式声明 ui/foundation/material (版本取 composeMultiplatform-jvm)
+    implementation("org.jetbrains.compose.ui:ui:${ohosVersion("composeMultiplatform-jvm")}")
+    implementation("org.jetbrains.compose.foundation:foundation:${ohosVersion("composeMultiplatform-jvm")}")
+    implementation("org.jetbrains.compose.material:material:${ohosVersion("composeMultiplatform-jvm")}")
     // Compose Multiplatform 资源运行时: 加载 shared/sharedIconResources/drawable/ 下的共享 vector XML 图标
     // (ResourceProvider.jvm.kt 用 painterResource(Res.drawable.xxx) 替代部分 Material Icons, 与 app 端视觉对齐)
     // desktop 单 JVM 模块 (kotlin.jvm 插件) 的 compose extension 不支持 .resources 属性
@@ -320,7 +323,7 @@ tasks.withType<Test>().configureEach {
 // ============================================================
 // release 运行时 classpath 剔除测试库 (2026-09 实测缺陷)
 // ============================================================
-// 链路 (硬证据: ./gradlew :desktop:dependencyInsight --dependency junit --configuration runtimeClasspath):
+// 链路 (旧 compose.desktop.currentOs 实测硬证据: ./gradlew :desktop:dependencyInsight --dependency junit --configuration runtimeClasspath):
 //   runtimeClasspath → org.jetbrains.compose.desktop:desktop-jvm-windows-x64 → desktop-jvm
 //     → org.jetbrains.compose.ui:ui-tooling-preview(-desktop)          ← “IDE 预览”用
 //     → org.jetbrains.compose.ui:ui-test(-desktop)
@@ -334,6 +337,8 @@ tasks.withType<Test>().configureEach {
 // 只裁 runtimeClasspath: testRuntimeClasspath 不继承它 (两者是兄弟, 均 extendsFrom
 // implementation/runtimeOnly), 所以 :desktop:test 仍能用 testImplementation 的 junit/ui-test-junit4。
 // 排除根只选 ui-test*: junit/truth/guava 全部从它往下传, 扒掉根即整串消失。
+// 注: implementation(compose.desktop.currentOs) 已替换为 ui/foundation/material 显式依赖；
+// 下方排除暂时保留作为防回归，待后续 dependencyInsight 确认后再决定是否移除。
 configurations.named("runtimeClasspath") {
     exclude(group = "org.jetbrains.compose.ui", module = "ui-test")
     exclude(group = "org.jetbrains.compose.ui", module = "ui-test-desktop")

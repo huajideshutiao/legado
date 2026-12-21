@@ -116,6 +116,16 @@ kotlin {
             binaries {
                 sharedLib {
                     baseName = "legado_shared"
+                    // CPF konan.properties 里 targetCpuFeatures.ohos_arm64 写了 +fp,+asimd (GCC 命名，非 LLVM 19 AArch64 特性名)；
+                    // 本机 cpf-llvm-19 llc -mtriple=aarch64-linux-ohos -mattr=help 实测有效特性名为 +fp-armv8 与 +neon (后者已在列表中)。
+                    // 与 clangOptFlags 合并到单条 -Xoverride-konan-properties，避免重复参数互相覆盖。
+                    val ohosKonanOverrides = buildList {
+                        add("targetCpuFeatures.ohos_arm64=+aes,+fp-armv8,+neon,+sha2,+reserve-x28")
+                        if (buildType == NativeBuildType.RELEASE) {
+                            add("clangOptFlags.ohos_arm64=-O2 -ffunction-sections -fdata-sections")
+                        }
+                    }
+                    freeCompilerArgs += "-Xoverride-konan-properties=${ohosKonanOverrides.joinToString(";")}"
                     if (buildType == NativeBuildType.RELEASE) {
                         // optimized=true 开 Kotlin 编译优化 pass, clang 走 clangOptFlags.ohos_arm64。
                         // -O3 在 16G 内存机器上 clang 指令选择 OOM (zipFiles 实测), 钉 -O2;
@@ -124,7 +134,6 @@ kotlin {
                         // --gc-sections 做死代码消除 (R8 对标)。
                         optimized = true
                         freeCompilerArgs += "-Xbackend-threads=8"
-                        freeCompilerArgs += "-Xoverride-konan-properties=clangOptFlags.ohos_arm64=-O2 -ffunction-sections -fdata-sections"
                         linkerOpts("-s", "--gc-sections")
                     }
                     export("org.jetbrains.compose.export:export:$composeVersion")

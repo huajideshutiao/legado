@@ -532,10 +532,8 @@ async function handlePickDocumentContent(payload: string): Promise<FilePickerRes
   }
 }
 
-// FolderSelection: 选目录能力 (2in1/Tablet); FolderAuthorization: 授权持久化能力
-// (fileShare.persistPermission/activatePermission, 官方 file-persistPermission.md
-// 指定用 canIUse 检测该 syscap)
-const FOLDER_SELECTION_SYSCAP = 'SystemCapability.FileManagement.UserFileService.FolderSelection';
+// FolderAuthorization: 授权持久化能力 (fileShare.persistPermission/activatePermission,
+// 官方 file-persistPermission.md 指定用 canIUse 检测该 syscap)
 const FOLDER_AUTHORIZATION_SYSCAP = 'SystemCapability.FileManagement.AppFileService.FolderAuthorization';
 
 // ===== pickDirectory: 选目录 (仅 2in1/Tablet) =====
@@ -545,10 +543,7 @@ const FOLDER_AUTHORIZATION_SYSCAP = 'SystemCapability.FileManagement.AppFileServ
 // 无能力时明确拒绝 (ok:false, code:801), 由调用方改走单文件导入;
 // 不把“某个文件的父目录”登记成可长期访问的目录。
 async function handlePickDirectory(payload: string): Promise<FilePickerResponse> {
-  if (canIUse(FOLDER_SELECTION_SYSCAP)) {
-    return await pickDirectoryNative();
-  }
-  return await pickDirectoryViaFileParent();
+  return await pickDirectoryNative();
 }
 
 /**
@@ -560,31 +555,32 @@ async function handlePickDirectory(payload: string): Promise<FilePickerResponse>
  * 重启后由 Kotlin 侧经 activateDirectoryPermissions 按需激活。
  */
 async function pickDirectoryNative(): Promise<FilePickerResponse> {
-  if (!canIUse(FOLDER_SELECTION_SYSCAP)) {
-    return await pickDirectoryViaFileParent();
-  }
-  // 不传 fileSuffixFilters (允许用户导航文件系统选择目录), maxSelectNumber=1 限定单选;
-  // 必须显式选目录模式, 默认 FILE 会选文件而非目录
-  const documentSelectOptions = new picker.DocumentSelectOptions();
-  documentSelectOptions.maxSelectNumber = 1;
-  documentSelectOptions.selectMode = picker.DocumentSelectMode.FOLDER;
-  const documentViewPicker = new picker.DocumentViewPicker();
-  if (pickerOccupied) {
-    return { ok: false, error: '选择器正在使用中，请稍候' };
-  }
-  pickerOccupied = true;
-  try {
-    const uris: string[] = await documentViewPicker.select(documentSelectOptions);
-    if (uris == null || uris.length === 0) {
-      // 用户取消: select 以空数组返回
-      return { ok: true, cancelled: true };
+  if (canIUse('SystemCapability.FileManagement.UserFileService.FolderSelection')) {
+    // 不传 fileSuffixFilters (允许用户导航文件系统选择目录), maxSelectNumber=1 限定单选;
+    // 必须显式选目录模式, 默认 FILE 会选文件而非目录
+    const documentSelectOptions = new picker.DocumentSelectOptions();
+    documentSelectOptions.maxSelectNumber = 1;
+    documentSelectOptions.selectMode = picker.DocumentSelectMode.FOLDER;
+    const documentViewPicker = new picker.DocumentViewPicker();
+    if (pickerOccupied) {
+      return { ok: false, error: '选择器正在使用中，请稍候' };
     }
-    return await persistAndConvert(uris[0]);
-  } catch (e) {
-    const err = e as BusinessError;
-    return { ok: false, code: err.code, error: err.message ?? String(e) };
-  } finally {
-    pickerOccupied = false;
+    pickerOccupied = true;
+    try {
+      const uris: string[] = await documentViewPicker.select(documentSelectOptions);
+      if (uris == null || uris.length === 0) {
+        // 用户取消: select 以空数组返回
+        return { ok: true, cancelled: true };
+      }
+      return await persistAndConvert(uris[0]);
+    } catch (e) {
+      const err = e as BusinessError;
+      return { ok: false, code: err.code, error: err.message ?? String(e) };
+    } finally {
+      pickerOccupied = false;
+    }
+  } else {
+    return await pickDirectoryViaFileParent();
   }
 }
 

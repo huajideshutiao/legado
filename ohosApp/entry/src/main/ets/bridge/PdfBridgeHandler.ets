@@ -16,6 +16,7 @@
 import { pdfService } from '@kit.PDFKit';
 import image from '@ohos.multimedia.image';
 import drawing from '@ohos.graphics.drawing';
+import deviceInfo from '@ohos.deviceInfo';
 
 interface BridgeRequest {
   requestId: number;
@@ -175,7 +176,10 @@ async function renderPageAction(req: BridgeRequest): Promise<Deliverable> {
     canvas.drawImage(rendered, 0, 0);
     packer = image.createImagePacker();
     const option: image.PackingOption = { format: 'image/jpeg', quality: 90 };
-    data = await packer.packing(target, option);
+    // packToData 需要 API 13；当前 compatibleSdkVersion 为 12，低版本保留旧 packing 回退
+    data = deviceInfo.sdkApiVersion >= 13
+      ? await packer.packToData(target, option)
+      : await packer.packing(target, option);
   } catch (e) {
     const err = e as Error;
     failure = err.message ?? String(e);

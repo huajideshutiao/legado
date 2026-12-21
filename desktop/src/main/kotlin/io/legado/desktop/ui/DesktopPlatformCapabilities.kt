@@ -604,7 +604,7 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
         server.invoke(
             ObjectName("com.sun.management:type=HotSpotDiagnostic"),
             "dumpHeap",
-            arrayOf(heapFile.absolutePath, true),
+            arrayOf<Any?>(heapFile.absolutePath, true),
             arrayOf("java.lang.String", "boolean"),
         )
         heapFile

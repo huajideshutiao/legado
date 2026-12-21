@@ -6,6 +6,7 @@ import image from '@ohos.multimedia.image';
 import avSession from '@ohos.multimedia.avsession';
 import wantAgent, { WantAgent } from '@ohos.app.ability.wantAgent';
 import common from '@ohos.app.ability.common';
+import deviceInfo from '@ohos.deviceInfo';
 import { BusinessError } from '@kit.BasicServicesKit';
 import type Want from '@ohos.app.ability.Want';
 import { BridgeCommand, parseBridgeCommand } from './BridgeDispatch';
@@ -576,7 +577,11 @@ async function writePixelMapJpeg(pixelMap: image.PixelMap, destPath: string): Pr
   let packer: image.ImagePacker | undefined = undefined;
   try {
     packer = image.createImagePacker();
-    const data = await packer.packing(pixelMap, { format: 'image/jpeg', quality: 90 });
+    const option: image.PackingOption = { format: 'image/jpeg', quality: 90 };
+    // packToData 需要 API 13；当前 compatibleSdkVersion 为 12，低版本保留旧 packing 回退
+    const data: ArrayBuffer = deviceInfo.sdkApiVersion >= 13
+      ? await packer.packToData(pixelMap, option)
+      : await packer.packing(pixelMap, option);
     const file = fs.openSync(destPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
     try {
       fs.writeSync(file.fd, data);
@@ -1494,12 +1499,18 @@ function slotOf(id: string, owner?: number, seq?: number): PlayerSlot | null {
 
 /** 创建本槽实例: Promise 先同步登记到本槽, 兑现实例先归本槽, 其它 await 者才看得到。 */
 function startPlayerCreate(slot: PlayerSlot): Promise<media.AVPlayer> {
-  const promise = media.createAVPlayer().then((player: media.AVPlayer) => {
-    slot.player = player;
-    return player;
-  });
-  slot.playerPromise = promise;
-  return promise;
+  try {
+    const promise = media.createAVPlayer().then((player: media.AVPlayer) => {
+      slot.player = player;
+      return player;
+    });
+    slot.playerPromise = promise;
+    return promise;
+  } catch (e) {
+    const promise: Promise<media.AVPlayer> = Promise.reject(e as Error);
+    slot.playerPromise = promise;
+    return promise;
+  }
 }
 
 /**
@@ -1611,9 +1622,7 @@ function maybePrepare(id: string, slot: PlayerSlot, player: media.AVPlayer): voi
     if (!slot.surfaceBound) return;
   }
   slot.prepareStarted = true;
-  const preparePromise = player.prepare();
-  slot.preparePromise = preparePromise;
-  preparePromise.catch((err: Error) => {
+  const handlePrepareError = (err: Error): void => {
     if (!isCurrentSlot(id, slot)) return;
     emitSlotEvent(id, slot, {
       event: 'onError',
@@ -1622,7 +1631,14 @@ function maybePrepare(id: string, slot: PlayerSlot, player: media.AVPlayer): voi
     failSlot(id, slot).catch((e: Error) => {
       console.error('[MediaBridge] prepare 失败后释放失败: ' + (e.message ?? String(e)));
     });
-  });
+  };
+  try {
+    const preparePromise = player.prepare();
+    slot.preparePromise = preparePromise;
+    preparePromise.catch(handlePrepareError);
+  } catch (e) {
+    handlePrepareError(e as Error);
+  }
 }
 
 /**
@@ -1889,7 +1905,13 @@ async function pushAvMetadata(session: avSession.AVSession): Promise<void> {
   if (currentLyricText.length > 0) {
     metadata.lyric = currentLyricText;
   }
-  await session.setAVMetadata(metadata);
+  try {
+    await session.setAVMetadata(metadata);
+  } catch (e) {
+    lastMetadataKey = '';
+    console.error('[MediaBridge] setAVMetadata failed: ' + ((e as Error).message ?? String(e)));
+    throw e as Error;
+  }
 }
 
 /** 查询系统/设备是否支持歌词组件, 结果回投 Kotlin 决定音频页入口显隐。 */

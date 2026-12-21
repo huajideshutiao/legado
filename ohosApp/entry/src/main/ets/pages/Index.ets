@@ -106,10 +106,8 @@ struct LegadoVideoSurface {
     if (size.width <= 0 || size.height <= 0 || this.boxWidth <= 0 || this.boxHeight <= 0) {
       return { width: this.boxWidth, height: this.boxHeight };
     }
-    // px2vp 自 API 18 起弃用 (建议改走 UIContext.px2vp), 但后者需 API 18+ 而本工程兼容 API 12,
-    // 故保留全局函数
-    const videoWidth: number = px2vp(size.width);
-    const videoHeight: number = px2vp(size.height);
+    const videoWidth: number = this.getUIContext().px2vp(size.width);
+    const videoHeight: number = this.getUIContext().px2vp(size.height);
     const fit: number = Math.min(this.boxWidth / videoWidth, this.boxHeight / videoHeight);
     return { width: videoWidth * fit, height: videoHeight * fit };
   }

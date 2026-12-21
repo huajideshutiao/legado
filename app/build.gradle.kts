@@ -219,7 +219,7 @@ android {
             "MissingTranslation", "NewerVersionAvailable", "GradleDependency",
             // targetSdk 固定 37 是产品决策，不随 compileSdk 的 minorApiLevel 自动调整
             "OldTargetApi",
-            // AGP 8.13.2 是刻意保持 (AGP 9 破坏性变更, 见 build-logic 注释), 暂不升级
+            // AGP 9.5.3 是当前锁定版本 (见 gradle/libs.versions.toml)，不跟随 lint 提示自动升级
             "AndroidGradlePluginVersion",
             // media3 私有资源: 依赖版本固定, 资源稳定存在, 保留引用
             "PrivateResource",
@@ -290,6 +290,17 @@ dependencies {
     androidTestImplementation(libs.nanohttpd.websocket)
     // 基线 profile 采集: generateBaselineProfile 从 :benchmark 采集并写回 app/src/appRelease/generated/baselineProfiles/
     baselineProfile(project(":benchmark"))
+
+    constraints {
+        // 消解 play-services-basement 传递的 androidx.fragment:1.1.0，保持 InvalidFragmentVersionForActivityResult 开启
+        implementation(libs.androidx.fragment) {
+            because(
+                "play-services-basement 18.9.0 传递依赖旧版 androidx.fragment:1.1.0；" +
+                    "低于 1.3.0 会触发 InvalidFragmentVersionForActivityResult lint 阻断，" +
+                    "提升到本地缓存已有且兼容的 1.5.4，同时保持该规则开启"
+            )
+        }
+    }
 
     implementation(libs.kotlin.stdlib)
     implementation(libs.bundles.coroutines)
