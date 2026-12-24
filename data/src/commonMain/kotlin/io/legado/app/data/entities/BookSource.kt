@@ -72,6 +72,7 @@ data class BookSource(
     // 并发率
     override var concurrentRate: String? = null,
     // 请求头
+    @Serializable(with = RawJsonStringSerializer::class)
     override var header: String? = null,
     // 登录地址
     override var loginUrl: String? = null,
@@ -96,6 +97,7 @@ data class BookSource(
     // 智能排序的权重
     var weight: Int = 0,
     // 发现url
+    @Serializable(with = RawJsonStringSerializer::class)
     var exploreUrl: String? = null,
     // 发现筛选规则
     var exploreScreen: String? = null,
@@ -107,29 +109,29 @@ data class BookSource(
     var exploreStyle: Int = 0,
     // 发现规则
     // rule JSON 值可能是对象, 需原样转字符串
-    @Serializable(with = RawJsonStringSerializer::class)
+    @Serializable(with = RuleStringSerializer::class)
     var ruleExplore: String? = null,
     // 搜索url
     var searchUrl: String? = null,
     // 搜索规则
     // rule JSON 值可能是对象, 需原样转字符串
-    @Serializable(with = RawJsonStringSerializer::class)
+    @Serializable(with = RuleStringSerializer::class)
     var ruleSearch: String? = null,
     // 书籍信息页规则
     // rule JSON 值可能是对象, 需原样转字符串
-    @Serializable(with = RawJsonStringSerializer::class)
+    @Serializable(with = RuleStringSerializer::class)
     var ruleBookInfo: String? = null,
     // 目录页规则
     // rule JSON 值可能是对象, 需原样转字符串
-    @Serializable(with = RawJsonStringSerializer::class)
+    @Serializable(with = RuleStringSerializer::class)
     var ruleToc: String? = null,
     // 正文页规则
     // rule JSON 值可能是对象, 需原样转字符串
-    @Serializable(with = RawJsonStringSerializer::class)
+    @Serializable(with = RuleStringSerializer::class)
     var ruleContent: String? = null,
     // 段评规则
     // rule JSON 值可能是对象, 需原样转字符串
-    @Serializable(with = RawJsonStringSerializer::class)
+    @Serializable(with = RuleStringSerializer::class)
     var ruleReview: String? = null
 ) : BaseSource {
 

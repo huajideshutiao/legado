@@ -27,6 +27,7 @@ data class OldRssSource(
     var enabledCookieJar: Boolean? = true,
     var enableDangerousApi: Boolean? = false,
     var concurrentRate: String? = null,
+    @Serializable(with = RawJsonStringSerializer::class)
     var header: String? = null,
     var loginUrl: String? = null,
     // loginUi 的 JSON 值可能是数组/对象, 需原样转字符串 (复刻原 GSON 全局 StringJsonDeserializer)

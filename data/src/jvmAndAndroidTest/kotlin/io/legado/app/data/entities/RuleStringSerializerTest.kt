@@ -3,6 +3,7 @@ package io.legado.app.data.entities
 import io.legado.app.utils.KS_JSON
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 /**
@@ -168,12 +169,8 @@ class RuleStringSerializerTest {
     fun `序列化非合法 JSON 字符串 抛异常`() {
         // serialize 会 parseToJsonElement, 非合法 JSON 会抛异常
         // 这是设计如此: RuleStringSerializer 假设 String 内容是合法 JSON (规则字段存储 JSON)
-        var threw = false
-        try {
+        assertFailsWith<Exception> {
             KS_JSON.encodeToString(RuleStringSerializer, "not a json")
-        } catch (_: Exception) {
-            threw = true
         }
-        assertEquals(true, threw, "非合法 JSON 字符串 serialize 应抛异常")
     }
 }
