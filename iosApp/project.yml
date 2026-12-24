@@ -91,10 +91,17 @@ targets:
         UILaunchScreen: {}
         # 只允许 iPhone/iPad 设备 (官方模板同项; 缺省时 iOS 仍会接受, 显式申报消除差异)
         LSRequiresIPhoneOS: true
-        # 场景声明: SwiftUI App 生命周期需要它显式声明不支持多场景
-        # (官方模板同项; 缺省时系统按隐式单场景处理)
+        # 场景声明: 标准 UIKit UIScene 生命周期, 静态绑定 LegadoSceneDelegate (不填 storyboard,
+        # 由 LegadoSceneDelegate.scene(_:willConnectTo:options:) 代码创建 UIWindow 并挂
+        # LegadoRootViewController)。iOS 27 强制 UIScene 生命周期, 静态声明也保证覆盖安装旧版后
+        # 正确绑定场景委托, 使 UIWindowSceneDelegate.supportedInterfaceOrientations(for:) 生效。
+        # ⚠️ 本段与 Info.plist 双写 (xcodegen generate 用本段重写 Info.plist)
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default Configuration
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).LegadoSceneDelegate
         # Compose 自处理 safeArea, 窗口铺满
         UIRequiresFullScreen: false
         # 书源 URL 常为 http://, ATS 默认强制 https 会阻塞抓取与封面加载

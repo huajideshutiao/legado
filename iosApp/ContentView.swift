@@ -2,55 +2,55 @@
 //  ContentView.swift
 //  iosApp
 //
-//  legado KMP iOS UI 根: 用 UIViewControllerRepresentable 包装 shared 模块的
+//  legado KMP iOS 根视图控制器: 作为 UIWindow.rootViewController 直接承载 shared 模块的
 //  `MainViewController()` (Compose Multiplatform ComposeUIViewController)。
 //
 //  ## 调用链
 //
 //  ```
-//  iOSApp (SwiftUI App)
-//    └── ContentView (UIViewControllerRepresentable)
-//          └── LegadoRootViewController (本文件: 状态栏图标明暗的决定者)
-//                └── MainViewControllerKt.MainViewController() (Kotlin, shared framework)
-//                      └── ComposeUIViewController
-//                            └── AppTheme { LegadoApp(navigator, screenModelStore) }
-//                                  └── shared RouteContent 按 AppRoute 分发全部路由
-//                                        (零薄壳: 平台薄壳 Composable 已删, 见 README.md)
+//  AppDelegate (@main, UIKit Scene 生命周期)
+//    └── LegadoSceneDelegate (UIWindowSceneDelegate: 方向集合 / 快捷项 / 外部 URL / 窗口创建)
+//          └── UIWindow
+//                └── LegadoRootViewController (本文件: 窗口根控制器, 统筹状态栏与屏幕方向)
+//                      └── MainViewControllerKt.MainViewController() (Kotlin, shared framework)
+//                            └── ComposeUIViewController
+//                                  └── AppTheme { LegadoApp(navigator, screenModelStore) }
+//                                        └── shared RouteContent 按 AppRoute 分发全部路由
 //  ```
 //
-//  ## Kotlin / Swift 互操作
+//  ## 为什么直接作 UIWindow.rootViewController (而不包在 SwiftUI UIHostingController 下)
 //
-//  - Kotlin `fun MainViewController(): UIViewController` 导出为 Swift `MainViewControllerKt.MainViewController()`
-//  - Kotlin `platform.UIKit.UIViewController` 映射为 Swift `UIViewController`
-//  - Compose Multiplatform `ComposeUIViewController` 即一个普通的 UIViewController,
-//    内部用 Metal 渲染 Compose 树, 无需额外桥接
+//  - UIKit 决定窗口允许方向时取「场景/应用级集合 ∩ window.rootViewController.supportedInterfaceOrientations」,
+//    状态栏显隐与图标明暗也由根控制器决定。
+//  - SwiftUI 宿主会在最外层包一层内部 `UIHostingController` 与私有 SceneDelegate 代理,
+//    既拦截 `prefersStatusBarHidden` / `supportedInterfaceOrientations`, 又在 iOS 27 下无法保证
+//    把新增的 `UIWindowSceneDelegate.supportedInterfaceOrientations(for:)` 转发给自定义 delegate。
+//  - 直接由 `LegadoSceneDelegate` 创建 `UIWindow` 并把本类设为 `rootViewController` 后,
+//    方向约束、iOS 26+ 方向锁、状态栏显隐与明暗均由本类以 UIKit 原生契约直接生效,
+//    且 `content.view` 铺满窗口边界, edge-to-edge 安全区回避仍由 Compose 内部 WindowInsets 承担。
 //
 
-import SwiftUI
 import UIKit
 import shared  // Kotlin Multiplatform shared framework
 
-/// Compose 根容器: 唯一职责是持有状态栏图标明暗的决定权。
-///
-/// iOS 的状态栏底色应用无法设置 (系统栏区域恒为内容透出), 可控的只有图标明暗与显隐:
-/// - 显隐: SwiftUI 根视图的 `.statusBarHidden` (见 iOSApp.swift)
-/// - 明暗: 只能由视图控制器级 `preferredStatusBarStyle` 决定 (Apple TN3105); 而
-///   `UIStatusBarStyle.default` 是按界面风格选的 (UIKit 头文件: "Automatically chooses
-///   light or dark content based on the user interface style"), **不**采样状态栏下方的实际底色 ——
-///   浅色界面 + 阅读页深色背景时图标会看不清, 必须由本应用显式指定。
-///
-/// SwiftUI 的宿主控制器把样式决定权交给子控制器 (UIHostingController override 了
-/// `childForStatusBarStyle`), 而 Compose 的根控制器不提供该覆盖点, 故这里包一层:
-/// 本容器不把决定权继续下传, 由 Kotlin 侧按阅读样式/深色覆盖层驱动。
+/// Compose 根容器 (直接作为 `UIWindow.rootViewController`):
+/// 统一持有状态栏显隐/图标明暗与屏幕方向支持/锁定的根控制器决定权。
 final class LegadoRootViewController: UIViewController {
 
-    /// 状态栏样式通道 (Kotlin → Swift): 与状态栏显隐同一套通知桥。
+    /// 状态栏显隐通道 (Kotlin → Swift): 与状态栏样式、屏幕方向同一套通知桥。
+    /// Kotlin 常量: IosStatusBarHiddenNotification = "legado.statusBarHidden",
+    /// userInfo key "hidden" = Bool。
+    private static let hiddenNotification = Notification.Name("legado.statusBarHidden")
+    private static let hiddenKey = "hidden"
+
+    /// 状态栏样式通道 (Kotlin → Swift):
     /// Kotlin 常量: IosStatusBarStyleNotification = "legado.statusBarStyle",
-    /// userInfo key "style" = Int (0=跟随界面风格 / 1=浅色图标 / 2=深色图标)
+    /// userInfo key "style" = Int (0=跟随界面风格 / 1=浅色图标 / 2=深色图标)。
     private static let styleNotification = Notification.Name("legado.statusBarStyle")
     private static let styleKey = "style"
 
     private let content: UIViewController
+    private var statusBarHidden = false
     private var statusBarStyle: UIStatusBarStyle = .default
 
     init(content: UIViewController) {
@@ -62,21 +62,77 @@ final class LegadoRootViewController: UIViewController {
         fatalError("LegadoRootViewController 只支持代码创建")
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private var effectiveUserInterfaceIdiom: UIUserInterfaceIdiom {
+        let idiom = traitCollection.userInterfaceIdiom
+        return idiom == .unspecified ? UIDevice.current.userInterfaceIdiom : idiom
+    }
+
+    override var prefersStatusBarHidden: Bool { statusBarHidden }
+
     override var preferredStatusBarStyle: UIStatusBarStyle { statusBarStyle }
+
+    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
+
+    override var childForStatusBarHidden: UIViewController? { nil }
+
+    override var childForStatusBarStyle: UIViewController? { nil }
+
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        OrientationPolicyStore.supportedMask(for: effectiveUserInterfaceIdiom)
+    }
+
+    /// iOS 26+ 界面方向锁偏好: 仅在 iPhone 设定单方向锁定 (如竖向) 且当前场景已处于目标方向时
+    /// 返回 true, 阻止设备旋转触发界面转向; 其余场景返回 false (允许旋转或切换至目标方向)。
+    @available(iOS 26.0, *)
+    override var prefersInterfaceOrientationLocked: Bool {
+        let currentOrientation = viewIfLoaded?.window?.windowScene?
+            .effectiveGeometry.interfaceOrientation ?? .unknown
+        return OrientationPolicyStore.prefersLocked(
+            idiom: effectiveUserInterfaceIdiom,
+            currentOrientation: currentOrientation
+        )
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        addChild(content)
-        content.view.frame = view.bounds
-        content.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(content.view)
-        content.didMove(toParent: self)
-        NotificationCenter.default.addObserver(
+
+        // 先注册通知观察者再挂载 Compose 子控制器, 确保首帧下发的状态栏/方向通知不丢失。
+        let center = NotificationCenter.default
+        center.addObserver(
+            self,
+            selector: #selector(applyStatusBarHidden(_:)),
+            name: Self.hiddenNotification,
+            object: nil
+        )
+        center.addObserver(
             self,
             selector: #selector(applyStatusBarStyle(_:)),
             name: Self.styleNotification,
             object: nil
         )
+        center.addObserver(
+            self,
+            selector: #selector(handleWindowDidBecomeKey(_:)),
+            name: UIWindow.didBecomeKeyNotification,
+            object: nil
+        )
+
+        addChild(content)
+        content.view.frame = view.bounds
+        content.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(content.view)
+        content.didMove(toParent: self)
+    }
+
+    @objc private func applyStatusBarHidden(_ note: Notification) {
+        let next = note.userInfo?[Self.hiddenKey] as? Bool ?? false
+        if next == statusBarHidden { return }
+        statusBarHidden = next
+        setNeedsStatusBarAppearanceUpdate()
     }
 
     @objc private func applyStatusBarStyle(_ note: Notification) {
@@ -91,26 +147,15 @@ final class LegadoRootViewController: UIViewController {
         statusBarStyle = next
         setNeedsStatusBarAppearanceUpdate()
     }
-}
 
-/// UI 根: 用 `UIViewControllerRepresentable` 把 Kotlin 端 `MainViewController()` 包装为 SwiftUI 视图。
-///
-/// - `makeUIViewController`: 创建一次 Compose 根容器 (内部承载 Kotlin 端 MainViewController)
-/// - `updateUIViewController`: SwiftUI 更新时回调 (本场景无更新逻辑, 留空)
-///
-/// 用法: `ContentView()` 直接作为 SwiftUI 视图使用, 例如 `WindowGroup { ContentView() }`。
-struct ContentView: UIViewControllerRepresentable {
-
-    /// 创建 Compose 根容器 (调用 shared 模块导出的 MainViewController 作为其子控制器)。
-    func makeUIViewController(context: Context) -> UIViewController {
-        // MainViewControllerKt: Kotlin 顶层函数 MainViewController() 的 Swift 桥接类
-        // (Kotlin 编译器自动生成 <FileName>Kt 类, 文件名为 MainViewController.kt)
-        LegadoRootViewController(content: MainViewControllerKt.MainViewController())
-    }
-
-    /// SwiftUI 更新回调 (本场景 Compose 自管理状态, 无更新逻辑)。
-    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
-        // No-op: Compose Multiplatform 内部自管理 UI 状态,
-        // SwiftUI 侧无需在更新时干预 UIViewController
+    /// 系统覆盖窗口/外部弹窗关闭后主窗口重新成为 keyWindow 时补刷一次方向偏好,
+    /// 确保 UIKit 对主窗口根控制器重查 `supportedInterfaceOrientations` 与方向锁状态。
+    @objc private func handleWindowDidBecomeKey(_ note: Notification) {
+        guard #available(iOS 16.0, *) else { return }
+        guard let keyWindow = note.object as? UIWindow, keyWindow === viewIfLoaded?.window else {
+            return
+        }
+        guard OrientationPolicyStore.orientationMask != nil else { return }
+        OrientationPolicyStore.notifyControllerHierarchy(from: self)
     }
 }

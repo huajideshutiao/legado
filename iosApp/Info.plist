@@ -64,11 +64,27 @@
     <key>LSRequiresIPhoneOS</key>
     <true/>
 
-    <!-- 场景声明: SwiftUI App 生命周期需要它显式声明不支持多场景 (官方模板同项) -->
+    <!-- 场景声明: 标准 UIKit UIScene 生命周期, 静态绑定 LegadoSceneDelegate (不填 storyboard,
+         由 LegadoSceneDelegate.scene(_:willConnectTo:options:) 代码创建 UIWindow 并挂
+         LegadoRootViewController)。iOS 27 强制 UIScene 生命周期, 静态声明也保证覆盖安装旧版后
+         正确绑定场景委托, 使 UIWindowSceneDelegate.supportedInterfaceOrientations(for:) 生效。
+         ⚠️ 本段与 project.yml 双写: xcodegen generate 会用 project.yml 重写本文件 -->
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>
         <false/>
+        <key>UISceneConfigurations</key>
+        <dict>
+            <key>UIWindowSceneSessionRoleApplication</key>
+            <array>
+                <dict>
+                    <key>UISceneConfigurationName</key>
+                    <string>Default Configuration</string>
+                    <key>UISceneDelegateClassName</key>
+                    <string>$(PRODUCT_MODULE_NAME).LegadoSceneDelegate</string>
+                </dict>
+            </array>
+        </dict>
     </dict>
 
     <!-- App 安全区域: Compose Multiplatform 自处理 safeArea, 让窗口铺满 -->

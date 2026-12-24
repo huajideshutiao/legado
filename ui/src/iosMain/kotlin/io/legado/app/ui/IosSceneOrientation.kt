@@ -93,6 +93,6 @@ internal fun requestSceneOrientation(mask: ULong, context: String) {
         } ?: return
     // 构造与请求都在 cinterop 包装里, 原因见 src/cinterop/sceneorientation.def
     lg_request_scene_orientation(scene, mask) { error ->
-        AppLog.put("iOS $context 方向请求被拒: ${error?.localizedDescription}")
+        AppLog.put("iOS $context 方向请求被拒(mask=$mask): ${error?.localizedDescription}")
     }
 }

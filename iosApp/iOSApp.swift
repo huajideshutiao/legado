@@ -2,17 +2,17 @@
 //  iOSApp.swift
 //  iosApp
 //
-//  legado KMP iOS 宿主入口 (SwiftUI App 生命周期)。
+//  legado KMP iOS 宿主入口 (标准 UIKit UIScene 生命周期)。
 //  本文件 + ContentView.swift + Info.plist 构成最小 Xcode 工程骨架,
 //  在 macOS 上用 Xcode 打开 iosApp.xcodeproj 即可编译运行。
 //
-//  ## 工程结构 (KMP 官方模板)
+//  ## 工程结构
 //
 //  ```
 //  iosApp/
-//  ├── iOSApp.swift           <- 本文件: SwiftUI App 入口, @main 声明
-//  ├── ContentView.swift      <- UI 根: UIViewControllerRepresentable 包装 MainViewController
-//  ├── Info.plist             <- iOS App 配置 (权限/方向/启动屏)
+//  ├── iOSApp.swift           <- 本文件: @main AppDelegate 与 LegadoSceneDelegate
+//  ├── ContentView.swift      <- 窗口根控制器: LegadoRootViewController 承载 MainViewController
+//  ├── Info.plist             <- iOS App 配置 (权限/方向/启动屏/UISceneConfigurations)
 //  ├── project.yml            <- XcodeGen 配置 (生成 .xcodeproj, 避免二进制冲突)
 //  └── README.md              <- 在 macOS 上的构建说明
 //  ```
@@ -53,8 +53,118 @@
 //  ```
 //
 
-import SwiftUI
+import UIKit
 import shared  // Kotlin Multiplatform shared framework (Kotlin 侧入口与 provider 注册)
+
+/// iPhone + iOS 16+ 屏幕方向策略单一真值源, 供 [AppDelegate]、[LegadoSceneDelegate]
+/// 与 [LegadoRootViewController] 共用。
+@MainActor
+enum OrientationPolicyStore {
+    /// iPhone + iOS 16+ 当前约束 mask; nil 表示尚未下发策略 (回落 .allButUpsideDown)。
+    /// iPad 多任务与 iOS 15 不保存/不应用动态 mask。
+    private(set) static var orientationMask: UIInterfaceOrientationMask?
+
+    /// 返回指定 idiom 下当前允许的界面方向集合 (`.unspecified` 回退设备 idiom)。
+    static func supportedMask(for idiom: UIUserInterfaceIdiom) -> UIInterfaceOrientationMask {
+        let resolved = idiom == .unspecified ? UIDevice.current.userInterfaceIdiom : idiom
+        if resolved == .pad {
+            return .all
+        }
+        if #available(iOS 16.0, *), let mask = orientationMask {
+            return mask
+        }
+        return .allButUpsideDown
+    }
+
+    /// 更新方向 mask (与 Info.plist iPhone 声明集合 .allButUpsideDown 取交集)。
+    /// 交集为空时 (例如 iPhone 选择了 Info.plist 未声明的倒竖屏) 回落 .allButUpsideDown,
+    /// 确保既有竖向/横向方向锁与 `prefersInterfaceOrientationLocked` 会被正确解除。
+    /// 返回本次生效的有效 mask; iPad / iOS 15 时返回 nil。
+    @discardableResult
+    static func update(rawMask: UInt) -> UIInterfaceOrientationMask? {
+        guard #available(iOS 16.0, *) else { return nil }
+        guard UIDevice.current.userInterfaceIdiom != .pad else { return nil }
+        let next = UIInterfaceOrientationMask(rawValue: rawMask)
+        // 与 Info.plist 中 iPhone 声明集合取交集, 保证 supportedInterfaceOrientations 交集非空;
+        // 交集为空时回落默认三向, 避免残留此前设定的方向锁。
+        let intersection = next.intersection(.allButUpsideDown)
+        let effective = intersection.isEmpty ? .allButUpsideDown : intersection
+        orientationMask = effective
+        return effective
+    }
+
+    /// 单方向锁定 (例如竖向 .portrait): 仅在目标 mask 仅包含单一方向且当前界面方向已就位时
+    /// 请求 iOS 26+ prefersInterfaceOrientationLocked = true。
+    ///
+    /// 为什么要求"已就位": prefersInterfaceOrientationLocked 锁定的是当前方向,
+    /// 若处于横屏时提前返回 true 会反锁在横屏、阻止切回竖屏; 等几何更新回调确认已落入
+    /// 目标方向后再上锁。
+    /// 为什么限定单方向 (nonzeroBitCount == 1): "横向"(.landscape = 左横|右横) 允许双横向
+    /// 互转, 仅靠 supportedInterfaceOrientations 排除竖屏即可, 不应把用户锁死在单侧横屏。
+    static func prefersLocked(
+        idiom: UIUserInterfaceIdiom,
+        currentOrientation: UIInterfaceOrientation
+    ) -> Bool {
+        let resolved = idiom == .unspecified ? UIDevice.current.userInterfaceIdiom : idiom
+        guard resolved != .pad else { return false }
+        guard let mask = orientationMask else { return false }
+        guard mask.rawValue.nonzeroBitCount == 1 else { return false }
+        return matches(orientation: currentOrientation, mask: mask)
+    }
+
+    static func matches(
+        orientation: UIInterfaceOrientation,
+        mask: UIInterfaceOrientationMask
+    ) -> Bool {
+        switch orientation {
+        case .portrait:
+            return mask.contains(.portrait)
+        case .portraitUpsideDown:
+            return mask.contains(.portraitUpsideDown)
+        case .landscapeLeft:
+            return mask.contains(.landscapeLeft)
+        case .landscapeRight:
+            return mask.contains(.landscapeRight)
+        case .unknown:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+
+    /// 通知所有已连接场景下的窗口控制器刷新方向支持与锁定偏好。
+    /// 不做 "mask 相同即早退" 的短路, 确保窗口重建或系统模态页关闭后再次下发同一策略时
+    /// 仍能驱动 UIKit 重新评估根控制器与场景委托。
+    static func notifyAllWindows() {
+        guard #available(iOS 16.0, *) else { return }
+        for case let windowScene as UIWindowScene in UIApplication.shared.connectedScenes {
+            notifyScene(windowScene)
+        }
+    }
+
+    /// 刷新单个场景内全部窗口的根控制器及其模态链。
+    @available(iOS 16.0, *)
+    static func notifyScene(_ windowScene: UIWindowScene) {
+        for window in windowScene.windows {
+            notifyControllerHierarchy(from: window.rootViewController)
+        }
+    }
+
+    /// 刷新根控制器与模态控制器链的方向偏好。
+    /// 先刷新 prefersInterfaceOrientationLocked (防止旧锁挡住方向切换), 再刷新
+    /// supportedInterfaceOrientations。
+    @available(iOS 16.0, *)
+    static func notifyControllerHierarchy(from root: UIViewController?) {
+        var current = root
+        while let vc = current {
+            if #available(iOS 26.0, *) {
+                vc.setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+            }
+            vc.setNeedsUpdateOfSupportedInterfaceOrientations()
+            current = vc.presentedViewController
+        }
+    }
+}
 
 /// shared 侧外部请求约定 (Swift 侧入口共用一份字面量, 避免拼错):
 /// `IosLaunchRequests` 只把 `route:` 前缀的 uri 当路由, 而快捷项 userInfo 里存的是
@@ -66,31 +176,18 @@ private let legadoRouteUserInfoKey = "route"
 
 /// 外部 URI 投递闸门 (deep link / 文档打开 的全部系统投递入口都汇到 `handle`)。
 ///
-/// # 为什么要闸门
+/// # 投递入口 (标准 UIKit UIScene 生命周期)
+/// - 冷启动: `LegadoSceneDelegate.scene(_:willConnectTo:options:)` 的 `connectionOptions.urlContexts`
+/// - 热运行: `LegadoSceneDelegate.scene(_:openURLContexts:)`
 ///
-/// 「把外部东西交给 legado」在 iOS 上有两个官方投递点, 且本仓环境无法实测
-/// (无 macOS/Xcode):
-/// - SwiftUI `View.onOpenURL` —— 现有 legado:// 深链已经跑在这条路上
-/// - `UISceneDelegate.scene(_:openURLContexts:)` (冷启动经 `scene(_:willConnectTo:options:)`
-///   的 `connectionOptions.urlContexts`) —— 见 [LegadoSceneDelegate]
-///
-/// `AppDelegate.application(_:open:options:)` 是被官方废弃的第三条通道: Apple 文档页
-/// 标注 Deprecated iOS 9.0-26.0, 替代说明即 "Use UIScene lifecycle and
-/// scene(_:openURLContexts:) from UISceneDelegate instead."; 场景化生命周期里文档
-/// 打开也不经它, 本壳不接它。
-///
-/// 两口到底"只走一条"还是"都发"无官方条文, 所以**都接**。同一次打开被两条通道各投一次时
-/// 由共享层确定性去重: 导入框在入队时按类型+内容结构相等合并 (LegadoDeepLinkHandler
-/// enqueue), 阅读类由 `LegadoApp.pushIfNeeded` 比对栈顶路由与来路是否结构性相等, 相等
-/// 即不再叠第二层。这里**不做时间窗抑制** —— 时间窗会把"退出后立刻
-/// 再开同一个文件"与"8 秒内重点同一个 legado:// 深链"一起吞掉 (表现为什么也不会发生),
-/// 拿时间窗解"同一载荷到了两次"是兜底而不是方案。
-/// ⚠️ 未查证: 两个点是否真会重复投, 真机上以 `external URI arrived again` 日志行为准;
+/// `AppDelegate.application(_:open:options:)` 已废弃 (Deprecated iOS 9.0-26.0), 本壳不接它。
+/// 同载荷去重由共享层确定性承接 (LegadoDeepLinkHandler enqueue 合并 / LegadoApp.pushIfNeeded
+/// 比对栈顶路由), 不做时间窗抑制。
 ///
 /// # security-scoped 授权的配对释放
 ///
-/// 就地打开 (`LSSupportsOpeningDocumentsInPlace=true`) 的 file URL 指向本 App 沙盒外,
-/// 不 `startAccessingSecurityScopedResource()` 就读不到。授权生命周期归 Kotlin 共享层管:
+/// 外部打开文件 (`LSSupportsOpeningDocumentsInPlace=false` 时由系统拷入沙盒 Inbox; 若系统仍
+/// 交付沙盒外 security-scoped URL 则由授权层兜底): 授权生命周期归 Kotlin 共享层管:
 /// 本闸门把系统交付的**同一 NSURL** 交 `ingestIosSecurityScopedFile`, 它在有效授权窗口内
 /// 对该 URL 建 bookmark 并入既有授权表 (IosSecurityScopedStorage) 后随即配对 stop;
 /// 之后该文件的 JSON 读取、解压、书籍复制与播放访问一律走既有租约机制
@@ -98,17 +195,15 @@ private let legadoRouteUserInfoKey = "route"
 /// 长期引用 (视频播放) 也由同一张 bookmark 表延续, 不另持进程寿命的 URL 表。
 /// 在这里 start 完就 stop 不会断授权: 授权已由 bookmark 延续。
 ///
-/// 所有入口 (onOpenURL / scene(_:openURLContexts:)) 都在主线程,
+/// 所有入口 (`willConnectTo` / `scene(_:openURLContexts:)`) 都在主线程,
 /// 所以本闸门无需加锁。
 private enum ExternalUriIngress {
 
-    /// 取证用: 上一次投递的键与时刻。**只用来打时间差日志**, 不参与任何判定 ——
-    /// 真机上 “同一地址二次到达的间隔” 就是“系统到底走一条还是两条”的唯一证据。
+    /// 取证用: 上一次投递的键与时刻 (只打日志, 不参与判定)。
     private static var lastKey: String?
     private static var lastAt: TimeInterval = 0
 
-    /// 系统投递一条外部 URI (URL 形态: onOpenURL / scene openURLContexts, 冷启动经
-    /// willConnectTo 的 connectionOptions.urlContexts)。
+    /// 系统投递一条外部 URI (冷启动 `connectionOptions.urlContexts` / 热运行 `openURLContexts`)。
     static func handle(_ url: Foundation.URL) {
         let now = ProcessInfo.processInfo.systemUptime
         let key = dedupeKey(url)
@@ -149,23 +244,12 @@ private enum ExternalUriIngress {
     }
 }
 
-/// 主屏快捷项与场景 URL 的投递闸门。
+/// 主屏快捷项 (`UIApplicationShortcutItems`) 投递闸门。
 ///
-/// # 为什么需要它
-/// 主屏快捷项 (`UIApplicationShortcutItems`) 在场景化生命周期下**不走** AppDelegate:
-/// - 应用未加载: 快捷项随 `UIScene.ConnectionOptions.shortcutItem` 到达;
-/// - 应用已在后台: 系统调 `UIWindowSceneDelegate.windowScene(_:performActionFor:completionHandler:)`。
-/// SwiftUI 生命周期对两者都没有等价入口, 所以只能补一个 `UIWindowSceneDelegate`
-/// (Apple `UIApplicationDelegateAdaptor` 文档明确写了这条路径, 且只需在
-/// `configurationForConnecting` 里填 `delegateClass`、不填 sceneClass/storyboard,
-/// 场景本体仍由 SwiftUI 托管)。
-///
-/// # 场景 URL 一并接管
-/// `scene(_:openURLContexts:)` 也接上同一闸门 —— 本仓无法在 Windows 上实测
-/// "补了自定义 scene delegate 之后 SwiftUI 的 `onOpenURL` 还会不会发", 故两处都接;
-/// 同一载荷到两次由 [ExternalUriIngress] 的去重链与 shared 导航层抹掉。
-/// ⚠️ 未查证: `onOpenURL` 与 `scene(_:openURLContexts:)` 是否会被 `ExternalUriIngress`
-/// 的"上次键 + 上次时刻"日志行报成连续两次, 以真机日志为准。
+/// 场景化生命周期下快捷项经 [LegadoSceneDelegate] 到达:
+/// - 应用冷启动: `scene(_:willConnectTo:options:)` 的 `connectionOptions.shortcutItem`
+///   (以及兜底的 `application(_:configurationForConnecting:options:)`);
+/// - 应用热运行: `windowScene(_:performActionFor:completionHandler:)`。
 private enum ShortcutIngress {
 
     /// 冷启动相位已投递过的快捷项 (type + route 结构相等即视为同一枚)。
@@ -205,17 +289,29 @@ private enum ShortcutIngress {
     }
 }
 
-/// UIWindowSceneDelegate 适配器: 补 SwiftUI 生命周期没有等价入口的场景能力
-/// (主屏快捷项、场景 URL 投递与 iOS 27+ 场景方向集合), 场景本体仍由 SwiftUI 托管。
-/// 由 [AppDelegate.application(_:configurationForConnecting:options:)] 关联。
-final class LegadoSceneDelegate: NSObject, UIWindowSceneDelegate {
+/// 标准 UIWindowSceneDelegate: 负责创建主 UIWindow 并挂载 [LegadoRootViewController]、
+/// 接管主屏快捷项与场景 URL 投递, 以及在 iOS 27+ 直接响应 `supportedInterfaceOrientations(for:)`。
+/// 由 `Info.plist` 的 `UIApplicationSceneManifest` 静态绑定 (并由
+/// `AppDelegate.application(_:configurationForConnecting:options:)` 兜底),
+/// 不再经由 SwiftUI 私有代理转发。
+final class LegadoSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
-    /// 新场景连接 (冷启动): 快捷项与 URL 都随 `connectionOptions` 到来。
+    var window: UIWindow?
+
+    /// 新场景连接 (冷启动): 创建主窗口并挂载 Compose 根容器, 随后投递冷启动快捷项与外部 URL。
     func scene(
         _ scene: UIScene,
         willConnectTo session: UISceneSession,
         options connectionOptions: UIScene.ConnectionOptions
     ) {
+        guard let windowScene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: windowScene)
+        window.rootViewController = LegadoRootViewController(
+            content: MainViewControllerKt.MainViewController()
+        )
+        self.window = window
+        window.makeKeyAndVisible()
+
         if let shortcutItem = connectionOptions.shortcutItem {
             ShortcutIngress.handle(shortcutItem, coldStart: true)
         }
@@ -233,51 +329,65 @@ final class LegadoSceneDelegate: NSObject, UIWindowSceneDelegate {
         completionHandler(ShortcutIngress.handle(shortcutItem, coldStart: false))
     }
 
-    /// 场景 URL 投递点 (与 `onOpenURL` 同一闸门, 双口是否互斥官方无条文, 同载荷重复由共享层去重承接)。
+    /// 热运行场景 URL 投递点 (legado:// / yuedu:// 深链与文件关联打开的唯一热投递口)。
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
         for context in URLContexts {
             ExternalUriIngress.handle(context.url)
         }
     }
 
-    /// iOS 27+ 场景方向集合: iPad 与 Info.plist 一致返回全方向; iPhone 读取 AppDelegate
-    /// 共用的动态 mask, 未收到策略前回落默认 iPhone 方向。
+    /// iOS 26+ 几何变更回调: 方向落入目标约束集合后刷新 `prefersInterfaceOrientationLocked`,
+    /// 使横屏切入竖向锁定等场景在旋转完成后自动合上方向锁。
+    @available(iOS 26.0, *)
+    @objc(windowScene:didUpdateEffectiveGeometry:)
+    func windowScene(
+        _ windowScene: UIWindowScene,
+        didUpdateEffectiveGeometry previousEffectiveGeometry: UIWindowScene.Geometry
+    ) {
+        let currentOrientation = windowScene.effectiveGeometry.interfaceOrientation
+        if currentOrientation != previousEffectiveGeometry.interfaceOrientation {
+            NSLog(
+                "[Legado][Orientation] effectiveGeometry orientation: %ld -> %ld, locked=%@",
+                previousEffectiveGeometry.interfaceOrientation.rawValue,
+                currentOrientation.rawValue,
+                windowScene.effectiveGeometry.isInterfaceOrientationLocked ? "true" : "false"
+            )
+            OrientationPolicyStore.notifyScene(windowScene)
+        }
+    }
+
+    /// iOS 27+ 场景方向集合: iPad 与 Info.plist 一致返回全方向; iPhone 读取
+    /// [OrientationPolicyStore] 的动态 mask, 未收到策略前回落默认 iPhone 方向。
     @available(iOS 27.0, *)
     @objc(supportedInterfaceOrientationsForWindowScene:)
     func supportedInterfaceOrientations(
         for windowScene: UIWindowScene
     ) -> UIInterfaceOrientationMask {
-        if windowScene.traitCollection.userInterfaceIdiom == .pad {
-            return .all
-        }
-        return AppDelegate.orientationMask ?? .allButUpsideDown
+        OrientationPolicyStore.supportedMask(for: windowScene.traitCollection.userInterfaceIdiom)
     }
 }
 
-/// UIApplicationDelegate 适配器。
+/// 标准 UIKit `@main` 应用入口。
 ///
-/// `BGTaskScheduler.registerForTaskWithIdentifier` 必须在 `didFinishLaunching` 返回前调用,
-/// SwiftUI 生命周期没有等价钩子, 故用 `@UIApplicationDelegateAdaptor` 把 delegate 挂回来。
-///
-/// 本类**不**实现 `UNUserNotificationCenterDelegate`: 通知点击回调完整归 Kotlin
-/// (`IosNotificationDelegate`), Swift 侧只负责在对的时机把它装上 (见下)。
-/// iPhone + iOS 16+ 经 `application(_:supportedInterfaceOrientationsFor:)` 持续采用 Kotlin
-/// 方向策略; iOS 27+ 同时由 `LegadoSceneDelegate.supportedInterfaceOrientations(for:)`
-/// 按场景返回同一口径。iPad 多任务与 iOS 14/15 返回默认方向。
-class AppDelegate: NSObject, UIApplicationDelegate {
+/// - `BGTaskScheduler.registerForTaskWithIdentifier` 必须在 `didFinishLaunching` 返回前调用,
+///   因此进程级 provider 与后台任务注册保持在 `didFinishLaunchingWithOptions` 中执行。
+/// - 本类**不**实现 `UNUserNotificationCenterDelegate`: 通知点击回调完整归 Kotlin
+///   (`IosNotificationDelegate`), Swift 侧只负责在启动早期把它装上。
+/// - 屏幕方向控制由 [OrientationPolicyStore] 统一驱动: iOS 16–26 走
+///   `application(_:supportedInterfaceOrientationsFor:)` + [LegadoRootViewController],
+///   iOS 27+ 走 [LegadoSceneDelegate.supportedInterfaceOrientations(for:)] +
+///   [LegadoRootViewController] (含 iOS 26+ `prefersInterfaceOrientationLocked`)。
+@main
+final class AppDelegate: UIResponder, UIApplicationDelegate {
     private static let supportedOrientationsNotification =
         Notification.Name("legado.supportedInterfaceOrientations")
     private static let orientationMaskKey = "mask"
-
-    /// iPhone + iOS 16+ 当前约束 mask; iPad 与 iOS 14/15 不保存/不应用。
-    /// iOS 27+ 场景回调读取同一份, 不另存副本。
-    fileprivate static var orientationMask: UIInterfaceOrientationMask?
 
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        // 观察者随 AppDelegate 存活, 须早于 SwiftUI/Compose 内容创建; 通知由 Kotlin 保证在
+        // 观察者随 AppDelegate 存活, 须早于窗口与 Compose 内容创建; 通知由 Kotlin 保证在
         // 主线程发出 (后台调用切主线程), selector 观察者同步执行, mask 更新先于几何请求。
         NotificationCenter.default.addObserver(
             self,
@@ -300,32 +410,25 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         return true
     }
 
-    /// 应用级方向集合: iPhone + iOS 16+ 返回 Kotlin 下发的当前约束; iPad 多任务返回与
-    /// Info.plist 一致的全方向, iOS 14/15 返回默认 iPhone 方向。系统再与根控制器取交集。
+    /// 应用级方向集合 (iOS 16–26 主路径, iOS 27 起由 LegadoSceneDelegate 接管):
+    /// iPhone + iOS 16+ 返回 Kotlin 下发的当前约束; iPad 多任务返回全方向, iOS 15 返回默认方向。
     func application(
         _ application: UIApplication,
         supportedInterfaceOrientationsFor window: UIWindow?
     ) -> UIInterfaceOrientationMask {
-        if #available(iOS 16.0, *), UIDevice.current.userInterfaceIdiom != .pad,
-           let mask = Self.orientationMask {
-            return mask
-        }
-        return UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown
+        let idiom = window?.traitCollection.userInterfaceIdiom ?? .unspecified
+        return OrientationPolicyStore.supportedMask(for: idiom)
     }
 
-    /// 关联 [LegadoSceneDelegate]: 只填 `delegateClass` (不填 sceneClass/storyboard),
-    /// 场景本体仍由 SwiftUI 托管 (Apple `UIApplicationDelegateAdaptor` 文档的官方写法)。
-    ///
-    /// 未查证项: 若设备上存着上一版本 (无自定义 scene delegate) 的 `UISceneSession`,
-    /// 系统可能复用它而不调本方法 —— 该次启动的快捷项因此接不到; 本仓无 macOS 无法实测,
-    /// 真机验证时需先删掉 App 重装一次再试长按快捷项。
+    /// 兜底关联 [LegadoSceneDelegate]: 与 `Info.plist` 中 `Default Configuration` 保持一致,
+    /// 确保新连接场景始终绑定 `LegadoSceneDelegate`。
     func application(
         _ application: UIApplication,
         configurationForConnecting connectingSceneSession: UISceneSession,
         options: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {
         let configuration = UISceneConfiguration(
-            name: nil,
+            name: "Default Configuration",
             sessionRole: connectingSceneSession.role
         )
         if connectingSceneSession.role == .windowApplication {
@@ -339,78 +442,27 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         return configuration
     }
 
-    /// Kotlin 方向通知 (主线程同步到达): 仅 iPhone + iOS 16+ 更新 mask 并刷新当前场景
-    /// 根控制器; iPad 多任务不保存动态 mask, iOS 14/15 直接忽略。
+    /// Kotlin 方向通知 (主线程同步到达): 仅 iPhone + iOS 16+ 更新 mask 并刷新全部已连接场景
+    /// 的根控制器及其模态链; iPad 多任务不保存动态 mask, iOS 15 直接忽略。
     @objc private func applySupportedInterfaceOrientations(_ note: Notification) {
-        if #available(iOS 16.0, *) {
-            guard UIDevice.current.userInterfaceIdiom != .pad else { return }
-            guard let number = note.userInfo?[Self.orientationMaskKey] as? NSNumber else {
-                return
-            }
-            let next = UIInterfaceOrientationMask(rawValue: number.uintValue)
-            // 与 Info.plist 中 iPhone 声明集合取交集, 保证 supportedInterfaceOrientations 交集非空
-            let effective = next.intersection(.allButUpsideDown)
-            guard !effective.isEmpty else { return }
-            if Self.orientationMask == effective { return }
-            Self.orientationMask = effective
-            for case let windowScene as UIWindowScene in UIApplication.shared.connectedScenes {
-                for window in windowScene.windows {
-                    window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-                }
-            }
+        guard let number = note.userInfo?[Self.orientationMaskKey] as? NSNumber else {
+            return
         }
-    }
-}
-
-/// SwiftUI App 入口 (iOS 14+ 生命周期)。
-///
-/// 用 `@main` 声明为 App 启动点, SwiftUI 框架自动调用 `body` 渲染根视图。
-/// 根视图为 `ContentView` (用 `UIViewControllerRepresentable` 包装 Kotlin 端 `MainViewController`)。
-@main
-struct iOSApp: App {
-    @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-
-    /// 状态栏显隐: 阅读页 hideStatusBar 配置 / 全屏路由由 Kotlin 侧 IosWindowController.setSystemBars
-    /// 经 NSNotificationCenter 桥接驱动 (Kotlin 常量: IosStatusBarHiddenNotification = "legado.statusBarHidden",
-    /// userInfo key "hidden" = Bool)。SwiftUI 宿主下 VC 的 prefersStatusBarHidden 不生效,
-    /// .statusBarHidden modifier 是唯一可靠的显隐控制方式 (iOS 13+)。
-    /// 图标明暗不走这里: 它由 Compose 根容器的 preferredStatusBarStyle 控制 (见 ContentView.swift)。
-    @State private var statusBarHidden = false
-
-    /// SwiftUI App 入口, 根视图为 ContentView。
-    var body: some Scene {
-        WindowGroup {
-            ContentView()
-                // Compose 表面 edge-to-edge: shared UI 按 Android edge-to-edge 模型设计,
-                // 安全区回避由 Compose 内部 WindowInsets padding 单次承担 (各页顶栏
-                // statusBarsPadding / 底栏 navigationBarsPadding)。SwiftUI 默认把
-                // representable 排在安全区内, 与 Compose 内部回避叠加成双倍留白
-                // (顶栏双倍状态栏高 / 底栏双倍 home indicator), 沉浸式背景 (详情页模糊
-                // 封面 / 阅读页背景) 也无法延伸到系统栏底下。
-                .ignoresSafeArea()
-                .statusBarHidden(statusBarHidden)
-                .onReceive(
-                    NotificationCenter.default.publisher(
-                        for: Notification.Name("legado.statusBarHidden")
-                    )
-                ) { note in
-                    statusBarHidden = note.userInfo?["hidden"] as? Bool ?? false
-                }
-                // 外部 URI 入口之一 (另一处见 LegadoSceneDelegate.scene(_:openURLContexts:),
-                // 冷启动经 willConnectTo 的 connectionOptions.urlContexts, 共两处):
-                // 两处都接不是为了重复处理, 而是官方未条文"两口是否互斥";
-                // 同载荷重复到达由共享层确定性去重承接 (导入框入队时按类型+内容合并 /
-                // LegadoApp.pushIfNeeded 比回栈顶路由; 时间窗会把"退出后立刻再开同一个文件"
-                // 与"随时重点同一个 legado:// 深链"一起吞掉)。已废弃的 AppDelegate 打开回调通道不接
-                // (Apple 文档页标注 Deprecated iOS 9.0-26.0, 官方指定 scene 通道替代)。
-                // 分流: legado:// 与 yuedu:// → 既有深链导入链 (行为零变更);
-                // 其余 (含 CFBundleDocumentTypes 命中的 file:// 文档打开) → shared 启动请求解析器
-                // IosLaunchRequests.parse: file|content|app → LaunchRequest.ImportFile,
-                // 由 LegadoApp.handleLaunchRequest 交平台文件关联分发 (视频直推播放页,
-                // JSON 弹导入框, 书籍文件开阅读; 不查书/不落进度/不写书签)。
-                .onOpenURL { url in
-                    ExternalUriIngress.handle(url)
-                }
+        let rawMask = number.uintValue
+        guard let effective = OrientationPolicyStore.update(rawMask: rawMask) else {
+            NSLog(
+                "[Legado][Orientation] ignored mask=%lu (idiom=%ld)",
+                rawMask,
+                UIDevice.current.userInterfaceIdiom.rawValue
+            )
+            return
         }
+        NSLog(
+            "[Legado][Orientation] apply raw=%lu effective=%lu scenes=%ld",
+            rawMask,
+            effective.rawValue,
+            UIApplication.shared.connectedScenes.count
+        )
+        OrientationPolicyStore.notifyAllWindows()
     }
 }
