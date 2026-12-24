@@ -77,4 +77,8 @@ class FileAssociationViewModel {
     /** 单本导入落库 (调用方已在 IO 上)。 */
     fun importBook(uri: Uri, parent: kotlinx.coroutines.Job? = null): Book =
         FileBook.importLocalFile(uri.toString(), parent)
+
+    /** 外部打开: 以未入架临时书构造, 不判重、不写库 (调用方已在 IO 上)。 */
+    fun openTemporaryBook(uri: Uri): Book =
+        FileBook.openTemporaryLocalFile(uri.toString())
 }

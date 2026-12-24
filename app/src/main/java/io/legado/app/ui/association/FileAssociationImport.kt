@@ -77,7 +77,8 @@ fun interface ImportUiSink {
  * 的组合观察并呈现; 配置重建不取消、不重跑任何已结束或进行中的阶段。
  *
  * isShellHost 由创建方按当次请求决定: true = 外部 VIEW 命中的独立壳 (打开书籍 asRoot 直达
- * 并唤起主界面), false = 主界面内部导入的普通透明宿主 (普通页面跳转, 不唤起主界面)。
+ * 并唤起主界面), false = 主界面已在前台时的普通透明宿主 (普通页面跳转, 不唤起主界面)。
+ * 文件关联投递 (含分享/压缩包条目) 一律按未入架临时书打开, 不自动入架。
  *
  * 流程收口一律经 [onDone] 回报宿主 VM (以状态驱动收壳); 移交给共享导入宿主的请求
  * 由其继续跟踪, 与本执行器寿命解耦。
@@ -227,21 +228,22 @@ class FileAssociationImport(
     }
 
     /**
-     * 复制进书籍保存位置后导入落库 (须在 IO 上调用): 读取/复制全部走 Application context
+     * 复制进书籍保存位置后以未入架临时书打开 (须在 IO 上调用): 读取/复制全部走 Application context
      * 的同步流原语; SAF 目录保持 DocumentFile 直写。偏好与用途登记在目录可写性成立后才落。
+     * 外部打开 (含分享投递) 一律不落库, 退出时再确认是否加入书架。
      */
     private fun copyAndImport(treeUri: Uri?, bookUri: Uri, parent: kotlinx.coroutines.Job?): Book {
         val fileDoc = FileDoc.fromUri(bookUri, false)
         if (treeUri == null) {
-            // 归档条目位于本请求暂存目录: 先落成应用内长期文件再入库, 否则 cleanup 会删掉新书;
-            // 用户原有的永久文件仍按引用导入 (不进这里)
+            // 归档条目位于本请求暂存目录: 先落成应用内长期文件再打开, 否则 cleanup 会删掉新书;
+            // 用户原有的永久文件仍按引用打开 (不进这里)
             if (isUnderWorkDir(bookUri)) {
                 val path = bookUri.path
-                    ?: return viewModel.importBook(bookUri, parent)
+                    ?: return viewModel.openTemporaryBook(bookUri)
                 val durable = TempBookPersistence.persist(path, fileDoc.name, parent)
-                return viewModel.importBook(Uri.fromFile(File(durable)), parent)
+                return viewModel.openTemporaryBook(Uri.fromFile(File(durable)))
             }
-            return viewModel.importBook(bookUri, parent)
+            return viewModel.openTemporaryBook(bookUri)
         }
         if (treeUri.isContentScheme()) {
             val treeDoc = DocumentFile.fromTreeUri(App.instance, treeUri)
@@ -284,7 +286,7 @@ class FileAssociationImport(
                     staged.delete()
                 }
             }
-            return viewModel.importBook(doc.uri, parent)
+            return viewModel.openTemporaryBook(doc.uri)
         }
         val treeFile = File(treeUri.path ?: treeUri.toString())
         if (!treeFile.checkWrite()) {
@@ -302,7 +304,7 @@ class FileAssociationImport(
                 copyToFileAtomically(file.path, input, parent)
             }
         }
-        return viewModel.importBook(Uri.fromFile(file), parent)
+        return viewModel.openTemporaryBook(Uri.fromFile(file))
     }
 
     private fun openBook(book: Book) {

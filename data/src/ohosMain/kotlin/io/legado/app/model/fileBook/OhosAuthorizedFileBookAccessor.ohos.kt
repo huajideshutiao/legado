@@ -145,6 +145,11 @@ class OhosAuthorizedFileBookAccessor(
             withSaveDirActivation { delegate.importLocalFile(uriStr, parent) }
         }
 
+    override fun openTemporaryLocalFile(uriStr: String): Book =
+        withActivation(resolveLocalFile(uriStr).path) {
+            delegate.openTemporaryLocalFile(uriStr)
+        }
+
     override fun importFromArchive(
         archiveFileUri: String,
         saveFileName: String?,

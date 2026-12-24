@@ -248,6 +248,17 @@ class DesktopFileBookAccessor(
      */
     override fun importLocalFile(uriStr: String): Book = importLocalFile(uriStr, null)
 
+    override fun openTemporaryLocalFile(uriStr: String): Book {
+        val file = resolveLocalFile(uriStr)
+        return FileBookLocalImportShared.openTemporaryLocalFile(
+            accessor = this,
+            fileName = file.name,
+            size = file.length(),
+            lastModified = file.lastModified(),
+            storedRef = desktopStoredLocalRef(file),
+        )
+    }
+
     override fun importLocalFile(uriStr: String, parent: kotlinx.coroutines.Job?): Book =
         runBlocking(parent ?: kotlin.coroutines.EmptyCoroutineContext) {
         val file = resolveLocalFile(uriStr)

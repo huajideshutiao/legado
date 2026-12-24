@@ -74,6 +74,11 @@ class AndroidAuthorizedFileBookAccessor(
         return delegate.importLocalFile(uriStr, parent)
     }
 
+    override fun openTemporaryLocalFile(uriStr: String): Book {
+        AndroidDirAuthorizations.ensureBookFileUsage(uriStr)
+        return delegate.openTemporaryLocalFile(uriStr)
+    }
+
     override fun importFromArchive(
         archiveFileUri: String,
         saveFileName: String?,

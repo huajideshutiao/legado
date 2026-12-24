@@ -332,7 +332,7 @@ object NativeImportBook {
             // 分发传稳定路径, 挂发起页面的请求作用域, 调用方真退即随撤销
             scope.launch(IoDispatcher) {
                 try {
-                    FileAssociationDispatch.dispatch(
+                    FileAssociationDispatch.importToShelf(
                         file.path,
                         onUnknownFile,
                         withReadPath = { targetPath, block ->

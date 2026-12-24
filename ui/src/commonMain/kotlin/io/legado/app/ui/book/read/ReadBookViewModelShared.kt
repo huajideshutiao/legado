@@ -18,6 +18,7 @@ import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.TocActiveProgress
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.toast.Toasters
+import io.legado.app.ui.book.manage.reportBookshelfFailure
 import io.legado.app.ui.compose.platform.syncGetString
 import io.legado.app.help.book.delBookCore
 import io.legado.app.help.book.isEpub
@@ -2782,10 +2783,17 @@ class ReadBookViewModelShared(
         val book = readBook.book.value ?: return
         val chapters = readBook.chapterList.value
         scope.launch {
-            withContext(IoDispatcher) {
-                book.toggleBookshelfCore(inBookshelf = false, chapters = chapters)
+            val result = try {
+                withContext(IoDispatcher) {
+                    book.toggleBookshelfCore(inBookshelf = false, chapters = chapters)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                reportBookshelfFailure(book, e, deleting = false)
+                return@launch
             }
-            success?.invoke()
+            if (result == true) success?.invoke() else Toasters.get().toast("加入书架失败")
         }
     }
 

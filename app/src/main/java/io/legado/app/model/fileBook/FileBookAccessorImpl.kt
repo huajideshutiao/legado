@@ -283,6 +283,17 @@ object FileBookAccessorImpl : FileBookAccessor {
     /** 导入本地文件 (原 `FileBook.importLocalFile(Uri)`)。Uri 传 String 形式。 */
     override fun importLocalFile(uriStr: String): Book = importLocalFile(uriStr, null)
 
+    override fun openTemporaryLocalFile(uriStr: String): Book {
+        val fileDoc = FileDoc.fromUri(uriStr.toUri(), false)
+        return FileBookLocalImportShared.openTemporaryLocalFile(
+            accessor = this,
+            fileName = fileDoc.name,
+            size = fileDoc.size,
+            lastModified = fileDoc.lastModified,
+            storedRef = fileDoc.uri.toString(),
+        )
+    }
+
     override fun importLocalFile(uriStr: String, parent: kotlinx.coroutines.Job?): Book {
         return importLocalFile(FileDoc.fromUri(uriStr.toUri(), false), parent)
     }

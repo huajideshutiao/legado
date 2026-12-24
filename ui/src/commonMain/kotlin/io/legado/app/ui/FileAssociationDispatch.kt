@@ -42,9 +42,9 @@ import okio.Path.Companion.toPath
  * 2. JSON → [detectJsonType] 识别类型, 经 [LegadoDeepLinkHandler.enqueue] 交
  *    sharedUiMain `DeepLinkImportHost` 走对应 Import*ViewModelShared (与 deep link 同链,
  *    弹勾选对话框后入库);
- * 3. 书籍文件 (bookFileRegex) → [FileBook.importLocalFile] + 跳阅读路由;
- * 4. 其余未知文件 → 回调 [onUnknownFile] 由当前窗口确认, 确认后走既有本地书导入
- *    ([FileBook.importLocalFile]), 拒绝则取消; 已识别为 JSON 但业务类型未知的仍报
+ * 3. 书籍文件 (bookFileRegex) → [FileBook.openTemporaryLocalFile] 以未入架临时书打开 + 跳阅读路由;
+ * 4. 其余未知文件 → 回调 [onUnknownFile] 由当前窗口确认, 确认后同样以未入架临时书打开,
+ *    拒绝则取消; 已识别为 JSON 但业务类型未知的仍报
  *    wrong_format, 不转小说。
  *
  * 与原版差异: 原版结果推 LiveData 由 Fragment 弹窗, 这里直接触发路由/导入宿主。
@@ -107,6 +107,22 @@ object FileAssociationDispatch {
         onUnknownFile: suspend (fileName: String) -> Boolean,
         navigate: Boolean = true,
         withReadPath: (suspend (path: String, block: suspend (readPath: String) -> Unit) -> Unit)? = null,
+    ): Book? = dispatchPath(filePath, onUnknownFile, navigate, withReadPath, temporary = true)
+
+    /** 应用内显式导入/打开 (导入页阅读等): 书籍按既有链直接入架。 */
+    suspend fun importToShelf(
+        filePath: String,
+        onUnknownFile: suspend (fileName: String) -> Boolean,
+        navigate: Boolean = true,
+        withReadPath: (suspend (path: String, block: suspend (readPath: String) -> Unit) -> Unit)? = null,
+    ): Book? = dispatchPath(filePath, onUnknownFile, navigate, withReadPath, temporary = false)
+
+    private suspend fun dispatchPath(
+        filePath: String,
+        onUnknownFile: suspend (fileName: String) -> Boolean,
+        navigate: Boolean,
+        withReadPath: (suspend (path: String, block: suspend (readPath: String) -> Unit) -> Unit)?,
+        temporary: Boolean,
     ): Book? {
         val path = filePath.toLocalFilePath()
         val fileName = path.fileName()
@@ -146,7 +162,9 @@ object FileAssociationDispatch {
                         extractedPath.fileName(),
                         currentCoroutineContext()[Job],
                     )
-                    val book = dispatchFile(durable, onUnknownFile, navigate = false, reader = directReader)
+                    val book = dispatchFile(
+                        durable, onUnknownFile, navigate = false, reader = directReader, temporary = temporary,
+                    )
                     // 当前包内批次按原合同: 任一失败即停批 (外部独立文件由 dispatchAll 各自继续)
                     if (book == null) break
                     lastBook = book
@@ -157,7 +175,7 @@ object FileAssociationDispatch {
             }
             return lastBook
         }
-        return dispatchFile(path, onUnknownFile, navigate, reader)
+        return dispatchFile(path, onUnknownFile, navigate, reader, temporary)
     }
 
     /**
@@ -205,6 +223,7 @@ object FileAssociationDispatch {
         onUnknownFile: suspend (fileName: String) -> Boolean,
         navigate: Boolean = true,
         reader: FileReader,
+        temporary: Boolean = true,
     ): Book? {
         val fileName = path.fileName()
         // 视频/音频文件优先判定: 它们既不是 JSON 也不是书, 且动辄上百 MB —— 不能先走 JSON 探字节
@@ -247,22 +266,27 @@ object FileAssociationDispatch {
         }
 
         if (fileName.matches(AppPattern.bookFileRegex)) {
-            return importAsBook(path, navigate)
+            return importAsBook(path, navigate, temporary)
         }
         // 未知文件: 待当前窗口确认, 确认后走既有本地书导入 (importLocalFile 失败时报
         // "无法打开文件"), 拒绝则取消本次导入 (不静默也不报错)
         return if (onUnknownFile(fileName)) {
-            importAsBook(path, navigate)
+            importAsBook(path, navigate, temporary)
         } else {
             AppLog.put("文件关联导入: 用户取消导入未知文件 $path")
             null
         }
     }
 
-    /** 既有本地书导入链 (书架正则命中与未知文件确认后共用; 对照原版 dispatchIntent 失败出口)。 */
-    private suspend fun importAsBook(path: String, navigate: Boolean = true): Book? {
+    /** 本地书打开链 (书架正则命中与未知文件确认后共用; 对照原版 dispatchIntent 失败出口)。 */
+    private suspend fun importAsBook(
+        path: String,
+        navigate: Boolean = true,
+        temporary: Boolean = true,
+    ): Book? {
         val book = runCatching {
-            FileBook.importLocalFile(path, kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job])
+            if (temporary) FileBook.openTemporaryLocalFile(path)
+            else FileBook.importLocalFile(path, kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job])
         }.getOrElse { e ->
             if (e is CancellationException) throw e
             // 对照原版 FileAssociationViewModel.dispatchIntent 的失败出口文案: 无法打开文件 + 原因

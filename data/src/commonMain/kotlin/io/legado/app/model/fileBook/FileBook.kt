@@ -141,6 +141,10 @@ object FileBook : BaseFileBook {
     fun importLocalFile(uriStr: String, parent: Job? = null): Book =
         accessor.importLocalFile(uriStr, parent)
 
+    /** 以未入架临时书打开本地文件 (不判重、不写库)。 */
+    fun openTemporaryLocalFile(uriStr: String): Book =
+        accessor.openTemporaryLocalFile(uriStr)
+
     /** 导入本地媒体/漫画目录 (目录引用即 bookUrl, 不复制媒体文件)。 */
     suspend fun importLocalMediaDir(
         dirRef: String,

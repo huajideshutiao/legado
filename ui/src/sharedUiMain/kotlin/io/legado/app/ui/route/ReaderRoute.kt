@@ -36,9 +36,6 @@ import io.legado.app.constant.PageAnim
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookProgress
-import io.legado.app.help.book.isLocal
-import io.legado.app.help.book.isRemoteVideo
-import io.legado.app.help.book.isMediaDirBook
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.HelpVersion
@@ -68,10 +65,9 @@ import io.legado.app.ui.book.read.ReadConfigChange
 import io.legado.app.ui.book.read.ReadMenuAction
 import io.legado.app.ui.book.read.ReadMenuController
 import io.legado.app.data.entities.Bookmark
-import io.legado.app.ui.book.manage.ShelfDeleteConfirmDialog
-import io.legado.app.ui.book.manage.ShelfDeleteRequest
-import io.legado.app.ui.book.manage.confirmShelfDelete
-import io.legado.app.ui.book.manage.startShelfDelete
+import io.legado.app.ui.book.manage.UnshelvedBookExitDialog
+import io.legado.app.ui.book.manage.discardUnshelvedAndExit
+import io.legado.app.ui.book.manage.exitRoute
 import io.legado.app.ui.book.read.ReaderDialogEvent
 import io.legado.app.ui.book.read.ReaderPlatformProvider
 import io.legado.app.ui.book.read.ReaderPlatformProviders
@@ -122,12 +118,10 @@ import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
-import legado.ui.generated.resources.add_to_bookshelf
 import legado.ui.generated.resources.cancel
 import legado.ui.generated.resources.chapter_pay
 import legado.ui.generated.resources.chapter_jump_confirm
 import legado.ui.generated.resources.chapter_jump_confirm_msg
-import legado.ui.generated.resources.check_add_bookshelf
 import legado.ui.generated.resources.cloud_progress_exceeds_current
 import legado.ui.generated.resources.draw
 import legado.ui.generated.resources.name
@@ -451,17 +445,11 @@ fun ReaderRoute(
     // 过期值；body 在按键时刻执行必然读到最新值，故 enabled 只做响应式栈顶判定。
     // 弹框/toast 文案在组合期预取 (onBack 非 @Composable 不能 stringResource)。
     val readAloudPauseText = stringResource(Res.string.read_aloud_pause)
-    // 取消入架时的移出确认 (可删源本地书带勾选, 与详情页下架共用同一套)
-    var shelfDeleteRequest by remember { mutableStateOf<ShelfDeleteRequest?>(null) }
-    // 取消入架: 本地书先按需选是否删源文件再移出; 网文/远端视频书/目录书没有可删的本地源文件, 只移出记录
-    val removeFromShelfAndExit: (Book) -> Unit = { target ->
-        if (target.isLocal && !target.isRemoteVideo && !target.isMediaDirBook) {
-            shelfDeleteRequest = startShelfDelete(target) { navigator.pop() }
-        } else {
-            screenModel.viewModel.removeFromBookshelf { navigator.pop() }
-        }
-    }
     AppBackHandler(enabled = isTopEntry) {
+        if (screenModel.exitRequested) {
+            exitRoute(navigator)
+            return@AppBackHandler
+        }
         // ⓪ 选区/图片菜单显示中: 返回键先取消选择 + 同步关平台浮动菜单, 不退出阅读页
         // (对照原版 textActionMenu 显示时 BACK 先 dismiss 菜单)。此前缺这一段, BACK 直接
         // navigator.pop() 整页出栈, 鸿蒙 ArkTS 叠层菜单要等退场动画结束 onDispose→onExit
@@ -497,10 +485,16 @@ fun ReaderRoute(
             return@AppBackHandler
         }
         // 未入架书退出确认 (原版 finish 的"加入书架"确认框，语义见上方注释)
-        if (currentBook?.isNotShelf == true && AppConfigProviders.get().showAddToShelfAlert) {
-            screenModel.postDialogEvent(ReaderDialogEvent.AddToShelfConfirm)
+        val book = currentBook
+        if (book != null && book.isNotShelf) {
+            if (AppConfigProviders.get().showAddToShelfAlert) {
+                screenModel.postDialogEvent(ReaderDialogEvent.AddToShelfConfirm)
+            } else {
+                screenModel.exitRequested = true
+                book.discardUnshelvedAndExit(navigator)
+            }
         } else {
-            navigator.pop()
+            exitRoute(navigator)
         }
     }
     // 方向键 (用户拍板 2026-08): 阅读键盘只保留方向键, PageUp/PageDown/Space 不再绑定;
@@ -909,26 +903,22 @@ fun ReaderRoute(
         }
 
         is ReaderDialogEvent.AddToShelfConfirm -> {
-            // 未入架书退出确认 (对照原版 BaseReadActivity.finish 的 alert：
-            // 确定=入架后不退出留在阅读界面；取消=删除后退出；点外部关闭留在阅读页)
             val book = screenModel.currentBook
             if (book == null) {
                 closeDialog()
             } else {
-                AppAlertDialog(
+                UnshelvedBookExitDialog(
+                    bookName = book.name,
                     onDismissRequest = { closeDialog() },
-                    title = stringResource(Res.string.add_to_bookshelf),
-                    message = stringResource(Res.string.check_add_bookshelf, book.name),
-                    okButton = AlertButton(stringResource(Res.string.ok)) {
-                        // 入架成功后才关弹框：toggleBookshelfCore 原地清掉 book.type 的 notShelf 位，
-                        // 关弹框触发重组使 AppBackHandler.enabled 重求值为 false，下次返回直接退出不再弹框
+                    onAddToShelf = {
                         screenModel.viewModel.addToBookshelf {
                             closeDialog()
                         }
                     },
-                    cancelButton = AlertButton(stringResource(Res.string.cancel)) {
+                    onCancelExit = {
+                        screenModel.exitRequested = true
                         closeDialog()
-                        removeFromShelfAndExit(book)
+                        book.discardUnshelvedAndExit(navigator)
                     },
                 )
             }
@@ -1356,16 +1346,6 @@ fun ReaderRoute(
     }
     // endregion
 
-    // 移出书架确认框 (可删源本地书带"删除源文件"勾选)
-    ShelfDeleteConfirmDialog(
-        request = shelfDeleteRequest,
-        onConfirm = { target, deleteOriginal ->
-            shelfDeleteRequest = null
-            // 勾选值已定: 交平台移出记录 + 按勾选删源文件, 完成后退出阅读页
-            confirmShelfDelete(target, deleteOriginal) { navigator.pop() }
-        },
-        onDismiss = { shelfDeleteRequest = null },
-    )
 }
 
 /**

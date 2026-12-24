@@ -24,16 +24,12 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
-import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Bookmark
-import io.legado.app.help.book.delBookCore
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isNotShelf
-import io.legado.app.help.book.isMediaDirBook
 import io.legado.app.help.book.isAudio
-import io.legado.app.help.book.toggleBookshelfCore
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
@@ -53,12 +49,11 @@ import io.legado.app.ui.book.audio.AudioPlayScreenModel
 import io.legado.app.ui.book.audio.AudioPlaySidePanelKind
 import io.legado.app.ui.book.audio.AudioPlayUiEvent
 import io.legado.app.ui.book.bookmark.BookmarkDialog
-import io.legado.app.ui.book.manage.ShelfDeleteConfirmDialog
-import io.legado.app.ui.book.manage.ShelfDeleteRequest
-import io.legado.app.ui.book.manage.confirmShelfDelete
-import io.legado.app.ui.book.manage.startShelfDelete
-import io.legado.app.ui.compose.component.AlertButton
-import io.legado.app.ui.compose.component.AppAlertDialog
+import io.legado.app.ui.book.manage.UnshelvedBookExitDialog
+import io.legado.app.ui.book.manage.addUnshelvedToShelf
+import io.legado.app.ui.book.manage.discardUnshelvedAndExit
+import io.legado.app.ui.book.manage.exitRoute
+import io.legado.app.ui.compose.platform.AppBackHandler
 import io.legado.app.ui.compose.platform.AppShortcutHandler
 import io.legado.app.ui.compose.platform.MediaKeyLongPressState
 import io.legado.app.ui.compose.platform.hasActiveBackLayer
@@ -90,8 +85,6 @@ import io.legado.app.help.toast.Toasters
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import legado.ui.generated.resources.Res
-import legado.ui.generated.resources.add_to_bookshelf
-import legado.ui.generated.resources.check_add_bookshelf
 import legado.ui.generated.resources.no
 import legado.ui.generated.resources.yes
 import org.jetbrains.compose.resources.stringResource
@@ -289,30 +282,7 @@ fun AudioPlayRoute(
 
     // 退出加书架确认弹窗 (对照 Activity.finish: !inBookshelf 时弹确认)
     var showAddToShelfDialog by remember { mutableStateOf(false) }
-    // 不放入书架时的移出确认 (可删源本地书带勾选, 与详情页下架共用同一套)
-    var shelfDeleteRequest by remember { mutableStateOf<ShelfDeleteRequest?>(null) }
-    // 移出完成: 退出音频页 (完成之后才出栈)
-    val exitAfterRemove: (Boolean?) -> Unit = { result ->
-        if (result == null) navigator.pop()
-    }
-    // 未入架临时书清理: 只移出记录, 不碰源文件
-    val removeSilentlyAndExit: () -> Unit = {
-        val target = screenModel.pageBook?.takeIf { it.isNotShelf }?.sessionCopy()
-        scope.launch {
-            runCatching { withContext(IoDispatcher) { target?.delBookCore() } }
-                .onSuccess { exitAfterRemove(null) }
-                .onFailure { AppLog.put("移出书架失败\n${it.message}", it) }
-        }
-    }
-    // 不放入书架: 本地书先按需选是否删源文件再移出; 网文没有源文件可选, 直接移出记录
-    val removeFromShelfAndExit: () -> Unit = {
-        val target = screenModel.pageBook?.takeIf { it.isNotShelf }?.sessionCopy()
-        if (target != null && target.isLocal && !target.isMediaDirBook) {
-            shelfDeleteRequest = startShelfDelete(target, exitAfterRemove)
-        } else {
-            removeSilentlyAndExit()
-        }
-    }
+    var exitRequested by remember { mutableStateOf(false) }
 
     // 宽屏右侧面板 (评论/目录共用, 互斥显示): 窗口宽 ≥DesignTokens.wideScreenMinWidth 启用
     // (官方 Compact/Medium 分界, 与主界面 NavRail/音频页并排同源);
@@ -337,20 +307,26 @@ fun AudioPlayRoute(
 
     // 退出处理 (对照 Activity.finish); 面板打开时先关面板 (Esc/返回/标题栏返回统一路径)
     val onBack: () -> Unit = {
-        if (panelKind != null) {
+        if (exitRequested) {
+            exitRoute(navigator)
+        } else if (panelKind != null) {
             panelKind = null
         } else if (directRoute != null) {
             // 直投无书可加架/移出, 直接退出页面 (会话按播放态继续)
-            navigator.pop()
-        } else if (screenModel.pageBook?.isNotShelf != true) {
-            navigator.pop()
-        } else if (!AppConfigProviders.get().showAddToShelfAlert) {
-            // 不弹确认, 直接移出并退出
-            removeSilentlyAndExit()
+            exitRoute(navigator)
         } else {
-            showAddToShelfDialog = true
+            val book = screenModel.pageBook
+            if (book == null || !book.isNotShelf) {
+                exitRoute(navigator)
+            } else if (!AppConfigProviders.get().showAddToShelfAlert) {
+                exitRequested = true
+                book.discardUnshelvedAndExit(navigator)
+            } else {
+                showAddToShelfDialog = true
+            }
         }
     }
+    AppBackHandler(enabled = isTopEntry) { onBack() }
 
     // 本地音频书才提供章级手选歌词: 只存文件引用, 读不到/清掉后按无手选处理
     val pickLrc: (() -> Unit)? = if (directRoute == null && (AudioPlayShared.book ?: pageBook)?.let {
@@ -672,37 +648,23 @@ fun AudioPlayRoute(
 
     // 退出加书架确认弹窗 (对照 Activity.finish alert)
     if (showAddToShelfDialog) {
-        val bookName = pageBook?.name.orEmpty()
-        AppAlertDialog(
-            onDismissRequest = { showAddToShelfDialog = false },
-            title = stringResource(Res.string.add_to_bookshelf),
-            message = stringResource(Res.string.check_add_bookshelf, bookName),
-            okButton = AlertButton(text = stringResource(Res.string.yes)) {
-                val target = pageBook?.sessionCopy()
-                scope.launch {
-                    if (target == null) return@launch
-                    runCatching { withContext(IoDispatcher) { target.toggleBookshelfCore(false) } }
-                        .onSuccess { navigator.pop(RouteResultPayload.Ok) }
-                        .onFailure { AppLog.put("加入书架失败\n${it.message}", it, true) }
-                }
-            },
-            cancelButton = AlertButton(text = stringResource(Res.string.no)) {
-                // 不放入书架: 移出并退出 (对照 Activity noButton)
-                removeFromShelfAndExit()
-            },
-        )
+        pageBook?.let { book ->
+            UnshelvedBookExitDialog(
+                bookName = book.name,
+                onDismissRequest = { showAddToShelfDialog = false },
+                onAddToShelf = {
+                    book.sessionCopy().addUnshelvedToShelf(scope) {
+                        showAddToShelfDialog = false
+                    }
+                },
+                onCancelExit = {
+                    exitRequested = true
+                    showAddToShelfDialog = false
+                    book.sessionCopy().discardUnshelvedAndExit(navigator)
+                },
+            )
+        }
     }
-
-    // 移出书架确认框 (可删源本地书带"删除源文件"勾选)
-    ShelfDeleteConfirmDialog(
-        request = shelfDeleteRequest,
-        onConfirm = { target, deleteOriginal ->
-            shelfDeleteRequest = null
-            // 勾选值已定: 交平台移出记录 + 按勾选删源文件, 完成后退出音频页
-            confirmShelfDelete(target, deleteOriginal, exitAfterRemove)
-        },
-        onDismiss = { shelfDeleteRequest = null },
-    )
 
     // 目录弹窗 (对照阅读页 ReaderDialogEvent.Toc → TocDialogHost 全高底部弹窗;
     // 选章三态 (章节变 → skipTo; 同章不同 pos>0 → adjustProgress; pos=0 → skipTo 重开),

@@ -13,8 +13,15 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.Bookmark
+import io.legado.app.help.book.isNotShelf
+import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.toast.Toasters
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.book.bookmark.BookmarkDialog
+import io.legado.app.ui.book.manage.UnshelvedBookExitDialog
+import io.legado.app.ui.book.manage.addUnshelvedToShelf
+import io.legado.app.ui.book.manage.discardUnshelvedAndExit
+import io.legado.app.ui.book.manage.exitRoute
 import io.legado.app.ui.book.manga.MangaReaderScreenContent
 import io.legado.app.ui.book.manga.MangaReaderScreenModel
 import io.legado.app.ui.book.manga.MangaReaderUiEvent
@@ -24,6 +31,7 @@ import io.legado.app.ui.book.read.ReadBookEvents
 import io.legado.app.ui.book.read.config.ClickRegionalConfigDialogHost
 import io.legado.app.ui.compose.component.AlertButton
 import io.legado.app.ui.compose.component.AppAlertDialog
+import io.legado.app.ui.compose.platform.AppBackHandler
 import io.legado.app.ui.dialog.NumberPickerDialog
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.AppRoute
@@ -77,6 +85,7 @@ fun MangaReaderRoute(
     val systemTime by screenModel.systemTime.collectAsState()
     // 栈顶判定改为响应式: collectAsState 订阅 backStack, 栈变化触发重组刷新 lambda 捕获值
     val backStack by navigator.backStack.collectAsState()
+    val isTopEntry = backStack.lastOrNull()?.id == entry.id
     val scope = rememberCoroutineScope()
 
     // 目标与定位一起交模型: 换书/同书新定位/同书目录选章由引擎按冻结内容键与
@@ -170,7 +179,24 @@ fun MangaReaderRoute(
     }
 
     // 返回栈由导航器统一管理; 目录派发独立 BookRef 快照 + resultKey
-    val onBack: () -> Unit = { navigator.pop() }
+    var showAddToShelfDialog by remember { mutableStateOf(false) }
+    var exitRequested by remember { mutableStateOf(false) }
+    val onBack: () -> Unit = {
+        if (exitRequested) {
+            exitRoute(navigator)
+        } else {
+            val exitBook = screenModel.currentBook ?: book
+            when {
+                !exitBook.isNotShelf -> exitRoute(navigator)
+                !AppConfigProviders.get().showAddToShelfAlert -> {
+                    exitRequested = true
+                    exitBook.discardUnshelvedAndExit(navigator)
+                }
+                else -> showAddToShelfDialog = true
+            }
+        }
+    }
+    AppBackHandler(enabled = isTopEntry) { onBack() }
     // 目录弹窗显示开关 (窄屏目录入口, 对照阅读页 ReaderDialogEvent.Toc → TocDialogHost)
     var showTocDialog by remember { mutableStateOf(false) }
     val onOpenToc: () -> Unit = {
@@ -238,7 +264,7 @@ fun MangaReaderRoute(
         clickActionConfig = state.clickActionConfig,
         onBack = onBack,
         // 键盘快捷键仅栈顶路由响应 (对照小说阅读端 isTopEntry, 目录/详情等子页在栈顶时不翻背景的书)
-        isTopEntry = { backStack.lastOrNull()?.id == entry.id },
+        isTopEntry = { isTopEntry },
         // 菜单显隐 → 系统栏显隐 (对照原版 ReadMangaActivity.upSystemUiVisibility(menuIsVisible)
         // → toggleSystemBar: 菜单显示恢复状态栏/导航栏, 菜单隐藏沉浸式全屏)
         onMenuVisibleChange = { visible ->
@@ -411,6 +437,24 @@ fun MangaReaderRoute(
                 }
             },
             onDismiss = { showTocDialog = false },
+        )
+    }
+
+    if (showAddToShelfDialog) {
+        val dialogBook = screenModel.currentBook ?: book
+        UnshelvedBookExitDialog(
+            bookName = dialogBook.name,
+            onDismissRequest = { showAddToShelfDialog = false },
+            onAddToShelf = {
+                dialogBook.sessionCopy().addUnshelvedToShelf(scope) {
+                    showAddToShelfDialog = false
+                }
+            },
+            onCancelExit = {
+                exitRequested = true
+                showAddToShelfDialog = false
+                dialogBook.sessionCopy().discardUnshelvedAndExit(navigator)
+            },
         )
     }
 }

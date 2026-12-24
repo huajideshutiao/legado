@@ -28,11 +28,13 @@ import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.bookmark.BookmarkDialog
+import io.legado.app.ui.book.manage.UnshelvedBookExitDialog
+import io.legado.app.ui.book.manage.addUnshelvedToShelf
+import io.legado.app.ui.book.manage.discardUnshelvedAndExit
+import io.legado.app.ui.book.manage.exitRoute
 import io.legado.app.ui.book.video.VideoPlayScreenModel
 import io.legado.app.ui.book.video.VideoPlayerHostContainer
 import io.legado.app.ui.book.video.VideoPlayerScreenContent
-import io.legado.app.ui.compose.component.AlertButton
-import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.component.OverflowMenu
 import io.legado.app.ui.compose.platform.AppBackHandler
 import io.legado.app.ui.compose.platform.AppShortcutHandler
@@ -57,10 +59,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import legado.ui.generated.resources.Res
-import legado.ui.generated.resources.add_to_bookshelf
 import legado.ui.generated.resources.bookmark_add
-import legado.ui.generated.resources.cancel
-import legado.ui.generated.resources.check_add_bookshelf
 import legado.ui.generated.resources.copy_play_url
 import legado.ui.generated.resources.edit_book_source
 import legado.ui.generated.resources.full_screen
@@ -69,7 +68,6 @@ import legado.ui.generated.resources.in_favorites
 import legado.ui.generated.resources.log
 import legado.ui.generated.resources.login
 import legado.ui.generated.resources.out_favorites
-import legado.ui.generated.resources.ok
 import legado.ui.generated.resources.refresh
 import legado.ui.generated.resources.review
 import legado.ui.generated.resources.set_book_variable
@@ -206,15 +204,26 @@ fun VideoPlayRoute(
     // 未入架书退出确认复用阅读页同一套: 同一开关、同一组文案、同样的入架/退出动作。
     // 判定只有这一份: 标题栏返回钮与系统返回键/ESC/手势共用 (两套判定会漂移)
     var showAddToShelfConfirm by remember { mutableStateOf(false) }
+    var exitRequested by remember { mutableStateOf(false) }
     val backAction: () -> Unit = {
-        val s = screenModel.state.value
-        when {
-            systemFullScreen -> screenModel.setSystemFullScreen(false)
-            s.isFullScreen -> screenModel.setFullScreen(false)
-            !s.isDirect && screenModel.shared.curBook?.isNotShelf == true &&
-                AppConfigProviders.get().showAddToShelfAlert -> showAddToShelfConfirm = true
+        if (exitRequested) {
+            exitRoute(navigator)
+        } else {
+            val s = screenModel.state.value
+            val curBook = screenModel.shared.curBook
+            when {
+                systemFullScreen -> screenModel.setSystemFullScreen(false)
+                s.isFullScreen -> screenModel.setFullScreen(false)
+                !s.isDirect && curBook != null && curBook.isNotShelf ->
+                    if (AppConfigProviders.get().showAddToShelfAlert) {
+                        showAddToShelfConfirm = true
+                    } else {
+                        exitRequested = true
+                        curBook.discardUnshelvedAndExit(navigator)
+                    }
 
-            else -> navigator.pop()
+                else -> exitRoute(navigator)
+            }
         }
     }
     val onBack: () -> Unit = backAction
@@ -471,20 +480,21 @@ fun VideoPlayRoute(
     // 导入链用户选择阶段 (webFile 书点"上架"时的下载导入): 阶段归模型, 本组合只呈现
     ImportStageDialog(screenModel.importStages)
 
-    // 未入架书退出确认 (与阅读页同一套文案与开关): 确定=入架留在本页, 取消=退出
+    // 未入架书退出确认 (与阅读页同一套文案与开关): 确定=入架留在本页, 取消=丢弃并退出
     if (showAddToShelfConfirm) {
         screenModel.shared.curBook?.let { curBook ->
-            AppAlertDialog(
+            UnshelvedBookExitDialog(
+                bookName = curBook.name,
                 onDismissRequest = { showAddToShelfConfirm = false },
-                title = stringResource(Res.string.add_to_bookshelf),
-                message = stringResource(Res.string.check_add_bookshelf, curBook.name),
-                okButton = AlertButton(stringResource(Res.string.ok)) {
-                    screenModel.onToggleShelf()
-                    showAddToShelfConfirm = false
+                onAddToShelf = {
+                    curBook.addUnshelvedToShelf(scope, chapters = screenModel.shared.chapters) {
+                        showAddToShelfConfirm = false
+                    }
                 },
-                cancelButton = AlertButton(stringResource(Res.string.cancel)) {
+                onCancelExit = {
+                    exitRequested = true
                     showAddToShelfConfirm = false
-                    navigator.pop()
+                    curBook.discardUnshelvedAndExit(navigator)
                 },
             )
         }

@@ -104,6 +104,7 @@ import io.legado.app.help.book.isEpub
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalTxt
 import io.legado.app.help.book.isNotShelf
+import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.HelpVersion
 import io.legado.app.help.config.LocalConfigKeys
 import io.legado.app.help.config.LocalConfigProviders
@@ -113,6 +114,8 @@ import io.legado.app.help.config.currentEInkMode
 import io.legado.app.help.config.currentNightTheme
 import io.legado.app.help.showSourceLogin
 import io.legado.app.help.toast.Toasters
+import io.legado.app.ui.book.manage.discardUnshelvedAndExit
+import io.legado.app.ui.book.manage.exitRoute
 import io.legado.app.ui.compose.component.AppDropdownMenu
 import io.legado.app.ui.compose.component.AppMenuCheckbox
 import io.legado.app.ui.compose.component.AppSlider
@@ -491,7 +494,15 @@ open class BaseReadMenuState(
     }
 
     override fun supportFinishAfterTransition() {
-        navigator.pop()
+        val book = screenModel.currentBook
+        if (screenModel.exitRequested || book == null || !book.isNotShelf) {
+            exitRoute(navigator)
+        } else if (AppConfigProviders.get().showAddToShelfAlert) {
+            screenModel.postDialogEvent(ReaderDialogEvent.AddToShelfConfirm)
+        } else {
+            screenModel.exitRequested = true
+            book.discardUnshelvedAndExit(navigator)
+        }
     }
 
     override fun onTopMenuAction(action: ReadMenuAction) {

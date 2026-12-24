@@ -1202,7 +1202,7 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
         // 页面请求作用域持有本次分发: 页面真退即停止, 不再投窗口队列
         scope.launch(Dispatchers.IO) {
             try {
-                FileAssociationDispatch.dispatch(
+                FileAssociationDispatch.importToShelf(
                     file.absolutePath,
                     onUnknownFile = { name ->
                         // 未知文件确认走本页阶段 (阶段归请求, 不在能力面弹宿主框)

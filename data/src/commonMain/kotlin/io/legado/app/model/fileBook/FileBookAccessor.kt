@@ -125,6 +125,9 @@ interface FileBookAccessor {
     /** 带真实调用方 Job 的导入入口; 各端覆盖后把 parent 接到内部 runBlocking/批次。 */
     fun importLocalFile(uriStr: String, parent: Job?): Book = importLocalFile(uriStr)
 
+    /** 以未入架临时书打开本地文件 (不判重、不写库)。 */
+    fun openTemporaryLocalFile(uriStr: String): Book
+
     /** 删除书籍 (对应 `FileBook.deleteBook`)。 */
     fun deleteBook(book: Book, deleteOriginal: Boolean)
 
