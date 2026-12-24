@@ -255,6 +255,8 @@ fun ReaderRoute(
     //    都会重算, 离开可见期恢复非阅读页规则。
     ReaderSystemBarAppearanceEffect(screenModel)
 
+    val currentBook by screenModel.viewModel.book.collectAsState()
+
     // region 排版参数注入（对照原版 ContentTextView.onSizeChanged → ChapterProvider.upViewSize
     // + TextStyleProvider.upStyle）
     val density = LocalDensity.current
@@ -280,12 +282,21 @@ fun ReaderRoute(
     // 正文区实测尺寸 / 阅读配置变化 → 以新视口重排（VM 内部对高度-only 变化去抖，
     // 宽度变化即时，见 ReadBookViewModelShared.updateLayoutConfig）
     LaunchedEffect(
-        screenModel, textAreaSize, configVersion, density, readBookConfig,
+        screenModel,
+        textAreaSize,
+        configVersion,
+        density,
+        readBookConfig,
+        currentBook?.config?.imageStyle,
     ) {
         val textArea = textAreaSize ?: return@LaunchedEffect
         screenModel.viewModel.updateLayoutConfig(
             buildLayoutConfig(
-                textArea, density, readBookConfig, screenModel.viewModel.pageAnim
+                textArea,
+                density,
+                readBookConfig,
+                screenModel.viewModel.pageAnim,
+                currentBook?.config?.imageStyle,
             )
         )
     }
@@ -440,7 +451,6 @@ fun ReaderRoute(
     // 过期值；body 在按键时刻执行必然读到最新值，故 enabled 只做响应式栈顶判定。
     // 弹框/toast 文案在组合期预取 (onBack 非 @Composable 不能 stringResource)。
     val readAloudPauseText = stringResource(Res.string.read_aloud_pause)
-    val currentBook by screenModel.viewModel.book.collectAsState()
     // 取消入架时的移出确认 (可删源本地书带勾选, 与详情页下架共用同一套)
     var shelfDeleteRequest by remember { mutableStateOf<ShelfDeleteRequest?>(null) }
     // 取消入架: 本地书先按需选是否删源文件再移出; 网文/远端视频书/目录书没有可删的本地源文件, 只移出记录
@@ -1263,11 +1273,18 @@ fun ReaderRoute(
                             // 图片样式影响 `ReadBook.pageAnim()` 的滚动→覆盖降级：切入 SINGLE 会降级，
                             // 从 SINGLE 切出会恢复滚动，两个方向都得重建翻页委托。原版只在
                             // `imageStyle == SINGLE` 时调 upPageAnim，切出时委托会停在覆盖不回滚动，此处不对齐。
+                            // PAGE_ANIM 同时触发排版配置重算（图片样式纳入 LayoutConfig），
+                            // 按当前窗口从处理缓存重排（保偏移）。
                             ReadBookEvents.postConfig(ReadConfigChange.PAGE_ANIM)
-                            // 对照原版 menu_image_style → ReadBook.loadContent(false): 保偏移
-                            screenModel.viewModel.loadChapter(
-                                screenModel.viewModel.durChapterIndex.value,
-                                keepScrollOffset = true,
+                            val textArea = textAreaSize ?: return@launch
+                            screenModel.viewModel.updateLayoutConfig(
+                                buildLayoutConfig(
+                                    textArea,
+                                    density,
+                                    readBookConfig,
+                                    screenModel.viewModel.pageAnim,
+                                    imageStyle,
+                                ),
                             )
                         }
                     },
@@ -1450,6 +1467,7 @@ private fun buildLayoutConfig(
     density: Density,
     config: ReadBookConfigShared,
     @PageAnim.Anim pageAnim: Int,
+    imageStyle: String?,
 ): ReadBookViewModelShared.LayoutConfig = with(density) {
     val textSizePx = config.textSize.sp.toPx()
     // 平板/横屏双页（对照原版 ChapterProvider.upLayout 的 doublePageHorizontal 分支）：
@@ -1494,5 +1512,9 @@ private fun buildLayoutConfig(
         titleMode = config.titleMode,
         // 度量侧字体与 ReaderDrawStyle 的 loadReaderFontFamily 同一路径，避免度量/绘制不同字体
         textFontPath = config.textFont,
+        // FULL / DEFAULT 模式图片最大宽限制在 600dp（手机竖屏通常 <600dp 无影响，平板/桌面避免拉成海报墙）
+        maxImageWidthPx = 600.dp.roundToPx(),
+        cssPixelScale = this.density,
+        imageStyle = imageStyle,
     )
 }

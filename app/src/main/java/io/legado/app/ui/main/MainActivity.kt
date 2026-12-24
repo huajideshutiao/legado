@@ -630,10 +630,10 @@ class MainActivity : BaseComposeActivity(imageBg = false) {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         // 排版度量走真实字形（对照 TextStyleProvider.getPaints 的 contentPaint）
-        TextMeasurerProviders.register { textSizePx, letterSpacingPx, fontPath, weight ->
+        TextMeasurerProviders.register { textSizePx, letterSpacingPx, fontPath, weight, italic ->
             AndroidTextMeasurer(TextPaint().apply {
                 isAntiAlias = true
-                typeface = readerMeasureTypeface(fontPath, weight)
+                typeface = readerMeasureTypeface(fontPath, weight, italic)
                 textSize = textSizePx
                 letterSpacing = if (textSizePx > 0f) letterSpacingPx / textSizePx else 0f
             })
@@ -938,16 +938,22 @@ class MainActivity : BaseComposeActivity(imageBg = false) {
  * 未变时两侧都复用已建字形，度量侧不探测文件、不重读字体文件；
  * 空路径 / 加载失败一并回落系统默认字体。
  *
- * [weight]（100..900，由 [ReaderFontWeights] 产出，标题与正文不同档）只作用于默认字体：
- * 自定义字体在绘制侧只注册了一个 `Font`，`FontWeight` 对它不起作用，
- * 故自定义字体成功加载时此处不合成粗体；回落默认字体的分支与绘制侧同字重，
- * 否则「粗体绘制 / 常规度量」会让每行墨迹宽于列盒。
+ * [weight]（100..900，由 [ReaderFontWeights] 产出，标题与正文不同档）与 [italic] 只作用于默认字体：
+ * 自定义字体在绘制侧只注册了一个 `Font`，`FontWeight` / `FontStyle` 对它不起作用，
+ * 故自定义字体成功加载时此处不合成粗体也不切斜体；回落默认字体的分支与绘制侧同字重同倾斜，
+ * 否则「粗体绘制 / 常规度量」会让每行墨迹宽于列盒，「斜体绘制 / 正体度量」会让行尾右倾溢出。
  */
-private fun readerMeasureTypeface(fontPath: String, weight: Int): Typeface {
+private fun readerMeasureTypeface(fontPath: String, weight: Int, italic: Boolean = false): Typeface {
     readerLayoutTypeface(fontPath)?.let { return it }
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        Typeface.create(Typeface.SANS_SERIF, weight, false)
+        Typeface.create(Typeface.SANS_SERIF, weight, italic)
     } else {
-        Typeface.create(Typeface.SANS_SERIF, if (weight >= 700) Typeface.BOLD else Typeface.NORMAL)
+        val style = when {
+            weight >= 700 && italic -> Typeface.BOLD_ITALIC
+            weight >= 700 -> Typeface.BOLD
+            italic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
+        Typeface.create(Typeface.SANS_SERIF, style)
     }
 }

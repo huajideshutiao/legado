@@ -25,7 +25,7 @@ object ResourceUtil {
         }
         val html = model.replace("{title}", title)
             .replace("{ori_title}", ori_title!!)
-            .replace("{content}", StringUtil.formatHtml(txt))
+            .replace("{content}", StringUtil.formatChapterHtml(txt))
         return Resource(html.toByteArray(), href)
     }
 

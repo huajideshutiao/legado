@@ -72,7 +72,7 @@ object TextMeasurerProviders {
 
     private val tablesLock = SynchronizedObject()
 
-    /** 按参数组（字号/字距/字体/字重）缓存：正文、标题、注音、粗体与大小字号等按需创建，换一次字号需新旧两套。 */
+    /** 按参数组（字号/字距/字体/字重/斜体）缓存：正文、标题、注音、粗体、斜体与大小字号等按需创建，换一次字号需新旧两套。 */
     private val tables = ArrayList<AdvanceTable>(TABLE_CACHE_SIZE)
 
     /** 宿主启动早期注册一次（任何章节排版之前）。 */
@@ -88,12 +88,27 @@ object TextMeasurerProviders {
         letterSpacingPx: Float,
         fontPath: String,
         weight: Int,
+        italic: Boolean = false,
     ): TextMeasurer? {
         val factory = this.factory ?: return null
-        val delegate = factory(textSizePx, letterSpacingPx, fontPath, weight)
-        val table = tableFor(textSizePx, letterSpacingPx, fontPath, weight, delegate)
+        val delegate = factory(textSizePx, letterSpacingPx, fontPath, weight, italic)
+        val table = tableFor(textSizePx, letterSpacingPx, fontPath, weight, italic, delegate)
         return CachedTextMeasurer(delegate, table)
     }
+
+    /** 未注册时回退等宽近似 [SimpleTextMeasurer]。 */
+    fun createOrFallback(
+        textSizePx: Float,
+        letterSpacingPx: Float,
+        fontPath: String,
+        weight: Int,
+        italic: Boolean = false,
+    ): TextMeasurer = createOrNull(textSizePx, letterSpacingPx, fontPath, weight, italic)
+        ?: SimpleTextMeasurer(
+            textSizePx = textSizePx,
+            letterSpacingPx = letterSpacingPx,
+            descent = textSizePx * 0.2f,
+        )
 
     /** 找 / 建这组参数的共享字宽表：查表与注册短临界区，标定（逐字实测）在锁外执行。 */
     private fun tableFor(
@@ -101,15 +116,17 @@ object TextMeasurerProviders {
         letterSpacingPx: Float,
         fontPath: String,
         weight: Int,
+        italic: Boolean,
         delegate: TextMeasurer,
     ): AdvanceTable {
         synchronized(tablesLock) {
             tables.firstOrNull {
                 it.keySizePx == textSizePx && it.keySpacingPx == letterSpacingPx &&
-                        it.keyFontPath == fontPath && it.keyWeight == weight
+                        it.keyFontPath == fontPath && it.keyWeight == weight &&
+                        it.keyItalic == italic
             }?.let { return it }
         }
-        val table = AdvanceTable(textSizePx, letterSpacingPx, fontPath, weight)
+        val table = AdvanceTable(textSizePx, letterSpacingPx, fontPath, weight, italic)
         // 标定判定不可缓存的表也留在册子里（内部 slots=null），免得每章重探一次；
         // 标定用本次调用私有的 delegate，锁外执行不与任何其他 worker 共享可变状态。
         table.calibrate(delegate)
@@ -117,7 +134,8 @@ object TextMeasurerProviders {
             // 标定窗口内其他 worker 可能已注册同参表，用先注册的那张
             tables.firstOrNull {
                 it.keySizePx == textSizePx && it.keySpacingPx == letterSpacingPx &&
-                        it.keyFontPath == fontPath && it.keyWeight == weight
+                        it.keyFontPath == fontPath && it.keyWeight == weight &&
+                        it.keyItalic == italic
             }?.let { return it }
             if (tables.size >= TABLE_CACHE_SIZE) tables.removeAt(0)
             tables.add(table)
@@ -131,12 +149,12 @@ object TextMeasurerProviders {
  * [weight] 为 100..900 字重（见 [ReaderFontWeights]，标题与正文字重不同）。
  *
  * 实现必须与绘制侧 `loadReaderFontFamily` 读同一个文件、失败时回落同一个默认字体，
- * 且**字重的取舍也要与绘制侧一致**：自定义字体只注册了一个字形，绘制侧的 `FontWeight`
- * 对它不起作用，故度量侧此时必须忽略 [weight]；默认字体则按 [weight] 取面。
- * 否则「A 字重量度 / B 字形绘制」会让正文行尾溢出、字距错乱。
+ * 且**字重与倾斜的取舍也要与绘制侧一致**：自定义字体只注册了一个字形，绘制侧的 `FontWeight` / `FontStyle`
+ * 对它不起作用，故度量侧此时必须忽略 [weight] 与 [italic]；默认字体则按 [weight] 与 [italic] 取面。
+ * 否则「A 字形量度 / B 字形绘制」会让正文行尾溢出、字距错乱。
  */
 typealias TextMeasurerFactory =
-        (textSizePx: Float, letterSpacingPx: Float, fontPath: String, weight: Int) -> TextMeasurer
+        (textSizePx: Float, letterSpacingPx: Float, fontPath: String, weight: Int, italic: Boolean) -> TextMeasurer
 
 private const val TABLE_CACHE_SIZE = 16
 
@@ -212,6 +230,7 @@ private class AdvanceTable(
     val keySpacingPx: Float,
     val keyFontPath: String,
     val keyWeight: Int,
+    val keyItalic: Boolean,
 ) {
 
     /** NaN 未测 / 正数为实测内部宽 / 负数 [POISON]；null = 未标定，或标定判定这组参数不可缓存。 */

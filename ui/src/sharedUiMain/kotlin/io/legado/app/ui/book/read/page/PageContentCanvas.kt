@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
@@ -23,6 +24,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -394,6 +398,26 @@ internal class TextLayoutCache(
         if (cached != null) return cached
         val layout = textMeasurer.measure(text, style.rubyStyle)
         rubyLayouts[text] = layout
+        return layout
+    }
+
+    /** 测量失败图片的 alt 说明；无法绘制时返回 null。 */
+    fun measureAlt(text: String, maxWidthPx: Int, maxHeightPx: Int): TextLayoutResult? {
+        val altStyle = style.contentStyle.copy(
+            fontSize = style.contentStyle.fontSize * 0.85f,
+            color = style.textColor.copy(alpha = 0.7f),
+            textAlign = TextAlign.Center,
+        )
+        val layout = textMeasurer.measure(
+            text = text,
+            style = altStyle,
+            overflow = TextOverflow.Ellipsis,
+            constraints = Constraints(
+                maxWidth = maxWidthPx.coerceAtLeast(1),
+                maxHeight = maxHeightPx.coerceAtLeast(1),
+            ),
+        )
+        if (layout.lineCount == 0 || layout.getLineBottom(0) > maxHeightPx) return null
         return layout
     }
 
@@ -833,6 +857,8 @@ private fun DrawScope.drawBasePageContent(
                         lineHeight = lineHeight,
                         failedImage = failedImage,
                         renderedImage = renderedImages(column.src),
+                        style = style,
+                        layoutCache = layoutCache,
                     )
                 }
                 is ReviewColumn -> {
@@ -1079,12 +1105,13 @@ private fun DrawScope.drawTextColumn(
 /**
  * 绘制图片列：对应 app 端 `ColumnRender.drawImageColumn`。
  *
- * 位图取自 [ReaderImageCache]（排版时 `ImageResolver.getImageSize` 已解码入缓存），
+ * 位图取自 [ReaderImageCache]，
  * 被 LRU 淘汰时由本渲染位在组合阶段经单飞重新取图，新图进表后自增 version 触发重绘。
  * 超出字节预算的图不进表, 由本渲染位（组合内的持有）自己持有, 随页/槽离开即释放;
  * 多个同时可见的图各持各的，不会互相顶掉。
  *
- * 未取到图时不铺底色；取图失败绘制 image_loading_error 错误图
+ * 未取到图时不铺底色；取图失败（含空 src）优先在框内绘制 alt 说明，
+ * 无法绘制说明或无说明时绘制 image_loading_error 错误图
  * （对照 app 端 ImageProvider 的 errorBitmap，按原图占位矩形等比居中）。
  *
  * 缩放比例：保持原图宽高比，按 containerW/containerH 中较小者缩放，
@@ -1096,14 +1123,20 @@ private fun DrawScope.drawImageColumn(
     lineHeight: Float,
     failedImage: ImageBitmap?,
     renderedImage: ImageBitmap?,
+    style: ReaderDrawStyle,
+    layoutCache: TextLayoutCache,
 ) {
     val containerW = column.end - column.start
     val containerH = lineHeight
+    val src = column.src
     // 先取本渲染位实际持有的图（超出字节预算、未进缓存的由它持有）
-    val bitmap = renderedImage ?: ReaderImageCache.peek(column.src)
+    val bitmap = renderedImage ?: if (src.isBlank()) null else ReaderImageCache.peek(src)
     if (bitmap == null) {
-        val failed = ReaderImageCache.isFailed(column.src)
-        drawImagePlaceholder(column.start, lineTop, containerW, containerH, failed, failedImage)
+        val failed = src.isBlank() || ReaderImageCache.isFailed(src)
+        drawImagePlaceholder(
+            column.start, lineTop, containerW, containerH, failed, failedImage,
+            column.alt, style, layoutCache,
+        )
         return
     }
     val bW = bitmap.width.toFloat()
@@ -1127,7 +1160,7 @@ private fun DrawScope.drawImageColumn(
     )
 }
 
-/** 图片占位：未取到图时不铺底色；取图失败画错误图（按自身宽高比在容器矩形内等比居中）。 */
+/** 图片占位：未取到图时不铺底色；失败时优先画 alt 说明，无法绘制或无说明则画错误图。 */
 private fun DrawScope.drawImagePlaceholder(
     left: Float,
     top: Float,
@@ -1135,9 +1168,26 @@ private fun DrawScope.drawImagePlaceholder(
     height: Float,
     failed: Boolean,
     errorImage: ImageBitmap?,
+    alt: String,
+    style: ReaderDrawStyle,
+    layoutCache: TextLayoutCache,
 ) {
     if (width <= 0f || height <= 0f) return
     if (!failed) return
+    val trimmedAlt = alt.trim()
+    val altLayout = if (trimmedAlt.isEmpty()) null else {
+        layoutCache.measureAlt(trimmedAlt, (width - 8f).toInt(), height.toInt())
+    }
+    if (altLayout != null) {
+        val altW = altLayout.size.width.toFloat()
+        val altH = altLayout.size.height.toFloat()
+        val x = left + (width - altW) / 2f
+        val y = top + ((height - altH) / 2f).coerceAtLeast(0f)
+        clipRect(left = left, top = top, right = left + width, bottom = top + height) {
+            drawText(altLayout, topLeft = Offset(x, y), color = style.textColor.copy(alpha = 0.7f))
+        }
+        return
+    }
     val image = errorImage ?: return
     val scale = (width / image.width).coerceAtMost(height / image.height)
     val drawW = image.width * scale

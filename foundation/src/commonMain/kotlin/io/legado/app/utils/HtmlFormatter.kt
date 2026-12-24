@@ -5,6 +5,7 @@ import com.fleeksoft.ksoup.nodes.Element
 import com.fleeksoft.ksoup.nodes.Node
 import com.fleeksoft.ksoup.nodes.TextNode
 import io.legado.app.constant.AppPattern
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 const val INLINE_START = '\uFFF9'
@@ -24,8 +25,34 @@ object InlineStyleTokens {
     const val COLOR_PREFIX = "c="
     const val ALIGN_CENTER = "a=C"
     const val ALIGN_RIGHT = "a=R"
+    const val ALIGN_LEFT = "a=L"
+    const val SCALE_PREFIX = "s="
     const val SCALE_BIG = 1.2f
     const val SCALE_SMALL = 0.83f
+    val SCALE_TIERS = floatArrayOf(0.83f, 1.0f, 1.2f, 1.4f, 1.6f)
+
+    fun quantizeScale(raw: Float): Float {
+        if (!raw.isFinite() || raw <= 0f) return 1.0f
+        val clamped = raw.coerceIn(SCALE_TIERS.first(), SCALE_TIERS.last())
+        var best = SCALE_TIERS[0]
+        var bestDiff = abs(clamped - best)
+        for (i in 1 until SCALE_TIERS.size) {
+            val diff = abs(clamped - SCALE_TIERS[i])
+            if (diff < bestDiff) {
+                best = SCALE_TIERS[i]
+                bestDiff = diff
+            }
+        }
+        return best
+    }
+
+    fun formatScaleToken(scale: Float): String = when (scale) {
+        0.83f -> SCALE_PREFIX + "0.83"
+        1.2f -> SCALE_PREFIX + "1.2"
+        1.4f -> SCALE_PREFIX + "1.4"
+        1.6f -> SCALE_PREFIX + "1.6"
+        else -> SCALE_PREFIX + "1"
+    }
 }
 
 fun String.stripInlineAnnotations(): String {
@@ -139,10 +166,11 @@ private data class InlineState(
     val align: Char = 'N',
 ) {
     fun attrs(): String? {
+        val quantizedScale = InlineStyleTokens.quantizeScale(scale)
         if (!bold && !italic && !underline && !strike && script == 0 &&
-            scale == 1f && color == null
+            quantizedScale == 1f && color == null
         ) return null
-        val tokens = ArrayList<String>(6)
+        val tokens = ArrayList<String>(7)
         if (bold) tokens.add(InlineStyleTokens.BOLD)
         if (italic) tokens.add(InlineStyleTokens.ITALIC)
         if (underline) tokens.add(InlineStyleTokens.UNDERLINE)
@@ -151,8 +179,7 @@ private data class InlineState(
             1 -> tokens.add(InlineStyleTokens.SUP)
             2 -> tokens.add(InlineStyleTokens.SUB)
         }
-        if (scale > 1f) tokens.add(InlineStyleTokens.BIG)
-        else if (scale < 1f) tokens.add(InlineStyleTokens.SMALL)
+        if (quantizedScale != 1f) tokens.add(InlineStyleTokens.formatScaleToken(quantizedScale))
         color?.let {
             tokens.add(InlineStyleTokens.COLOR_PREFIX + (it and 0xFFFFFF).toString(16).uppercase().padStart(6, '0'))
         }
@@ -163,7 +190,13 @@ private data class InlineState(
         val tag = element.tagName().lowercase()
         var s = this
         when (tag) {
-            "b", "strong", "h1", "h2", "h3", "h4", "h5", "h6" -> s = s.copy(bold = true)
+            "b", "strong" -> s = s.copy(bold = true)
+            "h1" -> s = s.copy(bold = true, align = 'L', scale = 1.6f)
+            "h2" -> s = s.copy(bold = true, align = 'L', scale = 1.4f)
+            "h3" -> s = s.copy(bold = true, align = 'L', scale = 1.2f)
+            "h4" -> s = s.copy(bold = true, align = 'L', scale = 1.2f)
+            "h5" -> s = s.copy(bold = true, align = 'L', scale = 1f)
+            "h6" -> s = s.copy(bold = true, align = 'L', scale = 0.83f)
             "i", "em" -> s = s.copy(italic = true)
             "u" -> s = s.copy(underline = true)
             "s", "strike", "del" -> s = s.copy(strike = true)
@@ -172,72 +205,231 @@ private data class InlineState(
             "big" -> s = s.copy(scale = InlineStyleTokens.SCALE_BIG)
             "small" -> s = s.copy(scale = InlineStyleTokens.SCALE_SMALL)
             "center" -> s = s.copy(align = 'C')
+            "pre", "li" -> s = s.copy(align = 'L')
         }
-        if (tag == "font" && element.hasAttr("color")) {
-            parseCssColor(element.attr("color"))?.let { s = s.copy(color = it) }
+        if (tag == "font") {
+            if (element.hasAttr("color")) {
+                parseCssColor(element.attr("color"))?.let { s = s.copy(color = it) }
+            }
+            if (element.hasAttr("size")) {
+                fontSizeScale(element.attr("size"))?.let { s = s.copy(scale = it) }
+            }
         }
+        if (tag == "a" && isNoteref(element)) s = s.copy(script = 1)
         when (element.attr("align").trim().lowercase()) {
-            "left", "justify" -> s = s.copy(align = 'N')
+            "left", "start" -> s = s.copy(align = 'L')
+            "justify" -> s = s.copy(align = 'N')
             "center" -> s = s.copy(align = 'C')
-            "right" -> s = s.copy(align = 'R')
+            "right", "end" -> s = s.copy(align = 'R')
         }
-        if (element.hasAttr("style")) s = s.mergeStyle(element.attr("style"))
+        if (element.hasAttr("style")) s = s.mergeStyle(element.attr("style"), this.scale)
         return s
     }
 
-    private fun mergeStyle(style: String): InlineState {
-        var s = this
-        for (declaration in style.split(';')) {
-            val colon = declaration.indexOf(':')
-            if (colon < 0) continue
-            val name = declaration.substring(0, colon).trim().lowercase()
-            var value = declaration.substring(colon + 1).trim().lowercase()
-            if (value.endsWith("!important")) value = value.removeSuffix("!important").trim()
-            when (name) {
-                "font-weight" -> {
-                    val weight = value.toIntOrNull()
-                    s = when {
-                        value == "normal" || value == "lighter" ||
-                            (weight != null && weight < 600) -> s.copy(bold = false)
-                        value == "bold" || value == "bolder" || (weight != null && weight >= 600) ->
-                            s.copy(bold = true)
-                        else -> s
+    private fun fontSizeScale(raw: String): Float? {
+        val value = raw.trim().lowercase()
+        if (value.isEmpty()) return null
+        val level = if (value.startsWith("+") || value.startsWith("-")) {
+            val delta = value.substring(1).toIntOrNull() ?: return null
+            3 + if (value.startsWith("-")) -delta else delta
+        } else {
+            value.toIntOrNull() ?: return null
+        }
+        return when (level.coerceIn(1, 7)) {
+            1, 2 -> 0.83f
+            3 -> 1f
+            4 -> 1.2f
+            5 -> 1.4f
+            6, 7 -> 1.6f
+            else -> null
+        }
+    }
+
+    /** CSS font-size 子集：关键字、百分比、em/rem、px/pt 转为正文基准倍数。 */
+    private fun cssFontSizeScale(value: String, parentScale: Float): Float? {
+        if (value.any { it.isWhitespace() }) return null
+        val scale = when (value) {
+            "inherit", "unset" -> parentScale
+            "initial" -> 1f
+            "larger" -> parentScale * 1.2f
+            "smaller" -> parentScale * 0.83f
+            "xx-small", "x-small", "small" -> 0.83f
+            "medium" -> 1f
+            "large" -> 1.2f
+            "x-large" -> 1.4f
+            "xx-large", "xxx-large" -> 1.6f
+            else -> when {
+                value.endsWith("%") -> {
+                    val percentage = value.dropLast(1).toFloatOrNull() ?: return null
+                    parentScale * percentage / 100f
+                }
+                value.endsWith("rem") -> value.dropLast(3).toFloatOrNull() ?: return null
+                value.endsWith("em") -> {
+                    val em = value.dropLast(2).toFloatOrNull() ?: return null
+                    parentScale * em
+                }
+                value.endsWith("px") -> {
+                    val px = value.dropLast(2).toFloatOrNull() ?: return null
+                    px / 16f
+                }
+                value.endsWith("pt") -> {
+                    val pt = value.dropLast(2).toFloatOrNull() ?: return null
+                    pt * (96f / 72f) / 16f
+                }
+                else -> return null
+            }
+        }
+        return scale.takeIf { it.isFinite() && it > 0f }
+    }
+
+    private fun isNoteref(element: Element): Boolean {
+        val types = element.attr("epub:type").trim()
+        if (types.isNotEmpty() &&
+            types.split(Regex("\\s+")).any { it.equals("noteref", ignoreCase = true) }
+        ) return true
+        return element.attr("role").trim().equals("doc-noteref", ignoreCase = true)
+    }
+
+    private fun mergeStyle(style: String, parentScale: Float): InlineState {
+        var fontSize: Float? = null
+        var fontWeight: Boolean? = null
+        var fontStyle: Boolean? = null
+        var decoration: String? = null
+        var textAlign: Char? = null
+        var verticalAlign: Int? = null
+        var colorValue: Int? = null
+        var hasColor = false
+        var fontSizeImportant = false
+        var fontWeightImportant = false
+        var fontStyleImportant = false
+        var decorationImportant = false
+        var textAlignImportant = false
+        var verticalAlignImportant = false
+        var colorImportant = false
+
+        for (declaration in parseCssDeclarations(style)) {
+            val value = declaration.value.lowercase()
+            when (declaration.name) {
+                "font-size" -> {
+                    val parsed = cssFontSizeScale(value, parentScale) ?: continue
+                    if (declaration.important || !fontSizeImportant) {
+                        fontSize = parsed
+                        fontSizeImportant = declaration.important
                     }
                 }
-                "font-style" -> when (value) {
-                    "normal" -> s = s.copy(italic = false)
-                    "italic", "oblique" -> s = s.copy(italic = true)
+                "font-weight" -> {
+                    val parsed = when (value) {
+                        "normal", "lighter" -> false
+                        "bold", "bolder" -> true
+                        else -> value.toFloatOrNull()?.takeIf { it in 1f..1000f }?.let { it >= 600f }
+                    } ?: continue
+                    if (declaration.important || !fontWeightImportant) {
+                        fontWeight = parsed
+                        fontWeightImportant = declaration.important
+                    }
+                }
+                "font-style" -> {
+                    val parsed = when (value) {
+                        "normal" -> false
+                        "italic", "oblique" -> true
+                        else -> null
+                    } ?: continue
+                    if (declaration.important || !fontStyleImportant) {
+                        fontStyle = parsed
+                        fontStyleImportant = declaration.important
+                    }
                 }
                 "text-decoration", "text-decoration-line" -> {
-                    if (value.contains("none")) {
-                        s = s.copy(underline = false, strike = false)
-                    } else {
-                        if (value.contains("underline")) s = s.copy(underline = true)
-                        if (value.contains("line-through")) s = s.copy(strike = true)
+                    if (!value.contains("none") && !value.contains("underline") &&
+                        !value.contains("line-through")
+                    ) continue
+                    if (declaration.important || !decorationImportant) {
+                        decoration = value
+                        decorationImportant = declaration.important
                     }
                 }
-                "text-align" -> when (value) {
-                    "left", "justify", "start" -> s = s.copy(align = 'N')
-                    "center" -> s = s.copy(align = 'C')
-                    "right", "end" -> s = s.copy(align = 'R')
+                "text-align" -> {
+                    val parsed = when (value) {
+                        "left", "start" -> 'L'
+                        "justify" -> 'N'
+                        "center" -> 'C'
+                        "right", "end" -> 'R'
+                        else -> null
+                    } ?: continue
+                    if (declaration.important || !textAlignImportant) {
+                        textAlign = parsed
+                        textAlignImportant = declaration.important
+                    }
                 }
-                "vertical-align" -> when (value) {
-                    "super" -> s = s.copy(script = 1)
-                    "sub" -> s = s.copy(script = 2)
-                    "baseline" -> s = s.copy(script = 0)
+                "vertical-align" -> {
+                    val parsed = when (value) {
+                        "super" -> 1
+                        "sub" -> 2
+                        "baseline" -> 0
+                        else -> null
+                    } ?: continue
+                    if (declaration.important || !verticalAlignImportant) {
+                        verticalAlign = parsed
+                        verticalAlignImportant = declaration.important
+                    }
                 }
-                "color" -> when (value) {
-                    "inherit" -> Unit
-                    "initial", "unset" -> s = s.copy(color = null)
-                    else -> parseCssColor(value)?.let { s = s.copy(color = it) }
+                "color" -> {
+                    val parsed = when (value) {
+                        "inherit" -> this.color
+                        "initial", "unset" -> null
+                        else -> parseCssColor(value) ?: continue
+                    }
+                    if (declaration.important || !colorImportant) {
+                        colorValue = parsed
+                        hasColor = true
+                        colorImportant = declaration.important
+                    }
                 }
             }
         }
+
+        var s = this
+        fontSize?.let { s = s.copy(scale = it) }
+        fontWeight?.let { s = s.copy(bold = it) }
+        fontStyle?.let { s = s.copy(italic = it) }
+        decoration?.let { value ->
+            if (value.contains("none")) {
+                s = s.copy(underline = false, strike = false)
+            } else {
+                if (value.contains("underline")) s = s.copy(underline = true)
+                if (value.contains("line-through")) s = s.copy(strike = true)
+            }
+        }
+        textAlign?.let { s = s.copy(align = it) }
+        verticalAlign?.let { s = s.copy(script = it) }
+        if (hasColor) s = s.copy(color = colorValue)
         return s
     }
 }
 
-private class StyledNode(val node: Node?, val state: InlineState)
+private sealed interface WalkItem
+
+private class EnterNode(
+    val node: Node,
+    val state: InlineState,
+    val inPre: Boolean = false,
+) : WalkItem
+
+private class EndBlock(
+    val restorePrefix: String? = null,
+    val clearPrefix: Boolean = false,
+    val popList: Boolean = false,
+) : WalkItem
+
+private class ListContext(val ordered: Boolean, var index: Int, val step: Int = 1) {
+    fun next(value: Int? = null): Int {
+        val current = value ?: index
+        index = current + step
+        return current
+    }
+}
+
+private val IMG_OPTIONAL_ATTRS = arrayOf("style", "onclick", "width", "height", "alt")
 
 private val CSS_BASIC_COLORS = mapOf(
     "aqua" to 0x00FFFF,
@@ -336,9 +528,9 @@ object HtmlFormatter {
 
     fun formatKeepImg(html: String, redirectUrl: String? = null): String {
         val str = StringBuilder()
-        val tmp = html.indexOf("<")
-        if (tmp == -1 || html.indexOf(">", tmp) == -1) {
-            EscapeUtils.unescapeHtml(html).lines().forEach {
+        val protected = MixedContentCodec.protectForHtmlParser(html)
+        if (protected.indexOf('<') == -1) {
+            MixedContentCodec.canonicalize(protected).lines().forEach {
                 val oo = sanitizeInlineMarks(it).trim()
                 if (oo == "") return@forEach
                 if (str.isNotEmpty()) str.append("\n")
@@ -346,24 +538,74 @@ object HtmlFormatter {
                 str.append(oo)
             }
         } else {
-            val content = Ksoup.parse(html, redirectUrl ?: "").body()
-            val nodes = ArrayDeque<StyledNode>()
-            nodes.add(StyledNode(content, InlineState()))
+            val content = Ksoup.parse(protected, redirectUrl ?: "").body()
+            val nodes = ArrayDeque<WalkItem>()
+            nodes.addFirst(EnterNode(content, InlineState()))
+            val listStack = ArrayDeque<ListContext>()
 
             var lastIsBlock = true // 初始视为块开始，触发首行缩进
+            var pendingSpace = false
+            var pendingPrefix = ""
+
+            fun appendAlignToken(align: Char) {
+                when (align) {
+                    'C' -> str.append(INLINE_START).append(STYLE_CTRL)
+                        .append(InlineStyleTokens.ALIGN_CENTER).append(INLINE_SEP).append(INLINE_END)
+                    'R' -> str.append(INLINE_START).append(STYLE_CTRL)
+                        .append(InlineStyleTokens.ALIGN_RIGHT).append(INLINE_SEP).append(INLINE_END)
+                    'L' -> str.append(INLINE_START).append(STYLE_CTRL)
+                        .append(InlineStyleTokens.ALIGN_LEFT).append(INLINE_SEP).append(INLINE_END)
+                }
+            }
+
+            fun takePrefix(): String {
+                val p = pendingPrefix
+                pendingPrefix = ""
+                return p
+            }
 
             fun appendInline(text: String, align: Char) {
                 if (lastIsBlock) {
                     if (str.isNotEmpty()) str.append("\n")
-                    if (align == 'C' || align == 'R') {
-                        str.append(INLINE_START).append(STYLE_CTRL)
-                            .append(if (align == 'C') InlineStyleTokens.ALIGN_CENTER else InlineStyleTokens.ALIGN_RIGHT)
-                            .append(INLINE_SEP).append(INLINE_END)
+                    if (align == 'C' || align == 'R' || align == 'L') {
+                        appendAlignToken(align)
                     } else {
                         str.append("　　")
                     }
+                    pendingSpace = false
+                } else if (pendingSpace) {
+                    str.append(' ')
+                    pendingSpace = false
                 }
+                val prefix = takePrefix()
+                if (prefix.isNotEmpty()) str.append(prefix)
                 str.append(text)
+                lastIsBlock = false
+            }
+
+            /**
+             * `<pre>` 空行只保留换行与对齐标记；显式居中/右对齐沿用原标记，其余复用明确左对齐标记，不塞占位字符或缩进。
+             */
+            fun appendPreEmptyLine(align: Char) {
+                if (str.isNotEmpty()) str.append("\n")
+                appendAlignToken(if (align == 'N') 'L' else align)
+                pendingSpace = false
+                val prefix = takePrefix()
+                if (prefix.isNotEmpty()) str.append(prefix)
+                lastIsBlock = false
+            }
+
+            /**
+             * 块级图片单独成行: 不消费 [pendingPrefix], 否则 `<li><img></li>` 会拼出 `• <img ...>`,
+             * 独占一行时列表符号本就无需保留, 直接丢弃并复位。
+             */
+            fun appendImageBlock(tagText: String) {
+                if (str.isNotEmpty()) str.append("\n")
+                // 块级图片独占一行且由列排版统一居中, 不输出对齐 token 也不带列符号,
+                // 保证整行就是 `<img ...>` (下游按 ^<img 与 srcReplaceChar 都能识别)
+                pendingPrefix = ""
+                pendingSpace = false
+                str.append(tagText)
                 lastIsBlock = false
             }
 
@@ -375,52 +617,216 @@ object HtmlFormatter {
                 }
             }
 
-            while (nodes.isNotEmpty()) {
-                val styled = nodes.removeFirstOrNull() ?: continue
-                val node = styled.node
-                if (node == null) {
-                    lastIsBlock = true
-                    continue
+            fun pushChildren(element: Element, state: InlineState, inPre: Boolean) {
+                val children = element.childNodes()
+                for (i in children.indices.reversed()) {
+                    nodes.addFirst(EnterNode(children[i], state, inPre))
                 }
-                val state = styled.state
-                when (node) {
-                    is TextNode -> {
-                        val text = sanitizeInlineMarks(node.getWholeText()).trim()
-                        if (text.isNotEmpty()) appendInline(styledText(text, state), state.align)
+            }
+
+            while (nodes.isNotEmpty()) {
+                val item = nodes.removeFirstOrNull() ?: continue
+                when (item) {
+                    is EndBlock -> {
+                        lastIsBlock = true
+                        pendingSpace = false
+                        item.restorePrefix?.let { pendingPrefix = it }
+                        if (item.clearPrefix) pendingPrefix = ""
+                        if (item.popList) listStack.removeLastOrNull()
                     }
-
-                    is Element -> {
-                        val tagName = node.tagName()
-                        if (tagName == "img") {
-                            val src = when {
-                                node.hasAttr("data-src") -> node.absUrl("data-src")
-                                    .ifEmpty { node.attr("data-src") }
-
-                                node.hasAttr("data-original") -> node.absUrl("data-original")
-                                    .ifEmpty { node.attr("data-original") }
-
-                                else -> node.absUrl("src").ifEmpty { node.attr("src") }
+                    is EnterNode -> {
+                        when (val node = item.node) {
+                            is TextNode -> {
+                                val raw = sanitizeInlineMarks(node.getWholeText())
+                                if (raw.isNotEmpty()) {
+                                    if (item.inPre) {
+                                        // <pre> 保留换行与空行: 逐行重置块状态, 使每行都带 a=L 不缩进/不两端对齐
+                                        var lineStart = 0
+                                        while (true) {
+                                            val lineEnd = raw.indexOf('\n', lineStart)
+                                            if (lineEnd < 0) break
+                                            val line = raw.substring(lineStart, lineEnd)
+                                            when {
+                                                line.isNotEmpty() -> appendInline(
+                                                    styledText(
+                                                        MixedContentCodec.escapeText(line),
+                                                        item.state
+                                                    ),
+                                                    item.state.align
+                                                )
+                                                lastIsBlock -> appendPreEmptyLine(item.state.align)
+                                            }
+                                            lastIsBlock = true
+                                            pendingSpace = false
+                                            lineStart = lineEnd + 1
+                                        }
+                                        if (lineStart < raw.length) {
+                                            appendInline(
+                                                styledText(
+                                                    MixedContentCodec.escapeText(raw.substring(lineStart)),
+                                                    item.state
+                                                ),
+                                                item.state.align
+                                            )
+                                        }
+                                    } else {
+                                        val sb = StringBuilder(raw.length)
+                                        var leadingWs = false
+                                        var trailingWs = false
+                                        // 只折叠 HTML 定义的回 ASCII 空白, 全角空格 U+3000 属排版缩进需保留
+                                        for (c in raw) {
+                                            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000C') {
+                                                if (sb.isEmpty()) leadingWs = true else trailingWs = true
+                                            } else {
+                                                if (trailingWs) {
+                                                    sb.append(' ')
+                                                    trailingWs = false
+                                                }
+                                                sb.append(c)
+                                            }
+                                        }
+                                        if (sb.isEmpty()) {
+                                            if (leadingWs && !lastIsBlock) pendingSpace = true
+                                        } else {
+                                            if (leadingWs && !lastIsBlock) pendingSpace = true
+                                            appendInline(
+                                                styledText(
+                                                    MixedContentCodec.escapeText(sb.toString()),
+                                                    item.state
+                                                ),
+                                                item.state.align
+                                            )
+                                            if (trailingWs) pendingSpace = true
+                                        }
+                                    }
+                                }
                             }
-                            str.append("<img src=\"$src\"")
-                            node.attribute("style")?.let { str.append(" style=\"${it.value}\"") }
-                            node.attribute("onclick")
-                                ?.let { str.append(" onclick=\"${it.value}\"") }
-                            str.append(">")
-                            lastIsBlock = false
-                        } else if (tagName == "ruby" && node.getElementsByTag("img").isEmpty()) {
-                            val rubyText = buildRuby(node)
-                            if (rubyText.isNotEmpty()) appendInline(styledText(rubyText, state), state.align)
-                        } else {
-                            val isBlock = node.isBlock() || tagName == "br"
-                            if (isBlock) {
-                                lastIsBlock = true
-                                nodes.addFirst(StyledNode(null, state))
+                            is Element -> {
+                                val tagName = node.tagName().lowercase()
+                                when {
+                                    tagName == "img" -> {
+                                        val src = when {
+                                            node.hasAttr("data-src") -> node.absUrl("data-src")
+                                                .ifEmpty { node.attr("data-src") }
+                                            node.hasAttr("data-original") -> node.absUrl("data-original")
+                                                .ifEmpty { node.attr("data-original") }
+                                            else -> node.absUrl("src").ifEmpty { node.attr("src") }
+                                        }
+                                        val img = buildString {
+                                            append("<img src=\"").append(escapeAttr(src)).append('"')
+                                            for (name in IMG_OPTIONAL_ATTRS) {
+                                                val value = node.attr(name)
+                                                if (value.isNotEmpty()) {
+                                                    append(' ').append(name).append("=\"")
+                                                        .append(escapeAttr(value)).append('"')
+                                                }
+                                            }
+                                            append('>')
+                                        }
+                                        if (lastIsBlock &&
+                                            (pendingPrefix.isEmpty() ||
+                                                !node.attr("style").trim().equals("TEXT", ignoreCase = true))
+                                        ) {
+                                            appendImageBlock(img)
+                                        } else {
+                                            // 行内图片及待输出列表前缀项首的显式 TEXT 图: 与前文同段, 消费待输出前缀
+                                            appendInline(img, item.state.align)
+                                        }
+                                    }
+                                    tagName == "ruby" && node.getElementsByTag("img").isEmpty() -> {
+                                        val rubyText = buildRuby(node)
+                                        if (rubyText.isNotEmpty()) {
+                                            appendInline(
+                                                styledText(
+                                                    MixedContentCodec.escapeText(rubyText),
+                                                    item.state
+                                                ),
+                                                item.state.align
+                                            )
+                                        }
+                                    }
+                                    tagName == "hr" -> {
+                                        lastIsBlock = true
+                                        pendingSpace = false
+                                        // 块级分隔线不啃列表符号也不带走它: 先摘掉前缀, 渲染后放回
+                                        val savedPrefix = pendingPrefix
+                                        pendingPrefix = ""
+                                        appendInline("────────", 'C')
+                                        pendingPrefix = savedPrefix
+                                        lastIsBlock = true
+                                        pendingSpace = false
+                                    }
+                                    tagName == "br" -> {
+                                        lastIsBlock = true
+                                        pendingSpace = false
+                                    }
+                                    tagName == "li" -> {
+                                        lastIsBlock = true
+                                        pendingSpace = false
+                                        val prevPrefix = pendingPrefix
+                                        val list = listStack.lastOrNull()
+                                        pendingPrefix = if (list?.ordered == true) {
+                                            val value = node.attr("value").trim().toIntOrNull()
+                                            "${list.next(value)}. "
+                                        } else {
+                                            "• "
+                                        }
+                                        val liState = item.state.merge(node)
+                                        // 回到外层时若无待恢复前缀则显式清空, 否则内层残余的 "• " 会让外层首段再吐一个符号
+                                        nodes.addFirst(
+                                            EndBlock(
+                                                restorePrefix = prevPrefix.takeIf { it.isNotEmpty() },
+                                                clearPrefix = prevPrefix.isEmpty(),
+                                            )
+                                        )
+                                        pushChildren(node, liState, item.inPre)
+                                    }
+                                    tagName == "ul" || tagName == "ol" -> {
+                                        lastIsBlock = true
+                                        pendingSpace = false
+                                        val ordered = tagName == "ol"
+                                        val reversed = ordered && node.hasAttr("reversed")
+                                        val start = if (!ordered) {
+                                            1
+                                        } else {
+                                            node.attr("start").trim().toIntOrNull()
+                                                ?: if (reversed) {
+                                                    node.childNodes().count {
+                                                        it is Element &&
+                                                            it.tagName().equals("li", ignoreCase = true)
+                                                    }
+                                                } else {
+                                                    1
+                                                }
+                                        }
+                                        listStack.addLast(
+                                            ListContext(ordered, start, if (reversed) -1 else 1)
+                                        )
+                                        // 保存外层列表上下文，避免内层结束后外层的列表符号/编号被冲掉
+                                        val savedPrefix = pendingPrefix
+                                        nodes.addFirst(
+                                            EndBlock(
+                                                popList = true,
+                                                restorePrefix = savedPrefix.takeIf { it.isNotEmpty() }
+                                            )
+                                        )
+                                        pendingPrefix = ""
+                                        pushChildren(node, item.state.merge(node), item.inPre)
+                                    }
+                                    else -> {
+                                        val isBlock = node.isBlock()
+                                        if (isBlock) {
+                                            lastIsBlock = true
+                                            pendingSpace = false
+                                            nodes.addFirst(EndBlock())
+                                        }
+                                        val childState = item.state.merge(node)
+                                        val childInPre = item.inPre || tagName == "pre"
+                                        pushChildren(node, childState, childInPre)
+                                    }
+                                }
                             }
-                            val childState = state.merge(node)
-                            val childNodes = node.childNodes()
-                            for (i in childNodes.indices.reversed()) {
-                                nodes.addFirst(StyledNode(childNodes[i], childState))
-                            }
+                            else -> Unit
                         }
                     }
                 }
@@ -429,18 +835,40 @@ object HtmlFormatter {
         return str.toString()
     }
 
+    fun escapeAttr(value: String): String {
+        for (c in value) {
+            if (c == '&' || c == '"' || c == '<' || c == '>') {
+                val sb = StringBuilder(value.length + 8)
+                for (ch in value) {
+                    when (ch) {
+                        '&' -> sb.append("&amp;")
+                        '"' -> sb.append("&quot;")
+                        '<' -> sb.append("&lt;")
+                        '>' -> sb.append("&gt;")
+                        else -> sb.append(ch)
+                    }
+                }
+                return sb.toString()
+            }
+        }
+        return value
+    }
+
     private fun sanitizeInlineMarks(text: String): String {
         if (text.indexOf(INLINE_START) == -1 && text.indexOf(INLINE_SEP) == -1 &&
-            text.indexOf(INLINE_END) == -1
+            text.indexOf(INLINE_END) == -1 && text.indexOf(STYLE_CTRL) == -1
         ) return text
-        return text.filterNot { it == INLINE_START || it == INLINE_SEP || it == INLINE_END }
+        // STYLE_CTRL 一并剔除: 源码里的 U+0002 会被下游误认作样式区起始, 拆坏后续整段
+        return text.filterNot {
+            it == INLINE_START || it == INLINE_SEP || it == INLINE_END || it == STYLE_CTRL
+        }
     }
 
     private fun normalizeRubyInline(raw: CharSequence): String {
         val out = StringBuilder(raw.length)
         var pendingSpace = false
         for (c in raw) {
-            if (c.isWhitespace()) {
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000C') {
                 if (out.isNotEmpty()) pendingSpace = true
             } else {
                 if (pendingSpace) {

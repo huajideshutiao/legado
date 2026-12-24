@@ -219,6 +219,7 @@ object HeadlessReadAloud {
         }
         withContext(mainDispatcher) {
             created.viewModel.acceptLoadedSession(bound, loaded, isContentSwitch = seedBook != null)
+            created.viewModel.seedHeadlessLayoutImageStyle()
         }
         if (seedBook != null) {
             // 退出页面的实际进度是真实进度: 接管后覆盖会话里可能落后的进度字段

@@ -58,6 +58,7 @@ import io.legado.app.ui.book.read.page.ReaderFontWeights
 import io.legado.app.ui.book.read.page.entities.TextChapterShared
 import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
+import io.legado.app.ui.book.read.page.entities.column.ReviewColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.ui.book.read.page.entities.getNeedReadAloud
 import io.legado.app.ui.book.read.page.entities.tryPatchReviewCounts
@@ -69,7 +70,6 @@ import io.legado.app.ui.book.read.page.provider.ImageResolverProviders
 import io.legado.app.ui.book.read.page.provider.ParagraphLayoutCache
 import io.legado.app.ui.book.read.page.provider.ParsedParagraph
 import io.legado.app.ui.book.read.page.provider.SimpleChapterLayout
-import io.legado.app.ui.book.read.page.provider.SimpleTextMeasurer
 import io.legado.app.ui.book.read.page.provider.StyleMeasurers
 import io.legado.app.ui.book.read.page.provider.TextMeasurerProviders
 import io.legado.app.ui.book.searchContent.SearchResult
@@ -544,6 +544,13 @@ class ReadBookViewModelShared(
         if (sessionStateJob == null) observeSession(session)
     }
 
+    /** 无头朗读不经 ReaderRoute 注入，正文装载前仅把生效图片样式写入既有排版快照。 */
+    internal fun seedHeadlessLayoutImageStyle() {
+        _layoutConfig.value = _layoutConfig.value.copy(
+            imageStyle = readBook.bookValue?.config?.imageStyle,
+        )
+    }
+
     /** 当前已接纳正文的章址与章内位置; 调用方在主线程。 */
     private fun activeTocProgress(): TocActiveProgress? {
         val chapterUrl = readBook.activeChapterUrl ?: return null
@@ -724,6 +731,13 @@ class ReadBookViewModelShared(
         if (mapped < 0) return
         readBook.durChapterIndexValue = mapped
         readBook.acceptActiveChapterLocked(chapter.url)
+        // 邻章预载未接续段评补排；滑窗复用为当前章后沿用既有 Deferred 接续
+        val currentChapter = readBook.chapterList.value.getOrNull(mapped) ?: chapter
+        scheduleReviewRelayoutIfNeeded(
+            synchronized(syncLock) { reviewCountDeferred[mapped] },
+            currentChapter,
+            textChapter,
+        )
     }
 
     /** 目录/正文发布是否仍属于创建请求时的内容子树; 旧子树晚到结果不得刷新新内容。 */
@@ -1031,7 +1045,7 @@ class ReadBookViewModelShared(
      * 发 LOAD_CONTENT → `ReadBook.loadContent(resetPageOffset = false)`）。
      * 视口无效或配置未变时不重排。
      *
-     * 宽度变化立即应用；仅高度变化去抖 300ms 合并为一次重排（对照原版
+     * 宽度或图片样式变化立即应用；其余同宽变化去抖 300ms 合并为一次重排（对照原版
      * `ChapterProvider.upViewSize` 的 `if (width == viewWidth) postDelayed(300)` 分支）——
      * 打开阅读页时系统栏 inset / 页眉页脚测量收敛属于瞬时高度-only 跳变，合并可避免
      * 连续多次整章重排。
@@ -1046,15 +1060,15 @@ class ReadBookViewModelShared(
             layoutDebounceJob = null
             return
         }
-        if (config.viewWidth == current.viewWidth) {
-            // 仅高度变化：300ms 去抖合并
+        if (config.viewWidth == current.viewWidth && config.imageStyle == current.imageStyle) {
+            // 同宽且非图片样式变化：300ms 去抖合并
             layoutDebounceJob?.cancel()
             layoutDebounceJob = contentScope.launch {
                 delay(LAYOUT_HEIGHT_DEBOUNCE_MS)
                 applyLayoutConfig(config)
             }
         } else {
-            // 宽度变化：立即应用
+            // 宽度或图片样式变化：立即应用
             layoutDebounceJob?.cancel()
             applyLayoutConfig(config)
         }
@@ -1073,6 +1087,10 @@ class ReadBookViewModelShared(
         if (readBook.curTextChapter.value == null || readBook.msg != null) {
             syncPageFlows()
         }
+        // 在途邻章按旧参数装载：先取消并作废旧邻章排版，再按当前窗口从处理缓存重排
+        // （当前章在途任务由 layoutUntilCurrent 吸收新配置，不排队补一轮）
+        loadGuard.cancelKeepOnly(readBook.durChapterIndex.value)
+        readBook.clearAdjacentTextChapters()
         relayoutCurrentChapter()
     }
 
@@ -1111,6 +1129,10 @@ class ReadBookViewModelShared(
             url?.let { i to it }
         }
         for ((i, url) in targets) {
+            if (reuseProcessedContent && guard.currentJob(i) != null) {
+                // 在途装载/排版的 layoutUntilCurrent 会吸收最新配置，不无条件排队补一轮
+                continue
+            }
             launchRelayout(i) {
                 // 缓存命中与否在执行时再判定; 排版在后台执行, 失效/取消则不装载。
                 if (readBook.chapterList.value.getOrNull(i)?.url != url) return@launchRelayout
@@ -1352,9 +1374,9 @@ class ReadBookViewModelShared(
     }
 
     /**
-     * 重排类入口启动装载：该章有在途任务（含装载标记已释放、仍在排版/收尾的）时不抢跑,
-     * 等它收尾后补一轮。在途装载的 [layoutUntilCurrent] 版本环会吸收最新配置并保活它的
-     * 完成回调, 排版不能被重排掐断; 重排也不能因在途而静默丢失。
+     * 需要强制覆盖在途结果的重排入口（正文处理参数变更/段评重排）: 该章有在途任务
+     * 时等它收尾后再补一轮。普通配置变化重排由 [relayoutCurrentChapter] 直接跳过在途任务，
+     * 由 [layoutUntilCurrent] 版本环吸收最新配置。
      */
     private fun launchRelayout(index: Int, block: suspend CoroutineScope.() -> Unit) {
         val guard = loadGuard
@@ -1662,26 +1684,23 @@ class ReadBookViewModelShared(
 
             val cfg = _layoutConfig.value
             val (measurer, titleMeasurer) = withContext(Dispatchers.Default) {
-                val measurer = TextMeasurerProviders
-                    .createOrNull(
-                        cfg.textSizePx, cfg.letterSpacingPx, cfg.textFontPath, cfg.contentWeight,
-                    )
-                    ?: SimpleTextMeasurer(
-                        textSizePx = cfg.textSizePx,
-                        letterSpacingPx = cfg.letterSpacingPx,
-                        descent = cfg.textSizePx * 0.2f,
-                    )
-                val titleMeasurer = TextMeasurerProviders
-                    .createOrNull(
-                        cfg.titleSizePx, cfg.letterSpacingPx, cfg.textFontPath, cfg.titleWeight,
-                    )
-                    ?: SimpleTextMeasurer(
-                        textSizePx = cfg.titleSizePx,
-                        letterSpacingPx = cfg.letterSpacingPx,
-                        descent = cfg.titleSizePx * 0.2f,
-                    )
+                val measurer = TextMeasurerProviders.createOrFallback(
+                    cfg.textSizePx, cfg.letterSpacingPx, cfg.textFontPath, cfg.contentWeight,
+                )
+                val titleMeasurer = TextMeasurerProviders.createOrFallback(
+                    cfg.titleSizePx, cfg.letterSpacingPx, cfg.textFontPath, cfg.titleWeight,
+                )
                 measurer to titleMeasurer
             }
+            val currentBeforePatch = chapter.index == readBook.durChapterIndex.value &&
+                readBook.curTextChapter.value === textChapter &&
+                readBook.activeChapterUrl == chapter.url &&
+                readBook.chapterList.value.getOrNull(chapter.index)?.url == chapter.url
+            if (!currentBeforePatch) return@launch
+            val oldPosition = readBook.positionSnapshot.value
+            val oldPos = oldPosition.chapterPosition
+            var insertedShift = 0
+            val canShiftPosition = oldPos != POSITION_PENDING_PAGE
             val patched = textChapter.tryPatchReviewCounts(
                 reviewCountMap = map,
                 reviewChar = "▨",
@@ -1692,6 +1711,11 @@ class ReadBookViewModelShared(
                 paddingRight = cfg.paddingRight,
                 viewWidth = cfg.viewWidth,
                 doublePage = cfg.doublePage,
+                onInserted = { insertPosition, length ->
+                    if (canShiftPosition && insertPosition <= oldPos) {
+                        insertedShift += length
+                    }
+                },
             )
             if (patched) {
                 if (chapter.index != readBook.durChapterIndex.value ||
@@ -1701,6 +1725,10 @@ class ReadBookViewModelShared(
                 ) return@launch
                 processedContentCache[chapter.index]?.let { cached ->
                     processedContentCache[chapter.index] = cached.copy(reviewCountMap = map)
+                }
+                val newPos = if (canShiftPosition) oldPos + insertedShift else oldPos
+                if (newPos != oldPos) {
+                    readBook.writePosition(newPos, oldPosition.origin)
                 }
                 bumpPageContentVersion()
                 syncPageFlows()
@@ -1723,14 +1751,63 @@ class ReadBookViewModelShared(
                     ?.copy(reviewCountMap = map)
                     ?.also { processedContentCache[chapter.index] = it }
                 if (cached != null) {
-                    relayoutFromCache(chapter.index, cached, silent = true)
+                    relayoutFromCache(chapter.index, cached)
                 } else {
                     loadContent(chapter.index, silent = true, expectedChapterUrl = chapter.url)
                 }
             }
-            // 前后章属预下载范畴: preDownloadNum=0 时不重载 (同 loadChapter 的预载口径)
-            loadNeighborChapters(chapter.index)
         }
+    }
+
+    /**
+     * 旧章未应用段评、新章已应用同章排版时，按新章实际追加段评占位换算正文位置。
+     */
+    private fun reviewRelayoutAdjustedPosition(
+        oldChapter: TextChapterShared?,
+        oldPos: Int,
+        newChapter: TextChapterShared,
+    ): Int {
+        if (oldChapter == null ||
+            oldChapter.reviewCountApplied ||
+            !newChapter.reviewCountApplied ||
+            oldPos == POSITION_PENDING_PAGE
+        ) return oldPos
+        var target = oldPos
+        var currentParagraph = -1
+        var pendingShift = 0
+        var previousLine: TextLine? = null
+        for (page in newChapter.pages) {
+            for (line in page.lines) {
+                if (line.isImage) {
+                    previousLine = line
+                    continue
+                }
+                val paragraph = if (line.isTitle) 0 else line.paragraphNum
+                if (paragraph != currentParagraph) {
+                    target += pendingShift
+                    currentParagraph = paragraph
+                }
+                if (line.chapterPosition > target) return target
+                val lastColumn = line.columns.lastOrNull()
+                if (line.isParagraphEnd &&
+                    lastColumn is ReviewColumn &&
+                    lastColumn.count > 0
+                ) {
+                    val insertPosition = line.chapterPosition + line.charSize - 1
+                    pendingShift = if (insertPosition <= target) {
+                        if (line.columns.size == 1 &&
+                            previousLine?.isImage == true
+                        ) 2 else 1
+                    } else {
+                        0
+                    }
+                } else {
+                    pendingShift = 0
+                }
+                previousLine = line
+            }
+        }
+        return target + pendingShift
     }
 
     /** 联网拉取正文（对照 app 端 ReadBook.downloadAwait，只经 CacheBookShared 公开 API） */
@@ -1830,7 +1907,6 @@ class ReadBookViewModelShared(
         }
         val textChapter = layoutUntilCurrent(chapter.index, book, loadJob) { config ->
             val chapterSize = readBook.chapterSize
-            val imageStyle = book.config.imageStyle
             withContext(Dispatchers.Default) {
                 val pages = buildLayout(config).layout(
                     displayTitle = processed.displayTitle,
@@ -1840,7 +1916,7 @@ class ReadBookViewModelShared(
                     reviewCountMap = processed.reviewCountMap,
                     parsedParagraphs = processed.parsedParagraphs,
                     imageResolver = processed.imageResolver,
-                    imageStyle = imageStyle,
+                    imageStyle = config.imageStyle,
                 )
                 TextChapterShared(
                     chapterIndex = chapter.index,
@@ -1868,6 +1944,10 @@ class ReadBookViewModelShared(
                 // (菜单/方向键 move*) 要保存, 已发布过正文的切章照旧。
                 chapterSwitch = (saveOnAccept || publishedContentKey != null) &&
                     readBook.activeChapterUrl != chapter.url
+                val oldChapter = readBook.curTextChapter.value?.takeIf {
+                    readBook.activeChapterUrl == chapter.url &&
+                        it.chapterIndex == chapter.index
+                }
                 readBook.acceptActiveChapterLocked(chapter.url)
                 readBook.updateTextChapter(0, textChapter)
                 // 当前章正文真实发布: 登记本书已生效身份 (同书切章不清, 换书/换源才换)
@@ -1875,6 +1955,15 @@ class ReadBookViewModelShared(
                 // 偏移语义来自本次装载的入参 (对照原版 resetPageOffset 是 loadContent 的实参):
                 // 保偏移 = 同章重载/重排/编辑保存/滚动跨章接手占位页; 该章已预载/已排版时
                 // 不经过装载, 因此不存在跨任务残留
+                val position = readBook.positionSnapshot.value
+                val adjustedPos = reviewRelayoutAdjustedPosition(
+                    oldChapter = oldChapter,
+                    oldPos = position.chapterPosition,
+                    newChapter = textChapter,
+                )
+                if (adjustedPos != position.chapterPosition) {
+                    readBook.writePosition(adjustedPos, position.origin)
+                }
                 applyCurChapterPages(textChapter, resetOffset = !keepScrollOffset)
             } else {
                 readBook.updateTextChapter(offset, textChapter)
@@ -1907,21 +1996,16 @@ class ReadBookViewModelShared(
 
     /**
      * 复用已缓存的处理结果只重排版（视口变化 / 段评迟到时调用，跳过下载/ContentProcessor/解析/JS执行）。
-     * 复用 imageResolver（其内部 sizes 缓存避免重复网络请求）。
-     *
-     * @param silent true = 段评迟到后的双缓冲静默重排：排完原子替换并保留滚动偏移与阅读位置；
-     *   false = 视口变化的纯 UI 重排：保留滚动偏移且不触发 preDownload（避免网络请求/JS执行）
+     * 复用 imageResolver（其内部 sizes 缓存避免重复网络请求）；纯重排不触发 preDownload。
      */
     private suspend fun relayoutFromCache(
         index: Int,
         cached: ProcessedChapterContent,
-        silent: Boolean = false,
     ) {
         val book = readBook.book.value ?: return
         val loadJob = currentCoroutineContext()[Job]
         val textChapter = layoutUntilCurrent(index, book, loadJob) { config ->
             val chapterSize = readBook.chapterSize
-            val imageStyle = book.config.imageStyle
             withContext(Dispatchers.Default) {
                 val pages = buildLayout(config).layout(
                     displayTitle = cached.displayTitle,
@@ -1931,7 +2015,7 @@ class ReadBookViewModelShared(
                     reviewCountMap = cached.reviewCountMap,
                     parsedParagraphs = cached.parsedParagraphs,
                     imageResolver = cached.imageResolver,
-                    imageStyle = imageStyle,
+                    imageStyle = config.imageStyle,
                 )
                 TextChapterShared(
                     chapterIndex = index,
@@ -1948,8 +2032,21 @@ class ReadBookViewModelShared(
             loadGuard.withCurrentJob(index, loadJob) {
                 when (val offset = index - readBook.durChapterIndex.value) {
                     0 -> {
-                        // 视口/样式重排保滚动偏移与页位；静默段评重排只由门外补预下载
+                        // 视口/样式/段评重排保滚动偏移与页位，不触发预下载
+                        val oldChapter = readBook.curTextChapter.value?.takeIf {
+                            readBook.activeChapterUrl == cached.chapter.url &&
+                                it.chapterIndex == index
+                        }
                         readBook.updateTextChapter(0, textChapter)
+                        val position = readBook.positionSnapshot.value
+                        val adjustedPos = reviewRelayoutAdjustedPosition(
+                            oldChapter = oldChapter,
+                            oldPos = position.chapterPosition,
+                            newChapter = textChapter,
+                        )
+                        if (adjustedPos != position.chapterPosition) {
+                            readBook.writePosition(adjustedPos, position.origin)
+                        }
                         applyCurChapterPages(textChapter, resetOffset = false)
                         true
                     }
@@ -1963,7 +2060,14 @@ class ReadBookViewModelShared(
                 }
             } ?: false
         }
-        if (publishedCurrent && silent) preDownload()
+        if (publishedCurrent) {
+            val chapter = cached.chapter
+            scheduleReviewRelayoutIfNeeded(
+                synchronized(syncLock) { reviewCountDeferred[chapter.index] },
+                chapter,
+                textChapter,
+            )
+        }
     }
 
     /**
@@ -2793,26 +2897,14 @@ class ReadBookViewModelShared(
      */
     private fun buildLayout(config: LayoutConfig): SimpleChapterLayout {
         val cfg = config
-        val measurer = TextMeasurerProviders
-            .createOrNull(
-                cfg.textSizePx, cfg.letterSpacingPx, cfg.textFontPath, cfg.contentWeight,
-            )
-            ?: SimpleTextMeasurer(
-                textSizePx = cfg.textSizePx,
-                letterSpacingPx = cfg.letterSpacingPx,
-                descent = cfg.textSizePx * 0.2f,
-            )
+        val measurer = TextMeasurerProviders.createOrFallback(
+            cfg.textSizePx, cfg.letterSpacingPx, cfg.textFontPath, cfg.contentWeight,
+        )
         // 标题独立度量器：对应 app 端 titlePaint（字号 = textSize + titleSize），
         // 与绘制侧 ReaderDrawStyle.titleStyle 同一字号与同一字重
-        val titleMeasurer = TextMeasurerProviders
-            .createOrNull(
-                cfg.titleSizePx, cfg.letterSpacingPx, cfg.textFontPath, cfg.titleWeight,
-            )
-            ?: SimpleTextMeasurer(
-                textSizePx = cfg.titleSizePx,
-                letterSpacingPx = cfg.letterSpacingPx,
-                descent = cfg.titleSizePx * 0.2f,
-            )
+        val titleMeasurer = TextMeasurerProviders.createOrFallback(
+            cfg.titleSizePx, cfg.letterSpacingPx, cfg.textFontPath, cfg.titleWeight,
+        )
         val styleMeasurers = StyleMeasurers(
             textSizePx = cfg.textSizePx,
             letterSpacingPx = cfg.letterSpacingPx,
@@ -2855,6 +2947,8 @@ class ReadBookViewModelShared(
             contentWeight = cfg.contentWeight,
             titleWeight = cfg.titleWeight,
             styleMeasurers = styleMeasurers,
+            maxImageWidthPx = cfg.maxImageWidthPx,
+            cssPixelScale = cfg.cssPixelScale,
         )
     }
 
@@ -3275,15 +3369,9 @@ class ReadBookViewModelShared(
             isMsgPage = true
         }
         if (cfg.visibleWidth <= 0 || cfg.visibleHeight <= 0 || msg.isEmpty()) return page
-        val measurer = TextMeasurerProviders
-            .createOrNull(
-                cfg.textSizePx, cfg.letterSpacingPx, cfg.textFontPath, cfg.contentWeight,
-            )
-            ?: SimpleTextMeasurer(
-                textSizePx = cfg.textSizePx,
-                letterSpacingPx = cfg.letterSpacingPx,
-                descent = cfg.textSizePx * 0.2f,
-            )
+        val measurer = TextMeasurerProviders.createOrFallback(
+            cfg.textSizePx, cfg.letterSpacingPx, cfg.textFontPath, cfg.contentWeight,
+        )
         val textHeight = measurer.descent - measurer.ascent + measurer.leading
         val lineSpacing = textHeight * cfg.lineSpacingExtra
         // 贪心换行：按 \n 分段，逐字累积宽度，超出可见宽度断行（消息文案短，足够）。
@@ -3431,6 +3519,12 @@ class ReadBookViewModelShared(
          * 度量器必须按绘制侧同一字重取字形，否则「粗体绘制 / 常规度量」会让行尾溢出。
          */
         val textBold: Int = 0,
+        /** FULL/DEFAULT 模式图片宽度上限（px，<=0 不限制）；SINGLE/TEXT 不受此限制。 */
+        val maxImageWidthPx: Int = 0,
+        /** CSS px 到当前布局像素的缩放比例（Compose density）。 */
+        val cssPixelScale: Float = 1f,
+        /** 当前书图片样式（换样式触发重排，装载/缓存重排与收敛判断共用同一快照）。 */
+        val imageStyle: String? = null,
     ) {
         /** 正文字重（100..900），与绘制侧 ReaderDrawStyle 同源 [ReaderFontWeights]。 */
         val contentWeight: Int get() = ReaderFontWeights.content(textBold)

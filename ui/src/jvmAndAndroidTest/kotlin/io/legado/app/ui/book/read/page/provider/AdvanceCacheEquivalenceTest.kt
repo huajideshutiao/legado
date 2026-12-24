@@ -110,7 +110,7 @@ class AdvanceCacheEquivalenceTest {
     @Before
     fun install() {
         delegates.clear()
-        TextMeasurerProviders.register { size, spacing, _, _ ->
+        TextMeasurerProviders.register { size, spacing, _, _, _ ->
             EdgeCompensatedMeasurer(size, spacing).also { delegates += it }
         }
     }
@@ -347,7 +347,7 @@ class AdvanceCacheEquivalenceTest {
     @Test
     fun `首末补偿量与字符有关时整表禁用并退回直调`() {
         delegates.clear()
-        TextMeasurerProviders.register { size, spacing, _, _ ->
+        TextMeasurerProviders.register { size, spacing, _, _, _ ->
             EdgeCompensatedMeasurer(size, spacing, edgeQuirkChars = setOf('一')).also { delegates += it }
         }
         val (cached, delegate) = newCached()
@@ -359,6 +359,37 @@ class AdvanceCacheEquivalenceTest {
         val buf = FloatArray(4)
         cached.measureGlyphWidths("的一我中", buf)
         assertEquals("表禁用后每次度量都必须直调平台，不许有命中", 1, delegate.glyphCalls)
+    }
+
+    /**
+     * 同一 (字号, 字距, 字体, 字重) 下正体与斜体必须各建一张字宽表：
+     * 工厂让斜体字形宽出一倍，若缓存键漏了 italic，斜体会命中正体那张表、
+     * 度量结果被正体表覆盖；正常应量出明显更宽的斜体宽度。
+     */
+    @Test
+    fun `斜体与正体字宽表互不串味`() {
+        delegates.clear()
+        TextMeasurerProviders.register { size, spacing, _, _, italic ->
+            EdgeCompensatedMeasurer(size * (if (italic) 2f else 1f), spacing).also { delegates += it }
+        }
+        val text = "的一我中"
+        val upright = TextMeasurerProviders.createOrNull(sizePx, spacingPx, fontPath, 400, italic = false)
+            ?: error("工厂已注册，createOrNull 不该返回 null")
+        val italic = TextMeasurerProviders.createOrNull(sizePx, spacingPx, fontPath, 400, italic = true)
+            ?: error("工厂已注册，createOrNull 不该返回 null")
+
+        val bufU = FloatArray(text.length)
+        val bufI = FloatArray(text.length)
+        upright.measureGlyphWidths(text, bufU)
+        italic.measureGlyphWidths(text, bufI)
+        val sumU = bufU.sum()
+        val sumI = bufI.sum()
+        assertTrue("斜体应显著宽于正体，不能复用正体字宽表 (正体=$sumU, 斜体=$sumI)", sumI > sumU * 1.5f)
+        // 各自与直调平台 delegate 结果一致
+        val bareU = EdgeCompensatedMeasurer(sizePx, spacingPx)
+        val bareI = EdgeCompensatedMeasurer(sizePx * 2f, spacingPx)
+        assertEquals(text, bufU.toList(), FloatArray(text.length).also { bareU.measureGlyphWidths(text, it) }.toList())
+        assertEquals(text, bufI.toList(), FloatArray(text.length).also { bareI.measureGlyphWidths(text, it) }.toList())
     }
 
     private fun per1000(calls: Int, paragraphs: Int) = calls * 1000 / paragraphs

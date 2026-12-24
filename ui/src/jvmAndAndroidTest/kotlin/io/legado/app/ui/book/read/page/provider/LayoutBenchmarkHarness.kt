@@ -101,7 +101,7 @@ class LayoutBenchmarkHarness {
     private fun benchAdvanceCold(label: String): Long {
         var best = Long.MAX_VALUE
         repeat(6) { round ->
-            TextMeasurerProviders.register { size, spacing, _, _ ->
+            TextMeasurerProviders.register { size, spacing, _, _, _ ->
                 EdgeCompensatedMeasurer(size, spacing)
             }
             val m = TextMeasurerProviders.createOrNull(benchSizePx, benchSpacingPx, "bench", 400)

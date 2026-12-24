@@ -309,7 +309,7 @@ object ParagraphLayoutEngine {
      * @param rubies 行内注音区间（相对 [text] 的 UTF-16 下标）
      * @param styles 行内样式区间（相对 [text] 的 UTF-16 下标）
      * @param measurers 样式度量器集合（注音取 scale=0.5）
-     * @param align 段落对齐（0 无、1 居中、2 右对齐）
+     * @param align 段落对齐（0 无、1 居中、2 右对齐、3 左对齐不缩进不两端对齐）
      * @return 包含该段各行切片与度量数据的 [ParagraphLineMetrics]
      */
     fun layoutParagraph(
@@ -336,7 +336,7 @@ object ParagraphLayoutEngine {
         measurers: StyleMeasurers? = null,
         align: Int = 0,
     ): ParagraphLineMetrics {
-        if (text.isEmpty()) {
+        if (text.isEmpty() && align == 0) {
             return ParagraphLineMetrics.EMPTY
         }
 
@@ -346,6 +346,32 @@ object ParagraphLayoutEngine {
             measurer.descent - measurer.ascent + measurer.leading
         }
         val d = if (descent > 0f) descent else measurer.descent
+
+        if (text.isEmpty()) {
+            val line = LineMetrics(
+                lineIndex = 0,
+                words = emptyList(),
+                widths = emptyList(),
+                text = "",
+                textHeight = th,
+                descent = d,
+                desiredWidth = 0f,
+                isFirstLine = true,
+                isParagraphEnd = true,
+                isTitle = isTitle,
+                paragraphNum = paragraphNum,
+                centerTitle = centerTitle,
+            )
+            return ParagraphLineMetrics(
+                lines = listOf(line),
+                isTitle = isTitle,
+                text = "",
+                paragraphNum = paragraphNum,
+                textHeight = th,
+                descent = d,
+                align = align,
+            )
+        }
 
         val indentLenForCache = if (isFirstLine && !isTitle && align == 0) paragraphIndent.length else 0
         val cacheKey = if (cache != null && fontKey.isNotEmpty() && images.isEmpty()) {
@@ -380,7 +406,7 @@ object ParagraphLayoutEngine {
         if (measurers != null && styles.isNotEmpty()) {
             for (span in styles) {
                 val style = span.style
-                if (!style.bold && style.scale == 1f) continue
+                if (!style.bold && !style.italic && style.scale == 1f) continue
                 val s = maxOf(span.start, 0)
                 val e = minOf(span.end, text.length)
                 if (s >= e) continue

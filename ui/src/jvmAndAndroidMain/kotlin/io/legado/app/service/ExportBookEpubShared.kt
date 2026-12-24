@@ -9,6 +9,7 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.BookHelpLogic
 import io.legado.app.help.book.BookHelpProviders
 import io.legado.app.help.book.BookImageStorageProviders
+import io.legado.app.help.book.isCachedImageUsable
 import io.legado.app.lib.epublib.domain.EpubBook
 import io.legado.app.lib.epublib.domain.FileResourceProvider
 import io.legado.app.lib.epublib.domain.LazyResource
@@ -20,14 +21,13 @@ import io.legado.app.lib.epublib.epub.EpubWriterProcessor
 import io.legado.app.lib.epublib.util.ResourceUtil
 import io.legado.app.model.ExportBookUtils
 import io.legado.app.model.fileBook.FileBook
+import io.legado.app.ui.book.read.page.provider.ChapterContentParserShared
 import io.legado.app.utils.FileUtilsBase
-import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.ignoreError
 import io.legado.app.utils.mapAsync
 import io.legado.app.utils.mapAsyncIndexed
 import io.legado.app.utils.normalizeFileName
-import io.legado.app.utils.scan.TagScan
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -545,42 +545,31 @@ class ExportBookEpubShared(
      * 修正正文图片引用 (对应 app 端 `ExportBookService.fixPic`)。
      *
      * 图片缓存路径经 [BookImageStorageProviders] 获取 (app 端 BookHelp.getImage 桥),
-     * 无缓存则跳过替换 (与原版行为一致)。
+     * 无缓存则保留原引用。
      */
     private fun fixPic(
         book: Book,
         content: String,
         chapter: BookChapter
     ): Pair<String, ArrayList<Resource>> {
-        val data = StringBuilder("")
         val resources = arrayListOf<Resource>()
-        content.split("\n").forEach { text ->
-            var text1 = text
-            // 本地缓存内容经过 formatKeepImg 处理，img 标签格式统一为 <img src="...">；
-            // 提取口径走 TagScan 共用件，语义与原正则 `<img src="([^"]+)"` 逐字对齐
-            TagScan.forEachNormalizedImgSrc(text) { src ->
-                val originalHref =
-                    "${MD5Utils.md5Encode16(src)}.${BookHelpLogic.getImageSuffix(src)}"
-                val href =
-                    "Images/${MD5Utils.md5Encode16(src)}.${BookHelpLogic.getImageSuffix(src)}"
-                val vPath = BookImageStorageProviders.get().getImagePath(book, chapter, src)
-
-                AppLog.putDebug("导出图片检查: ${chapter.title}\n  URL: $src\n  缓存路径: $vPath\n  是否存在: ${vPath != null}")
-
-                if (vPath != null) {
-                    val file = File(vPath)
-                    val parent = file.parentFile ?: file
-                    val fp = FileResourceProvider(parent)
-                    val img = LazyResource(fp, href, originalHref)
-                    resources.add(img)
-                    text1 = text1.replace(src, "../${href}")
-                } else {
-                    AppLog.put("导出书籍<${book.name}> ${chapter.title} 图片缓存不存在: $src")
-                }
+        val contentFix = ExportBookUtils.rewriteExportImageSrc(content) { src ->
+            val fileName = BookHelpLogic.imageFileName(src)
+            val href = "Images/$fileName"
+            val vPath = BookImageStorageProviders.get().getImagePath(book, chapter, src)
+            val usablePath = if (vPath != null && isCachedImageUsable(vPath)) vPath else null
+            AppLog.putDebug("导出图片检查: ${chapter.title}\n  URL: $src\n  缓存路径: $vPath\n  是否存在: ${usablePath != null}")
+            if (usablePath != null) {
+                val file = File(usablePath)
+                val parent = file.parentFile ?: file
+                resources.add(LazyResource(FileResourceProvider(parent), href, fileName))
+                "../$href"
+            } else {
+                AppLog.put("导出书籍<${book.name}> ${chapter.title} 图片缓存不存在: $src")
+                null
             }
-            data.append(text1).append("\n")
         }
-        return data.toString() to resources
+        return contentFix to resources
     }
 
     /**
@@ -598,10 +587,9 @@ class ExportBookEpubShared(
         )
         val pages = ArrayList<Pair<String, () -> InputStream?>>()
         var pageIndex = 0
-        // 本地缓存内容经过 formatKeepImg 处理，img 标签格式统一为 <img src="...">；
-        // 提取口径走 TagScan 共用件，语义与原正则 `<img src="([^"]+)"` 逐字对齐
-        //（原 `matcher.group(1) ?: continue` 是死分支：find() 成功时捕获组必非 null，已删）
-        TagScan.forEachNormalizedImgSrc(content) { src ->
+        for (image in ChapterContentParserShared.extractImages(content)) {
+            val src = image.src
+            if (src.isEmpty()) continue
             pageIndex++
             val entryName = "$chapterDir/%04d.%s"
                 .format(pageIndex, BookHelpLogic.getImageSuffix(src))

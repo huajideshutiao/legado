@@ -27,25 +27,33 @@ import org.jetbrains.skia.Typeface
  *
  * 平台差异只有默认字体别名表 [readerFontFamilies] 与回退匹配 locale [readerFallbackLocaleTags]。
  *
- * [weight]（100..900，由 [ReaderFontWeights] 从 `textBold` 映射而来）只作用于**默认字体**：
- * 自定义字体文件只包含一个字形，绘制侧 `Font(File)` + `FontWeight` 也合不出粗体，
- * 所以 [SkiaTextMeasurer.readerTypeface] 对文件路径刻意不看字重，保证度量与绘制同源。
+ * [weight]（100..900，由 [ReaderFontWeights] 从 `textBold` 映射而来）与 [italic] 只对**默认字体**生效：
+ * 自定义字体文件只注册了一个字形，绘制侧 `Font(File)` + `FontWeight`/`FontStyle` 也合不出粗体和
+ * 斜体，所以 [SkiaTextMeasurer.readerTypeface] 对文件路径刻意忽略这两个标志，保证度量与绘制同源。
+ * 默认字体则按 `readerFontStyleOf(weight, italic)` 切成 UPRIGHT / ITALIC 两套字形，
+ * 否则「正体量、斜体画」会让含 `<i>`/`<em>` 的行在行尾漂移。
  */
 class SkiaTextMeasurer(
     override val textSizePx: Float,
     override val letterSpacingPx: Float = 0f,
     val fontDescription: ReaderFontDescription,
-    typeface: Typeface? = readerTypeface(fontDescription),
+    /** 显式字形; 为空时按 [fontDescription] 与 [italic] 自行解析（兼容旧的按位置传参调用方）。 */
+    typeface: Typeface? = null,
+    /** 斜体；排在 [typeface] 之后以保持位置参数兼容。 */
+    val italic: Boolean = false,
 ) : TextMeasurer {
 
     val weight: Int get() = fontDescription.weight
 
-    private val font = Font(typeface, textSizePx).apply {
+    /** 解析后的实际字形: 未显式给 typeface 时按字体描述与斜体自行取默认/回退字形。 */
+    private val resolvedTypeface: Typeface? = typeface ?: readerTypeface(fontDescription, italic)
+
+    private val font = Font(resolvedTypeface, textSizePx).apply {
         // 与 skiko 绘制侧 subpixelPositioning=true 对齐, 否则 advance 被 hinting 取整
         isSubpixel = true
     }
 
-    private val primaryFamily: String? = typeface?.familyName
+    private val primaryFamily: String? = resolvedTypeface?.familyName
 
     /** 回退查表结果: 主字体与字号由实例固定。 */
     private val fallbackAdvances = HashMap<Int, Float>()
@@ -138,7 +146,7 @@ class SkiaTextMeasurer(
         fallbackAdvances.getOrPut(codePoint) {
             val typeface = runCatching {
                 FontMgr.default.matchFamilyStyleCharacter(
-                    primaryFamily, readerFontStyleOf(weight), readerFallbackLocaleTags, codePoint
+                    primaryFamily, readerFontStyleOf(weight, italic), readerFallbackLocaleTags, codePoint
                 )
             }.getOrNull()
             if (typeface == null) {
@@ -173,12 +181,12 @@ class SkiaTextMeasurer(
          * 这里按同一份表 ([readerFontFamilies]) 向 [FontMgr.default] 取; 取不到给 null (Skia 默认字形)。
          * 字重走 [FontStyle], 与绘制侧 `TextStyle.fontWeight` 取同一个面。
          */
-        private fun defaultReaderTypeface(description: ReaderFontDescription): Typeface? =
+        private fun defaultReaderTypeface(description: ReaderFontDescription, italic: Boolean): Typeface? =
             when (description.defaultAlias) {
                 ReaderFontAlias.SansSerif -> runCatching {
                     FontMgr.default.matchFamiliesStyle(
                         readerFontFamilies,
-                        readerFontStyleOf(description.weight),
+                        readerFontStyleOf(description.weight, italic),
                     )
                 }.getOrNull()
             }
@@ -193,26 +201,27 @@ class SkiaTextMeasurer(
          * 已加载的字形按 [ReaderFontSource] 登记的文件标识复用: 排版重建 (首排 / 视口重排 /
          * 段评补排) 不再重复取授权与整文件读盘, 换字体文件或文件内容变化才重新加载。
          *
-         * 文件路径分支**不应用 [weight]**：skiko 无 `Typeface.makeFromTypeface(base, style)`，
-         * 且绘制侧单 Font 注册下 `FontWeight` 本来也不生效，忽略字重才是与绘制一致的行为。
+         * 文件路径分支**不应用 [weight] 与 [italic]**：skiko 无 `Typeface.makeFromTypeface(base, style)`，
+         * 且绘制侧单 Font 注册下 `FontWeight` / `FontStyle` 本来也不生效，
+         * 忽略字重与倾斜才是与绘制一致的行为。
          */
-        fun readerTypeface(description: ReaderFontDescription): Typeface? {
+        fun readerTypeface(description: ReaderFontDescription, italic: Boolean = false): Typeface? {
             val path = description.customPath
-            if (path == null) return defaultReaderTypeface(description)
+            if (path == null) return defaultReaderTypeface(description, italic)
             val typeface = ReaderFontSource.typefaceFor(path) {
                 withLocalDirAccess(path, DirUsage.Font) { FontMgr.default.makeFromFile(path, 0) }
             }
-            return typeface ?: defaultReaderTypeface(description)
+            return typeface ?: defaultReaderTypeface(description, italic)
         }
     }
 }
 
 /**
- * 100..900 字重 → skia [FontStyle]。阅读正文只调字重, 宽度与倾斜取常规。
+ * 100..900 字重 + 斜体标志 → skia [FontStyle]。
  * 官方 skiko 0.156 用 FontWeight value class 构造, CPF 鸿蒙 skiko 0.150 用 Int 字重构造,
  * 两个版本的公开构造签名不兼容, 由各端 actual 适配。
  */
-internal expect fun readerFontStyleOf(weight: Int): FontStyle
+internal expect fun readerFontStyleOf(weight: Int, italic: Boolean = false): FontStyle
 
 /** 平台系统字体别名表 (与各端 Compose `FontFamily.Default` 的映射同源)。 */
 internal expect val readerFontFamilies: Array<String?>
@@ -222,13 +231,14 @@ internal expect val readerFallbackLocaleTags: Array<String>
 
 /** 注册真实字形度量器 (三端 provider 注册入口; 未注册回退 SimpleTextMeasurer 等宽近似)。 */
 fun registerSkiaTextMeasurer() {
-    TextMeasurerProviders.register { textSizePx, letterSpacingPx, fontPath, weight ->
+    TextMeasurerProviders.register { textSizePx, letterSpacingPx, fontPath, weight, italic ->
         val description = readerFontDescription(fontPath, weight)
         SkiaTextMeasurer(
             textSizePx = textSizePx,
             letterSpacingPx = letterSpacingPx,
             fontDescription = description,
-            typeface = SkiaTextMeasurer.readerTypeface(description),
+            // typeface 留空由构造函数解析, 避免这里与构造函数各解析一次字形
+            italic = italic,
         )
     }
 }

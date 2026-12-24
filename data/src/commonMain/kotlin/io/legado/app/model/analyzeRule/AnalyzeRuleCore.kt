@@ -562,7 +562,7 @@ open class AnalyzeRuleCore(
     /**
      * getString 类规则缓存
      */
-    private fun splitSourceRuleCacheString(ruleStr: String?): List<SourceRule> {
+    internal fun splitSourceRuleCacheString(ruleStr: String?): List<SourceRule> {
         if (ruleStr.isNullOrEmpty()) return emptyList()
         return stringRuleCache.getOrPut(ruleStr) {
             splitSourceRule(ruleStr)

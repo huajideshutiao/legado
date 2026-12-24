@@ -49,6 +49,7 @@ import io.legado.app.utils.mapAsync
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.randomUUIDString
 import io.legado.app.utils.stackTraceStr
+import io.legado.app.utils.stripInlineAnnotations
 import io.legado.app.utils.toStringArray
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flowOn
@@ -155,7 +156,7 @@ interface JsExtensionsCommon {
     }
 
     fun htmlFormat(str: String): String {
-        return HtmlFormatter.formatKeepImg(str)
+        return HtmlFormatter.formatKeepImg(str).stripInlineAnnotations()
     }
 
     fun toURL(urlStr: String): JsURL {

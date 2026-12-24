@@ -1,9 +1,8 @@
 package io.legado.app.ui.book.read.page.provider
 
 import io.legado.app.help.book.BookContent
-import io.legado.app.utils.scan.TagScan
+import io.legado.app.ui.book.read.page.entities.column.InlineStyle
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -43,13 +42,14 @@ class ChapterContentParserSharedTest {
     }
 
     @Test
-    fun `残缺标签作为普通文本保留`() {
+    fun `残缺标签作为文字保留`() {
         val parsed = ChapterContentParserShared.parse(
             BookContent(false, listOf("正文<img src='broken'"), null)
         ).single()
 
         assertEquals("正文<img src='broken'", parsed.text)
         assertTrue(parsed.images.isEmpty())
+        assertTrue(ChapterContentParserShared.extractImages("正文<img src='broken'").isEmpty())
     }
 
     @Test
@@ -67,35 +67,39 @@ class ChapterContentParserSharedTest {
     fun `属性名边界判定 不取 style 内的 src`() {
         val tag = """<img style="background:url(x?src=y)" src="a.jpg">"""
 
-        assertEquals("a.jpg", TagScan.attr(tag, "src"))
-        assertEquals("background:url(x?src=y)", TagScan.attr(tag, "style"))
-        assertEquals("a.jpg", ChapterContentParserShared.extractImages(tag).single().src)
+        val image = ChapterContentParserShared.extractImages(tag).single()
+        assertEquals("a.jpg", image.src)
+        assertEquals("background:url(x?src=y)", image.style)
+
+        val parsed = ChapterContentParserShared.parse(
+            BookContent(false, listOf(tag), null)
+        ).single()
+        assertEquals(ChapterContentParserShared.srcReplaceChar, parsed.text)
+        assertEquals("a.jpg", parsed.images.single().src)
+        assertEquals("background:url(x?src=y)", parsed.images.single().style)
     }
 
     @Test
-    fun `getAttr 容忍等号前后空白`() {
-        val tag = """<img src = "a.jpg">"""
-
-        assertEquals("a.jpg", TagScan.attr(tag, "src"))
-        assertEquals("a.jpg", ChapterContentParserShared.extractImages(tag).single().src)
+    fun `src 属性等号前后允许空白`() {
+        val image = ChapterContentParserShared.extractImages("""<img src = "a.jpg">""").single()
+        assertEquals("a.jpg", image.src)
     }
 
     @Test
-    fun `无引号值在空白 右尖括号与斜杠处截断`() {
-        assertEquals("a.jpg", TagScan.attr("<img src=a.jpg>", "src"))
-        assertEquals("a.jpg", TagScan.attr("<img src=a.jpg />", "src"))
-        assertEquals("a.jpg", TagScan.attr("<img src=a.jpg/>", "src"))
-        assertEquals("a.jpg", TagScan.attr("<img src=a.jpg\n>", "src"))
+    fun `无引号值在空白与右尖括号处结束`() {
+        assertEquals("a.jpg", ChapterContentParserShared.extractImages("<img src=a.jpg>").single().src)
+        assertEquals("a.jpg", ChapterContentParserShared.extractImages("<img src=a.jpg >").single().src)
+        assertEquals("a.jpg", ChapterContentParserShared.extractImages("<img src=a.jpg />").single().src)
+        assertEquals("a.jpg", ChapterContentParserShared.extractImages("<img src=a.jpg\n>").single().src)
         assertEquals(
             listOf("a.jpg", "a.jpg"),
-            ChapterContentParserShared.extractImages("<img src=a.jpg\n><img src=a.jpg/>")
+            ChapterContentParserShared.extractImages("<img src=a.jpg\n><img src=a.jpg >")
                 .map { it.src },
         )
     }
 
     @Test
     fun `单引号值正常取到`() {
-        assertEquals("a.jpg", TagScan.attr("<img src='a.jpg'>", "src"))
         assertEquals(
             "a.jpg",
             ChapterContentParserShared.extractImages("<img src='a.jpg'>").single().src,
@@ -106,9 +110,16 @@ class ChapterContentParserSharedTest {
     fun `空 src 取到空串 且仍产出一张图`() {
         val tag = """<img src="">"""
 
-        assertEquals("", TagScan.attr(tag, "src"))
-        assertEquals(1, ChapterContentParserShared.extractImages(tag).size)
-        assertEquals("", ChapterContentParserShared.extractImages(tag).single().src)
+        val images = ChapterContentParserShared.extractImages(tag)
+        assertEquals(1, images.size)
+        assertEquals("", images.single().src)
+
+        val parsed = ChapterContentParserShared.parse(
+            BookContent(false, listOf(tag), null)
+        ).single()
+        assertEquals(ChapterContentParserShared.srcReplaceChar, parsed.text)
+        assertEquals(1, parsed.images.size)
+        assertEquals("", parsed.images.single().src)
     }
 
     @Test
@@ -117,9 +128,7 @@ class ChapterContentParserSharedTest {
         val both = """<img data-src="real" src="ph">"""
         val onlyDataSrc = """<img data-src="real">"""
 
-        assertEquals("ph", TagScan.attr(both, "src"))
         assertEquals("ph", ChapterContentParserShared.extractImages(both).single().src)
-        assertNull(TagScan.attr(onlyDataSrc, "src"))
         assertTrue(ChapterContentParserShared.extractImages(onlyDataSrc).isEmpty())
     }
 
@@ -158,6 +167,176 @@ class ChapterContentParserSharedTest {
             ChapterContentParserShared.extractImages(content)
                 .map { it.src }
                 .filter { it.isNotBlank() },
+        )
+    }
+
+    @Test
+    fun `裸小于号文本原样保留`() {
+        val parsed = ChapterContentParserShared.parse(
+            BookContent(false, listOf("a < b", "a < b < c"), null)
+        )
+
+        assertEquals("a < b", parsed[0].text)
+        assertEquals("a < b < c", parsed[1].text)
+        assertTrue(parsed[0].images.isEmpty())
+        assertTrue(parsed[1].images.isEmpty())
+    }
+
+    @Test
+    fun `HTML 实体只解码一次`() {
+        val fastPath = ChapterContentParserShared.parse(
+            BookContent(false, listOf("&amp;lt;"), null)
+        ).single()
+        assertEquals("&lt;", fastPath.text)
+
+        val withTags = ChapterContentParserShared.parse(
+            BookContent(false, listOf("&amp;lt;<br>&lt;&amp;"), null)
+        ).single()
+        assertEquals("&lt;\n<&", withTags.text)
+    }
+
+    @Test
+    fun `换行原样保留`() {
+        val parsed = ChapterContentParserShared.parse(
+            BookContent(false, listOf("第一行\n<br>第二行\n第三行"), null)
+        ).single()
+
+        assertEquals("第一行\n\n第二行\n第三行", parsed.text)
+    }
+
+    @Test
+    fun `控制符经 Ksoup 路径完整保留并解析内联标记`() {
+        val content =
+            "甲\uFFF9漢\uFFFAかん\uFFFB乙\uFFF9\u0002b\uFFFA粗\uFFFB丙\uFFF9\u0002a=R\uFFFA\uFFFB丁<br><img src='a.jpg'>尾"
+        val parsed = ChapterContentParserShared.parse(
+            BookContent(false, listOf(content), null)
+        ).single()
+
+        assertEquals("甲漢乙粗丙丁\n${ChapterContentParserShared.srcReplaceChar}尾", parsed.text)
+        assertEquals(1, parsed.images.size)
+        assertEquals("a.jpg", parsed.images.single().src)
+        assertEquals(1, parsed.rubies.size)
+        assertEquals(RubySpan(1, 2, "かん"), parsed.rubies.single())
+        assertEquals(1, parsed.styles.size)
+        assertEquals(StyleSpan(3, 4, InlineStyle(bold = true)), parsed.styles.single())
+        assertEquals(1, parsed.aligns.size)
+        assertEquals(AlignSpan(5, 2), parsed.aligns.single())
+    }
+
+    @Test
+    fun `引号内大于号与 src 前属性不影响 img 解析`() {
+        val parsed = ChapterContentParserShared.parse(
+            BookContent(
+                false,
+                listOf("""<img alt="说明" src="a.jpg" style="x>y">"""),
+                null,
+            )
+        ).single()
+
+        assertEquals(ChapterContentParserShared.srcReplaceChar, parsed.text)
+        val image = parsed.images.single()
+        assertEquals("a.jpg", image.src)
+        assertEquals("x>y", image.style)
+
+        val extracted = ChapterContentParserShared.extractImages(
+            """<img style="x>y" src="a.jpg">"""
+        ).single()
+        assertEquals("a.jpg", extracted.src)
+        assertEquals("x>y", extracted.style)
+    }
+
+    @Test
+    fun `s 缩放标记按离散档位量化`() {
+        val cases = listOf(
+            "s=0.83" to 0.83f,
+            "s=1.2" to 1.2f,
+            "s=1.4" to 1.4f,
+            "s=1.6" to 1.6f,
+            "s=1.35" to 1.4f,
+            "s=0.9" to 0.83f,
+        )
+        for ((token, expected) in cases) {
+            val parsed = ChapterContentParserShared.parse(
+                BookContent(false, listOf("甲\uFFF9\u0002$token\uFFFA大\uFFFB乙"), null)
+            ).single()
+            assertEquals("甲大乙", parsed.text)
+            assertEquals(StyleSpan(1, 2, InlineStyle(scale = expected)), parsed.styles.single())
+        }
+        val normal = ChapterContentParserShared.parse(
+            BookContent(false, listOf("\uFFF9\u0002s=1.0\uFFFA大\uFFFB"), null)
+        ).single()
+        assertTrue(normal.styles.isEmpty())
+    }
+
+    @Test
+    fun `big small 兼容标记仍生效`() {
+        val parsed = ChapterContentParserShared.parse(
+            BookContent(
+                false,
+                listOf("甲\uFFF9\u0002big\uFFFA大\uFFFB乙\uFFF9\u0002small\uFFFA小\uFFFB"),
+                null,
+            )
+        ).single()
+        assertEquals("甲大乙小", parsed.text)
+        assertEquals(
+            listOf(
+                StyleSpan(1, 2, InlineStyle(scale = 1.2f)),
+                StyleSpan(3, 4, InlineStyle(scale = 0.83f)),
+            ),
+            parsed.styles,
+        )
+    }
+
+    @Test
+    fun `a=L 对齐标记解析为左对齐值 3`() {
+        val parsed = ChapterContentParserShared.parse(
+            BookContent(false, listOf("甲\uFFF9\u0002a=L\uFFFA\uFFFB乙"), null)
+        ).single()
+        assertEquals("甲乙", parsed.text)
+        assertEquals(listOf(AlignSpan(1, 3)), parsed.aligns)
+    }
+
+    @Test
+    fun `ImgData 提取 width height alt 且不污染 style`() {
+        val tag = """<img src="a.jpg" style="FULL" onclick="preview()" width="120" height="80" alt="说明">"""
+        val image = ChapterContentParserShared.extractImages(tag).single()
+        assertEquals("a.jpg", image.src)
+        assertEquals("FULL", image.style)
+        assertEquals("preview()", image.onclick)
+        assertEquals("120", image.width)
+        assertEquals("80", image.height)
+        assertEquals("说明", image.alt)
+
+        val parsed = ChapterContentParserShared.parse(
+            BookContent(false, listOf(tag), null)
+        ).single()
+        assertEquals(ChapterContentParserShared.srcReplaceChar, parsed.text)
+        assertEquals(listOf(image), parsed.images)
+    }
+
+    @Test
+    fun `image 与 img 标签的提取和解析口径一致`() {
+        val single = """<image src="a.jpg" alt="图说">"""
+        val singleExtracted = ChapterContentParserShared.extractImages(single)
+        val singleParsed = ChapterContentParserShared.parse(
+            BookContent(false, listOf(single), null)
+        ).single()
+        assertEquals(1, singleExtracted.size)
+        assertEquals("a.jpg", singleExtracted.single().src)
+        assertEquals("图说", singleExtracted.single().alt)
+        assertEquals(ChapterContentParserShared.srcReplaceChar, singleParsed.text)
+        assertEquals(singleExtracted, singleParsed.images)
+
+        val mixed = """<image src="a.jpg"><img src="b.jpg">"""
+        val mixedExtracted = ChapterContentParserShared.extractImages(mixed)
+        val mixedParsed = ChapterContentParserShared.parse(
+            BookContent(false, listOf(mixed), null)
+        ).single()
+        assertEquals(listOf("a.jpg", "b.jpg"), mixedExtracted.map { it.src })
+        assertEquals(mixedExtracted, mixedParsed.images)
+        assertEquals(
+            ChapterContentParserShared.srcReplaceChar.repeat(2),
+            mixedParsed.text,
         )
     }
 }

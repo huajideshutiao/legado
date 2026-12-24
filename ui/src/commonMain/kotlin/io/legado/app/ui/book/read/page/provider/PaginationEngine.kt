@@ -343,8 +343,7 @@ object PaginationEngine {
                 val line = paragraph.lines.first()
                 // 块状图片段落只由 ParagraphLineMetrics.createImage 产出，imageData 必然在
                 val img = checkNotNull(line.imageData) { "图片段落缺 ImgData" }
-                val effectiveStyle = img.style.takeIf { it.isNotBlank() } ?: config.imageStyle
-                val styleUpper = effectiveStyle?.uppercase()
+                val styleUpper = resolveImageLayout(img, config.imageStyle).effectiveStyle?.uppercase()
                 val isSingle = styleUpper == Book.imgStyleSingle
 
                 when (styleUpper) {
@@ -373,6 +372,7 @@ object PaginationEngine {
                         absStartX + startX + line.imageWidth,
                         img.src,
                         img.onclick,
+                        alt = img.alt,
                     ),
                 )
                 if (config.doublePage) textLine.isLeftLine = absStartX < config.viewWidth / 2
@@ -503,7 +503,7 @@ private object DefaultColumnFactory : ColumnFactory {
         if (isImagePlaceholder(char)) {
             val img = imgList?.removeFirstOrNull()
             if (img != null) {
-                return ImageColumn(absStartX + xStart, absStartX + xEnd, img.src, img.onclick)
+                return ImageColumn(absStartX + xStart, absStartX + xEnd, img.src, img.onclick, alt = img.alt)
             }
         }
         return TextColumn(absStartX + xStart, absStartX + xEnd, char, drawOffsetX)

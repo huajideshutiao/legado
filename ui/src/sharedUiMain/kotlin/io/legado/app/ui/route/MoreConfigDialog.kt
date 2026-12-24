@@ -91,9 +91,8 @@ private fun MoreConfigBody(
                 }
 
                 PreferKey.doublePageHorizontal -> {
-                    // app 端: ChapterProvider.upLayout() + ReadBook.loadContent(false)
-                    // shared 端无 ChapterProvider/ReadBook 单例, 走 LOAD_CONTENT 通知读者刷新
-                    ReadBookEvents.postConfig(ReadConfigChange.LOAD_CONTENT)
+                    // 单双页只改变绘制尺寸，走 CHAPTER_LAYOUT 重排，不重新处理正文
+                    ReadBookEvents.postConfig(ReadConfigChange.CHAPTER_LAYOUT)
                 }
 
                 PreferKey.showReadTitleAddition -> ReadBookEvents.postActionBarChange()

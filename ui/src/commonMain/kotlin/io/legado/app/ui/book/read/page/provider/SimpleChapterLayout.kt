@@ -48,14 +48,14 @@ data class AlignSpan(
     val align: Int,
 )
 
-private fun lineAlignOf(aligns: List<AlignSpan>, lineStart: Int, lineEnd: Int): Int {
+private fun lineAlignSpanOf(aligns: List<AlignSpan>, lineStart: Int, lineEnd: Int): AlignSpan? {
     for (i in aligns.indices.reversed()) {
         val span = aligns[i]
         if (span.offset > lineEnd) continue
-        if (span.offset < lineStart) return 0
-        return span.align
+        if (span.offset < lineStart) return null
+        return span
     }
-    return 0
+    return null
 }
 
 /**
@@ -115,6 +115,10 @@ class SimpleChapterLayout(
     /** 段首标点悬挂（默认 false = 引号占正文首半字，与迁移前一致）。 */
     val hangFirstPunctuation: Boolean = false,
     val styleMeasurers: StyleMeasurers? = null,
+    /** FULL/DEFAULT 模式图片最大宽度上限（px，<=0 不限）；SINGLE/TEXT 不受此限制。 */
+    val maxImageWidthPx: Int = 0,
+    /** CSS px 到当前布局像素的缩放比例。 */
+    val cssPixelScale: Float = 1f,
 ) {
 
     /**
@@ -304,32 +308,58 @@ class SimpleChapterLayout(
 
             var lineStartIndex = 0
             val contentLength = contentText.length
-            while (lineStartIndex < contentLength) {
+            while (lineStartIndex < contentLength ||
+                (lineStartIndex == contentLength &&
+                    (contentLength == 0 || contentText.endsWith("\n")) &&
+                    parsedLine.aligns.any { it.offset == lineStartIndex })
+            ) {
                 coroutineContext.ensureActive()
                 var lineEndIndex = contentText.indexOf('\n', lineStartIndex)
                 if (lineEndIndex == -1) lineEndIndex = contentLength
 
                 val rawLine = contentText.substring(lineStartIndex, lineEndIndex)
                 val rawEnd = lineStartIndex + rawLine.length
+                val trimmedLine = rawLine.trimStart(' ', '　')
                 val startsWithImage = srcReplaceChar.isNotEmpty() &&
-                    rawLine.trimStart(' ', '　').startsWith(srcReplaceChar)
-                val lineAlign = lineAlignOf(parsedLine.aligns, lineStartIndex, rawEnd)
+                    trimmedLine.startsWith(srcReplaceChar)
+                val lineAlignSpan = lineAlignSpanOf(parsedLine.aligns, lineStartIndex, rawEnd)
+                val lineAlign = lineAlignSpan?.align ?: 0
                 val aligned = lineAlign != 0
                 val line: String
                 val prefixLen: Int
                 val sourceBase: Int
                 when {
-                    startsWithImage && !isTextImageStyle -> {
-                        val trimmed = rawLine.trimStart(' ', '　')
-                        line = trimmed
+                    startsWithImage && !isTextImageStyle &&
+                        !(lineAlign == 3 && imgList.firstOrNull()?.let {
+                            resolveImageLayout(it, imageStyle).effectiveStyle == Book.imgStyleText
+                        } == true) -> {
+                        line = trimmedLine
                         prefixLen = 0
-                        sourceBase = rawEnd - trimmed.length
+                        sourceBase = rawEnd - trimmedLine.length
+                    }
+                    lineAlign == 3 -> {
+                        val alignOffset = lineAlignSpan!!.offset
+                        var alignPrefixIsIndent = true
+                        for (i in lineStartIndex until alignOffset) {
+                            val c = contentText[i]
+                            if (c != ' ' && c != '　') {
+                                alignPrefixIsIndent = false
+                                break
+                            }
+                        }
+                        if (alignPrefixIsIndent) {
+                            line = contentText.substring(alignOffset, rawEnd)
+                            sourceBase = alignOffset
+                        } else {
+                            line = rawLine
+                            sourceBase = lineStartIndex
+                        }
+                        prefixLen = 0
                     }
                     aligned -> {
-                        val trimmed = rawLine.trimStart(' ', '　')
-                        line = trimmed
+                        line = trimmedLine
                         prefixLen = 0
-                        sourceBase = rawEnd - trimmed.length
+                        sourceBase = rawEnd - trimmedLine.length
                     }
                     rawLine.startsWith("　　") -> {
                         line = paragraphIndent + rawLine.substring(2)
@@ -337,10 +367,9 @@ class SimpleChapterLayout(
                         sourceBase = lineStartIndex + 2
                     }
                     paragraphIndent.isNotEmpty() && rawLine.isNotEmpty() -> {
-                        val trimmed = rawLine.trimStart(' ', '　')
-                        line = paragraphIndent + trimmed
+                        line = paragraphIndent + trimmedLine
                         prefixLen = paragraphIndent.length
-                        sourceBase = rawEnd - trimmed.length
+                        sourceBase = rawEnd - trimmedLine.length
                     }
                     else -> {
                         line = rawLine
@@ -368,6 +397,38 @@ class SimpleChapterLayout(
                         line + reviewChar
                     } else line
 
+                fun layoutSegment(
+                    segText: String,
+                    isFirstSeg: Boolean,
+                    segReviewChar: String,
+                    segReviewCount: Int,
+                    segImages: List<ImgData>,
+                    segRubies: List<RubySpan>,
+                    segStyles: List<StyleSpan>,
+                ): ParagraphLineMetrics = ParagraphLayoutEngine.layoutParagraph(
+                    text = segText,
+                    measurer = measurer,
+                    visibleWidth = visibleWidth,
+                    paragraphIndent = paragraphIndent,
+                    indentCharWidth = indentCharWidth,
+                    isTitle = false,
+                    isFirstLine = isFirstSeg,
+                    paragraphNum = paragraphSeq,
+                    hangFirstPunctuation = hangFirstPunctuation,
+                    textHeight = textHeight,
+                    descent = descent,
+                    reviewChar = segReviewChar,
+                    reviewCount = segReviewCount,
+                    images = segImages,
+                    srcReplaceChar = srcReplaceChar,
+                    cache = if (segImages.isEmpty()) layoutCache else null,
+                    fontKey = bodyFontKey,
+                    rubies = segRubies,
+                    styles = segStyles,
+                    measurers = styleMeasurers,
+                    align = lineAlign,
+                )
+
                 if (isTextImageStyle || imgList.isEmpty()) {
                     val countInLine = if (srcReplaceChar.isNotEmpty()) {
                         lineWithReview.count { it == srcReplaceChar[0] }
@@ -380,30 +441,17 @@ class SimpleChapterLayout(
                         list
                     } else emptyList()
 
-                    val metrics = ParagraphLayoutEngine.layoutParagraph(
-                        text = lineWithReview,
-                        measurer = measurer,
-                        visibleWidth = visibleWidth,
-                        paragraphIndent = paragraphIndent,
-                        indentCharWidth = indentCharWidth,
-                            isTitle = false,
-                        isFirstLine = true,
-                        paragraphNum = paragraphSeq,
-                        hangFirstPunctuation = hangFirstPunctuation,
-                        textHeight = textHeight,
-                        descent = descent,
-                        reviewChar = reviewChar,
-                        reviewCount = reviewCountForLine,
-                        images = lineImgs,
-                        srcReplaceChar = srcReplaceChar,
-                        cache = if (lineImgs.isEmpty()) layoutCache else null,
-                        fontKey = bodyFontKey,
-                        rubies = lineRubies,
-                        styles = lineStyles,
-                        measurers = styleMeasurers,
-                        align = lineAlign,
+                    result.add(
+                        layoutSegment(
+                            segText = lineWithReview,
+                            isFirstSeg = true,
+                            segReviewChar = reviewChar,
+                            segReviewCount = reviewCountForLine,
+                            segImages = lineImgs,
+                            segRubies = lineRubies,
+                            segStyles = lineStyles,
+                        ),
                     )
-                    result.add(metrics)
                 } else {
                     val embeddedImages = ArrayDeque<ImgData>()
                     val hasNonEmbeddedImage = srcReplaceChar.isNotEmpty() && line.contains(srcReplaceChar)
@@ -414,60 +462,40 @@ class SimpleChapterLayout(
                     lineWithReview.forEachIndexed { idx, char ->
                         if (srcReplaceChar.isNotEmpty() && char == srcReplaceChar[0]) {
                             val img = imgList.removeFirstOrNull() ?: return@forEachIndexed
-                            if (img.style.equals("TEXT", true)) {
+                            val imageLayout = resolveImageLayout(img, imageStyle)
+                            if (imageLayout.effectiveStyle == Book.imgStyleText) {
                                 embeddedImages.add(img)
                                 tmp.append(char)
                             } else {
                                 if (tmp.isNotEmpty()) {
-                                    val metrics = ParagraphLayoutEngine.layoutParagraph(
-                                        text = tmp.toString(),
-                                        measurer = measurer,
-                                        visibleWidth = visibleWidth,
-                                        paragraphIndent = paragraphIndent,
-                                        indentCharWidth = indentCharWidth,
-                                                            isTitle = false,
-                                        isFirstLine = isFirstSegment,
-                                        paragraphNum = paragraphSeq,
-                                        hangFirstPunctuation = hangFirstPunctuation,
-                                        textHeight = textHeight,
-                                        descent = descent,
-                                        images = embeddedImages.toList(),
-                                        srcReplaceChar = srcReplaceChar,
-                                        cache = if (embeddedImages.isEmpty()) layoutCache else null,
-                                        fontKey = bodyFontKey,
-                                        rubies = sliceSpans(lineRubies, tmpSourceStart, idx,
-                                            { it.start }, { it.end }) { span, s, e -> RubySpan(s, e, span.annotation) },
-                                        styles = sliceSpans(lineStyles, tmpSourceStart, idx,
-                                            { it.start }, { it.end }) { span, s, e -> StyleSpan(s, e, span.style) },
-                                        measurers = styleMeasurers,
-                                        align = lineAlign,
+                                    result.add(
+                                        layoutSegment(
+                                            segText = tmp.toString(),
+                                            isFirstSeg = isFirstSegment,
+                                            segReviewChar = "",
+                                            segReviewCount = 0,
+                                            segImages = embeddedImages.toList(),
+                                            segRubies = sliceRubySpans(lineRubies, tmpSourceStart, idx),
+                                            segStyles = sliceStyleSpans(lineStyles, tmpSourceStart, idx),
+                                        ),
                                     )
-                                    result.add(metrics)
                                     tmp.clear()
                                     embeddedImages.clear()
                                     isFirstSegment = false
                                 }
                                 val rawSize = imageResolver?.getImageSize(img.src)
-                                val effectiveStyle = img.style.takeIf { it.isNotBlank() } ?: imageStyle
-                                val effectiveUpper = effectiveStyle?.uppercase()
-                                val (fitW, fitH) = if (rawSize != null && rawSize.width > 0 && rawSize.height > 0) {
-                                    if (effectiveUpper == Book.imgStyleFull) {
-                                        val fullW = visibleWidth.toFloat()
-                                        val fullH = rawSize.height.toFloat() * visibleWidth / rawSize.width
-                                        getFitSize(fullW, fullH, visibleWidth.toFloat(), visibleHeight.toFloat())
-                                    } else {
-                                        getFitSize(
-                                            rawSize.width.toFloat(),
-                                            rawSize.height.toFloat(),
-                                            visibleWidth.toFloat(),
-                                            visibleHeight.toFloat(),
-                                        )
-                                    }
-                                } else {
-                                    val defaultW = visibleWidth.toFloat()
-                                    val defaultH = (visibleWidth * 0.6f).coerceAtMost(visibleHeight * 0.5f).coerceAtLeast(100f)
-                                    defaultW to defaultH
-                                }
+                                val effectiveUpper = imageLayout.effectiveStyle?.uppercase()
+                                val (fitW, fitH) = resolveImageFitSize(
+                                    rawSize = rawSize,
+                                    effectiveUpper = effectiveUpper,
+                                    visibleWidth = visibleWidth,
+                                    visibleHeight = visibleHeight,
+                                    maxImageWidthPx = maxImageWidthPx,
+                                    width = imageLayout.width,
+                                    height = imageLayout.height,
+                                    cssPixelScale = cssPixelScale,
+                                    widthIsCss = imageLayout.widthIsCss,
+                                )
                                 val imgMetrics = ParagraphLineMetrics.createImage(
                                     img = img,
                                     width = fitW,
@@ -482,32 +510,29 @@ class SimpleChapterLayout(
                         }
                     }
                     if (tmp.isNotEmpty()) {
-                        val metrics = ParagraphLayoutEngine.layoutParagraph(
-                            text = tmp.toString(),
-                            measurer = measurer,
-                            visibleWidth = visibleWidth,
-                            paragraphIndent = paragraphIndent,
-                            indentCharWidth = indentCharWidth,
-                                    isTitle = false,
-                            isFirstLine = !hasNonEmbeddedImage && isFirstSegment,
-                            paragraphNum = paragraphSeq,
-                            hangFirstPunctuation = hangFirstPunctuation,
-                            textHeight = textHeight,
-                            descent = descent,
-                            reviewChar = reviewChar,
-                            reviewCount = reviewCountForLine,
-                            images = embeddedImages.toList(),
-                            srcReplaceChar = srcReplaceChar,
-                            cache = if (embeddedImages.isEmpty()) layoutCache else null,
-                            fontKey = bodyFontKey,
-                            rubies = sliceSpans(lineRubies, tmpSourceStart, lineWithReview.length,
-                                { it.start }, { it.end }) { span, s, e -> RubySpan(s, e, span.annotation) },
-                            styles = sliceSpans(lineStyles, tmpSourceStart, lineWithReview.length,
-                                { it.start }, { it.end }) { span, s, e -> StyleSpan(s, e, span.style) },
-                            measurers = styleMeasurers,
-                            align = lineAlign,
+                        result.add(
+                            layoutSegment(
+                                segText = tmp.toString(),
+                                isFirstSeg = !hasNonEmbeddedImage && isFirstSegment,
+                                segReviewChar = reviewChar,
+                                segReviewCount = reviewCountForLine,
+                                segImages = embeddedImages.toList(),
+                                segRubies = sliceRubySpans(lineRubies, tmpSourceStart, lineWithReview.length),
+                                segStyles = sliceStyleSpans(lineStyles, tmpSourceStart, lineWithReview.length),
+                            ),
                         )
-                        result.add(metrics)
+                    } else if (lineWithReview.isEmpty()) {
+                        result.add(
+                            layoutSegment(
+                                segText = "",
+                                isFirstSeg = true,
+                                segReviewChar = "",
+                                segReviewCount = 0,
+                                segImages = emptyList(),
+                                segRubies = emptyList(),
+                                segStyles = emptyList(),
+                            ),
+                        )
                     }
                 }
                 lineStartIndex = lineEndIndex + 1
@@ -553,6 +578,16 @@ class SimpleChapterLayout(
         return result
     }
 
+    private fun sliceRubySpans(spans: List<RubySpan>, from: Int, to: Int): List<RubySpan> =
+        sliceSpans(spans, from, to, { it.start }, { it.end }) { span, s, e ->
+            RubySpan(s, e, span.annotation)
+        }
+
+    private fun sliceStyleSpans(spans: List<StyleSpan>, from: Int, to: Int): List<StyleSpan> =
+        sliceSpans(spans, from, to, { it.start }, { it.end }) { span, s, e ->
+            StyleSpan(s, e, span.style)
+        }
+
     /**
      * 列工厂：按 [reviewChar] / [srcReplaceChar] / 普通字符分别构造 [ReviewColumn] /
      * [ImageColumn] / [TextColumn]。段号只认 [PaginationEngine] 传入的行内真实段号。
@@ -576,7 +611,7 @@ class SimpleChapterLayout(
                 // 占位符没有配对图片时退回文本列（对齐 app 端 createColumn 的 else 分支），
                 // 不发空 src 图片列
                 if (img != null) {
-                    ImageColumn(absStartX + xStart, absStartX + xEnd, img.src, img.onclick)
+                    ImageColumn(absStartX + xStart, absStartX + xEnd, img.src, img.onclick, alt = img.alt)
                 } else {
                     TextColumn(absStartX + xStart, absStartX + xEnd, char, drawOffsetX)
                 }

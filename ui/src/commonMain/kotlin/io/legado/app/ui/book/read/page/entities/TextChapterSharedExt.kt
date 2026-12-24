@@ -123,6 +123,7 @@ fun TextChapterShared.getLastParagraphPosition(): Int {
  *    chapterPosition / pagePosition 同步顺移，字符账本与「排版期就带占位符」等价
  *    （朗读定位 / containPos / 搜索选区 / 进度都按这套账本算）。
  *
+ * @param onInserted 实际插入占位时回调（旧章节字符插入点, 占位长度）；已有列仅更新计数不回调
  * @return true 表示成功就地 Patch，false 表示存在换行折行风险需触发后台重排。
  */
 fun TextChapterShared.tryPatchReviewCounts(
@@ -135,6 +136,7 @@ fun TextChapterShared.tryPatchReviewCounts(
     paddingRight: Int = 0,
     viewWidth: Int = 0,
     doublePage: Boolean = false,
+    onInserted: ((Int, Int) -> Unit)? = null,
 ): Boolean {
     val validCounts = reviewCountMap.filter { it.value > 0 }
     if (validCounts.isEmpty()) {
@@ -222,11 +224,13 @@ fun TextChapterShared.tryPatchReviewCounts(
                 )
             )
             // 占位符插在本行文本末尾（段末换行符之前），与排版期拼进段落文本的位置一致
+            val oldInsertPosition = line.chapterPosition - chapterDelta + line.text.length
             val insertAt = line.pagePosition + line.text.length
             page.text = page.text.substring(0, insertAt) + reviewChar + page.text.substring(insertAt)
             line.text += reviewChar
             chapterDelta += reviewChar.length
             pageDelta += reviewChar.length
+            onInserted?.invoke(oldInsertPosition, reviewChar.length)
         }
     }
 

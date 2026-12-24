@@ -411,7 +411,7 @@ object BookHelpShared {
      */
     fun upWordCount(book: Book, chapter: BookChapter, content: String) {
         if (!book.isOnLineTxt || !AppConfigProviders.get().tocCountWords) return
-        val wordCount = StringUtils.wordCountFormat(content.length)
+        val wordCount = StringUtils.wordCountFormat(content.stripInlineAnnotations().length)
         chapter.wordCount = wordCount
         runBlockingInScope(EmptyCoroutineContext) {
             AppDbProviders.get().bookChapterDao.upWordCount(

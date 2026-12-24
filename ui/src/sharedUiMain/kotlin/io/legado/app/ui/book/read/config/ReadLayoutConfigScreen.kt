@@ -116,7 +116,7 @@ interface PaddingConfigController {
  * 页脚（同页眉，显示状态为开关）+ 正文边距 + 提示色（文字/分隔线颜色）。
  *
  * 页眉/正文/页脚边距即时写 [paddingController] 并 postConfig 刷新渲染，
- * 边距配置走 STYLE（仅样式刷新），正文边距走 CHAPTER_LAYOUT + LOAD_CONTENT（重排）；
+ * 边距配置走 STYLE（仅样式刷新），正文边距走 CHAPTER_LAYOUT（重排，不重复处理正文）；
  * 标题/信息位/提示色即时写 [tipController] 并 postConfig。
  *
  * @param tipController 标题/信息位/提示色读写桥接
@@ -131,7 +131,7 @@ fun ReadLayoutConfigScreen(
 ) {
     val colors = AppTheme.colors
     val styleOnly = listOf(ReadConfigChange.STYLE)
-    val layoutAndLoad = listOf(ReadConfigChange.CHAPTER_LAYOUT, ReadConfigChange.LOAD_CONTENT)
+    val layoutOnly = listOf(ReadConfigChange.CHAPTER_LAYOUT)
 
     // 标题模式：原实现保证 titleMode 在 0..2 范围
     var titleMode by remember {
@@ -422,16 +422,16 @@ fun ReadLayoutConfigScreen(
         SectionHeader(stringResource(Res.string.main_body))
         PaddingSeekBar(stringResource(Res.string.padding_top), 50, { paddingController.paddingTop }, {
             paddingController.paddingTop = it
-        }, layoutAndLoad, onPostConfig)
+        }, layoutOnly, onPostConfig)
         PaddingSeekBar(stringResource(Res.string.padding_bottom), 50, { paddingController.paddingBottom }, {
             paddingController.paddingBottom = it
-        }, layoutAndLoad, onPostConfig)
+        }, layoutOnly, onPostConfig)
         PaddingSeekBar(stringResource(Res.string.padding_left), 50, { paddingController.paddingLeft }, {
             paddingController.paddingLeft = it
-        }, layoutAndLoad, onPostConfig)
+        }, layoutOnly, onPostConfig)
         PaddingSeekBar(stringResource(Res.string.padding_right), 50, { paddingController.paddingRight }, {
             paddingController.paddingRight = it
-        }, layoutAndLoad, onPostConfig)
+        }, layoutOnly, onPostConfig)
 
         // 页眉页脚 ──────────── 提示色
         SectionHeader(stringResource(Res.string.header_footer))

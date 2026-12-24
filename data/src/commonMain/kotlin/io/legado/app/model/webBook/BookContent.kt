@@ -21,6 +21,7 @@ import io.legado.app.help.source.SourceDebugLoggers
 import io.legado.app.model.analyzeRule.AnalyzeRuleFactories
 import io.legado.app.model.analyzeRule.AnalyzeUrlFactories
 import io.legado.app.utils.HtmlFormatter
+import io.legado.app.utils.MixedContentCodec
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.mapAsync
 import kotlin.coroutines.cancellation.CancellationException
@@ -167,15 +168,24 @@ object BookContent {
             }
         }
         var contentStr = contentList.joinToString("\n")
-        if (!book.isVideo && !book.isAudio && !book.isRss) contentStr =
-            HtmlFormatter.formatKeepImg(contentStr, redirectUrl)
+        val keepImg = !book.isVideo && !book.isAudio && !book.isRss
+        if (keepImg) contentStr = HtmlFormatter.formatKeepImg(contentStr, redirectUrl)
         //全文替换
         val replaceRegex = contentRule.replaceRegex
         if (!replaceRegex.isNullOrEmpty()) {
             contentStr = contentStr.split(AppPattern.LFRegex).joinToString("\n") { it.trim() }
-            contentStr = analyzeRule.getString(replaceRegex, contentStr)
+            contentStr = if (keepImg) {
+                analyzeRule.getString(
+                    analyzeRule.splitSourceRuleCacheString(replaceRegex),
+                    contentStr,
+                    unescape = false
+                )
+            } else {
+                analyzeRule.getString(replaceRegex, contentStr)
+            }
             contentStr = contentStr.split(AppPattern.LFRegex).joinToString("\n") { "　　$it" }
         }
+        if (keepImg) contentStr = MixedContentCodec.canonicalize(contentStr)
         SourceDebugLoggers.log(bookSource.bookSourceUrl, "┌获取章节名称")
         SourceDebugLoggers.log(bookSource.bookSourceUrl, "└${workingChapter.title}")
         SourceDebugLoggers.log(bookSource.bookSourceUrl, "┌获取正文内容")

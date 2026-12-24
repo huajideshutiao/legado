@@ -15,11 +15,12 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookHelpProviders
 import io.legado.app.help.book.BookImageStorageProviders
 import io.legado.app.help.book.ContentProcessorProviders
+import io.legado.app.help.book.isCachedImageUsable
 import io.legado.app.help.image.BookImageLoaders
 import io.legado.app.help.image.ImageBitmapLoader
 import io.legado.app.model.ExportBookUtils
 import io.legado.app.utils.File
-import io.legado.app.utils.scan.TagScan
+import io.legado.app.ui.book.read.page.provider.ChapterContentParserShared
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import okio.FileSystem
@@ -78,10 +79,29 @@ internal object NativeBookArchiveExport {
                 ""
             }
             val exportChapter = chapter.copy(isVip = false)
+            val sourceWithCachedImages = ExportBookUtils.rewriteExportImageSrc(source) { src ->
+                val imagePath = BookImageStorageProviders.get().getImagePath(book, chapter, src)
+                if (imagePath == null || !isCachedImageUsable(imagePath)) {
+                    null
+                } else {
+                    val image = File(imagePath)
+                    val href = imageHrefs.getOrPut(image.absolutePath) {
+                        val extension = image.name.substringAfterLast('.', "jpg").lowercase()
+                        val imageHref = "Images/image_${imageHrefs.size}.$extension"
+                        val resource = object : Resource("image${imageHrefs.size}", ByteArray(0), imageHref) {
+                            override fun bytes(): ByteArray = image.readBytes()
+                        }
+                        resource.mediaType = imageMediaType(extension)
+                        epubBook.addResource(resource)
+                        imageHref
+                    }
+                    "../$href"
+                }
+            }
             val content = ContentProcessorProviders.get().getBookContent(
                 book = book,
                 chapter = exportChapter,
-                content = source,
+                content = sourceWithCachedImages,
                 includeTitle = false,
                 useReplace = useReplace,
                 chineseConvert = false,
@@ -90,39 +110,12 @@ internal object NativeBookArchiveExport {
             val title = exportChapter.getDisplayTitle(replaceRules, useReplace = useReplace)
             // Android 不导出 VIP 状态，章节页标题会去掉锁标记；目录也去掉该标记。
             val exportTitle = title.replace("🔒", "")
-            val body = content.lines().filter { it.isNotBlank() }.joinToString("\n") { rawLine ->
-                // 对齐 Android StringUtil.formatHtml: 缓存中的段首空白先去掉，再由 CSS 缩进。
-                val line = rawLine.trim()
-                val html = StringBuilder()
-                var start = 0
-                imageRegex.findAll(line).forEach { match ->
-                    html.append(xml(line.substring(start, match.range.first)))
-                    val src = match.groupValues[1]
-                    val imagePath = BookImageStorageProviders.get().getImagePath(book, chapter, src)
-                    val image = imagePath?.let(::File)?.takeIf { it.isFile }
-                    val href = if (image != null) {
-                        imageHrefs.getOrPut(image.absolutePath) {
-                            val extension = image.name.substringAfterLast('.', "jpg").lowercase()
-                            val imageHref = "Images/image_${imageHrefs.size}.$extension"
-                            val resource = object : Resource("image${imageHrefs.size}", ByteArray(0), imageHref) {
-                                override fun bytes(): ByteArray = image.readBytes()
-                            }
-                            resource.mediaType = imageMediaType(extension)
-                            epubBook.addResource(resource)
-                            imageHref
-                        }
-                    } else {
-                        // Android fixPic 在图片缓存缺失时保留原始 src，不中断导出。
-                        src
-                    }
-                    html.append("<img src=\"")
-                        .append(xml(if (image != null) "../$href" else href))
-                        .append("\" alt=\"\"/>")
-                    start = match.range.last + 1
-                }
-                html.append(xml(line.substring(start)))
-                if (line.matches(imageRegex)) "<div class=\"image\">$html</div>" else "<p>$html</p>"
-            }
+            val body = ExportBookUtils.formatExportHtml(
+                content = content,
+                escapeNonImageText = true,
+                singleImageDivClass = "image",
+                singleImageClass = null
+            )
             val chapterResource = Resource(
                 "chapter$index",
                 """<?xml version="1.0" encoding="UTF-8"?>
@@ -180,11 +173,13 @@ p { text-indent: 2em; margin: 0 0 0.5em; }
                 val content = BookHelpProviders.get().getContent(book, chapter)
                     ?: return@forEachIndexed
                 var page = 0
-                TagScan.forEachNormalizedImgSrc(content) { src ->
+                for (image in ChapterContentParserShared.extractImages(content)) {
+                    val src = image.src
+                    if (src.isEmpty()) continue
                     val path = BookImageStorageProviders.get().getImagePath(book, chapter, src)
-                        ?: return@forEachNormalizedImgSrc
+                        ?: continue
                     val file = File(path)
-                    if (!file.isFile) return@forEachNormalizedImgSrc
+                    if (!file.isFile) continue
                     val ext = file.name.substringAfterLast('.', "jpg").lowercase()
                     val name = "${(chapterIndex + 1).toString().padStart(4, '0')}/${(++page).toString().padStart(4, '0')}.$ext"
                     entries.add(NativeArchiveZip.Entry(name, file))
@@ -200,8 +195,6 @@ p { text-indent: 2em; margin: 0 0 0.5em; }
             work.deleteRecursively()
         }
     }
-
-    private val imageRegex = Regex("<img src=\"([^\"]+)\"[^>]*>", RegexOption.IGNORE_CASE)
 
     private fun xml(value: String): String = value.replace("&", "&amp;")
         .replace("<", "&lt;").replace(">", "&gt;")

@@ -1,5 +1,7 @@
 package io.legado.app.lib.epublib.util
 
+import io.legado.app.model.ExportBookUtils
+
 object StringUtil {
     fun collapsePathDots(path: String): String {
         val parts: MutableList<String> = path.split("/").toMutableList()
@@ -54,19 +56,17 @@ object StringUtil {
         return result
     }
 
-    fun formatHtml(text: String): String = buildString {
-        for (s in text.split("\\r?\\n".toRegex()).dropLastWhile { it.isEmpty() }) {
-            val trimmed = s.trim()
-            if (trimmed.isNotEmpty()) {
-                if (trimmed.matches("(?i)^<img\\s([^>]+)/?>$".toRegex())) {
-                    append(trimmed.replace(
-                        "(?i)^<img\\s([^>]+)/?>$".toRegex(),
-                        "<div class=\"duokan-image-single\"><img class=\"picture-80\" $1/></div>"
-                    ))
-                } else {
-                    append("<p>").append(trimmed).append("</p>")
-                }
-            }
-        }
-    }
+    fun formatHtml(text: String): String = ExportBookUtils.formatExportHtml(
+        content = text,
+        escapeNonImageText = false,
+        singleImageDivClass = "duokan-image-single",
+        singleImageClass = "picture-80",
+    )
+
+    fun formatChapterHtml(text: String): String = ExportBookUtils.formatExportHtml(
+        content = text,
+        escapeNonImageText = true,
+        singleImageDivClass = "duokan-image-single",
+        singleImageClass = "picture-80",
+    )
 }

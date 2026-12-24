@@ -741,6 +741,15 @@ class PageSelectionState {
             for (lineIndex in page.lines.indices) {
                 val line = page.getLine(lineIndex)
                 val columns = line.columns
+                if (columns.isEmpty()) {
+                    if (line.isParagraphEnd) {
+                        val pos = PageSelPos(pagePos, lineIndex, 0)
+                        if (pos.compareTo(s) >= 0 && pos.compareTo(e) <= 0) {
+                            sb.append("\n")
+                        }
+                    }
+                    continue
+                }
                 for (charIndex in columns.indices) {
                     val column = columns[charIndex]
                     val pos = PageSelPos(pagePos, lineIndex, charIndex)

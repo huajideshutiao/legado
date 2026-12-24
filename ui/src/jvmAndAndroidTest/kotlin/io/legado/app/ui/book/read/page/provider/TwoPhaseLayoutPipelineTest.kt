@@ -475,4 +475,216 @@ class TwoPhaseLayoutPipelineTest {
         assertEquals(50f, line0.desiredWidth, 0.001f)
         assertEquals(listOf(10f, 10f, 10f, 10f, 10f), line0.widths)
     }
+
+    /** a=L：左对齐、不缩进、不做两端对齐。 */
+    @Test
+    fun `a=L 左对齐不缩进不两端对齐`() = runBlocking {
+        val metrics = ParagraphLayoutEngine.layoutParagraph(
+            text = group.repeat(2),
+            measurer = measurer,
+            visibleWidth = 95,
+            paragraphIndent = "　　",
+            indentCharWidth = 10f,
+            isTitle = false,
+            isFirstLine = true,
+            paragraphNum = 1,
+            textHeight = 10f,
+            descent = 2f,
+            align = 3,
+        )
+        assertEquals(0, metrics.lines.first().indentLength)
+        assertEquals(0f, metrics.lines.first().indentWidth, 0f)
+
+        val page = PaginationEngine.paginate(
+            listOf(metrics),
+            config(visibleHeight = 100).copy(
+                visibleWidth = 95,
+                textFullJustify = true,
+                cnCharWidth = 10f,
+            ),
+        ).first()
+        val firstLine = page.lines.first()
+        assertTrue(firstLine.columns.none { it is TextColumn && it.charData == "　" })
+        assertEquals(0f, firstLine.columns.first().start, 0f)
+        assertEquals(90f, firstLine.columns.last().end, 0f)
+    }
+
+    private class FixedImageResolver(
+        private val sizes: Map<String, ImageSize>,
+    ) : ImageResolver {
+        override suspend fun getImageSize(src: String): ImageSize = sizes.getValue(src)
+    }
+
+    private suspend fun layoutWithImageStyle(
+        imageStyle: String,
+        paragraphs: List<ParsedParagraph>,
+        resolver: ImageResolver,
+        maxImageWidthPx: Int,
+    ) = SimpleChapterLayout(
+        measurer = measurer,
+        visibleWidth = 200,
+        visibleHeight = 400,
+        paddingLeft = 0,
+        paddingTop = 0,
+        textHeight = 10f,
+        descent = 2f,
+        lineSpacingExtra = 1f,
+        paragraphSpacing = 0,
+        titleTopSpacing = 0,
+        titleBottomSpacing = 0,
+        paragraphIndent = "",
+        textFullJustify = false,
+        maxImageWidthPx = maxImageWidthPx,
+    ).layout(
+        displayTitle = "",
+        contents = emptyList(),
+        chapterIndex = 0,
+        chapterSize = 1,
+        parsedParagraphs = paragraphs,
+        imageResolver = resolver,
+        imageStyle = imageStyle,
+    )
+
+    /** DEFAULT/FULL 受 maxImageWidthPx 限制宽图且不放大图；SINGLE 不受此限制。 */
+    @Test
+    fun `DEFAULT FULL 模式 maxImageWidthPx 限制宽图且不放大图`() = runBlocking {
+        val resolver = FixedImageResolver(
+            mapOf(
+                "wide.jpg" to ImageSize(400, 200),
+                "small.jpg" to ImageSize(40, 20),
+            )
+        )
+        val paragraphs = listOf(
+            ParsedParagraph(
+                text = ChapterContentParserShared.srcReplaceChar,
+                images = listOf(ImgData(src = "wide.jpg", style = "", onclick = "")),
+            ),
+            ParsedParagraph(
+                text = ChapterContentParserShared.srcReplaceChar,
+                images = listOf(ImgData(src = "small.jpg", style = "", onclick = "")),
+            ),
+        )
+
+        val defaultColumns = layoutWithImageStyle(
+            Book.imgStyleDefault, paragraphs, resolver, maxImageWidthPx = 100,
+        ).flatMap { it.lines }.flatMap { it.columns }.filterIsInstance<ImageColumn>()
+        assertEquals(2, defaultColumns.size)
+        val wide = defaultColumns.first { it.src == "wide.jpg" }
+        assertEquals(100f, wide.end - wide.start, 0f)
+        val small = defaultColumns.first { it.src == "small.jpg" }
+        assertEquals(40f, small.end - small.start, 0f)
+
+        val fullWide = layoutWithImageStyle(
+            Book.imgStyleFull, paragraphs.take(1), resolver, maxImageWidthPx = 100,
+        ).flatMap { it.lines }.flatMap { it.columns }
+            .filterIsInstance<ImageColumn>().single()
+        assertEquals(100f, fullWide.end - fullWide.start, 0f)
+
+        val singleWide = layoutWithImageStyle(
+            Book.imgStyleSingle, paragraphs.take(1), resolver, maxImageWidthPx = 100,
+        ).flatMap { it.lines }.flatMap { it.columns }
+            .filterIsInstance<ImageColumn>().single()
+        assertEquals(200f, singleWide.end - singleWide.start, 0f)
+    }
+
+    /** ImageColumn 的 alt 从 ImgData 透传到列构造各路径。 */
+    @Test
+    fun `ImageColumn 透传 alt`() = runBlocking {
+        val block = ParagraphLineMetrics.createImage(
+            img = ImgData(
+                src = "a.jpg",
+                style = Book.imgStyleFull,
+                onclick = "",
+                alt = "图说",
+            ),
+            width = 60f,
+            height = 50f,
+            paragraphNum = 2,
+        )
+        val blockColumn = PaginationEngine.paginate(listOf(block), config(visibleHeight = 100))
+            .single().lines.single().columns.single() as ImageColumn
+        assertEquals("图说", blockColumn.alt)
+
+        val inline = inlineImageParagraph(
+            listOf(ImgData(src = "inline.jpg", style = "", onclick = "", alt = "内联图说"))
+        )
+        val inlineColumn = PaginationEngine.paginate(listOf(inline), config(visibleHeight = 100))
+            .single().lines.single().columns.filterIsInstance<ImageColumn>().single()
+        assertEquals("内联图说", inlineColumn.alt)
+
+        val textColumn = layoutWithImageStyle(
+            Book.imgStyleText,
+            listOf(
+                ParsedParagraph(
+                    text = "甲${ChapterContentParserShared.srcReplaceChar}乙",
+                    images = listOf(
+                        ImgData(src = "inline.jpg", style = "", onclick = "", alt = "文本图说")
+                    ),
+                )
+            ),
+            FixedImageResolver(emptyMap()),
+            maxImageWidthPx = 0,
+        ).flatMap { it.lines }.flatMap { it.columns }.filterIsInstance<ImageColumn>().single()
+        assertEquals("文本图说", textColumn.alt)
+    }
+
+    @Test
+    fun `图片 width height 支持百分比与单边等比缩放`() {
+        val raw = ImageSize(1200, 600)
+        assertEquals(
+            300f to 150f,
+            resolveImageFitSize(raw, Book.imgStyleDefault, 1000, 800, 600, width = "50%"),
+        )
+        assertEquals(
+            160f to 80f,
+            resolveImageFitSize(raw, Book.imgStyleDefault, 1000, 800, 600, height = "80px"),
+        )
+        assertEquals(
+            200f to 100f,
+            resolveImageFitSize(raw, Book.imgStyleDefault, 1000, 800, 600, width = "200", height = "100"),
+        )
+        // 数值与 px 单位是 CSS px, 按设备密度换算为排版使用的物理 px
+        assertEquals(
+            400f to 200f,
+            resolveImageFitSize(raw, Book.imgStyleDefault, 1000, 800, 600, width = "200px", cssPixelScale = 2f),
+        )
+    }
+
+    /** 各模式声明宽高口径: FULL/SINGLE 忽略声明, TEXT/DEFAULT 遵循; size 未知时也不跳变。 */
+    @Test
+    fun `FULL SINGLE 忽略声明宽高而 TEXT DEFAULT 遵循`() {
+        val raw = ImageSize(1200, 600)
+        // FULL: 忽略声明宽高, 但遵守 600 的最大宽度并保留原图比例
+        assertEquals(
+            600f to 300f,
+            resolveImageFitSize(raw, Book.imgStyleFull, 1000, 800, 600, width = "200", height = "100"),
+        )
+        // SINGLE: 不受限也不被缩略属性压小
+        assertEquals(
+            1000f to 500f,
+            resolveImageFitSize(raw, Book.imgStyleSingle, 1000, 800, 600, width = "200", height = "100"),
+        )
+        // TEXT: 不受限宽但遵循声明
+        assertEquals(
+            200f to 100f,
+            resolveImageFitSize(raw, Book.imgStyleText, 1000, 800, 600, width = "200", height = "100"),
+        )
+        // DEFAULT: 限宽 600 且遵循声明
+        assertEquals(
+            200f to 100f,
+            resolveImageFitSize(raw, Book.imgStyleDefault, 1000, 800, 600, width = "200", height = "100"),
+        )
+        // 尺寸未知: 有声明宽度就按它定宽, 不退回满宽导致加载前后跳变
+        assertEquals(
+            300f,
+            resolveImageFitSize(null, Book.imgStyleDefault, 1000, 800, 600, width = "300").first,
+            0f,
+        )
+        // 尺寸未知且无声明: 满宽 (受 maxImageWidthPx 限) 占位
+        assertEquals(
+            600f,
+            resolveImageFitSize(null, Book.imgStyleDefault, 1000, 800, 600).first,
+            0f,
+        )
+    }
 }

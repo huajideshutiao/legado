@@ -303,13 +303,10 @@ class ContentProcessorShared(
             } catch (e: Exception) {
                 AppLog.put("去除重复标题出错\n${e.message}", e)
             }
-            if (reSegment && book.config.reSegment) {
-                // 段落重排
-                mContent = if (mContent.indexOf(INLINE_START) != -1) {
-                    ContentHelp.reSegment(mContent.stripInlineAnnotations(), chapter.title)
-                } else {
-                    ContentHelp.reSegment(mContent, chapter.title)
-                }
+            if (reSegment && book.config.reSegment && mContent.indexOf(INLINE_START) == -1) {
+                // 段落重排；含内联标记 (INLINE_START) 的正文跳过, 否则重排会打散
+                // INLINE_* 配对并丢掉粗体/斜体/字号/对齐等样式
+                mContent = ContentHelp.reSegment(mContent, chapter.title)
             }
             if (chineseConvert) {
                 // 简繁转换
@@ -525,7 +522,7 @@ private fun replaceRuleInInlineChunk(
 private fun consumeInlineHeadTail(content: String, rawEnd: Int): Int {
     var end = rawEnd
     val matchedNewline = end > 0 && (content[end - 1] == '\n' || content[end - 1] == '\r')
-    if (end < content.length && content[end] == INLINE_END) end++
+    while (end < content.length && content[end] == INLINE_END) end++
     if (matchedNewline) return end
     while (end < content.length) {
         when (content[end]) {

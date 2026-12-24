@@ -349,7 +349,7 @@ fun ReadStyleScreen(
                 letterSpacing = it
                 controller.letterSpacing = (it - 50) / 100f
                 actions.onPostConfig(
-                    listOf(ReadConfigChange.CHAPTER_STYLE, ReadConfigChange.LOAD_CONTENT)
+                    listOf(ReadConfigChange.CHAPTER_STYLE)
                 )
             },
         )
@@ -362,7 +362,7 @@ fun ReadStyleScreen(
                 lineSize = it
                 controller.lineSpacingExtra = it
                 actions.onPostConfig(
-                    listOf(ReadConfigChange.CHAPTER_STYLE, ReadConfigChange.LOAD_CONTENT)
+                    listOf(ReadConfigChange.CHAPTER_STYLE)
                 )
             },
         )
@@ -375,7 +375,7 @@ fun ReadStyleScreen(
                 paragraphSpacing = it
                 controller.paragraphSpacing = it
                 actions.onPostConfig(
-                    listOf(ReadConfigChange.CHAPTER_STYLE, ReadConfigChange.LOAD_CONTENT)
+                    listOf(ReadConfigChange.CHAPTER_STYLE)
                 )
             },
         )

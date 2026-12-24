@@ -5,6 +5,7 @@ import com.fleeksoft.ksoup.nodes.Element
 import com.fleeksoft.ksoup.nodes.Node
 import com.fleeksoft.ksoup.parser.Parser
 import com.fleeksoft.ksoup.select.Elements
+import io.legado.app.utils.MixedContentCodec
 
 /**
  * Created by GKF on 2018/1/25.
@@ -20,14 +21,15 @@ class AnalyzeByJSoup(doc: Any) {
             return doc
         }
         if (doc is Node) {
-            return Ksoup.parse(doc.toString())
+            return Ksoup.parse(MixedContentCodec.protectForHtmlParser(doc.toString()))
         }
-        if (doc.toString().startsWith("<?xml", true)) {
+        val text = doc.toString()
+        if (text.startsWith("<?xml", true)) {
             runCatching {
-                Ksoup.parse(doc.toString(), parser = Parser.xmlParser())
+                Ksoup.parse(text, parser = Parser.xmlParser())
             }.getOrNull()?.let { return it }
         }
-        return Ksoup.parse(doc.toString())
+        return Ksoup.parse(MixedContentCodec.protectForHtmlParser(text))
     }
 
     /**
