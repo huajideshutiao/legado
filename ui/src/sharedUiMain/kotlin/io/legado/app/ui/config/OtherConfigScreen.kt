@@ -109,6 +109,8 @@ fun OtherConfigScreen(
     showPredictiveBack: Boolean = false,
     /** 语言条目是否显示 (Android/desktop 能切, iOS/鸿蒙未接入) */
     showLanguage: Boolean = false,
+    /** 更新渠道选项是否显示 (仅 Android/桌面消费, iOS/鸿蒙固定测试发布) */
+    showUpdateChannel: Boolean = false,
     /** 媒体按键两项是否显示 (仅 Android 有 MediaButtonReceiver) */
     showMediaButton: Boolean = false,
     /** 忽略音频焦点是否显示 (桌面/鸿蒙无焦点模型) */
@@ -343,14 +345,16 @@ fun OtherConfigScreen(
                 summary = summaryBookInfoDeleteAlert,
                 defaultValue = true,
             )
-            listPreference(
-                prefKey = PreferKey.updateToVariant,
-                title = titleUpdateToVariant,
-                summary = summaryUpdateToVariant,
-                entries = variantEntries,
-                values = variantValues,
-                defaultValue = "official_version",
-            )
+            if (showUpdateChannel) {
+                listPreference(
+                    prefKey = PreferKey.updateToVariant,
+                    title = titleUpdateToVariant,
+                    summary = summaryUpdateToVariant,
+                    entries = variantEntries,
+                    values = variantValues,
+                    defaultValue = "official_version",
+                )
+            }
             switchPreference(
                 prefKey = PreferKey.autoCheckUpdate,
                 title = titleAutoCheckUpdate,

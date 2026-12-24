@@ -36,10 +36,10 @@ import org.jetbrains.compose.resources.stringResource
  *
  * 对照原版 UpdateDialog: 标题=新版本号, 正文 Markdown 可滚动, 右上"下载"。
  * 下载走 commonMain [Download.start] (Android → DownloadManager + 下载完拉起安装器;
- * desktop/iOS/鸿蒙 → FileDownloader 落 downloads 目录, 桌面端下载完交系统默认程序打开)。
+ * desktop → FileDownloader 落 downloads 目录)。iOS/鸿蒙不支持应用内下载
+ * ([UpdateCheckInfo.hasAsset] 为 false), 弹窗只保留“浏览器打开”按钮。
  *
- * "浏览器打开"是新增按钮 (原版没有): 本平台没有对应安装包资产时
- * ([UpdateCheckInfo.hasAsset] 为 false, 如某次 release 只传了 apk/deb/dmg 而无 msi)
+ * "浏览器打开"是新增按钮 (原版没有): 本平台没有对应安装包资产或不支持应用内下载时
  * 下载按钮就没有直链可用, 得让用户能自己去 release 页拿。走
  * [PlatformServiceProviders] 的浏览器服务 (与关于页贡献者/Telegram 外链同一条链)。
  */

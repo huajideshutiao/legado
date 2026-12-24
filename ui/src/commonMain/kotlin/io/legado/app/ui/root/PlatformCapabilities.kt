@@ -586,6 +586,14 @@ interface PlatformCapabilities {
     val audioFocusSupported: Boolean get() = false
 
     /**
+     * 是否支持选择更新渠道 (其他设置里"更新渠道"条目 gate)。
+     *
+     * 仅 Android/桌面端消费 [PreferKey.updateToVariant] (正式版/beta); iOS/鸿蒙固定检查
+     * multiplatform-test 测试发布, 该选项无意义。
+     */
+    val updateChannelSupported: Boolean get() = false
+
+    /**
      * 是否有"预测式返回跟手"能力 (决定其他设置里该开关的显隐)。
      *
      * 只有 Android 接了这条通道 (系统 API 34+ 给跟手进度, 按键/旧式返回走同一出口);

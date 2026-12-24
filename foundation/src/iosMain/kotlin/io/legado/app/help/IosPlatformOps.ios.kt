@@ -14,11 +14,11 @@ import platform.UIKit.UIWindow
 /**
  * 用系统浏览器打开外部链接 (对照 desktop browseUrl)。
  *
- * url 先经 [canonicalizeUri] 做 RFC 3986 逐段合法化: NSURL 解析器对空格/非 ASCII/裸 `%`
- * 这类段内非法字符直接返回 nil, 不合法化就会“点了没反应”。
+ * iOS 18 SDK 起同步 `UIApplication.openURL(_:)` 恒返回 false 且不打开 (Apple SDK 18
+ * release notes 125695759), 统一走带 completionHandler 的异步版。
  */
 fun openURL(url: String) {
-    NSURL.URLWithString(url.canonicalizeUri())?.let { UIApplication.sharedApplication().openURL(it) }
+    openURLIfPossible(url) {}
 }
 
 /**

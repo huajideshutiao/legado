@@ -185,6 +185,7 @@ fun OtherConfigRoute(
             showPredictiveBack = platform.predictiveBackSupported,
             showLanguage = platform.languageSwitchSupported,
             onLanguageChange = { platform.applyAppLanguage() },
+            showUpdateChannel = platform.updateChannelSupported,
             showMediaButton = platform.mediaButtonSupported,
             showAudioFocus = platform.audioFocusSupported,
             showProcessText = platform.processTextSupported,

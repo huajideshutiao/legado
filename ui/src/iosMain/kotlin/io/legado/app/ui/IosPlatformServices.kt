@@ -13,7 +13,7 @@ import io.legado.app.help.log.NativeCrashLogs
 import io.legado.app.help.notification.IosNotificationCategories
 import io.legado.app.help.notification.IosNotificationIdentifiers
 import io.legado.app.help.notification.cancelIosUpdateBookRefresh
-import io.legado.app.help.openURL
+import io.legado.app.help.openURLIfPossible
 import io.legado.app.help.service.IosCacheBookNotifications
 import io.legado.app.help.toast.Toasters
 import io.legado.app.utils.ingestIosSecurityScopedFile
@@ -42,6 +42,7 @@ import io.legado.app.ui.root.SystemBarsPolicy
 import io.legado.app.ui.root.WindowController
 import io.legado.app.ui.root.SavedRef
 import io.legado.app.utils.IosSecurityScopedStorage
+import io.legado.app.ui.compose.platform.syncGetString
 import io.legado.app.utils.canonicalizeUri
 import io.legado.app.utils.ignoreError
 import kotlin.concurrent.Volatile
@@ -250,8 +251,14 @@ internal fun presentShareSheet(items: List<Any>) {
 
 // iOS 无内置 WebView 宿主可复用, 两者均走系统浏览器 (对照 desktop openUrlInApp 降级)
 private object IosBrowserService : BrowserService {
-    override fun openUrl(url: String) = openURL(url)
-    override fun openUrlInApp(url: String) = openURL(url)
+    override fun openUrl(url: String) = openBrowser(url)
+    override fun openUrlInApp(url: String) = openBrowser(url)
+
+    private fun openBrowser(url: String) {
+        openURLIfPossible(url) { accepted ->
+            if (!accepted) Toasters.get().toast(syncGetString("can_not_open"))
+        }
+    }
 }
 
 /**

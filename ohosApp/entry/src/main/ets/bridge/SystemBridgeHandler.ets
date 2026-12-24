@@ -87,6 +87,11 @@ export function handleShowToast(json: string): void {
   }
 }
 
+function showOpenUrlFailedToast(): void {
+  const payload: ToastPayload = { message: '无法打开', durationMs: 2000 };
+  handleShowToast(JSON.stringify(payload));
+}
+
 /**
  * 处理 openUrl 请求 (由 EntryAbility 注册的 tsfn 回调调用)。
  *
@@ -102,6 +107,7 @@ export function handleOpenUrl(json: string): void {
     const payload = JSON.parse(json) as OpenUrlPayload;
     if (abilityContext == null) {
       console.error('[SystemBridge] openUrl failed: abilityContext not initialized, url=' + payload.url);
+      showOpenUrlFailedToast();
       return;
     }
     const want: Want = {
@@ -113,8 +119,10 @@ export function handleOpenUrl(json: string): void {
     }
     abilityContext.startAbility(want).catch((err: Error) => {
       console.error('[SystemBridge] startAbility failed: ' + JSON.stringify(err) + ', url=' + payload.url);
+      showOpenUrlFailedToast();
     });
   } catch (e) {
     console.error('[SystemBridge] openUrl failed: ' + JSON.stringify(e) + ', json=' + json);
+    showOpenUrlFailedToast();
   }
 }

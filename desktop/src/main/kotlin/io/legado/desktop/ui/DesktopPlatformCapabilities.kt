@@ -185,6 +185,9 @@ object DesktopPlatformCapabilities : SharedPlatformCapabilities {
     // 已组合的字符串, 所以与安卓一样靠重启生效 (对照原版 appCtx.restart())
     override val languageSwitchSupported: Boolean get() = true
 
+    // 更新渠道: 桌面消费 updateToVariant (正式版 / beta)
+    override val updateChannelSupported: Boolean get() = true
+
     // 桌面歌词是同级独立窗口, 无系统权限门槛
     override val audioLyricOverlaySupported: Boolean get() = true
 

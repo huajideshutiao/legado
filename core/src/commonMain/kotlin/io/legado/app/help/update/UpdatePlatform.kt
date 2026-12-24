@@ -8,6 +8,10 @@ package io.legado.app.help.update
 enum class UpdatePlatform {
     ANDROID, WINDOWS, MACOS, LINUX, IOS, OHOS;
 
+    /** iOS/鸿蒙下载的 ipa/hap 无法由应用安装，只检测新版本并跳转发布页，不提供应用内下载。 */
+    val supportsDownload: Boolean
+        get() = this != IOS && this != OHOS
+
     /** 本平台安装包后缀, 按优先级排列 (小写匹配)。 */
     val assetSuffixes: List<String>
         get() = when (this) {

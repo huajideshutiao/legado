@@ -46,6 +46,9 @@ import io.legado.app.help.toast.registerOhosToaster
 import io.legado.app.help.tts.OhosHttpTtsPlayer
 import io.legado.app.help.tts.TtsEngineProvider
 import io.legado.app.help.tts.registerOhosSystemTtsEngine
+import io.legado.app.help.update.UpdatePlatform
+import io.legado.app.help.update.registerNativeAppUpdate
+import io.legado.app.ui.OhosPlatformCapabilities
 import io.legado.app.ui.association.registerUiRuleSubAutoUpdateHook
 import io.legado.app.ui.compose.platform.registerComposeStringProviders
 import io.legado.app.help.ui.registerOhosOpenUrlProvider
@@ -380,4 +383,7 @@ fun registerOhosProviders() {
     // 经 NativeReadBookStateProvider 桥接阅读页挂接的 ReadBookShared)
     registerNativeBookControllerProviders()
     registerNativeWebServerPlatform()
+
+    // 更新检测环境 (GitHub Release, 只检测不下载)
+    registerNativeAppUpdate(UpdatePlatform.OHOS) { OhosPlatformCapabilities.getAppVersionName() }
 }

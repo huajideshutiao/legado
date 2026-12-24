@@ -1457,6 +1457,9 @@ class AndroidPlatformCapabilities(
         App.instance.restart()
     }
 
+    // 更新渠道: Android 消费 updateToVariant (正式版 / beta)
+    override val updateChannelSupported: Boolean get() = true
+
     // 媒体按键: MediaButtonReceiver 读 readAloudByMediaButton
     override val mediaButtonSupported: Boolean get() = true
 

@@ -48,6 +48,8 @@ import io.legado.app.help.toast.registerIosToaster
 import io.legado.app.help.tts.IosHttpTtsPlayer
 import io.legado.app.help.tts.TtsEngineProvider
 import io.legado.app.help.tts.registerIosSystemTtsEngine
+import io.legado.app.help.update.UpdatePlatform
+import io.legado.app.help.update.registerNativeAppUpdate
 import io.legado.app.help.ui.registerIosOpenUrlProvider
 import io.legado.app.help.ui.registerNativeUserAgentProvider
 import io.legado.app.model.fileBook.BitmapProviders
@@ -60,6 +62,7 @@ import io.legado.app.model.registerNativeCacheBookCallback
 import io.legado.app.model.script.registerNativeJsEngines
 import io.legado.app.model.webBook.registerNativeWebBookProviders
 import io.legado.app.ui.IosNotificationPublisher
+import io.legado.app.ui.IosPlatformCapabilities
 import io.legado.app.ui.IosShareInbox
 import io.legado.app.ui.book.changesource.registerNativeChangeBookSourcePlatform
 import io.legado.app.ui.book.manage.registerNativeBookshelfManagePlatform
@@ -329,6 +332,9 @@ fun registerIosProviders() {
     // 但 ReadBookStateProviders 还被 Book.delete 消费 (删除正在阅读的书时清理阅读状态),
     // 故本注册保留
     registerNativeBookControllerProviders()
+
+    // 更新检测环境 (GitHub Release, 只检测不下载)
+    registerNativeAppUpdate(UpdatePlatform.IOS) { IosPlatformCapabilities.getAppVersionName() }
 
     // 缓存书籍后台续跑 (退后台收尾窗口 + BGProcessingTask 链式续约, 实现见 core iosMain
     // help/service/IosBackgroundTasks.kt)。BGTaskScheduler 的 registerForTaskWithIdentifier
