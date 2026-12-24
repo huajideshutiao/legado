@@ -6,7 +6,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import io.legado.app.constant.AppPattern
-import io.legado.app.constant.DirUsage
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.toast.Toasters
@@ -105,23 +104,23 @@ fun ImportBookRoute(
             }
         }
 
-        // 选文件导入: 面板多选 → 应用侧按扩展名复核 (面板过滤只是收敛可选范围) → 直接上架,
-        // 不经列表勾选 (书放在提供方根目录这类选不到目录的位置也能导入)
         override fun onPickFiles() {
             scope.launch {
+                val files = PlatformServiceProviders.get().files
                 val picked = withContext(IoDispatcher) {
-                    PlatformServiceProviders.get().files.pickFiles(
-                        FileFilter.Books,
-                        accessUsage = DirUsage.BookTree,
-                    )
+                    files.pickFiles(FileFilter.Books)
                 }
                 if (picked.isEmpty()) return@launch
                 val (supported, unsupported) = picked.partition {
                     it.name.matches(AppPattern.bookImportFileRegex)
                 }
-                unsupported.forEach { Toasters.get().toast("不支持的文件: ${it.name}") }
+                if (unsupported.isNotEmpty()) {
+                    unsupported.forEach { Toasters.get().toast("不支持的文件: ${it.name}") }
+                    withContext(IoDispatcher) {
+                        unsupported.forEach { files.discardPickedFile(it.ref) }
+                    }
+                }
                 if (supported.isEmpty()) return@launch
-                // 条目构造要读文件属性 (含路径映射), 推到 IO; 导入本身在平台自己的作用域里跑
                 withContext(IoDispatcher) {
                     platform.importPickedBookFiles(
                         files = supported,

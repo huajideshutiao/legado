@@ -102,7 +102,7 @@
     <key>UIFileSharingEnabled</key>
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>
-    <true/>
+    <false/>
 
     <!-- iCloud Documents 容器元数据 (对照 core iosMain help/sync/IosICloud.kt 的"启用四步"第 3 步)。
          容器标识必须与该文件的 CONTAINER_ID 及 entitlements 里的

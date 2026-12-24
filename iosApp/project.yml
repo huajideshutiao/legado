@@ -110,7 +110,7 @@ targets:
           - shutiao.reader.cachebook
         # 沙盒 Documents 在"文件"App 与 Finder 可见 (导出/另存为落地点)
         UIFileSharingEnabled: true
-        LSSupportsOpeningDocumentsInPlace: true
+        LSSupportsOpeningDocumentsInPlace: false
         # iCloud Documents 容器元数据 (对照 core iosMain help/sync/IosICloud.kt 的"启用四步"第 3 步)。
         # 容器标识必须与该文件的 CONTAINER_ID 及 entitlements 里的
         # com.apple.developer.icloud-container-identifiers 逐字一致; 对不上

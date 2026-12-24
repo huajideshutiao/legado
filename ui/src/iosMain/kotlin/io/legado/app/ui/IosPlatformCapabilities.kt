@@ -18,10 +18,13 @@ import io.legado.app.help.book.isImage
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.tts.IosReadAloudHost
 import io.legado.app.service.defaultTtsEngineConfig
+import io.legado.app.help.book.IMPORT_BOOK_PATH_KEY
 import io.legado.app.help.book.bookshelfJson
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.Coroutine
-import io.legado.app.help.file.pickDirectory as pickDirectoryDocument
+import io.legado.app.help.file.AppFilesDirs
+import io.legado.app.help.file.IOS_SANDBOX_INTERNAL_DIRS
+import io.legado.app.help.file.pickSandboxDirectory
 import io.legado.app.help.openURL
 import io.legado.app.help.openURLIfPossible
 import io.legado.app.help.copyToClipboard as copyTextToClipboard
@@ -84,6 +87,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okio.Path.Companion.toPath
 import platform.Foundation.NSBundle
 import platform.Foundation.NSDate
 import platform.Foundation.NSProcessInfo
@@ -477,13 +481,27 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
 
     // ===== 导入本地书 (状态与扫描见 NativeImportBook, 与鸿蒙共用) =====
 
-    // 上次导入目录的授权经 minimal bookmark 恢复 (security-scoped URL 现在可跨启动解析),
-    // 恢复失败则保持原行为: 等用户在导入页重新选目录 (restoreLast=false)
     override suspend fun initImportBookData(): Boolean {
-        val restored = IosSecurityScopedStorage.restoreImportRootPath()
+        val sandboxRoot = File(AppFilesDirs.get().filesDir).apply { mkdirs() }.path
+        NativeImportBook.setSandboxRootConfig(
+            rootPath = sandboxRoot,
+            hiddenDirNames = IOS_SANDBOX_INTERNAL_DIRS + "font",
+            displayName = "Legado",
+        )
         NativeImportBook.init(restoreLast = false)
-        restored?.let { NativeImportBook.setRoot(it) }
-        return NativeImportBook.needsRootDir
+        if (NativeImportBook.needsRootDir) {
+            val saved = prefs.getString(IMPORT_BOOK_PATH_KEY, "")
+            val target = saved.takeIf { isSandboxDir(sandboxRoot, it) } ?: sandboxRoot
+            NativeImportBook.setRoot(target, persist = false)
+        }
+        return false
+    }
+
+    private fun isSandboxDir(sandboxRoot: String, path: String): Boolean {
+        if (path.isBlank() || !File(path).isDirectory) return false
+        val rootNorm = File(sandboxRoot).absolutePath.toPath(normalize = true).toString().trimEnd('/')
+        val targetNorm = File(path).absolutePath.toPath(normalize = true).toString().trimEnd('/')
+        return targetNorm == rootNorm || targetNorm.startsWith("$rootNorm/")
     }
 
     override fun importBookItems(): StateFlow<List<ImportFileItem>> = NativeImportBook.items
@@ -494,13 +512,13 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
 
     override fun importBookHasParentDir(): StateFlow<Boolean> = NativeImportBook.hasParentDir
 
-    // 对照 Android onPickFolder / selectFolder.launch。
-    // 不用 IosFilePickerService.pickDirectory (只返回 path, 会丢 security-scoped URL):
-    // 这里直接拿 NSURL 交授权表, 否则读取授权目录内容会失败
     override fun pickImportFolder() {
         scope.launch {
-            val url = try {
-                pickDirectoryDocument()
+            val initialDir = prefs.getString(IMPORT_BOOK_PATH_KEY, "")
+                .takeIf { it.isNotBlank() }
+                ?: AppFilesDirs.get().filesDir
+            val path = try {
+                pickSandboxDirectory(initialDir = initialDir, title = "选择导入目录")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -508,56 +526,12 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
                 Toasters.get().toast("无法打开目录选择器: ${e.message ?: e}")
                 return@launch
             } ?: return@launch
-            // 真实回执到手后的消费资格核验: 已取消不换根 (记授权在 setImportRoot 内完成)
             currentCoroutineContext().ensureActive()
-            // 授权表负责: 释放上一目录 scope → 起新 scope → 落 bookmark (换目录不留悬空授权)
-            val path = IosSecurityScopedStorage.setImportRoot(url) ?: run {
-                AppLog.put("导入目录无法保存访问授权: ${url.path}")
-                Toasters.get().toast("无法访问所选目录，请重新选择")
-                return@launch
-            }
             NativeImportBook.setRoot(path)
         }
     }
 
     override fun scanImportFolder() = NativeImportBook.scan()
-
-    // ===== 书籍目录授权 (对照 app 端 SAF: OtherConfigHost.localBookTreeSelect / BaseReadBookActivity.selectBookFolderResult) =====
-
-    /**
-     * 选书籍目录: 直接拿 UIDocumentPicker(Open) 的 security-scoped NSURL, 不经过只回 path 的
-     * [PlatformServices.FilePickerService] —— 普通路径在下次访问时拿不回授权。
-     * 选中后存 minimal bookmark (可跨启动) 并记下用途 [DirUsage.BookTree], 回调仍传目录路径
-     * (与其余端同一契约)。
-     */
-    override fun pickBookTreeUri(parent: Job?, onSelected: (String?, Throwable?) -> Unit) {
-        // 有 parent 时选择工作挂原等待 Job (真退出随撤); 无 parent 的一次性入口用平台 scope
-        val launchScope = parent?.let { CoroutineScope(it + Dispatchers.Main) } ?: scope
-        launchScope.launch {
-            // 真实回执到手后的消费资格核验: 已取消不登记授权、不交付。
-            // 平台结果/失败先确定, onSelected 只交一次, 其自身异常不属于平台失败
-            val selection = try {
-                val url = pickDirectoryDocument()
-                currentCoroutineContext().ensureActive()
-                if (url == null) {
-                    null to null
-                } else {
-                    val path = IosSecurityScopedStorage.addDir(url, DirUsage.BookTree)
-                    if (path == null) {
-                        AppLog.put("书籍目录无法保存访问授权: ${url.path}")
-                        null to IllegalStateException("无法访问所选目录，请重新选择")
-                    } else {
-                        path to null
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                null to e
-            }
-            onSelected(selection.first, selection.second)
-        }
-    }
 
     /**
      * 在已授权目录里按文件名找回本地书 (对照原版 `FileDoc.find(book.originName)` 默认 depth=0:
@@ -592,7 +566,6 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
         scope = scope,
     )
 
-    /** 选文件导入: 选择器已登记 security-scoped bookmark, 直接引用原文件路径上架。 */
     override fun importPickedBookFiles(
         files: List<PickedFile>,
         onComplete: () -> Unit,
@@ -602,7 +575,9 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
         onComplete,
         onNeedBooksDir = { ensureBookSaveDirSelected(currentCoroutineContext()[Job]) },
         scope = scope,
-        copyToSandbox = false,
+        onRelease = {
+            files.forEach { PlatformServiceProviders.get().files.discardPickedFile(it.ref) }
+        },
     )
 
     override fun updateImportBookFilter(key: String) = NativeImportBook.updateFilter(key)

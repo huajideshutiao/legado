@@ -27,6 +27,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import okio.Path.Companion.toPath
 
 /**
  * iOS/鸿蒙本地书条目 (对照 app 端 [io.legado.app.ui.book.import.local.ImportBook] /
@@ -61,19 +62,6 @@ internal data class LocalFileMeta(
     val lastModified: Long,
 )
 
-/**
- * iOS/鸿蒙本地书导入薄注入 (状态与扫描在 data/commonMain [ImportBookShared], 与桌面共用)。
- *
- * # 与 desktop 的差异 (保留在本 object 与 [NativeImportDirRef])
- * - **无 SAF**: 目录遍历直接用 nativeMain okio [File] (listFiles), 每次文件系统调用都包
- *   [withLocalDirAccess] 授权租约 —— iOS 只能浏览用户经 UIDocumentPicker 显式授权的目录
- *   (minimal bookmark 持久化, 冷启动由 IosPlatformCapabilities.initImportBookData 恢复),
- *   鸿蒙目录经 picker URI 归一为 POSIX 路径, 桥接未就绪时降级返回 null;
- * - **选文件导入**: 已授权目录中的列表项直接引用原文件; 系统面板多选默认先复制进沙盒, iOS 可在持久 bookmark 可用时改为直引原文件;
- *   鸿蒙继续复制到 `{filesDir}/books`, 保证其缓存物化件释放后仍可读;
- * - **压缩包**: 无压缩包内选章阅读 UI, openReader 走 [FileAssociationDispatch]
- *   的直接导入链 (对照 Android startRead 的 onArchiveFileClick 分支, 平台能力上限)。
- */
 object NativeImportBook {
 
     private val scope = CoroutineScope(SupervisorJob() + IoDispatcher)
@@ -87,9 +75,26 @@ object NativeImportBook {
     /** 是否还没选定导入根目录 (页面进入后据此自动拉起选择器)。 */
     val needsRootDir get() = ImportBookShared.needsRootDir
 
-    /** 已上架判定缓存 (一次查询供整页条目判定, key = 文件名; native 上架是复制进沙盒, 文件名即副本名) */
     @Volatile
     private var shelfNames: Set<String> = emptySet()
+
+    @Volatile
+    private var hiddenRootPath: String? = null
+
+    @Volatile
+    private var hiddenRootDirNames: Set<String> = emptySet()
+
+    @Volatile
+    private var hiddenRootDisplayName: String? = null
+
+    fun setSandboxRootConfig(rootPath: String, hiddenDirNames: Set<String>, displayName: String) {
+        hiddenRootPath = normalizeDirPath(rootPath)
+        hiddenRootDirNames = hiddenDirNames
+        hiddenRootDisplayName = displayName
+    }
+
+    private fun normalizeDirPath(path: String): String =
+        File(path).absolutePath.toPath(normalize = true).toString().trimEnd('/')
 
     private suspend fun refreshShelfNames() {
         shelfNames = runCatching {
@@ -97,24 +102,30 @@ object NativeImportBook {
         }.getOrDefault(emptySet())
     }
 
-    /**
-     * okio File 的目录引用包装 (状态机经它列举/条目化)。
-     *
-     * [isDirectory] 取列举时在同一份授权租约内观测到的目录属性: 容器外路径离开租约即不可读,
-     * 每次询问现取租约会让一份列表逐个起停 security scope。
-     */
     private class NativeImportDirRef(
         val dir: File,
         override val isDirectory: Boolean,
         private val shelfNamesProvider: () -> Set<String>,
     ) : ImportDirRef {
-        override val displayName: String get() = dir.name
+        override val displayName: String
+            get() {
+                val root = hiddenRootPath
+                return if (root != null && normalizeDirPath(dir.path) == root) {
+                    hiddenRootDisplayName ?: dir.name
+                } else {
+                    dir.name
+                }
+            }
         override val pathKey: String get() = dir.path
 
         override suspend fun listChildren(): List<ImportDirRef>? = withLocalDirAccess(dir.path) { scopedPath ->
-            // 列举读协调器本次给出的路径; 子项引用由稳定父目录 + 子项名构造，
-            // 不把协调路径留作后续浏览/上架引用
+            val hideNames = if (hiddenRootPath != null && normalizeDirPath(dir.path) == hiddenRootPath) {
+                hiddenRootDirNames
+            } else {
+                emptySet()
+            }
             File(scopedPath).listFiles()
+                ?.filterNot { it.isDirectory && it.name in hideNames }
                 ?.map { NativeImportDirRef(File(dir, it.name), it.isDirectory, shelfNamesProvider) }
         }
 
@@ -146,22 +157,17 @@ object NativeImportBook {
         }
     }
 
-    /**
-     * 初始化导入页状态。
-     *
-     * @param restoreLast 是否从 prefs 恢复上次目录。iOS 传 false: 上次导入目录的授权经
-     *   minimal bookmark 由 IosPlatformCapabilities.initImportBookData 另行恢复 (不走 prefs 路径);
-     *   鸿蒙传 true (picker 归一化路径直接可读)。
-     */
     suspend fun init(restoreLast: Boolean = true) {
         ImportBookShared.attach(importDirHost)
         refreshShelfNames()
         ImportBookShared.initPage(restoreLast)
     }
 
-    /** 切换导入根目录 (对照 Android initRootPath / desktop setRoot); 入参来自各端目录选择器, 恒为目录。 */
-    fun setRoot(dir: String) {
-        ImportBookShared.setRoot(NativeImportDirRef(File(dir), isDirectory = true) { shelfNames })
+    fun setRoot(dir: String, persist: Boolean = true) {
+        ImportBookShared.setRoot(
+            NativeImportDirRef(File(dir), isDirectory = true) { shelfNames },
+            persist = persist,
+        )
     }
 
     /** 进入子目录 (对照 Android nextDoc)。 */
@@ -217,40 +223,24 @@ object NativeImportBook {
         }
     }
 
-    /**
-     * 导入系统面板选定的文件 (不经列表勾选)。
-     *
-     * 系统面板选定文件: 默认是临时件 (iOS 复制模式 / 鸿蒙缓存物化件), 复制进沙盒后再导入;
-     * 当 [copyToSandbox] 为 false 时, 调用方必须已为路径建立持久访问权限 (iOS security-scoped bookmark),
-     * 直接导入原路径并由平台访问器在每次读取时恢复授权。
-     *
-     * @param copyToSandbox false 时保留原文件引用, 调用方须保证其持久访问权限已登记
-     */
     fun importPickedFiles(
         paths: List<String>,
         onComplete: () -> Unit,
         onNeedBooksDir: (suspend () -> Boolean)? = null,
         scope: CoroutineScope,
-        // 选择器物化副本的释放回调: 成功/取消/失败/从未启动都恰好一次; 直引模式为 no-op
         onRelease: () -> Unit = {},
-        copyToSandbox: Boolean = true,
     ) {
         val released = kotlinx.atomicfu.atomic(false)
         val job = scope.launch {
             try {
                 val items = arrayListOf<NativeImportFile>()
                 for (path in paths) {
-                    // 每个文件开始处理前确认本次真实请求仍有效; 已开始的同步 copy 结束后由下一轮退出
                     currentCoroutineContext().ensureActive()
                     try {
-                        val source = File(path)
-                        val importFile = if (copyToSandbox) sandboxCopy(source) else source
-                        items.add(NativeImportFile(importFile))
+                        items.add(NativeImportFile(sandboxCopy(File(path))))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: DuplicateBookException) {
-                        // 复制模式下的判重预判提前到复制阶段: 仍按原导入循环的语义停批 (提示文案沿用导入失败那条),
-                        // 不把批量里的重复变成"提示后继续"; 其它文件准备错误沿用下面的逐条提示并继续
                         val fileName = File(path).name
                         AppLog.put("导入 $fileName 出错\n${e.message}", e)
                         Toasters.get().toast("导入 $fileName 出错\n${e.message}")
@@ -266,7 +256,6 @@ object NativeImportBook {
                 if (released.compareAndSet(false, true)) onRelease()
             }
         }
-        // 协程从未启动就被取消: finally 不会执行, 由 Job 终态补一次释放
         job.invokeOnCompletion { cause ->
             if (cause is CancellationException && released.compareAndSet(false, true)) onRelease()
         }

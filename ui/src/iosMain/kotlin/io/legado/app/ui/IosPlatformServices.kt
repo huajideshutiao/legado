@@ -5,10 +5,12 @@ package io.legado.app.ui
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.DirUsage
 import io.legado.app.constant.NotificationId
+import io.legado.app.help.book.effectiveBookSaveDir
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.help.file.exportToUser
 import io.legado.app.help.file.pickDocuments
-import io.legado.app.help.file.pickDirectory as pickDirectoryDocument
+import io.legado.app.help.file.pickSandboxDirectory
+import io.legado.app.help.storage.DataStorageProviders
 import io.legado.app.help.log.NativeCrashLogs
 import io.legado.app.help.notification.IosNotificationCategories
 import io.legado.app.help.notification.IosNotificationIdentifiers
@@ -41,10 +43,10 @@ import io.legado.app.ui.root.SoftInputPolicy
 import io.legado.app.ui.root.SystemBarsPolicy
 import io.legado.app.ui.root.WindowController
 import io.legado.app.ui.root.SavedRef
-import io.legado.app.utils.IosSecurityScopedStorage
 import io.legado.app.ui.compose.platform.syncGetString
 import io.legado.app.utils.canonicalizeUri
 import io.legado.app.utils.ignoreError
+import okio.Path.Companion.toPath
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.runBlocking
 import platform.AVFoundation.AVAuthorizationStatusAuthorized
@@ -62,6 +64,7 @@ import platform.AVFoundation.requestAccessForMediaType
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSNotificationName
 import platform.Foundation.NSSelectorFromString
+import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Photos.PHAccessLevelAddOnly
 import platform.Photos.PHAuthorizationStatusAuthorized
@@ -125,94 +128,64 @@ object IosPlatformServices : PlatformServices {
 
 private object IosFilePickerService : FilePickerService {
 
-    // suspend 选择器转同步 (模式同 KmpHttpTypes.native.kt 的 KmpCall.execute):
-    // 调用方均在 withContext(IoDispatcher) 内调用, 主线程调用会 deadlock
     override suspend fun pickFile(filter: FileFilter): String? =
         pickDocuments(filter.toUtis())?.firstOrNull()?.path
 
-    /**
-     * 多选文件 (书籍/字体导入)。
-     *
-     * 默认复制到沙盒临时目录, 与字体导入以及仍需临时件的调用兼容。
-     */
     override suspend fun pickFiles(filter: FileFilter): List<PickedFile> =
-        pickDocuments(filter.toUtis(), allowsMultiple = true, asCopy = true)
+        pickDocuments(filter.toUtis(), allowsMultiple = true)
             ?.mapNotNull { url ->
                 url.path?.let { path -> PickedFile(path, path.substringAfterLast('/')) }
             }
             ?: emptyList()
 
-    /**
-     * 多选并为 [accessUsage] 登记持久 bookmark: 返回原文件路径, 不生成系统临时副本。
-     */
-    override suspend fun pickFiles(
-        filter: FileFilter,
-        accessUsage: DirUsage,
-    ): List<PickedFile> = pickDocuments(
-        filter.toUtis(),
-        allowsMultiple = true,
-        asCopy = false,
-    )?.mapNotNull { url ->
-        val path = url.path ?: return@mapNotNull null
-        val name = url.lastPathComponent ?: path.substringAfterLast('/')
-        val extension = name.substringAfterLast('.', "")
-        val needsPersistentAccess = filter.extensions.isEmpty() ||
-            filter.extensions.any { it.equals(extension, ignoreCase = true) }
-        // 不支持项仍回传名称供导入页提示, 但不为不会读取的文件保留持久授权。
-        val pickedPath = if (needsPersistentAccess) {
-            IosSecurityScopedStorage.ingestExternalFile(url, accessUsage)
-        } else {
-            path
+    override fun discardPickedFile(path: String) {
+        if (path.isBlank()) return
+        val tmpRoot = File(NSTemporaryDirectory()).absolutePath.toPath(normalize = true).toString().trimEnd('/')
+        val target = File(path).absolutePath.toPath(normalize = true).toString()
+        if (target.startsWith("$tmpRoot/")) {
+            ignoreError { File(target).delete() }
         }
-        if (pickedPath == null) {
-            Toasters.get().toast("无法获得文件访问权限: $name")
-            null
-        } else {
-            PickedFile(pickedPath, name)
-        }
-    } ?: emptyList()
+    }
 
-    /**
-     * iOS 没有"先选路径后写入"的系统面板: 先把内容写进沙盒临时件, 再弹系统"文件"面板让用户挑
-     * 目标位置 (系统把临时件拷贝过去), 返回目标地址。
-     */
     override suspend fun saveText(suggestedName: String, text: String): SavedRef? =
         exportToUser(suggestedName) { it.writeText(text) }?.let(::SavedRef)
 
-    /** 同上, 内容按整份复制到临时件。 */
     override suspend fun saveFromFile(srcPath: String, suggestedName: String): SavedRef? =
         exportToUser(suggestedName) { tmp -> File(srcPath).copyTo(tmp, overwrite = true) }?.let(::SavedRef)
 
     override suspend fun saveImageBytes(suggestedName: String, bytes: ByteArray): Boolean? {
-        // 图片落沙盒导出目录: Info.plist 开启文件共享后用户可在"文件" app 中取用
         val dir = AppFilesDirs.get().filesDir + "/export"
         File(dir).mkdirs()
-        // 落盘整份归位: 覆盖写被打断会在用户可见的导出目录留下半张图
         return writeBytesAtomically("$dir/$suggestedName", bytes)
     }
 
-    /**
-     * 选目录 (对照各端 `FilePickerService.pickDirectory`)。
-     *
-     * 选定目录在应用容器之外, 只回路径的话临时授权不跨启动, 下次访问拿不回授权 —— 故把 URL 交
-     * 授权表存 security-scoped bookmark, [usage] 记下这次选择的用途 (本入口服务备份与字体两个
-     * 入口, 两者授权互不放行), 调用方读写前用 [IosSecurityScopedStorage.acquireLease] 取同用途租约。
-     *
-     * 用户取消返回 null; 建 bookmark 失败时报出来并返回 null (不交出拿不回授权的路径)。
-     */
     override suspend fun pickDirectory(usage: DirUsage): String? {
-        val url = pickDirectoryDocument() ?: return null
-        return IosSecurityScopedStorage.addDir(url, usage) ?: run {
-            AppLog.put("选定目录无法保存访问授权: ${url.path}")
-            Toasters.get().toast("无法保存目录的访问授权，请重新选择目录")
-            null
+        val sandboxRoot = File(AppFilesDirs.get().filesDir).apply { mkdirs() }.path
+        val (initialDir, title) = when (usage) {
+            DirUsage.Font ->
+                File(DataStorageProviders.get().fontsDir).apply { mkdirs() }.path to "选择字体目录"
+
+            DirUsage.BookTree -> {
+                val defaultDir = File(sandboxRoot, "books").apply { mkdirs() }.path
+                val saved = effectiveBookSaveDir()?.takeIf { isSandboxSubDir(sandboxRoot, it) }
+                (saved ?: defaultDir) to "选择书籍目录"
+            }
+
+            else -> sandboxRoot to "选择目录"
         }
+        return pickSandboxDirectory(initialDir = initialDir, title = title)
+    }
+
+    private fun isSandboxSubDir(sandboxRoot: String, path: String): Boolean {
+        if (path.isBlank() || !File(path).isDirectory) return false
+        val rootNorm = File(sandboxRoot).absolutePath.toPath(normalize = true).toString().trimEnd('/')
+        val targetNorm = File(path).absolutePath.toPath(normalize = true).toString().trimEnd('/')
+        return targetNorm == rootNorm || targetNorm.startsWith("$rootNorm/")
     }
 }
 
-// FileFilter 扩展名 → UTI (UIDocumentPicker 只认 UTI); 未知类型放行全部
 private fun FileFilter.toUtis(): List<String> {
-    if (extensions.isEmpty()) return listOf("public.item")
+    if (extensions.isEmpty()) return listOf("public.data")
     val wanted = extensions.distinct()
     val mapped = wanted.mapNotNull { ext ->
         when (ext.lowercase()) {
@@ -220,14 +193,13 @@ private fun FileFilter.toUtis(): List<String> {
             "json" -> "public.json"
             "zip" -> "public.zip-archive"
             "epub" -> "org.idpf.epub-container"
+            "pdf" -> "com.adobe.pdf"
             "png", "jpg", "jpeg", "gif", "webp" -> "public.image"
             "bmp" -> "public.bmp"
             else -> null
         }
     }.distinct()
-    // 未覆盖的扩展名不能丢: 面板按类型过滤, 漏掉的类型会整类置灰选不中 (cbz/rar/7z/字体等),
-    // 有漏项时并入总类, 由应用侧按扩展名复核并提示
-    return if (mapped.size < wanted.size) (mapped + "public.item").distinct() else mapped
+    return if (mapped.size < wanted.size) (mapped + "public.data").distinct() else mapped
 }
 
 // UIActivityViewController 系统分享面板 (对照 app 端 Intent.ACTION_SEND)
