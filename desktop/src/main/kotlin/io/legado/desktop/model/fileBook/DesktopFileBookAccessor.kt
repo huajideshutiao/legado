@@ -1,5 +1,6 @@
 package io.legado.desktop.model.fileBook
 
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.AppDbProviders
@@ -53,6 +54,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Paths
 import java.util.Locale
+import kotlin.coroutines.cancellation.CancellationException
 import org.jaudiotagger.audio.AudioFileIO
 
 /**
@@ -105,15 +107,20 @@ class DesktopFileBookAccessor(
      * 桌面视频书暂无封面来源。取不到图返回 false, 界面回落默认封面。
      */
     override fun extractMediaCover(fileRef: String, destPath: String): Boolean {
-        val media = resolveLocalBookFile(fileRef)
-        return runCatching {
+        return try {
+            val media = resolveLocalBookFile(fileRef)
             val artwork = AudioFileIO.read(media).tag?.firstArtwork
-                ?: return@runCatching false
-            val bytes = artwork.binaryData ?: return@runCatching false
-            BitmapProviders.get().decodeStreamAndCompressToJpeg(
-                bytes.inputStream(), File(destPath), 90,
+                ?: return false
+            val bytes = artwork.binaryData ?: return false
+            BitmapProviders.get().decodeBytesAndCompressToJpeg(
+                bytes, File(destPath), 90,
             )
-        }.getOrDefault(false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.put("提取媒体封面失败\n${e.message}", e)
+            false
+        }
     }
 
     override fun getHandler(book: Book): BaseFileBook {

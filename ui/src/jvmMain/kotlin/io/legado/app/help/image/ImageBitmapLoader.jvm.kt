@@ -33,6 +33,7 @@ import java.awt.image.SinglePixelPackedSampleModel
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -224,24 +225,42 @@ actual class ImageBitmapLoader actual constructor() {
 actual fun decodeBytesSampled(bytes: ByteArray, maxDim: Int): ImageBitmap? {
     if (bytes.isEmpty()) return null
     val target = if (maxDim > 0) maxDim else 2048
-    return runCatching {
+    return try {
         Data.makeFromBytes(bytes).use { data ->
             Codec.makeFromData(data).use { codec ->
                 val info = codec.imageInfo
-                if (info.width <= 0 || info.height <= 0) return@runCatching null
-                val decodeInfo = ImageInfo.makeN32(info.width, info.height, ColorAlphaType.PREMUL)
-                val bitmap = Bitmap()
-                if (!bitmap.allocPixels(decodeInfo)) return@runCatching null
-                codec.readPixels(bitmap, 0, -1)
-                bitmap.setImmutable()
-                if (max(info.width, info.height) <= target) {
-                    bitmap.asComposeImageBitmap()
+                if (info.width <= 0 || info.height <= 0) {
+                    null
                 } else {
-                    bitmap.use { src -> resampledToLongSide(src, target) }
+                    val decodeInfo = ImageInfo.makeN32(info.width, info.height, ColorAlphaType.PREMUL)
+                    val bitmap = Bitmap()
+                    if (!bitmap.allocPixels(decodeInfo)) {
+                        bitmap.close()
+                        null
+                    } else if (max(info.width, info.height) <= target) {
+                        try {
+                            codec.readPixels(bitmap, 0, -1)
+                            bitmap.setImmutable()
+                            bitmap.asComposeImageBitmap()
+                        } catch (e: Throwable) {
+                            bitmap.close()
+                            throw e
+                        }
+                    } else {
+                        bitmap.use { src ->
+                            codec.readPixels(src, 0, -1)
+                            src.setImmutable()
+                            resampledToLongSide(src, target)
+                        }
+                    }
                 }
             }
         }
-    }.getOrNull()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 }
 
 /** 长边重采样到 [target] (只缩不放, Mitchell 滤波); 结果位图所有权交给返回的 [ImageBitmap]。 */
@@ -250,32 +269,44 @@ private fun resampledToLongSide(src: Bitmap, target: Int): ImageBitmap? {
     val width = (src.width * scale).roundToInt().coerceAtLeast(1)
     val height = (src.height * scale).roundToInt().coerceAtLeast(1)
     val dst = Bitmap()
-    if (!dst.allocPixels(ImageInfo.makeN32(width, height, ColorAlphaType.PREMUL))) return null
-    // src 已不可变, makeFromBitmap 直接共享像素不再拷贝
-    Image.makeFromBitmap(src).use { image ->
-        Canvas(dst).use { canvas ->
-            canvas.drawImageRect(
-                image,
-                Rect.makeWH(src.width.toFloat(), src.height.toFloat()),
-                Rect.makeWH(width.toFloat(), height.toFloat()),
-                SamplingMode.MITCHELL,
-                null,
-                true,
-            )
-        }
+    if (!dst.allocPixels(ImageInfo.makeN32(width, height, ColorAlphaType.PREMUL))) {
+        dst.close()
+        return null
     }
-    dst.setImmutable()
-    return dst.asComposeImageBitmap()
+    return try {
+        // src 已不可变, makeFromBitmap 直接共享像素不再拷贝
+        Image.makeFromBitmap(src).use { image ->
+            Canvas(dst).use { canvas ->
+                canvas.drawImageRect(
+                    image,
+                    Rect.makeWH(src.width.toFloat(), src.height.toFloat()),
+                    Rect.makeWH(width.toFloat(), height.toFloat()),
+                    SamplingMode.MITCHELL,
+                    null,
+                    true,
+                )
+            }
+        }
+        dst.setImmutable()
+        dst.asComposeImageBitmap()
+    } catch (e: Throwable) {
+        dst.close()
+        throw e
+    }
 }
 
 /**
  * SVG 兜底解码 (jsvg, 复用 jvmMain 已有 SvgRasterizer 栅格化后由 Skia 直接生成 ImageBitmap)。
  */
 actual fun decodeSvgFallback(bytes: ByteArray, maxDim: Int): ImageBitmap? {
-    val png = SvgRasterizer.toPng(bytes, if (maxDim > 0) maxDim else 2048) ?: return null
-    return runCatching {
-        Image.makeFromEncoded(png).use { it.toComposeImageBitmap() }
-    }.getOrNull()
+    val image = SvgRasterizer.render(bytes, if (maxDim > 0) maxDim else 2048) ?: return null
+    return try {
+        image.toSkiaImage().use { it.toComposeImageBitmap() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 }
 
 /**

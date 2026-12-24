@@ -12,6 +12,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * [EpubParser] 全链回归 (commonMain 解析器, JVM 上运行)。
@@ -66,6 +68,7 @@ class EpubParserTest {
         for (image in listOf(
             """<img src="../Images/cover.jpg"/>""",
             """<svg><image xlink:href="../Images/cover.jpg"/></svg>""",
+            """<svg><image href="../Images/cover.jpg"/></svg>""",
         )) {
             val book = parse(
                 manifest = """
@@ -195,6 +198,170 @@ class EpubParserTest {
     fun recognizesSpaceSeparatedNavProperties() {
         val book = parse(tocProperties = "scripted nav", spine = """<spine><itemref idref="chapter"/></spine>""")
         assertEquals("第一章", book.toc.single().title)
+    }
+
+    @Test
+    fun hiddenStyleElementsAreRemoved() {
+        val book = parse(
+            files = mapOf(
+                "OEBPS/chapter.xhtml" to """
+                    <html><body>
+                      <p>可见正文</p>
+                      <p style="display:none">隐藏一</p>
+                      <div style=" DISPLAY : NONE !important "><p>隐藏二</p></div>
+                      <span style="color:red; Visibility : Hidden">隐藏三</span>
+                      <p style="display:block">可见结尾</p>
+                    </body></html>
+                """.trimIndent()
+            )
+        )
+        val content = read(book, book.toc.single())
+        assertContains(content, "可见正文")
+        assertContains(content, "可见结尾")
+        assertFalse(content.contains("隐藏一"))
+        assertFalse(content.contains("隐藏二"))
+        assertFalse(content.contains("隐藏三"))
+    }
+
+    @Test
+    fun imageAttributesPreservedWithoutLeakingCssStyle() {
+        val book = parse(
+            files = mapOf(
+                "OEBPS/chapter.xhtml" to """
+                    <html><body>
+                      <p>正文</p>
+                      <img src="Images/pic.jpg" class="cls" id="pic" loading="lazy" style="width: 120px; color:red; height:80px !important" alt="插图" onclick="go()"/>
+                      <img src="Images/mode.jpg" style=" full " width="50" alt="模式"/>
+                    </body></html>
+                """.trimIndent(),
+                "OEBPS/Images/pic.jpg" to "jpg",
+                "OEBPS/Images/mode.jpg" to "jpg",
+            )
+        )
+        val content = read(book, book.toc.single())
+        assertContains(
+            content,
+            "<img src=\"OEBPS/Images/pic.jpg\" style=\"width:120px;height:80px\" alt=\"插图\">"
+        )
+        assertContains(
+            content,
+            "<img src=\"OEBPS/Images/mode.jpg\" style=\"FULL\" width=\"50\" alt=\"模式\">"
+        )
+        assertFalse(content.contains("class="))
+        assertFalse(content.contains("loading="))
+        assertFalse(content.contains("color"))
+    }
+
+    @Test
+    fun navLandmarksCoverResolvesWrapperImage() {
+        for ((href, image) in listOf(
+            "Text/cover.xhtml#cover" to "OEBPS/Images/front.jpg",
+            "Text/cover.xhtml#missing" to null,
+        )) {
+            val book = parse(
+                manifest = """
+                    <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="cover" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>
+                """.trimIndent(),
+                nav = """
+                    <nav epub:type="toc"><ol><li><a href="chapter.xhtml">第一章</a></li></ol></nav>
+                    <nav epub:type="landmarks"><ol><li><a epub:type="cover" href="$href">封面</a></li></ol></nav>
+                """.trimIndent(),
+                files = mapOf(
+                    "OEBPS/Text/cover.xhtml" to """<html><body><div id="cover"><img src="../Images/front.jpg"/></div></body></html>""",
+                    "OEBPS/Images/front.jpg" to "jpg",
+                )
+            )
+            assertEquals(image, book.coverImage?.href)
+        }
+    }
+
+    @Test
+    fun ordinaryFirstSpinePageWithIllustrationIsNotCover() {
+        val book = parse(
+            files = mapOf(
+                "OEBPS/chapter.xhtml" to """
+                    <html><head><title>第一章</title></head><body>
+                    <p>这是一段足够长的普通正文内容，用来避免被当作单图封面包装页来识别处理。</p>
+                    <img src="Images/pic.jpg"/>
+                    </body></html>
+                """.trimIndent(),
+                "OEBPS/Images/pic.jpg" to "jpg",
+            )
+        )
+        assertNull(book.coverImage)
+    }
+
+    @Test
+    fun namedCoverImageWithoutDeclarationIsNotUsed() {
+        val book = parse(
+            files = mapOf("OEBPS/Images/Cover.jpg" to "jpg")
+        )
+        assertNull(book.coverImage)
+    }
+
+    @Test
+    fun coverManifestFallbackChainKeepsPrimaryThenAlternatives() {
+        val book = parse(
+            manifest = """
+                <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+                <item id="cover" href="Images/cover.avif" media-type="image/avif" properties="cover-image" fallback="coverFallback"/>
+                <item id="coverFallback" href="Images/cover.jpg" media-type="image/jpeg" fallback="coverLast"/>
+                <item id="coverLast" href="Images/cover.png" media-type="image/png" fallback="cover"/>
+            """.trimIndent(),
+            files = mapOf(
+                "OEBPS/Images/cover.avif" to "avif",
+                "OEBPS/Images/cover.jpg" to "jpg",
+                "OEBPS/Images/cover.png" to "png",
+            ),
+        )
+        assertEquals("cover", book.coverImage?.id)
+        assertEquals(
+            listOf("OEBPS/Images/cover.avif", "OEBPS/Images/cover.jpg", "OEBPS/Images/cover.png"),
+            book.coverImageCandidates.map { it.href }.toList(),
+        )
+    }
+
+    @Test
+    fun unresolvableDeclaredCoverFallsBackToNavLandmark() {
+        val book = parse(
+            manifest = """
+                <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+                <item id="coverPage" href="Text/cover.xhtml" media-type="application/xhtml+xml" properties="cover-image"/>
+                <item id="front" href="Images/front.jpg" media-type="image/jpeg"/>
+            """.trimIndent(),
+            nav = """
+                <nav epub:type="toc"><ol><li><a href="chapter.xhtml">第一章</a></li></ol></nav>
+                <nav epub:type="landmarks"><ol><li><a epub:type="cover" href="Images/front.jpg">封面</a></li></ol></nav>
+            """.trimIndent(),
+            files = mapOf(
+                "OEBPS/Text/cover.xhtml" to "<html><body>没有图片的封面页</body></html>",
+                "OEBPS/Images/front.jpg" to "jpg",
+            ),
+        )
+        assertEquals("OEBPS/Images/front.jpg", book.coverImage?.href)
+    }
+
+    @Test
+    fun vectorSvgCoverPageBecomesDecodableCoverResource() {
+        val book = parse(
+            manifest = """
+                <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+                <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml" properties="cover-image"/>
+            """.trimIndent(),
+            files = mapOf(
+                "OEBPS/cover.xhtml" to """
+                    <html><body>
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300"><rect width="200" height="300" fill="red"/></svg>
+                    </body></html>
+                """.trimIndent()
+            )
+        )
+        val cover = assertNotNull(book.coverImage)
+        assertEquals("image/svg+xml", cover.mediaType)
+        assertFalse(cover.href.startsWith("data:"))
+        assertTrue(cover.data.isNotEmpty())
+        assertContains(cover.data.decodeToString(), "<svg")
     }
 
     @Test

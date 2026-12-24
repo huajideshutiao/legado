@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.ByteArrayInputStream
 import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.max
 
 /**
@@ -75,9 +76,8 @@ actual class ImageBitmapLoader actual constructor() {
                 } else null
                 val cached = key?.let { DecodedBitmapCache.get(it) }
                 if (cached != null) return@withContext cached
-                val bitmap =
-                    runCatching { decodeBytes(bytes, maxOf(widthPx, heightPx)) }.getOrNull()
-                        ?: decodeSvgFallback(bytes, maxOf(widthPx, heightPx))
+                val bitmap = decodeBytes(bytes, maxOf(widthPx, heightPx))
+                    ?: decodeSvgFallback(bytes, maxOf(widthPx, heightPx))
                 if (bitmap != null && key != null) DecodedBitmapCache.put(key, bitmap)
                 return@withContext bitmap
             }
@@ -88,7 +88,7 @@ actual class ImageBitmapLoader actual constructor() {
             } else null
             val cached = key?.let { DecodedBitmapCache.get(it) }
             if (cached != null) return@withContext cached
-            val bitmap = runCatching { decodeBytes(bytes, maxOf(widthPx, heightPx)) }.getOrNull()
+            val bitmap = decodeBytes(bytes, maxOf(widthPx, heightPx))
                 ?: decodeSvgFallback(bytes, maxOf(widthPx, heightPx))
             if (bitmap != null && key != null) DecodedBitmapCache.put(key, bitmap)
             bitmap
@@ -136,16 +136,23 @@ actual class ImageBitmapLoader actual constructor() {
      * BitmapFactory 解码, 先读边界再按目标尺寸降采样 (inSampleSize 取 2 的幂,
      * 解码后长边 ≥ target/2); 未显式指定目标尺寸时按长边 ≤2048 防大图解码 OOM (原语义)。
      */
-    internal fun decodeBytes(bytes: ByteArray, maxDim: Int): ImageBitmap? {
+    internal fun decodeBytes(bytes: ByteArray, maxDim: Int): ImageBitmap? = try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val srcMax = max(bounds.outWidth, bounds.outHeight)
-        if (srcMax <= 0) return null
-        val target = if (maxDim > 0) maxDim else 2048
-        var inSampleSize = 1
-        while (srcMax / 2 / inSampleSize >= target) inSampleSize *= 2
-        val opts = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+        if (srcMax <= 0) {
+            null
+        } else {
+            val target = if (maxDim > 0) maxDim else 2048
+            var inSampleSize = 1
+            while (srcMax / 2 / inSampleSize >= target) inSampleSize *= 2
+            val opts = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     /**
@@ -231,23 +238,29 @@ actual fun decodeBytesSampled(bytes: ByteArray, maxDim: Int): ImageBitmap? =
  * 缺失回落 viewBox; 无 viewBox 时补一个与固有尺寸一致的 viewBox 再以 100% 画布渲染。
  * 长边受 [maxDim] 约束只缩不放 (对齐 createBitmap 的 ratio 语义), maxDim<=0 按 2048 防大 viewBox 撑爆内存。
  */
-actual fun decodeSvgFallback(bytes: ByteArray, maxDim: Int): ImageBitmap? = runCatching {
-    val svg = SVG.getFromInputStream(ByteArrayInputStream(bytes))
-    val srcW = svg.documentWidth.toInt().takeIf { it > 0 }
-        ?: svg.documentViewBox?.let { (it.right - it.left).toInt() } ?: return null
-    val srcH = svg.documentHeight.toInt().takeIf { it > 0 }
-        ?: svg.documentViewBox?.let { (it.bottom - it.top).toInt() } ?: return null
-    if (srcW <= 0 || srcH <= 0) return null
-    val target = if (maxDim > 0) maxDim else 2048
-    val ratio = minOf(1f, target.toFloat() / maxOf(srcW, srcH))
-    val w = (srcW * ratio).toInt().coerceAtLeast(1)
-    val h = (srcH * ratio).toInt().coerceAtLeast(1)
-    if (svg.documentViewBox == null) {
-        svg.setDocumentViewBox(0f, 0f, svg.documentWidth, svg.documentHeight)
+actual fun decodeSvgFallback(bytes: ByteArray, maxDim: Int): ImageBitmap? {
+    return try {
+        val svg = SVG.getFromInputStream(ByteArrayInputStream(bytes))
+        val srcW = svg.documentWidth.toInt().takeIf { it > 0 }
+            ?: svg.documentViewBox?.let { (it.right - it.left).toInt() } ?: return null
+        val srcH = svg.documentHeight.toInt().takeIf { it > 0 }
+            ?: svg.documentViewBox?.let { (it.bottom - it.top).toInt() } ?: return null
+        if (srcW <= 0 || srcH <= 0) return null
+        val target = if (maxDim > 0) maxDim else 2048
+        val ratio = minOf(1f, target.toFloat() / maxOf(srcW, srcH))
+        val w = (srcW * ratio).toInt().coerceAtLeast(1)
+        val h = (srcH * ratio).toInt().coerceAtLeast(1)
+        if (svg.documentViewBox == null) {
+            svg.setDocumentViewBox(0f, 0f, svg.documentWidth, svg.documentHeight)
+        }
+        svg.setDocumentWidth("100%")
+        svg.setDocumentHeight("100%")
+        val bitmap = createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        svg.renderToCanvas(Canvas(bitmap))
+        bitmap.asImageBitmap()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
-    svg.setDocumentWidth("100%")
-    svg.setDocumentHeight("100%")
-    val bitmap = createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    svg.renderToCanvas(Canvas(bitmap))
-    bitmap.asImageBitmap()
-}.getOrNull()
+}

@@ -19,8 +19,8 @@ import io.legado.app.help.file.registerOhosAppFilesDir
 import io.legado.app.help.log.registerNativeAppLogHost
 import io.legado.app.help.regex.registerNativeRegexErrorHandler
 import io.legado.app.help.file.registerNativeFileDownloader
-import io.legado.app.help.image.NativeBitmapProvider
 import io.legado.app.help.image.OhosImageOps
+import io.legado.app.help.image.SharedBitmapProvider
 import io.legado.app.help.image.registerOhosBookImageLoader
 import io.legado.app.help.http.registerDefaultOhosCookieStoreProvider
 import io.legado.app.help.http.registerOhosNativeChallengeSolver
@@ -106,8 +106,8 @@ private var providersRegistered = false
  * 6. [registerNativeJsEngines] (JS 引擎 + OhosImageOps 真实像素操作) 在任何 JS eval / JsBindings 构造之前
  *    (JsBindings 构造时访问 JsBindingInjector.image, 未注册会 checkNotNull 失败;
  *     JsEngines.get() 未注册 provider 会抛 IllegalStateException)
- * 6.5 [BitmapProviders.register]([NativeBitmapProvider]) 在任何 CbzFile/EpubFile 封面提取调用之前
- *    (委托 OhosImageOps; 未注册时 BitmapProviders.get() 抛 IllegalStateException)
+ * 6.5 [BitmapProviders.register]([SharedBitmapProvider]) 在任何 CbzFile/EpubFile 封面提取调用之前
+ *    (四端共用实现; 未注册时 BitmapProviders.get() 抛 IllegalStateException)
  * 7. [registerOhosSystemTtsEngine] 在 JsEngines 之后
  *    (与 desktop Main.kt 中 TtsEngineProvider.register 位置一致)
  * 8. 其余 provider ([registerNativeFileDownloader] / [registerOhosNotificationProgress] /
@@ -270,9 +270,9 @@ fun registerOhosProviders() {
     // 隐藏 Web 组件队列互斥串行; 桥未就绪时 isAvailable false, 挑战响应交回调用方)
     registerOhosNativeChallengeSolver()
 
-    // 6.5 BitmapProvider (CbzFile/EpubFile 封面提取用, 委托 OhosImageOps 的 PixelMap 解码/编码)
+    // 6.5 BitmapProvider (CbzFile/EpubFile 封面提取用, 四端共用 SharedBitmapProvider)
     // 必须在任何封面提取调用之前 (BitmapProviders 未注册时 get() 抛 IllegalStateException)
-    BitmapProviders.register(NativeBitmapProvider(OhosImageOps))
+    BitmapProviders.register(SharedBitmapProvider)
 
     // 6.5b 封面图片加载器 (OhosBookImageLoader: 复用 ImageBitmapLoader 图像管线;
     // 须在 AppDbProviders/OkHttpClientProviders 注册之后, 任何封面加载之前;

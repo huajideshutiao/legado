@@ -1,7 +1,6 @@
 package io.legado.app.help.image
 
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.isLocal
@@ -14,11 +13,6 @@ import io.legado.app.utils.ImageUtils
 import io.legado.app.utils.File
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
-import org.jetbrains.skia.Color
-import org.jetbrains.skia.Data
-import org.jetbrains.skia.Surface
-import org.jetbrains.skia.svg.SVGDOM
-import org.jetbrains.skia.svg.SVGLengthContext
 
 /** 失败 url 跳过表已收敛至共用的 [isImageLoadFailed] / [markImageLoadFailed]
  * (带 TTL + 容量上界, 修原版 failUrl 永久拉黑 + 无界增长问题; 与 android/ios/jvm 三端同一张表,
@@ -164,8 +158,8 @@ actual class ImageBitmapLoader actual constructor() {
  * 带目标长边上限解码 (鸿蒙版, 与 iOS 端 [decodeBytesSampled] 同实现)。
  *
  * CPF 融合渲染的解码门面无解码前采样参数, 故同 iOS: 全量解码后按 Canvas 缩放
- * (省常驻内存与绘制带宽, 解码峰值内存不变)。缩放失败 (CPF 桥未接 raster Canvas)
- * 由 [downscaled] 内部 runCatching 退回全尺寸位图, 即改动前的行为。
+ * (省常驻内存与绘制带宽, 解码峰值内存不变)。普通缩放异常 (如 CPF 桥未接 raster Canvas)
+ * 由 [downscaled] 退回全尺寸位图; 内存耗尽错误继续传播。
  */
 actual fun decodeBytesSampled(bytes: ByteArray, maxDim: Int): ImageBitmap? {
     val bitmap = ohosDecodeImageBytes(bytes) ?: return null
@@ -273,34 +267,13 @@ internal suspend fun ohosDownloadImageBytes(
 }
 
 /** 通过 CPF OHOS 图形兼容门面将编码字节解码为融合渲染可绘制的 [ImageBitmap]。 */
-internal fun ohosDecodeImageBytes(bytes: ByteArray): ImageBitmap? {
-    if (bytes.isEmpty()) return null
-    return runCatching {
-        org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
-    }.getOrNull()
-}
+internal fun ohosDecodeImageBytes(bytes: ByteArray): ImageBitmap? = decodeSkiaImageBitmap(bytes)
 
 /**
- * SVG 兜底解码 (skiko SVGDOM, 与 iOS 同实现)。
+ * SVG 兜底解码 (skiko SVGDOM, 与 iOS 共用 [decodeSkiaSvgBitmap])。
  *
  * CPF fork 的 skiko klib 含 org.jetbrains.skia.svg 包 (与 Image 同门面, 见 [ohosDecodeImageBytes]),
- * 故按兼容门面 API 实现; 渲染失败 (如 fork 未桥接 SVG native 符号) 由 runCatching 兜住返回 null,
- * 调用方走失败占位, 不影响栅格图路径。
+ * 按兼容门面 API 实现; 普通渲染异常返回 null, 调用方走失败占位, 不影响栅格图路径。
  */
-actual fun decodeSvgFallback(bytes: ByteArray, maxDim: Int): ImageBitmap? = runCatching {
-    val dom = SVGDOM(Data.makeFromBytes(bytes))
-    val root = dom.root ?: return null
-    val intrinsic = root.getIntrinsicSize(SVGLengthContext(2048f, 2048f, 90f))
-    val srcW = intrinsic.x
-    val srcH = intrinsic.y
-    if (srcW <= 0f || srcH <= 0f) return null
-    val target = if (maxDim > 0) maxDim else 2048
-    val ratio = minOf(1f, target.toFloat() / maxOf(srcW, srcH))
-    val w = (srcW * ratio).toInt().coerceAtLeast(1)
-    val h = (srcH * ratio).toInt().coerceAtLeast(1)
-    dom.setContainerSize(w.toFloat(), h.toFloat())
-    val surface = Surface.makeRasterN32Premul(w, h)
-    surface.canvas.clear(Color.TRANSPARENT)
-    dom.render(surface.canvas)
-    surface.makeImageSnapshot().toComposeImageBitmap()
-}.getOrNull()
+actual fun decodeSvgFallback(bytes: ByteArray, maxDim: Int): ImageBitmap? =
+    decodeSkiaSvgBitmap(bytes, maxDim)

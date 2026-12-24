@@ -18,6 +18,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
+import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isMediaDirBook
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.image.AnimatedFrames
 import io.legado.app.help.image.DecodedBitmapCache
@@ -37,6 +39,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 
 private sealed interface MangaSkiaImageState {
     data object Loading : MangaSkiaImageState
@@ -90,14 +93,19 @@ private suspend fun loadLocalMangaPage(
     val key = mangaCacheKey(book, url, source)
     DecodedBitmapCache.get(key)?.let { return DecodedImageResult.Static(it) }
     val bytes = withContext(IoDispatcher) {
-        runCatching {
-            if (url.isExplicitLocalResource()) {
+        try {
+            // 本地/WebDAV 漫画目录页经目录访问入口取流, 不按 :// 分流到普通加载器
+            if (!(book.isLocal && book.isMediaDirBook) && url.isExplicitLocalResource()) {
                 ImageBitmapLoader().loadBytes(url, book, source)
             } else {
-                // 包内条目名: 直接从书文件取图 (远程包按区间读并自报进度)
+                // 包内条目/目录页: 直接从书文件取图 (远程包按区间读并自报进度)
                 FileBook.getImage(book, url)?.readAllAndClose()
             }
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
     if (bytes == null || bytes.isEmpty()) return null
     val decoded = withContext(Dispatchers.Default) { decodeImageAuto(bytes) } ?: return null

@@ -15,6 +15,7 @@ import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.EncodingDetect
 import io.legado.app.utils.File
 import io.legado.app.utils.GSON
+import io.legado.app.utils.HtmlFormatter
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.ignoreError
 import io.legado.app.utils.readAllAndClose
@@ -33,8 +34,8 @@ import kotlin.concurrent.Volatile
  * 而不是在 native 另写一份重复实现。
  *
  * # 平台差异的收敛方式 (全部走既有 provider/门面, 无 expect/actual 分叉)
- * - `android.graphics.Bitmap` / `BitmapFactory` → [BitmapProviders] (app: BitmapFactory;
- *   桌面: Skia; native: UIImage / PixelMap)
+ * - `android.graphics.Bitmap` / `BitmapFactory` → [BitmapProviders] (四端统一
+ *   `SharedBitmapProvider`: 栅格采样解码 / SVG 兜底渲染后转码 JPEG)
  * - `android.os.ParcelFileDescriptor` → [ZipFileWrapperFactory.CreateResult.closeable]
  *   (`AutoCloseable`, 兼容 PFD 与 native 资源)
  * - `BookHelp.cachePath` / `FileBook.getCoverPath` → [BookHelpProviders]
@@ -238,8 +239,8 @@ class CbzFile(var book: Book) {
      * 提取封面: 约定名 (cover/poster/folder) 的图优先, 没有才取首张图片; 解码压缩为 JPEG 写入 [book.coverUrl]。
      *
      * 原实现用 `android.graphics.BitmapFactory.decodeStream` + `Bitmap.compress`,
-     * 下沉后改用 [BitmapProviders] 接口 (app: BitmapFactory; 桌面: Skia; native: 平台解码),
-     * 行为一致, 仅多一层 provider 间接。
+     * 下沉后改用 [BitmapProviders] 接口 (四端统一 SharedBitmapProvider: 栅格采样解码 /
+     * SVG 兜底渲染后转码 JPEG)。
      */
     private fun extractCover(zf: ZipFileWrapper) {
         val coverUrl = book.coverUrl ?: return
@@ -247,16 +248,15 @@ class CbzFile(var book: Book) {
         val coverPath = resolveStoredLocalPath(coverUrl)
         if (FileUtilsCommon.exist(coverPath)) return
         coverEntry()?.let { entry ->
-            runCatching {
-                val input = zf.getInputStream(entry) ?: return@runCatching
-                try {
-                    BitmapProviders.get().decodeStreamAndCompressToJpeg(input, File(coverPath), 90)
-                } finally {
-                    ignoreError { input.close() }
-                }
-            }.onFailure {
-                if (it is CancellationException) throw it
-                AppLog.put("提取Cbz封面失败\n${it.message}", it)
+            try {
+                val bitmapProvider = BitmapProviders.get()
+                val input = zf.getInputStream(entry) ?: return@let
+                val written = bitmapProvider.decodeStreamAndCompressToJpeg(input, File(coverPath), 90)
+                if (!written) AppLog.put("提取Cbz封面失败\n封面图片无法转换为 JPEG")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("提取Cbz封面失败\n${e.message}", e)
             }
         }
     }
@@ -363,7 +363,7 @@ class CbzFile(var book: Book) {
             .takeIf { it.isNotBlank() } ?: conventionalCoverEntry()?.name
         return getChapters()[chapter.url]
             ?.filter { it.name != coverName }
-            ?.joinToString("") { "<img src=\"${it.name}\"/>" }
+            ?.joinToString("") { "<img src=\"${HtmlFormatter.escapeAttr(it.name)}\"/>" }
             ?.takeIf { it.isNotEmpty() }
     }
 }

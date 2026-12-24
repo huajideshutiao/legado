@@ -1,7 +1,6 @@
 package io.legado.app.help.image
 
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.isLocal
@@ -17,11 +16,6 @@ import io.ktor.client.statement.bodyAsBytes
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
-import org.jetbrains.skia.Color
-import org.jetbrains.skia.Data
-import org.jetbrains.skia.Surface
-import org.jetbrains.skia.svg.SVGDOM
-import org.jetbrains.skia.svg.SVGLengthContext
 
 /** 失败 url 跳过表已收敛至共用的 [isImageLoadFailed] / [markImageLoadFailed]
  * (带 TTL + 容量上界, 修原版 failUrl 永久拉黑 + 无界增长问题)。
@@ -207,9 +201,7 @@ actual class ImageBitmapLoader actual constructor() {
  * 解码峰值内存不变; iOS 无解码前采样 API, 见 [downscaled])。
  */
 actual fun decodeBytesSampled(bytes: ByteArray, maxDim: Int): ImageBitmap? {
-    val bitmap = runCatching {
-        org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
-    }.getOrNull() ?: return null
+    val bitmap = decodeSkiaImageBitmap(bytes) ?: return null
     return if (maxDim > 0) bitmap.downscaled(maxDim) else bitmap
 }
 
@@ -220,20 +212,5 @@ actual fun decodeBytesSampled(bytes: ByteArray, maxDim: Int): ImageBitmap? {
  * (width/height → viewBox 兜底, 百分比按容器 2048 hint 解析), 按长边 [maxDim] 等比缩放
  * (只缩不放, maxDim<=0 按 2048) 后 setContainerSize 并 Surface 离屏渲染成 Compose 位图。
  */
-actual fun decodeSvgFallback(bytes: ByteArray, maxDim: Int): ImageBitmap? = runCatching {
-    val dom = SVGDOM(Data.makeFromBytes(bytes))
-    val root = dom.root ?: return null
-    val intrinsic = root.getIntrinsicSize(SVGLengthContext(2048f, 2048f, 90f))
-    val srcW = intrinsic.x
-    val srcH = intrinsic.y
-    if (srcW <= 0f || srcH <= 0f) return null
-    val target = if (maxDim > 0) maxDim else 2048
-    val ratio = minOf(1f, target.toFloat() / maxOf(srcW, srcH))
-    val w = (srcW * ratio).toInt().coerceAtLeast(1)
-    val h = (srcH * ratio).toInt().coerceAtLeast(1)
-    dom.setContainerSize(w.toFloat(), h.toFloat())
-    val surface = Surface.makeRasterN32Premul(w, h)
-    surface.canvas.clear(Color.TRANSPARENT)
-    dom.render(surface.canvas)
-    surface.makeImageSnapshot().toComposeImageBitmap()
-}.getOrNull()
+actual fun decodeSvgFallback(bytes: ByteArray, maxDim: Int): ImageBitmap? =
+    decodeSkiaSvgBitmap(bytes, maxDim)

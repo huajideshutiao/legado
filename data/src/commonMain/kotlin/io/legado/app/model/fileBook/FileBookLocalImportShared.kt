@@ -16,9 +16,9 @@ import io.legado.app.help.book.isVideo
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
 import io.legado.app.utils.systemCurrentTimeMillis
-import io.legado.app.utils.ignoreError
 import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.File
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * 本地目录书的内容类型 (选择目录后由用户选定)。
@@ -105,14 +105,17 @@ object FileBookLocalImportShared {
     private fun writeFirstPageCover(book: Book, accessor: FileBookAccessor) {
         val first = firstPageRef(accessor, book.bookUrl) ?: return
         val coverPath = accessor.getCoverPath(book.bookUrl)
-        val written = runCatching {
-            val input = accessor.openLocalFileRef(first) ?: return@runCatching false
-            try {
-                BitmapProviders.get().decodeStreamAndCompressToJpeg(input, File(coverPath), 90)
-            } finally {
-                ignoreError { input.close() }
-            }
-        }.getOrDefault(false)
+        val written = try {
+            val outFile = File(resolveStoredLocalPath(coverPath))
+            val bitmapProvider = BitmapProviders.get()
+            val input = accessor.openLocalFileRef(first) ?: return
+            bitmapProvider.decodeStreamAndCompressToJpeg(input, outFile, 90)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.put("写入目录书封面失败\n${e.message}", e)
+            false
+        }
         if (written) book.coverUrl = coverPath
     }
 

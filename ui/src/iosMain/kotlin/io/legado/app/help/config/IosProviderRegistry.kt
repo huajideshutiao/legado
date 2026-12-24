@@ -20,7 +20,7 @@ import io.legado.app.help.file.registerNativeFileDownloader
 import io.legado.app.help.http.registerIosBackstageWebView
 import io.legado.app.help.http.registerIosChallengeSolver
 import io.legado.app.help.image.IosImageOps
-import io.legado.app.help.image.NativeBitmapProvider
+import io.legado.app.help.image.SharedBitmapProvider
 import io.legado.app.help.image.registerIosBookImageLoader
 import io.legado.app.help.image.registerReaderImageResolver
 import io.legado.app.help.log.registerNativeAppLogHost
@@ -253,9 +253,9 @@ fun registerIosProviders() {
     // 须在任何书源请求之前)
     registerIosChallengeSolver()
 
-    // 7.5 BitmapProvider (CbzFile/EpubFile 封面提取用, 委托 IosImageOps 的 UIImage 解码/编码)
+    // 7.5 BitmapProvider (CbzFile/EpubFile 封面提取用, 四端共用 SharedBitmapProvider)
     // 必须在任何封面提取调用之前 (BitmapProviders 未注册时 get() 抛 IllegalStateException)
-    BitmapProviders.register(NativeBitmapProvider(IosImageOps))
+    BitmapProviders.register(SharedBitmapProvider)
 
     // 7.6 本地书 accessor + 容器工厂 (FileBookProviders: epub 走 commonMain EpubFile,
     // cbz 走 commonMain CbzFile + NativeZipFileWrapperFactory, pdf 走 commonMain PdfFileShared,

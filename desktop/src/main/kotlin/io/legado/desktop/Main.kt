@@ -43,6 +43,7 @@ import io.legado.app.help.extension.MangaExtensionHostProviders
 import io.legado.app.help.extension.MangaExtensionManager
 import io.legado.app.help.file.desktopAppRootDir
 import io.legado.app.help.file.desktopResolveStoredRef
+import io.legado.app.help.image.SharedBitmapProvider
 import io.legado.app.help.image.decodeBytesSampled
 import io.legado.app.help.image.registerJvmBookImageLoader
 import io.legado.app.help.image.registerReaderImageResolver
@@ -118,7 +119,6 @@ import io.legado.desktop.help.DesktopCrashHandler
 import io.legado.desktop.help.DesktopKeepAwake
 import io.legado.desktop.help.DesktopUrlProtocol
 import io.legado.desktop.help.SingleInstanceGuard
-import io.legado.desktop.help.book.DesktopBitmapProvider
 import io.legado.desktop.help.http.DesktopWebViewChallengeEngine
 import io.legado.desktop.help.http.registerDesktopBackstageWebView
 import io.legado.desktop.http.DesktopChallengeEngines
@@ -1162,8 +1162,8 @@ internal suspend fun registerDesktopSecondaryProviders(openUrlProvider: OpenUrlP
         // 原 3. BackstageWebView (内嵌浏览器引擎: Windows 走系统自带 WebView2 Runtime;
         //    引擎缺失时 create 仍抛 UnsupportedOperationException 由调用方 runCatching 回退 HTTP)
         registerDesktopBackstageWebView()
-        // 原 5. CbzFile 位图 provider (skia; ZipFileWrapperFactory 已在核心子集注册)
-        BitmapProviders.register(DesktopBitmapProvider)
+        // 原 5. CbzFile 位图 provider (SharedBitmapProvider; ZipFileWrapperFactory 已在核心子集注册)
+        BitmapProviders.register(SharedBitmapProvider)
         // EPUB/ZIP 使用共享读取实现，PDF 渲染后端由桌面端注入。
         PdfRenderProviders.register(DesktopPdfRenderPort)
         registerDesktopFileBookAccessor(PdfFileShared)

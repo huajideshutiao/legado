@@ -36,13 +36,13 @@ import io.legado.app.help.http.CookieStore
 import io.legado.app.help.http.KmpHttpClient
 import io.legado.app.help.http.OkHttpClientProvider
 import io.legado.app.help.http.OkHttpClientProviders
+import io.legado.app.help.image.SharedBitmapProvider
 import io.legado.app.help.source.registerAndroidVerificationUiProvider
 import io.legado.app.help.storage.AndroidDataStorage
 import io.legado.app.help.storage.DataStorageProviders
 import io.legado.app.model.ActiveReadBookStateProvider
 import io.legado.app.model.Debug
 import io.legado.app.model.anime.VideoSourceDelegateImpl
-import io.legado.app.model.fileBook.BitmapProviderImpl
 import io.legado.app.model.fileBook.BitmapProviders
 import io.legado.app.model.fileBook.ZipFileWrapperFactoryImpl
 import io.legado.app.model.fileBook.ZipFileWrapperFactoryProviders
@@ -535,8 +535,8 @@ fun registerAndroidWebBookProviders() {
     RuleRegexes.register(null)
     registerRuleRegexForJsonPath()
     OkHttpClientProviders.register(impl)
-    // CbzFile 下沉新增: 注册 BitmapProvider (封面提取 BitmapFactory) + ZipFileWrapperFactory (zip 工厂)
-    BitmapProviders.register(BitmapProviderImpl)
+    // CbzFile 下沉新增: 注册 BitmapProvider (SharedBitmapProvider) + ZipFileWrapperFactory (zip 工厂)
+    BitmapProviders.register(SharedBitmapProvider)
     ZipFileWrapperFactoryProviders.register(ZipFileWrapperFactoryImpl)
     // ImportThemeViewModelShared 下沉新增: 注册 ThemeConfigProvider (桥接 ThemeConfig.configList 读 + addConfig 写)
     ThemeConfigProviders.register(impl)

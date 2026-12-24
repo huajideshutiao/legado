@@ -31,18 +31,18 @@ import kotlinx.atomicfu.locks.synchronized
  * 走 [RemoteZipWrapper] 按 Range 懒读, 解析交给 commonMain [EpubParser]。
  * 封面解码走 [BitmapProviders], 封面路径统一走 [FileBook.getCoverPath]。
  */
-class EpubFile(var book: Book) {
+class EpubFile(var book: Book, extractCover: Boolean = true) {
 
     companion object : BaseFileBook {
         private val lock = SynchronizedObject()
         private var eFile: EpubFile? = null
 
-        private fun getEFile(book: Book): EpubFile = synchronized(lock) {
+        private fun getEFile(book: Book, extractCover: Boolean = true): EpubFile = synchronized(lock) {
             val current = eFile
             if (current == null || current.book.bookUrl != book.bookUrl) {
                 current?.close()
                 eFile = null
-                val created = EpubFile(book)
+                val created = EpubFile(book, extractCover)
                 eFile = created
                 return@synchronized created
             }
@@ -63,7 +63,7 @@ class EpubFile(var book: Book) {
         }
 
         override fun upBookInfo(book: Book) = synchronized(lock) {
-            getEFile(book).upBookInfo()
+            getEFile(book, extractCover = false).upBookInfo()
         }
 
         override fun clear() = synchronized(lock) {
@@ -100,7 +100,7 @@ class EpubFile(var book: Book) {
         }
 
     init {
-        upBookCover(true)
+        if (extractCover) upBookCover(true)
     }
 
     private fun readEpub(): EpubBook {
@@ -169,16 +169,20 @@ class EpubFile(var book: Book) {
             if (fastCheck && File(coverPath).exists()) {
                 return
             }
-            epub.coverImage?.data?.let { bytes ->
-                if (bytes.isEmpty()) {
-                    AppLog.putDebug("Epub: 封面字节为空. path: ${book.bookUrl}")
+            if (!epub.hasCoverDeclarations) {
+                AppLog.putDebug("Epub: 封面获取为空. path: ${book.bookUrl}")
+                return
+            }
+            val outFile = File(coverPath)
+            val bitmapProvider = BitmapProviders.get()
+            for (candidate in epub.coverImageCandidates) {
+                val bytes = candidate.data
+                if (bytes.isEmpty()) continue
+                if (bitmapProvider.decodeBytesAndCompressToJpeg(bytes, outFile, 90)) {
                     return
                 }
-                val input = bytes.toInputStream()
-                val outFile = File(coverPath)
-                outFile.parentFile?.mkdirs()
-                BitmapProviders.get().decodeStreamAndCompressToJpeg(input, outFile, 90)
-            } ?: AppLog.putDebug("Epub: 封面获取为空. path: ${book.bookUrl}")
+            }
+            AppLog.putDebug("Epub: 无法解码封面候选. path: ${book.bookUrl}")
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             AppLog.put("加载书籍封面失败\n${e.message}", e)

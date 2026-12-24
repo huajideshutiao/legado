@@ -541,12 +541,16 @@ object FileBookRemoteImportShared {
     /** 侧车封面字节写盘; 实际写成功才指向缓存路径, 失败留给首文件回退。 */
     fun writeMediaDirCoverBytes(book: Book, bytes: ByteArray): Boolean {
         val coverPath = FileBookProviders.get().getCoverPath(book.bookUrl)
-        val written = runCatching {
-            BitmapProviders.get().decodeStreamAndCompressToJpeg(
-                bytes.toInputStream(), File(coverPath), 90,
+        val written = try {
+            BitmapProviders.get().decodeBytesAndCompressToJpeg(
+                bytes, File(resolveStoredLocalPath(coverPath)), 90,
             )
-        }.onFailure { AppLog.put("写入目录书封面失败\n${it.message}", it) }
-            .getOrDefault(false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.put("写入目录书封面失败\n${e.message}", e)
+            false
+        }
         if (written) book.coverUrl = coverPath
         return written
     }

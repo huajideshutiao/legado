@@ -10,6 +10,7 @@ import io.legado.app.help.book.isImage
 import io.legado.app.help.coroutine.runBlockingInScope
 import io.legado.app.model.audio.AUDIO_LRC_SIDECAR_VARIABLE
 import io.legado.app.utils.AlphanumComparator
+import io.legado.app.utils.HtmlFormatter
 import kotlinx.coroutines.CancellationException
 import kotlin.coroutines.EmptyCoroutineContext
 
@@ -91,9 +92,8 @@ object MediaDirFileBook : BaseFileBook {
             }
         }
         if (pages.isEmpty()) return null
-        // 远程引用带服务器身份属性 (JSON 内含双引号): 属性值用单引号定界, 取出即是原引用
-        // (提取侧 TagScan/Ksoup 都认单引号; 转成 &quot; 不会被提取侧还原)
-        return pages.joinToString("") { "<img src='${it.ref}'/>" }
+        // 原始引用转义一次写入双引号属性，不 URL 转码，读侧一次反解还原。
+        return pages.joinToString("") { "<img src=\"${HtmlFormatter.escapeAttr(it.ref)}\"/>" }
     }
 
     override fun getImage(book: Book, href: String) =

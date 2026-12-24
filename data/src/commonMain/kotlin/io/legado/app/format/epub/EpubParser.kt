@@ -52,17 +52,16 @@ object EpubParser {
         val metadata = readMetadata(opfDoc)
         val spine = readSpine(opfDoc, resources)
         check(spine.isNotEmpty()) { "EpubParser: no readable spine resources" }
-        val coverResources = LinkedHashMap(resources).apply {
-            for (href in entries.keys) {
-                if (href in this) continue
-                val mediaType = imageMediaType(href) ?: continue
-                put(href, EpubResource(href, mediaType = mediaType, loader = { readResource(href) }))
-            }
-        }
-        val coverImage = coverImageResource(findCoverImage(opfDoc, opfPath, coverResources), coverResources)
-            ?: coverImageResource(spine.firstOrNull(), coverResources)
         val tocResource = findTocResource(opfDoc, resources, version)
-        val toc = tocResource?.let { filterToc(readToc(it, resources), it.href) }.orEmpty()
+        val tocDoc = tocResource?.let { Ksoup.parse(it.data.decodeToString(), parser = Parser.xmlParser()) }
+        val coverDeclarations = findCoverDeclarations(
+            opfDoc, opfPath, version, tocResource, tocDoc, resources
+        )
+        val toc = if (tocResource != null && tocDoc != null) {
+            filterToc(readToc(tocDoc, tocResource, resources), tocResource.href)
+        } else {
+            emptyList()
+        }
         val readingOrder = readingOrder(spine, toc)
 
         return EpubBook(
@@ -73,9 +72,10 @@ object EpubParser {
             spine = spine,
             readingOrder = readingOrder,
             toc = toc,
-            coverImage = coverImage,
         ).also {
             it.entryLoader = { href -> readEntry(href) }
+            it.entryExists = { href -> href in entries }
+            it.coverDeclarations = coverDeclarations
         }
     }
 
@@ -123,6 +123,7 @@ object EpubParser {
             val href = item.attr("href").ifBlank { continue }
             val mediaType = item.attr("media-type").ifBlank { null }
             val properties = item.attr("properties").ifBlank { null }
+            val fallbackId = item.attr("fallback").ifBlank { null }
             val resolvedHref = resolvePath(opfPath, href)
             if (resolvedHref !in entries) continue
             result[resolvedHref] = EpubResource(
@@ -130,6 +131,7 @@ object EpubParser {
                 id = id,
                 mediaType = mediaType,
                 properties = properties,
+                fallbackId = fallbackId,
                 loader = { readResource(resolvedHref) },
             )
         }
@@ -145,68 +147,285 @@ object EpubParser {
             ?.mapNotNull { byId[it.attr("idref")] }
             .orEmpty()
         return spine.ifEmpty {
-            resources.values.filter { it.mediaType == "application/xhtml+xml" }
+            resources.values.filter { it.isXhtml() }
         }
     }
 
     /**
-     * 查找封面图片资源。
-     *
-     * 优先级:
-     * 1. epub3 <item properties="cover-image">
-     * 2. epub2 <meta name="cover" content="cover-id"/> → manifest item[id=cover-id],
-     *    content 不是资源 id 时按 href 解析
-     * 3. <guide><reference type="cover" href="..."/> (仅 epub2, href 指向图片)
+     * 读取封面声明，按 EPUB3: cover-image → nav landmarks → meta cover → guide cover，
+     * EPUB2: meta cover → guide cover 的优先级返回；只解析声明，不读取包装页内容。
      */
-    private fun findCoverImage(
-        opfDoc: Document, opfPath: String, resources: Map<String, EpubResource>
-    ): EpubResource? {
-        for (res in resources.values) {
-            if (res.hasProperty("cover-image")) {
-                return res
+    private fun findCoverDeclarations(
+        opfDoc: Document,
+        opfPath: String,
+        version: String,
+        tocResource: EpubResource?,
+        tocDoc: Document?,
+        resources: Map<String, EpubResource>,
+    ): List<EpubCoverDeclaration> {
+        val declarations = ArrayList<EpubCoverDeclaration>()
+        if (version.startsWith("3.")) {
+            resources.values.firstOrNull { it.hasProperty("cover-image") }?.let {
+                declarations.add(EpubCoverDeclaration(it))
             }
+            findNavCoverDeclaration(tocResource, tocDoc, resources)?.let(declarations::add)
         }
-        val metadataEl = opfDoc.elementsByLocalName("metadata").firstOrNull()
-        if (metadataEl != null) {
-            for (meta in metadataEl.elementsByLocalName("meta")) {
-                if (meta.attr("name") == "cover") {
-                    val coverId = meta.attr("content").ifBlank { continue }
-                    return resources.values.firstOrNull { it.id == coverId }
-                        ?: resources[resolvePath(opfPath, coverId)]
-                }
-            }
-        }
-        val guideEl = opfDoc.elementsByLocalName("guide").firstOrNull()
-        if (guideEl != null) {
-            for (ref in guideEl.elementsByLocalName("reference")) {
-                if (ref.attr("type").equals("cover", ignoreCase = true) == true) {
-                    val href = ref.attr("href").ifBlank { continue }
-                    val resolved = resolvePath(opfPath, href)
-                    return resources[resolved]
-                }
+        findMetaCoverDeclaration(opfDoc, opfPath, resources)?.let(declarations::add)
+        findGuideCoverDeclaration(opfDoc, opfPath, resources)?.let(declarations::add)
+        return declarations
+    }
+
+    /** 按声明所在文档解析相对 href；用于 landmarks、guide 与 meta 的路径分支。 */
+    private fun resolveHrefDeclaration(
+        href: String,
+        basePath: String,
+        resources: Map<String, EpubResource>,
+    ): EpubCoverDeclaration? {
+        val hash = href.indexOf('#')
+        val rawFragment = if (hash >= 0) href.substring(hash + 1).takeIf { it.isNotEmpty() } else null
+        val path = resolveWithoutFragment(basePath, href)
+        val resource = resources[path] ?: return null
+        return EpubCoverDeclaration(resource, rawFragment)
+    }
+
+    private fun resolveWithoutFragment(basePath: String, href: String): String =
+        resolvePath(basePath, href.substringBefore('#'))
+
+    private fun findNavCoverDeclaration(
+        tocResource: EpubResource?,
+        tocDoc: Document?,
+        resources: Map<String, EpubResource>,
+    ): EpubCoverDeclaration? {
+        if (tocResource == null || tocDoc == null || !tocResource.isXhtml()) return null
+        for (nav in tocDoc.elementsByLocalName("nav")) {
+            if (!nav.hasEpubType("landmarks")) continue
+            for (a in nav.elementsByLocalName("a")) {
+                if (!a.hasEpubType("cover")) continue
+                val href = a.attr("href").ifBlank { continue }
+                resolveHrefDeclaration(href, tocResource.href, resources)?.let { return it }
             }
         }
         return null
     }
 
-    /** A guide/meta cover may reference an XHTML wrapper rather than an image. */
-    private fun coverImageResource(
-        candidate: EpubResource?, resources: Map<String, EpubResource>
-    ): EpubResource? {
-        candidate ?: return null
-        if (candidate.mediaType?.startsWith("image/") == true) return candidate
-        val doc = Ksoup.parse(candidate.data.decodeToString(), parser = Parser.xmlParser())
-        for (element in doc.getAllElements()) {
-            val href = when (element.localName()) {
-                "img" -> element.attr("src")
-                "image" -> element.attr("href").ifBlank { element.attr("xlink:href") }
-                else -> continue
+    private fun findMetaCoverDeclaration(
+        opfDoc: Document,
+        opfPath: String,
+        resources: Map<String, EpubResource>,
+    ): EpubCoverDeclaration? {
+        val metadataEl = opfDoc.elementsByLocalName("metadata").firstOrNull() ?: return null
+        for (meta in metadataEl.elementsByLocalName("meta")) {
+            if (meta.attr("name") != "cover") continue
+            val content = meta.attr("content").ifBlank { continue }
+            resources.values.firstOrNull { it.id == content }?.let {
+                return EpubCoverDeclaration(it)
             }
-            val image = resources[resolvePath(candidate.href, href).substringBefore('#')]
-            if (image?.mediaType?.startsWith("image/") == true) return image
+            resolveHrefDeclaration(content, opfPath, resources)?.let { return it }
         }
         return null
     }
+
+    private fun findGuideCoverDeclaration(
+        opfDoc: Document,
+        opfPath: String,
+        resources: Map<String, EpubResource>,
+    ): EpubCoverDeclaration? {
+        val guideEl = opfDoc.elementsByLocalName("guide").firstOrNull() ?: return null
+        for (ref in guideEl.elementsByLocalName("reference")) {
+            if (!ref.attr("type").equals("cover", ignoreCase = true)) continue
+            val href = ref.attr("href").ifBlank { continue }
+            resolveHrefDeclaration(href, opfPath, resources)?.let { return it }
+        }
+        return null
+    }
+
+    /** 按声明优先级及 item@fallback 链逐项解析封面图片；由调用方按需迭代。 */
+    internal fun coverCandidates(
+        declarations: List<EpubCoverDeclaration>,
+        resources: Map<String, EpubResource>,
+        entryExists: (String) -> Boolean,
+        entryLoader: (String) -> ByteArray?,
+    ): Sequence<EpubResource> = sequence {
+        val yielded = HashSet<String>()
+        for (declaration in declarations) {
+            val pending = ArrayDeque<Pair<EpubResource, String?>>()
+            pending.addLast(declaration.resource to declaration.rawFragment)
+            val visited = HashSet<String>()
+            while (pending.isNotEmpty()) {
+                val (resource, rawFragment) = pending.removeLast()
+                if (!visited.add(resource.href)) continue
+                val image = resolveCoverImage(
+                    resource, rawFragment, resources, entryExists, entryLoader
+                )
+                val fallback = resource.fallbackId?.let { id ->
+                    resources.values.firstOrNull { it.id == id }
+                }
+                val inner = image?.takeIf { it !== resource }
+                fallback?.let { pending.addLast(it to null) }
+                if (inner != null && inner.fallbackId != null) pending.addLast(inner to null)
+                if (image != null && yielded.add(image.href)) {
+                    yield(image)
+                }
+            }
+        }
+    }
+
+    private fun resolveCoverImage(
+        resource: EpubResource,
+        rawFragment: String?,
+        resources: Map<String, EpubResource>,
+        entryExists: (String) -> Boolean,
+        entryLoader: (String) -> ByteArray?,
+    ): EpubResource? {
+        val svg = resource.isSvg()
+        if (rawFragment.isNullOrEmpty() && (resource.isImage() || svg)) return resource
+        if (resource.isImage() && !svg) return null
+        val doc = Ksoup.parse(resource.data.decodeToString(), parser = Parser.xmlParser())
+        val scope = if (rawFragment.isNullOrEmpty()) {
+            doc
+        } else {
+            findCoverElement(doc, rawFragment) ?: return null
+        }
+        return coverImageFromScope(scope, resource, resources, entryExists, entryLoader)
+    }
+
+    private fun findCoverElement(doc: Document, rawFragment: String): Element? =
+        doc.getElementById(rawFragment)
+            ?: decodeHref(rawFragment).takeIf { it != rawFragment }?.let(doc::getElementById)
+
+    private fun coverImageFromScope(
+        scope: Element,
+        documentResource: EpubResource,
+        resources: Map<String, EpubResource>,
+        entryExists: (String) -> Boolean,
+        entryLoader: (String) -> ByteArray?,
+    ): EpubResource? {
+        val elements = scope.getAllElements()
+        val images = elements.filter { it.isImageElement() }
+        val candidates = elements.filter { element ->
+            element.isImageElement() ||
+                (element.localName() == "svg" &&
+                    images.none { it.isDescendantOf(element) } &&
+                    !element.hasSvgAncestorWithin(scope))
+        }
+        val explicit = candidates.filter { it.hasRole("doc-cover") }
+        val explicitVectors = explicit.filter { it.localName() == "svg" }
+        val chosen = when {
+            explicitVectors.isNotEmpty() -> explicitVectors.singleOrNull()
+            explicit.isNotEmpty() -> explicit.singleOrNull()
+            else -> candidates.singleOrNull()
+        } ?: return null
+        if (chosen.localName() == "svg") {
+            if (chosen.attr("xmlns").isEmpty()) {
+                chosen.attr("xmlns", SVG_NAMESPACE)
+            }
+            val bytes = chosen.outerHtml().encodeToByteArray()
+            return EpubResource(
+                href = documentResource.href,
+                mediaType = "image/svg+xml",
+                loader = { bytes },
+            )
+        }
+        return resolveCoverImageElement(
+            chosen, documentResource, resources, entryExists, entryLoader
+        )
+    }
+
+    private fun resolveCoverImageElement(
+        element: Element,
+        documentResource: EpubResource,
+        resources: Map<String, EpubResource>,
+        entryExists: (String) -> Boolean,
+        entryLoader: (String) -> ByteArray?,
+    ): EpubResource? {
+        val href = when (element.localName().lowercase()) {
+            "img" -> element.attr("src")
+            "image" -> element.attr("href").ifBlank { element.attr("xlink:href") }
+            else -> return null
+        }
+        if (href.isBlank()) return null
+        if (href.startsWith("data:image/")) return dataUriResource(href)
+        val path = resolveWithoutFragment(documentResource.href, href)
+        resources[path]?.let { return it.takeIf { image -> image.isImage() } }
+        if (!entryExists(path)) return null
+        return EpubResource(
+            href = path,
+            mediaType = imageMediaType(path),
+            loader = {
+                entryLoader(path) ?: throw IllegalStateException("EpubParser: entry not found: $path")
+            },
+        )
+    }
+
+    private fun Element.isImageElement(): Boolean =
+        localName().lowercase() in setOf("img", "image")
+
+    private fun Element.isDescendantOf(ancestor: Element): Boolean {
+        var node = parent()
+        while (node != null) {
+            if (node === ancestor) return true
+            node = node.parent()
+        }
+        return false
+    }
+
+    private fun Element.hasSvgAncestorWithin(scope: Element): Boolean {
+        if (this === scope) return false
+        var node = parent()
+        while (node != null) {
+            if (node.localName() == "svg") return true
+            if (node === scope) return false
+            node = node.parent()
+        }
+        return false
+    }
+
+    private fun Element.hasRole(role: String): Boolean {
+        var node: Element? = this
+        while (node != null) {
+            if (node.attr("role").split(Regex("\\s+")).any { it.equals(role, ignoreCase = true) }) {
+                return true
+            }
+            node = node.parent()
+        }
+        return false
+    }
+
+    /**
+     * 把 data URI 包成 image 资源, 供 [EpubBook.coverImage] 下游按图片读取（`coverImage.data`）。
+     * loader 必须真正解出图片字节: EpubFile 直接用 `coverImage.data` 落封面, 空字节会被当作无封面。
+     */
+    private fun dataUriResource(dataUri: String): EpubResource {
+        val mediaType = dataUri.substringAfter("data:", "image/png").substringBefore(';')
+            .ifBlank { "image/png" }
+        return EpubResource(href = dataUri, mediaType = mediaType, loader = {
+            val index = dataUri.indexOf(";base64,")
+            if (index >= 0) {
+                Base64Lenient.decode(dataUri.substring(index + 8))
+            } else {
+                val comma = dataUri.indexOf(',')
+                if (comma >= 0) dataUri.substring(comma + 1).encodeToByteArray() else ByteArray(0)
+            }
+        })
+    }
+
+    private fun EpubResource.isImage(): Boolean =
+        mediaType?.lowercase()?.startsWith("image/") == true
+
+    private fun EpubResource.isSvg(): Boolean {
+        val type = mediaType?.substringBefore(';')?.trim()?.lowercase()
+        return if (type != null) {
+            type == "image/svg+xml"
+        } else {
+            href.substringBefore('#').substringAfterLast('.', "").equals("svg", ignoreCase = true)
+        }
+    }
+
+    private fun EpubResource?.isXhtml(): Boolean =
+        this?.mediaType?.substringBefore(';')?.trim()?.equals("application/xhtml+xml", ignoreCase = true) == true
+
+    private fun Element.hasEpubType(value: String): Boolean =
+        attr("epub:type").split(Regex("\\s+")).any { it.equals(value, ignoreCase = true) }
 
     /**
      * 查找目录资源 (TOC)。
@@ -237,10 +456,9 @@ object EpubParser {
      * 解析目录 (TOC) 为层级 [EpubChapter] 列表。
      */
     private fun readToc(
-        tocResource: EpubResource, resources: Map<String, EpubResource>
+        doc: Document, tocResource: EpubResource, resources: Map<String, EpubResource>
     ): List<EpubChapter> {
-        val doc = Ksoup.parse(tocResource.data.decodeToString(), parser = Parser.xmlParser())
-        return if (tocResource.mediaType != "application/xhtml+xml" ||
+        return if (!tocResource.isXhtml() ||
             doc.elementsByLocalName("navMap").isNotEmpty()
         ) {
             readNcxToc(doc, tocResource.href, resources)
@@ -448,6 +666,12 @@ object EpubParser {
     }
 }
 
+/** 封面声明：manifest 目标资源与声明 href 中的原始片段。 */
+internal class EpubCoverDeclaration(
+    val resource: EpubResource,
+    val rawFragment: String? = null,
+)
+
 /** EPUB 书籍数据模型。 */
 data class EpubBook(
     /** EPUB 版本 ("2.0" / "3.0")。 */
@@ -464,10 +688,28 @@ data class EpubBook(
     val readingOrder: List<EpubResource> = spine,
     /** 目录 (层级)。 */
     val toc: List<EpubChapter> = emptyList(),
-    /** 封面图片资源 (可能为 null)。 */
-    val coverImage: EpubResource? = null,
 ) {
     internal var entryLoader: ((String) -> ByteArray?)? = null
+
+    internal var entryExists: ((String) -> Boolean)? = null
+
+    internal var coverDeclarations: List<EpubCoverDeclaration> = emptyList()
+
+    internal val hasCoverDeclarations: Boolean
+        get() = coverDeclarations.isNotEmpty()
+
+    /** 按声明优先级与 fallback 链按需产出封面图片资源。 */
+    val coverImageCandidates: Sequence<EpubResource>
+        get() = EpubParser.coverCandidates(
+            coverDeclarations,
+            resources,
+            { href -> entryExists?.invoke(href) == true },
+            { href -> entryLoader?.invoke(href) },
+        )
+
+    /** 首个可用封面资源 (可能为 null)。 */
+    val coverImage: EpubResource?
+        get() = coverImageCandidates.firstOrNull()
 
     fun imageBytes(href: String): ByteArray? {
         if (href.isDataUrl()) {
@@ -526,6 +768,8 @@ data class EpubMetadata(
     val firstTitle: String get() = titles.firstOrNull { it.isNotBlank() } ?: ""
 }
 
+private const val SVG_NAMESPACE = "http://www.w3.org/2000/svg"
+
 /** EPUB 资源 (manifest item), 字节内容首次访问时按需读取并缓存。 */
 class EpubResource(
     /** zip 内绝对路径 (entry 名)。 */
@@ -536,6 +780,8 @@ class EpubResource(
     val mediaType: String? = null,
     /** epub3 properties (如 "nav", "cover-image", 可能空格分隔多个)。 */
     val properties: String? = null,
+    /** manifest `item@fallback` 指向的替代资源 id。 */
+    val fallbackId: String? = null,
     private val loader: () -> ByteArray,
 ) {
     /** 资源字节内容。 */

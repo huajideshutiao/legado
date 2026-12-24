@@ -322,15 +322,16 @@ object ReaderImageCache {
         }
     }
 
-    private fun decodeImage(bytes: ByteArray): ImageBitmap? {
-        // 按目标长边 [SAMPLE_MAX_DIM] 降采样解码 (各端采样点不同, 见 [decodeBytesSampled]),
-        // 失败依次回落 SVG 兜底
-        // (对齐原版 `decodeBitmap ?: SvgUtils.createBitmap`; 矢量按目标长边渲染) 与全尺寸
-        // 解码 (格式兜底, 如桌面 ImageIO 无 reader 的 WEBP 走 skia decodeToImageBitmap)。
-        return runCatching { decodeBytesSampled(bytes, SAMPLE_MAX_DIM) }.getOrNull()
-            ?: runCatching { decodeSvgFallback(bytes, SAMPLE_MAX_DIM) }.getOrNull()
-            ?: runCatching { bytes.decodeToImageBitmap() }.getOrNull()
-    }
+    private fun decodeImage(bytes: ByteArray): ImageBitmap? =
+        decodeBytesSampled(bytes, SAMPLE_MAX_DIM)
+            ?: decodeSvgFallback(bytes, SAMPLE_MAX_DIM)
+            ?: try {
+                bytes.decodeToImageBitmap()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
 
     /** 清本书的正文图与尺寸/失败记录; 同时作废在途请求。清理与换代同锁完成。 */
     fun clear() {
