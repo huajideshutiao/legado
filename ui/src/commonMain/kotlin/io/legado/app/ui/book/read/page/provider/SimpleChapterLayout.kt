@@ -175,7 +175,12 @@ class SimpleChapterLayout(
         }
 
         val paragraphMetricsList = mutableListOf<ParagraphLineMetrics>()
-        val emptyContent = if (parsedParagraphs != null) parsedParagraphs.isEmpty() else contents.isEmpty()
+        val isBlankContent = { text: String -> text.all { it.isWhitespace() } }
+        val emptyContent = if (parsedParagraphs != null) {
+            parsedParagraphs.all { it.images.isEmpty() && isBlankContent(it.text) }
+        } else {
+            contents.all(isBlankContent)
+        }
         val centerTitle = titleMode == 1 || emptyContent ||
             imageStyle?.uppercase() == Book.imgStyleSingle
 
@@ -212,44 +217,46 @@ class SimpleChapterLayout(
         }
 
         // 3. Phase 1：排版正文段落
-        if (parsedParagraphs != null) {
-            val parsedMetrics = buildParsedParagraphMetrics(
-                parsedParagraphs = parsedParagraphs,
-                imageResolver = imageResolver,
-                imageStyle = imageStyle,
-            )
-            paragraphMetricsList.addAll(parsedMetrics)
-        } else {
-            var paragraphSeq = 0
-            for (paragraph in contents) {
-                coroutineContext.ensureActive()
-                if (paragraph.isBlank()) continue
-                paragraphSeq++
-                val processed = contentProcessor?.invoke(paragraph.trim()) ?: paragraph.trim()
-                val line = if (paragraphIndent.isNotEmpty()) paragraphIndent + processed else processed
-                val reviewCountForLine = reviewCountMap?.get(paragraphSeq) ?: 0
-                val lineWithReview = if (reviewChar.isNotEmpty() && line.isNotEmpty() && reviewCountForLine > 0) {
-                    line + reviewChar
-                } else line
-
-                val metrics = ParagraphLayoutEngine.layoutParagraph(
-                    text = lineWithReview,
-                    measurer = measurer,
-                    visibleWidth = visibleWidth,
-                    paragraphIndent = paragraphIndent,
-                    indentCharWidth = indentCharWidth,
-                    isTitle = false,
-                    isFirstLine = true,
-                    paragraphNum = paragraphSeq,
-                    hangFirstPunctuation = hangFirstPunctuation,
-                    textHeight = textHeight,
-                    descent = descent,
-                    reviewChar = reviewChar,
-                    reviewCount = reviewCountForLine,
-                    cache = layoutCache,
-                    fontKey = bodyFontKey,
+        if (!emptyContent) {
+            if (parsedParagraphs != null) {
+                val parsedMetrics = buildParsedParagraphMetrics(
+                    parsedParagraphs = parsedParagraphs,
+                    imageResolver = imageResolver,
+                    imageStyle = imageStyle,
                 )
-                paragraphMetricsList.add(metrics)
+                paragraphMetricsList.addAll(parsedMetrics)
+            } else {
+                var paragraphSeq = 0
+                for (paragraph in contents) {
+                    coroutineContext.ensureActive()
+                    if (isBlankContent(paragraph)) continue
+                    paragraphSeq++
+                    val processed = contentProcessor?.invoke(paragraph.trim()) ?: paragraph.trim()
+                    val line = if (paragraphIndent.isNotEmpty()) paragraphIndent + processed else processed
+                    val reviewCountForLine = reviewCountMap?.get(paragraphSeq) ?: 0
+                    val lineWithReview = if (reviewChar.isNotEmpty() && line.isNotEmpty() && reviewCountForLine > 0) {
+                        line + reviewChar
+                    } else line
+
+                    val metrics = ParagraphLayoutEngine.layoutParagraph(
+                        text = lineWithReview,
+                        measurer = measurer,
+                        visibleWidth = visibleWidth,
+                        paragraphIndent = paragraphIndent,
+                        indentCharWidth = indentCharWidth,
+                        isTitle = false,
+                        isFirstLine = true,
+                        paragraphNum = paragraphSeq,
+                        hangFirstPunctuation = hangFirstPunctuation,
+                        textHeight = textHeight,
+                        descent = descent,
+                        reviewChar = reviewChar,
+                        reviewCount = reviewCountForLine,
+                        cache = layoutCache,
+                        fontKey = bodyFontKey,
+                    )
+                    paragraphMetricsList.add(metrics)
+                }
             }
         }
 
