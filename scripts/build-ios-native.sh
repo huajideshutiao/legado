@@ -11,8 +11,12 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 QUICKJS_DIR="$ROOT_DIR/modules/quickjs/src/main/cinterop/quickjs-ng"
 OUT_ROOT="$ROOT_DIR/data/build/iosNativeLibs"
-# 与 iosApp/project.yml 的 deploymentTarget.iOS 保持一致
-IOS_MIN_VERSION="14.0"
+IOS_MIN_VERSION="$(sed -n '/^options:/,/^[a-z]/p' "$ROOT_DIR/iosApp/project.yml" \
+    | sed -n 's/^ *iOS: *"\([0-9.]*\)"$/\1/p' | head -1)"
+[ -n "$IOS_MIN_VERSION" ] || {
+    echo "[ios-native] ERROR: 未能从 iosApp/project.yml 的 options.deploymentTarget.iOS 读到版本"
+    exit 1
+}
 
 # 编译命令走 xargs 拼串, 路径含空格会被词分割打散; 提前失败比编到一半报怪错好。
 case "$ROOT_DIR" in
@@ -34,6 +38,7 @@ echo "======================================================================"
 echo "[ios-native] ROOT_DIR   = $ROOT_DIR"
 echo "[ios-native] OUT_ROOT   = $OUT_ROOT"
 echo "[ios-native] TARGETS    = $TARGET_LIST"
+echo "[ios-native] IOS_MIN    = $IOS_MIN_VERSION"
 echo "[ios-native] JOBS       = $JOBS"
 echo "[ios-native] xcodebuild = $(xcodebuild -version 2>/dev/null | tr '\n' ' ')"
 echo "[ios-native] clang      = $(xcrun --sdk iphoneos clang --version 2>/dev/null | head -1)"

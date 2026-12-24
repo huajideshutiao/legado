@@ -104,14 +104,15 @@ jobs:
           key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
           restore-keys: konan-${{ runner.os }}-
 
-      # 静态库只依赖 C 源与构建脚本, 命中即跳过 (quickjs.c 2MB, -O2 编译约 1~2 分钟)
+      # 静态库最低系统版本读自 iosApp/project.yml, 故与 C 源、构建脚本共同决定缓存键, 命中即跳过
+      # (quickjs.c 2MB, -O2 编译约 1~2 分钟; project.yml 的实际构建号在缓存步骤后才同步)
       - name: Cache iOS native static libs
         id: cache-native
         if: inputs.stage != 'klib'
         uses: actions/cache@v5
         with:
           path: data/build/iosNativeLibs
-          key: ios-native-${{ runner.os }}-${{ hashFiles('modules/quickjs/src/main/cinterop/quickjs-ng/**', 'scripts/build-ios-native.sh') }}
+          key: ios-native-${{ runner.os }}-${{ hashFiles('modules/quickjs/src/main/cinterop/quickjs-ng/**', 'scripts/build-ios-native.sh', 'iosApp/project.yml') }}
 
       - name: Build iOS native static libs (quickjs-ng)
         id: native

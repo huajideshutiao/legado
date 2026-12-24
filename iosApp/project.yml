@@ -39,7 +39,6 @@ targets:
   iosApp:
     type: application
     platform: iOS
-    deploymentTarget: "15.0"
     sources:
       - path: .
         excludes:
@@ -385,7 +384,6 @@ targets:
   ShareExtension:
     type: app-extension
     platform: iOS
-    deploymentTarget: "15.0"
     sources:
       - path: ShareExtension
         excludes:
