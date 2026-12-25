@@ -28,10 +28,16 @@
 // CPF 渲染控制器接口 (与 @cpf-kmp-cmp/compose 的 libcompose_arkui_utils.so 声明结构一致)。
 // 本文件是 .d.ts, ArkTS 禁止 TS 文件 import .ets/.d.ets, 而 @cpf-kmp-cmp/compose 入口是 Index.d.ets,
 // 其 libcompose_arkui_utils.so 又只在该包自身 oh_modules 内可解析, 故就地声明同形接口 (结构类型兼容)。
+export interface LifecycleLimitHandle {
+  dispose(): void;
+}
+
 export interface ArkUIViewController {
   onPageShow(): void;
 
   onPageHide(): void;
+
+  acquireLifecycleLimit(maxState: 2 | 3): LifecycleLimitHandle;
 
   onSurfaceShow(): void;
 
@@ -40,6 +46,8 @@ export interface ArkUIViewController {
   onBackPress(): boolean;
 
   setParentScrollBridge(scroller: Object): void;
+
+  setNestedScrollInterop(interop: object | undefined): void;
 
   /** 外层可滚动容器 onScrollFrameBegin 同步钩子, 返回 Compose 消费的 vp 偏移。 */
   consumeOuterScroll(offsetVp: number, sourceInt: number): number;
