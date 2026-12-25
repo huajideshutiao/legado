@@ -15,20 +15,7 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.delay
 import kotlin.time.Clock
 
-/**
- * 书源并发访问限流器。原 app 侧实现整体下沉 shared jvmAndAndroidMain 后再下沉 commonMain
- * (零行为变化)。
- *
- * - 按 [source.concurrentRate] 配置限流: 单纯"毫秒间隔"或"次数/毫秒"双模式。
- * - 书源未设置并发率 (空或 "0") 时按默认并发率 [PreferKey.defaultConcurrentRate] 限流, 语法同上。
- * - [concurrentRecordMap] 按 [BaseSource.getKey] 隔离每个源的限流状态。
- * - suspend 路径走 [delay], 阻塞路径 (JsExtensions.get/head/post 非 suspend 调用) 走 [platformSleep]
- *   (JVM/Android actual 委托 Thread.sleep, commonMain 无 Thread.sleep 故抽出 expect/actual)。
- *
- * 依赖面: BaseSource (shared commonMain) + ConcurrentException (shared commonMain)
- * + ConcurrentRecord (shared commonMain, 原 AnalyzeUrl 内部类抽出)
- * + platformSleep (shared commonMain expect, JVM actual = Thread.sleep)。
- */
+/** 按源限流：纯数字为串行访问的最小起始间隔，次数/毫秒为每个窗口的访问上限。 */
 class ConcurrentRateLimiter(val source: BaseSource?) {
 
     companion object {
@@ -56,56 +43,36 @@ class ConcurrentRateLimiter(val source: BaseSource?) {
             return null
         }
         val rateIndex = concurrentRate.indexOf("/")
-        // 模式与当前并发率不一致时重建记录: 记录在建时固定了限流模式, 换模式 (如 "200" → "2/1000")
-        // 后沿用旧记录会走错分支, 被 catch 吞掉后静默变成不限流
-        var fetchRecord = concurrentRecordMap[source.getKey()]
-        if (fetchRecord?.isConcurrent != (rateIndex > 0)) {
+        val isConcurrent = rateIndex > 0
+        val key = source.getKey()
+        var fetchRecord = concurrentRecordMap[key]
+        if (fetchRecord?.isConcurrent != isConcurrent) {
             synchronized(mapLock) {
-                fetchRecord = concurrentRecordMap[source.getKey()]
-                if (fetchRecord?.isConcurrent != (rateIndex > 0)) {
-                    fetchRecord = ConcurrentRecord(rateIndex > 0, Clock.System.now().toEpochMilliseconds(), 1)
-                    concurrentRecordMap[source.getKey()] = fetchRecord
+                fetchRecord = concurrentRecordMap[key]
+                if (fetchRecord?.isConcurrent != isConcurrent) {
+                    fetchRecord = ConcurrentRecord(isConcurrent, Clock.System.now().toEpochMilliseconds(), 1)
+                    concurrentRecordMap[key] = fetchRecord
                     return fetchRecord
                 }
             }
         }
-        val waitTime: Int = synchronized(fetchRecord!!.lock) {
-            try {
-                if (!fetchRecord.isConcurrent) {
-                    //并发控制非 次数/毫秒
-                    if (fetchRecord.frequency > 0) {
-                        //已经有访问线程,直接等待
-                        return@synchronized concurrentRate.toInt()
-                    }
-                    //没有线程访问,判断还剩多少时间可以访问
-                    val nextTime = fetchRecord.time + concurrentRate.toInt()
-                    if (Clock.System.now().toEpochMilliseconds() >= nextTime) {
-                        fetchRecord.time = Clock.System.now().toEpochMilliseconds()
-                        fetchRecord.frequency = 1
-                        return@synchronized 0
-                    }
-                    return@synchronized (nextTime - Clock.System.now().toEpochMilliseconds()).toInt()
-                } else {
-                    //并发控制为 次数/毫秒
-                    val sj = concurrentRate.substring(rateIndex + 1)
-                    val nextTime = fetchRecord.time + sj.toInt()
-                    if (Clock.System.now().toEpochMilliseconds() >= nextTime) {
-                        //已经过了限制时间,重置开始时间
-                        fetchRecord.time = Clock.System.now().toEpochMilliseconds()
-                        fetchRecord.frequency = 1
-                        return@synchronized 0
-                    }
-                    val cs = concurrentRate.take(rateIndex)
-                    if (fetchRecord.frequency > cs.toInt()) {
-                        return@synchronized (nextTime - Clock.System.now().toEpochMilliseconds()).toInt()
-                    } else {
-                        fetchRecord.frequency += 1
-                        return@synchronized 0
-                    }
-                }
-            } catch (_: Exception) {
+        val waitTime = synchronized(fetchRecord!!.lock) {
+            val interval = if (isConcurrent) concurrentRate.substring(rateIndex + 1) else concurrentRate
+            val millis = interval.toIntOrNull() ?: return@synchronized 0
+            if (!isConcurrent && fetchRecord.frequency > 0) return@synchronized millis
+
+            val now = Clock.System.now().toEpochMilliseconds()
+            val remaining = fetchRecord.time + millis - now
+            if (remaining <= 0) {
+                fetchRecord.time = now
+                fetchRecord.frequency = 1
                 return@synchronized 0
             }
+            if (!isConcurrent) return@synchronized remaining.toInt()
+            val limit = concurrentRate.take(rateIndex).toIntOrNull() ?: return@synchronized 0
+            if (fetchRecord.frequency >= limit) return@synchronized remaining.toInt()
+            fetchRecord.frequency++
+            0
         }
         if (waitTime > 0) {
             throw ConcurrentException(

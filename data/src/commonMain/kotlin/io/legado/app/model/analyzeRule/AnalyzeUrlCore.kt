@@ -350,18 +350,11 @@ open class AnalyzeUrlCore(
         allowWebView: Boolean = true,
     ): StrResponse {
         getByteArrayIfDataUri()?.let { return StrResponse(url, it.toHexString()) }
-        return withSourceOperationTimeout {
-            concurrentRateLimiter.withLimit {
-                setCookie()
-                try {
-                    if (option?.useWebView == true && allowWebView) {
-                        getWebViewResponse(jsStr, sourceRegex)
-                    } else {
-                        getOkHttpStrResponse()
-                    }
-                } finally {
-                    saveCookie()
-                }
+        return withSourceRequest {
+            if (option?.useWebView == true && allowWebView) {
+                getWebViewResponse(jsStr, sourceRegex)
+            } else {
+                getOkHttpStrResponse()
             }
         }
     }
@@ -454,24 +447,26 @@ open class AnalyzeUrlCore(
     /**
      * 访问网站,返回Response
      */
-    suspend fun getResponseAwait(): KmpResponse =
-        withSourceOperationTimeout { sourceResponseCall { it } }
+    suspend fun getResponseAwait(): KmpResponse = sourceResponseCall { it }
 
-    /**
-     * 书源请求公共路径: 限流排队/setCookie/统一请求配置/saveCookie, 最终响应体由 [consume]
-     * 在回调内读取 (取消可中断), raw 响应本身不关闭交调用方。
-     */
     private suspend fun <T> sourceResponseCall(consume: (KmpResponse) -> T): T =
+        withSourceRequest {
+            getClient().newCallConsume(option?.retry ?: 0, {
+                addHeaders(headerMap)
+                tagKmp(String::class, rawUrl)
+                configureRequest()
+            }, consume)
+        }
+
+    private suspend fun <T> withSourceRequest(block: suspend () -> T): T =
         concurrentRateLimiter.withLimit {
-            setCookie()
-            try {
-                getClient().newCallConsume(option?.retry ?: 0, {
-                    addHeaders(headerMap)
-                    tagKmp(String::class, rawUrl)
-                    configureRequest()
-                }, consume)
-            } finally {
-                saveCookie()
+            withSourceOperationTimeout {
+                setCookie()
+                try {
+                    block()
+                } finally {
+                    saveCookie()
+                }
             }
         }
 
@@ -508,8 +503,8 @@ open class AnalyzeUrlCore(
     /**
      * 访问网站,返回ByteArray
      */
-    suspend fun getByteArrayAwait(): ByteArray = getByteArrayIfDataUri() ?: withSourceOperationTimeout {
-        sourceResponseCall { response -> response.body.bytes().also { response.close() } }
+    suspend fun getByteArrayAwait(): ByteArray = getByteArrayIfDataUri() ?: sourceResponseCall { response ->
+        response.body.bytes().also { response.close() }
     }
 
     fun getByteArray(): ByteArray = runBlockingInScope(coroutineContext) { getByteArrayAwait() }
