@@ -78,7 +78,7 @@ class FileAssociationViewModel {
     fun importBook(uri: Uri, parent: kotlinx.coroutines.Job? = null): Book =
         FileBook.importLocalFile(uri.toString(), parent)
 
-    /** 外部打开: 以未入架临时书构造, 不判重、不写库 (调用方已在 IO 上)。 */
-    fun openTemporaryBook(uri: Uri): Book =
-        FileBook.openTemporaryLocalFile(uri.toString())
+    /** 外部打开: 若同书址已在书架直接返回在架书, 否则以未入架临时书构造 (调用方已在 IO 上)。 */
+    suspend fun openTemporaryBook(uri: Uri, parent: kotlinx.coroutines.Job? = null): Book =
+        FileBook.openTemporaryLocalFile(uri.toString(), parent)
 }

@@ -38,6 +38,7 @@ import io.legado.app.model.fileBook.FileBook
 import io.legado.app.model.fileBook.FileBookAccessor
 import io.legado.app.model.fileBook.FileBookLocalImportShared
 import io.legado.app.model.fileBook.FileBookProviders
+import io.legado.app.model.fileBook.TempBookPersistence
 import io.legado.app.model.fileBook.TextFile
 import io.legado.app.model.fileBook.openBookInputStreamWithFallbacks
 import io.legado.app.utils.FileUtilsBase
@@ -248,7 +249,7 @@ class DesktopFileBookAccessor(
      */
     override fun importLocalFile(uriStr: String): Book = importLocalFile(uriStr, null)
 
-    override fun openTemporaryLocalFile(uriStr: String): Book {
+    override suspend fun openTemporaryLocalFile(uriStr: String, parent: kotlinx.coroutines.Job?): Book {
         val file = resolveLocalFile(uriStr)
         return FileBookLocalImportShared.openTemporaryLocalFile(
             accessor = this,
@@ -257,6 +258,20 @@ class DesktopFileBookAccessor(
             lastModified = file.lastModified(),
             storedRef = desktopStoredLocalRef(file),
         )
+    }
+
+    override suspend fun persistTransientBookIfNeeded(book: Book, parent: kotlinx.coroutines.Job?): Book {
+        val src = resolveLocalFile(book.bookUrl)
+        if (!TempBookPersistence.isStagedTemporary(src.absolutePath)) return book
+        val fileName = book.originName.ifBlank { src.name }
+        val durable = TempBookPersistence.persist(src.path, fileName, parent)
+        val newRef = desktopStoredLocalRef(File(durable))
+        return book.copy(bookUrl = newRef, origin = newRef)
+    }
+
+    override fun releaseTransientBook(book: Book) {
+        val src = resolveLocalFile(book.bookUrl)
+        TempBookPersistence.deleteStagedTemporary(src.absolutePath)
     }
 
     override fun importLocalFile(uriStr: String, parent: kotlinx.coroutines.Job?): Book =

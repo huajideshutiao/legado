@@ -56,6 +56,9 @@ interface PlatformCapabilities {
      */
     fun onBackUnconsumed() {}
 
+    /** 非主页根栈（如 Android 外部打开单页阅读宿主）显式退出当前宿主，默认空实现。 */
+    fun finishCurrentHost() {}
+
     fun openExternalUrl(url: String)
 
     /**

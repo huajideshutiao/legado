@@ -180,17 +180,18 @@ fun MangaReaderRoute(
 
     // 返回栈由导航器统一管理; 目录派发独立 BookRef 快照 + resultKey
     var showAddToShelfDialog by remember { mutableStateOf(false) }
-    var exitRequested by remember { mutableStateOf(false) }
+    var unshelvedExitBusy by remember { mutableStateOf(false) }
     val onBack: () -> Unit = {
-        if (exitRequested) {
-            exitRoute(navigator)
-        } else {
+        if (!unshelvedExitBusy) {
             val exitBook = screenModel.currentBook ?: book
             when {
                 !exitBook.isNotShelf -> exitRoute(navigator)
                 !AppConfigProviders.get().showAddToShelfAlert -> {
-                    exitRequested = true
-                    exitBook.discardUnshelvedAndExit(navigator)
+                    unshelvedExitBusy = true
+                    exitBook.sessionCopy().discardUnshelvedAndExit(
+                        navigator = navigator,
+                        onFinished = { unshelvedExitBusy = false },
+                    )
                 }
                 else -> showAddToShelfDialog = true
             }
@@ -444,16 +445,22 @@ fun MangaReaderRoute(
         val dialogBook = screenModel.currentBook ?: book
         UnshelvedBookExitDialog(
             bookName = dialogBook.name,
+            busy = unshelvedExitBusy,
             onDismissRequest = { showAddToShelfDialog = false },
             onAddToShelf = {
-                dialogBook.sessionCopy().addUnshelvedToShelf(scope) {
-                    showAddToShelfDialog = false
+                unshelvedExitBusy = true
+                dialogBook.sessionCopy().addUnshelvedToShelf(scope) { ok ->
+                    unshelvedExitBusy = false
+                    if (ok) showAddToShelfDialog = false
                 }
             },
             onCancelExit = {
-                exitRequested = true
-                showAddToShelfDialog = false
-                dialogBook.sessionCopy().discardUnshelvedAndExit(navigator)
+                unshelvedExitBusy = true
+                dialogBook.sessionCopy().discardUnshelvedAndExit(
+                    navigator = navigator,
+                    onBeforeExit = { showAddToShelfDialog = false },
+                    onFinished = { unshelvedExitBusy = false },
+                )
             },
         )
     }

@@ -145,10 +145,31 @@ class OhosAuthorizedFileBookAccessor(
             withSaveDirActivation { delegate.importLocalFile(uriStr, parent) }
         }
 
-    override fun openTemporaryLocalFile(uriStr: String): Book =
-        withActivation(resolveLocalFile(uriStr).path) {
-            delegate.openTemporaryLocalFile(uriStr)
+    override suspend fun openTemporaryLocalFile(uriStr: String, parent: kotlinx.coroutines.Job?): Book {
+        ensureActivated(resolveLocalFile(uriStr).path)
+        return delegate.openTemporaryLocalFile(uriStr, parent)
+    }
+
+    override suspend fun persistTransientBookIfNeeded(book: Book, parent: kotlinx.coroutines.Job?): Book {
+        if (!book.bookUrl.startsWith("file:")) return book
+        val src = resolveLocalFile(book.bookUrl)
+        if (!TempBookPersistence.isStagedTemporary(book.bookUrl) &&
+            !OhosTransientFileAccess.covers(src.path)
+        ) {
+            return book
         }
+        val fileName = book.originName.ifBlank { src.name }
+        val durable = TempBookPersistence.persist(src.path, fileName, parent)
+        val newRef = "file://" + File(durable).absolutePath
+        return book.copy(bookUrl = newRef, origin = newRef)
+    }
+
+    override fun releaseTransientBook(book: Book) {
+        delegate.releaseTransientBook(book)
+        if (book.bookUrl.startsWith("file:")) {
+            OhosTransientFileAccess.forget(resolveLocalFile(book.bookUrl).path)
+        }
+    }
 
     override fun importFromArchive(
         archiveFileUri: String,
@@ -229,11 +250,14 @@ class OhosAuthorizedFileBookAccessor(
         return delegate.saveBookFile(File(filePath).inputStream(), fileName)
     }
 
-    private fun <T> withActivation(path: String, block: () -> T): T {
-        // 系统投递的文件只有临时读许可: 本次进程内直接读, 不做持久授权激活 (激活必然被拒)
+    private fun ensureActivated(path: String) {
         if (!OhosTransientFileAccess.covers(path)) {
             OhosDirAuthorizations.ensureActivatedFor(path, DirUsage.BookTree)
         }
+    }
+
+    private fun <T> withActivation(path: String, block: () -> T): T {
+        ensureActivated(path)
         return block()
     }
 

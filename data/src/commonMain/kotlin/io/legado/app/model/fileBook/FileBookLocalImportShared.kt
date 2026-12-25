@@ -7,11 +7,13 @@ import kotlinx.coroutines.runBlocking
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.BookType
+import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.exception.EmptyFileException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.FileUtilsCommon
 import io.legado.app.help.book.isAudio
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
@@ -256,10 +258,10 @@ object FileBookLocalImportShared {
     }
 
     /**
-     * 以未入架临时书打开本地文件: 只构造内存 Book (不判重、不写库),
-     * 退出时由调用方决定加入书架或丢弃。
+     * 以未入架临时书打开本地文件: 先只读核对同书址是否已在书架, 已在架直接返回在架原书
+     * (不覆写封面、不建临时书); 否则构造内存 Book (不写库), 退出时由调用方决定加入书架或丢弃。
      */
-    fun openTemporaryLocalFile(
+    suspend fun openTemporaryLocalFile(
         accessor: FileBookAccessor,
         fileName: String,
         size: Long,
@@ -267,6 +269,9 @@ object FileBookLocalImportShared {
         storedRef: String,
     ): Book {
         if (size == 0L) throw EmptyFileException("Unexpected empty File")
+        AppDbProviders.get().bookDao.getBook(storedRef)
+            ?.takeUnless { it.isNotShelf }
+            ?.let { return it }
         val book = buildLocalBook(
             accessor, fileName, lastModified, storedRef,
             localFileType(fileName) or BookType.notShelf,

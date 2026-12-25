@@ -10,6 +10,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.FileUtilsCommon
 import io.legado.app.help.archive.ArchiveProviders
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.storage.BackupFileOps
 import io.legado.app.help.toast.Toasters
 import io.legado.app.model.fileBook.FileBook
@@ -124,11 +125,24 @@ object FileAssociationDispatch {
         withReadPath: (suspend (path: String, block: suspend (readPath: String) -> Unit) -> Unit)?,
         temporary: Boolean,
     ): Book? {
+        var lastBook: Book? = null
+        val onImported: (Book) -> Unit = { lastBook = it }
+        dispatchPathInternal(filePath, onUnknownFile, navigate, withReadPath, temporary, onImported)
+        return lastBook
+    }
+
+    private suspend fun dispatchPathInternal(
+        filePath: String,
+        onUnknownFile: suspend (fileName: String) -> Boolean,
+        navigate: Boolean,
+        withReadPath: (suspend (path: String, block: suspend (readPath: String) -> Unit) -> Unit)?,
+        temporary: Boolean,
+        onBookHandled: (Book) -> Unit,
+    ): Int {
         val path = filePath.toLocalFilePath()
         val fileName = path.fileName()
         val reader = if (withReadPath == null) directReader else FileReader(withReadPath)
         // 压缩包: 先解压再逐个分发 (对照 app 端 archive 分支)。
-        // 解压目录按本次请求独占; 书籍导入前先落长期副本, 处理完只清理本次目录。
         if (fileName.matches(AppPattern.archiveFileRegex)) {
             val workKey = "${systemCurrentTimeMillis()}-${importSequence.incrementAndGet()}"
             val extracted = try {
@@ -139,7 +153,7 @@ object FileAssociationDispatch {
                 if (e is CancellationException) throw e
                 Toasters.get().toast(e.message ?: "解压失败")
                 AppLog.put("解压关联文件失败: $path", e)
-                return null
+                return 0
             }
             val workDir = FileUtilsCommon.getPath(
                 FileUtilsCommon.getCachePath(),
@@ -148,49 +162,104 @@ object FileAssociationDispatch {
             )
             var lastBook: Book? = null
             try {
-                // 与 app 端调用点自己传的 filter 同口径: 只取书籍文件 (非拍板项不得顺手扩)
                 val books = extracted.filter { it.fileName().matches(AppPattern.bookFileRegex) }
                 if (books.isEmpty()) {
                     Toasters.get().toast("压缩包内没有可导入的书籍文件")
-                    return null
+                    return 0
                 }
+                if (temporary && books.size == 1) {
+                    val onlyPath = books[0]
+                    val staged = TempBookPersistence.stageTemporary(
+                        onlyPath,
+                        onlyPath.fileName(),
+                        currentCoroutineContext()[Job],
+                    )
+                    val book = try {
+                        dispatchFile(
+                            staged, onUnknownFile, navigate = navigate, reader = directReader, temporary = true,
+                        )
+                    } catch (e: Throwable) {
+                        TempBookPersistence.deleteStagedTemporary(staged)
+                        throw e
+                    }
+                    if (book == null || !book.isNotShelf) {
+                        TempBookPersistence.deleteStagedTemporary(staged)
+                    }
+                    if (book != null) {
+                        onBookHandled(book)
+                        return 1
+                    }
+                    return 0
+                }
+                val batchTemporaryExternal = temporary && books.size > 1
+                var importedCount = 0
                 for (extractedPath in books) {
-                    // 解压条目在暂存目录: 先落成应用内长期文件再导入, 后续清理不会删掉新书;
-                    // 资格取当前分发改路 coroutine (导入会话/窗口队列), 取消不留孤儿长期副本
                     val durable = TempBookPersistence.persist(
                         extractedPath,
                         extractedPath.fileName(),
                         currentCoroutineContext()[Job],
                     )
-                    val book = dispatchFile(
-                        durable, onUnknownFile, navigate = false, reader = directReader, temporary = temporary,
-                    )
-                    // 当前包内批次按原合同: 任一失败即停批 (外部独立文件由 dispatchAll 各自继续)
-                    if (book == null) break
+                    val book = try {
+                        dispatchFile(
+                            durable, onUnknownFile, navigate = false, reader = directReader, temporary = false,
+                        )
+                    } catch (e: Throwable) {
+                        TempBookPersistence.deletePersistentCopy(durable)
+                        throw e
+                    }
+                    if (book == null) {
+                        TempBookPersistence.deletePersistentCopy(durable)
+                        break
+                    }
+                    importedCount++
                     lastBook = book
+                    if (!batchTemporaryExternal) onBookHandled(book)
+                }
+                if (batchTemporaryExternal) {
+                    if (importedCount > 0) Toasters.get().toast("已导入 ${importedCount} 本书到书架")
+                    return importedCount
                 }
                 if (navigate) lastBook?.let { openBook(it) }
+                return importedCount
             } finally {
                 FileUtilsCommon.delete(workDir)
             }
-            return lastBook
         }
-        return dispatchFile(path, onUnknownFile, navigate, reader, temporary)
+        val book = dispatchFile(path, onUnknownFile, navigate, reader, temporary)
+        if (book != null) {
+            onBookHandled(book)
+            return 1
+        }
+        return 0
     }
 
     /**
-     * 一批本地文件: 逐项导入, 每项开始前检查取消; 普通失败继续, 整批结束只导航最后成功的一本。
+     * 一批本地文件: 单文件按外部临时书打开; 多文件视为批量导入全部直接入架，且不打开任何一本。
      */
     suspend fun dispatchAll(
         filePaths: List<String>,
         onUnknownFile: suspend (fileName: String) -> Boolean,
     ) {
-        var lastBook: Book? = null
+        if (filePaths.isEmpty()) return
+        if (filePaths.size == 1) {
+            dispatch(filePaths[0], onUnknownFile, navigate = true)
+            return
+        }
+        var importedCount = 0
         filePaths.forEach { filePath ->
             currentCoroutineContext().ensureActive()
-            lastBook = dispatch(filePath, onUnknownFile, navigate = false) ?: lastBook
+            importedCount += dispatchPathInternal(
+                filePath = filePath,
+                onUnknownFile = onUnknownFile,
+                navigate = false,
+                withReadPath = null,
+                temporary = false,
+                onBookHandled = {},
+            )
         }
-        lastBook?.let { openBook(it) }
+        if (importedCount > 0) {
+            Toasters.get().toast("已导入 ${importedCount} 本书到书架")
+        }
     }
 
     /**
@@ -229,12 +298,11 @@ object FileAssociationDispatch {
         // 视频/音频文件优先判定: 它们既不是 JSON 也不是书, 且动辄上百 MB —— 不能先走 JSON 探字节
         // 再落回“不支持”。判据与 Android/iOS/鸿蒙 入口共用 [VideoDirect]/[AudioDirect] 两份。
         VideoDirect.targetFor(path, title = fileName)?.let { target ->
-            // getOrNull: 文件关联可能在 UI 就绪前就把路径投进来 (navigator 未注册)
-            AppNavigatorProviders.dispatch { push(AppRoute.VideoPlay(target)) }
+            if (navigate) AppNavigatorProviders.dispatch { push(AppRoute.VideoPlay(target)) }
             return null
         }
         AudioDirect.targetFor(path, title = fileName)?.let { target ->
-            AppNavigatorProviders.dispatch { push(target) }
+            if (navigate) AppNavigatorProviders.dispatch { push(target) }
             return null
         }
         // 先试 JSON: 与 app 端 InputStream.isJson() 一样只探首尾 128 字节, 命中才全量读
@@ -284,9 +352,10 @@ object FileAssociationDispatch {
         navigate: Boolean = true,
         temporary: Boolean = true,
     ): Book? {
+        val parentJob = currentCoroutineContext()[Job]
         val book = runCatching {
-            if (temporary) FileBook.openTemporaryLocalFile(path)
-            else FileBook.importLocalFile(path, kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job])
+            if (temporary) FileBook.openTemporaryLocalFile(path, parentJob)
+            else FileBook.importLocalFile(path, parentJob)
         }.getOrElse { e ->
             if (e is CancellationException) throw e
             // 对照原版 FileAssociationViewModel.dispatchIntent 的失败出口文案: 无法打开文件 + 原因

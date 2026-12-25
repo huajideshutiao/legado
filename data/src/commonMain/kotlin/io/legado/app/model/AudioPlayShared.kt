@@ -450,6 +450,7 @@ object AudioPlayShared {
         val key = state.key
         val previousKey = acceptedBookKey
         val previousBook = book
+        val previousList = chapterList
         val previousIndex = durChapterIndex
         val previousSize = simulatedChapterSize
         book = copy.book
@@ -466,7 +467,13 @@ object AudioPlayShared {
         currentBook.value = copy.book
         val old = durChapter
         val url = activeChapterUrl ?: old?.url
-        val mapped = if (key == previousKey && url != null) copy.chapterList.firstOrNull { it.url == url } else null
+        val sameLocalCatalog = previousBook?.isLocal == true && copy.book.isLocal &&
+            previousList != null && previousList.map { it.url } == copy.chapterList.map { it.url }
+        val mapped = if ((key == previousKey || sameLocalCatalog) && url != null) {
+            copy.chapterList.firstOrNull { it.url == url }
+        } else {
+            null
+        }
         if (mapped == null) {
             resetMediaForContent()
             publishChapterTarget()
@@ -519,8 +526,14 @@ object AudioPlayShared {
     internal fun isCurrentChapter(key: BookContentKey, url: String?): Boolean =
         isCatalogReadyFor(key) && url != null && chapterList?.getOrNull(durChapterIndex)?.url == url
 
-    internal fun isCurrentMedia(request: AudioPlayRequest): Boolean =
-        request.bookKey?.let { isCurrentChapter(it, request.chapterUrl) } ?: (directUrl == request.url)
+    internal fun isCurrentMedia(request: AudioPlayRequest): Boolean {
+        val requestKey = request.bookKey ?: return directUrl == request.url
+        if (isCurrentChapter(requestKey, request.chapterUrl)) return true
+        if (request.book?.isLocal != true || request.chapterUrl == null) return false
+        val state = playbackSession()?.current ?: return false
+        return state.ready && state.inBookshelf && state.key == acceptedBookKey &&
+            chapterList?.getOrNull(durChapterIndex)?.url == request.chapterUrl
+    }
 
     /** 本次媒体已由带身份的 READY 回调接纳，恢复命令不能代替首次接纳。 */
     internal fun isReadyMedia(request: AudioPlayRequest): Boolean = readyRequest === request

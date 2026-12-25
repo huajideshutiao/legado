@@ -282,7 +282,7 @@ fun AudioPlayRoute(
 
     // 退出加书架确认弹窗 (对照 Activity.finish: !inBookshelf 时弹确认)
     var showAddToShelfDialog by remember { mutableStateOf(false) }
-    var exitRequested by remember { mutableStateOf(false) }
+    var unshelvedExitBusy by remember { mutableStateOf(false) }
 
     // 宽屏右侧面板 (评论/目录共用, 互斥显示): 窗口宽 ≥DesignTokens.wideScreenMinWidth 启用
     // (官方 Compact/Medium 分界, 与主界面 NavRail/音频页并排同源);
@@ -307,22 +307,26 @@ fun AudioPlayRoute(
 
     // 退出处理 (对照 Activity.finish); 面板打开时先关面板 (Esc/返回/标题栏返回统一路径)
     val onBack: () -> Unit = {
-        if (exitRequested) {
-            exitRoute(navigator)
-        } else if (panelKind != null) {
-            panelKind = null
-        } else if (directRoute != null) {
-            // 直投无书可加架/移出, 直接退出页面 (会话按播放态继续)
-            exitRoute(navigator)
-        } else {
-            val book = screenModel.pageBook
-            if (book == null || !book.isNotShelf) {
+        if (!unshelvedExitBusy) {
+            if (panelKind != null) {
+                panelKind = null
+            } else if (directRoute != null) {
+                // 直投无书可加架/移出, 直接退出页面 (会话按播放态继续)
                 exitRoute(navigator)
-            } else if (!AppConfigProviders.get().showAddToShelfAlert) {
-                exitRequested = true
-                book.discardUnshelvedAndExit(navigator)
             } else {
-                showAddToShelfDialog = true
+                val book = screenModel.pageBook
+                if (book == null || !book.isNotShelf) {
+                    exitRoute(navigator)
+                } else if (!AppConfigProviders.get().showAddToShelfAlert) {
+                    unshelvedExitBusy = true
+                    AudioPlayShared.stop()
+                    book.sessionCopy().discardUnshelvedAndExit(
+                        navigator = navigator,
+                        onFinished = { unshelvedExitBusy = false },
+                    )
+                } else {
+                    showAddToShelfDialog = true
+                }
             }
         }
     }
@@ -651,16 +655,23 @@ fun AudioPlayRoute(
         pageBook?.let { book ->
             UnshelvedBookExitDialog(
                 bookName = book.name,
+                busy = unshelvedExitBusy,
                 onDismissRequest = { showAddToShelfDialog = false },
                 onAddToShelf = {
-                    book.sessionCopy().addUnshelvedToShelf(scope) {
-                        showAddToShelfDialog = false
+                    unshelvedExitBusy = true
+                    book.sessionCopy().addUnshelvedToShelf(scope) { ok ->
+                        unshelvedExitBusy = false
+                        if (ok) showAddToShelfDialog = false
                     }
                 },
                 onCancelExit = {
-                    exitRequested = true
-                    showAddToShelfDialog = false
-                    book.sessionCopy().discardUnshelvedAndExit(navigator)
+                    unshelvedExitBusy = true
+                    AudioPlayShared.stop()
+                    book.sessionCopy().discardUnshelvedAndExit(
+                        navigator = navigator,
+                        onBeforeExit = { showAddToShelfDialog = false },
+                        onFinished = { unshelvedExitBusy = false },
+                    )
                 },
             )
         }

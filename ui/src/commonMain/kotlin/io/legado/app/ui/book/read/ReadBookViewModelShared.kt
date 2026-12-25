@@ -18,12 +18,10 @@ import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.TocActiveProgress
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.toast.Toasters
-import io.legado.app.ui.book.manage.reportBookshelfFailure
 import io.legado.app.ui.compose.platform.syncGetString
 import io.legado.app.help.book.delBookCore
 import io.legado.app.help.book.isEpub
 import io.legado.app.help.book.isLocal
-import io.legado.app.help.book.toggleBookshelfCore
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
@@ -584,8 +582,17 @@ class ReadBookViewModelShared(
             if (bookSession() !== session) return
             val latest = session.state.value
             if (!latest.ready) return
+            val loaded = latest.workingCopy()
+            if (currentBook.isLocal && latest.book.isLocal &&
+                loaded.chapterList.map { it.url } == readBook.chapterList.value.map { it.url }
+            ) {
+                loaded.book.durChapterIndex = readBook.durChapterIndexValue
+                loaded.book.durChapterPos = readBook.durChapterPosValue
+                loaded.book.durChapterTitle = loaded.chapterList
+                    .getOrNull(readBook.durChapterIndexValue)?.title ?: loaded.book.durChapterTitle
+            }
             clearPublishedIdentity()
-            acceptLoadedSession(session, latest.workingCopy(), isContentSwitch = true)
+            acceptLoadedSession(session, loaded, isContentSwitch = true)
             loadChapter(readBook.durChapterIndexValue, null, false)
             return
         }
@@ -2757,43 +2764,10 @@ class ReadBookViewModelShared(
     }
 
 
-    /**
-     * 从书架删除当前书 (对照 app 端 ReadBookViewModel.removeFromBookshelf + Book.delete 扩展)。
-     *
-     * 1:1 复刻 app 端 `Book.delete()` 行为: 删的是当前书则清 readBook.book 引用, 再走
-     * [delBookCore] (删章节 + 删库 + 标记 notShelf, 本地书不碰源文件)。
-     */
-    fun removeFromBookshelf(success: (() -> Unit)?) {
-        val book = readBook.book.value ?: return
-        scope.launch {
-            // 删的是当前书: 清 readBook.book 引用 (对照 app 端 Book.delete 的 ReadBook.book = null)
-            if (readBook.book.value?.bookUrl == book.bookUrl) {
-                readBook.bookValue = null
-            }
-            withContext(IoDispatcher) { book.delBookCore() }
-            success?.invoke()
-        }
-    }
-
-    /**
-     * 加入书架（对照原版 BaseReadActivity.finish 弹窗确定分支 `currentBook?.save()`）。
-     * 上架核心复用 [toggleBookshelfCore]（与详情页收藏同语义：去 notShelf 标记 + 同名书进度合并 + upsert）。
-     */
-    fun addToBookshelf(success: (() -> Unit)? = null) {
-        val book = readBook.book.value ?: return
-        val chapters = readBook.chapterList.value
-        scope.launch {
-            val result = try {
-                withContext(IoDispatcher) {
-                    book.toggleBookshelfCore(inBookshelf = false, chapters = chapters)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                reportBookshelfFailure(book, e, deleting = false)
-                return@launch
-            }
-            if (result == true) success?.invoke() else Toasters.get().toast("加入书架失败")
+    /** 丢弃未入架当前书后清空内存引用，避免退出销毁 clearNow 并发再跑一次 delBookCore。 */
+    fun clearDiscardedCurrentBook(bookUrl: String) {
+        if (readBook.book.value?.bookUrl == bookUrl) {
+            readBook.bookValue = null
         }
     }
 

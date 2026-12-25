@@ -421,7 +421,7 @@ object FileBookRemoteImportShared {
      *
      * @return 本次使用的目标引用 (构造不出时为 null), 供调用方做本批次内的目标去重。
      */
-    internal suspend fun requireNoDuplicateBeforeSave(
+    suspend fun requireNoDuplicateBeforeSave(
         saveFileName: String,
         targetRef: String? = null,
     ): String? {

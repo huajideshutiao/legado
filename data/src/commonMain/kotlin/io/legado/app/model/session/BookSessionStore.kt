@@ -192,13 +192,28 @@ object BookSessionStore {
         }
     }
 
-    /** 显式上下架成功时同步接纳，Room 观察负责其他入口的变更。 */
-    fun shelfChanged(book: Book, chapters: List<BookChapter>?, inShelf: Boolean) {
-        val session = find(book.sessionKey) ?: return
+    /** 显式上下架成功时同步接纳，Room 观察负责其他入口的变更；若书址迁移则同步转移订阅会话。 */
+    fun shelfChanged(
+        book: Book,
+        chapters: List<BookChapter>?,
+        inShelf: Boolean,
+        previousKey: BookContentKey = book.sessionKey,
+    ) {
+        val session = find(previousKey) ?: return
         val saved = book.sessionCopy().apply {
             if (inShelf) removeType(BookType.notShelf) else addType(BookType.notShelf)
         }
         val full = chapters?.takeIf { it.isNotEmpty() }?.map { it.copy() }
-        session.update { it.copy(book = saved, chapters = full ?: it.chapters) }
+        if (previousKey != saved.sessionKey) {
+            val current = session.state.value
+            val migrated = current.copy(
+                book = saved,
+                chapters = full ?: current.chapters.map { it.copy(bookUrl = saved.bookUrl) },
+            )
+            val destination = move(session, saved, migrated)
+            destination.observe()
+        } else {
+            session.update { it.copy(book = saved, chapters = full ?: it.chapters) }
+        }
     }
 }

@@ -8,6 +8,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,8 +67,10 @@ import io.legado.app.ui.book.read.ReadMenuAction
 import io.legado.app.ui.book.read.ReadMenuController
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.ui.book.manage.UnshelvedBookExitDialog
+import io.legado.app.ui.book.manage.addUnshelvedToShelf
 import io.legado.app.ui.book.manage.discardUnshelvedAndExit
 import io.legado.app.ui.book.manage.exitRoute
+import io.legado.app.ui.book.read.BaseReadMenuState
 import io.legado.app.ui.book.read.ReaderDialogEvent
 import io.legado.app.ui.book.read.ReaderPlatformProvider
 import io.legado.app.ui.book.read.ReaderPlatformProviders
@@ -445,17 +448,43 @@ fun ReaderRoute(
     // 过期值；body 在按键时刻执行必然读到最新值，故 enabled 只做响应式栈顶判定。
     // 弹框/toast 文案在组合期预取 (onBack 非 @Composable 不能 stringResource)。
     val readAloudPauseText = stringResource(Res.string.read_aloud_pause)
-    AppBackHandler(enabled = isTopEntry) {
-        if (screenModel.exitRequested) {
-            exitRoute(navigator)
-            return@AppBackHandler
+    var unshelvedExitBusy by remember { mutableStateOf(false) }
+
+    val handleReaderExit: () -> Unit = {
+        if (!unshelvedExitBusy) {
+            val readBookPlatform = ReadBookPlatforms.get()
+            if (readBookPlatform.isReadAloudRun && !readBookPlatform.isReadAloudPause) {
+                readBookPlatform.pauseReadAloud()
+                Toasters.get().toast(readAloudPauseText)
+            } else if (menuController.state.autoPage) {
+                provider.autoPageStop(screenModel)
+            } else {
+                val book = screenModel.currentBook
+                if (book != null && book.isNotShelf) {
+                    if (AppConfigProviders.get().showAddToShelfAlert) {
+                        screenModel.postDialogEvent(ReaderDialogEvent.AddToShelfConfirm)
+                    } else {
+                        unshelvedExitBusy = true
+                        book.sessionCopy().discardUnshelvedAndExit(
+                            navigator = navigator,
+                            onBeforeExit = { screenModel.viewModel.clearDiscardedCurrentBook(book.bookUrl) },
+                            onFinished = { unshelvedExitBusy = false },
+                        )
+                    }
+                } else {
+                    exitRoute(navigator)
+                }
+            }
         }
+    }
+
+    SideEffect {
+        (menuController.state as? BaseReadMenuState)?.onExitRequest = handleReaderExit
+    }
+
+    AppBackHandler(enabled = isTopEntry) {
+        if (unshelvedExitBusy) return@AppBackHandler
         // ⓪ 选区/图片菜单显示中: 返回键先取消选择 + 同步关平台浮动菜单, 不退出阅读页
-        // (对照原版 textActionMenu 显示时 BACK 先 dismiss 菜单)。此前缺这一段, BACK 直接
-        // navigator.pop() 整页出栈, 鸿蒙 ArkTS 叠层菜单要等退场动画结束 onDispose→onExit
-        // 才被隐藏, 表现为"返回后动画播完菜单才关"。同步直调平台关菜单的理由同
-        // onDismissTextActionMenu (isActive 下降沿 → selectionDismissed 事件链兜底仍在);
-        // 判定口径与 ReadViewComposable 手势层一致 (isActive || imageMenuShowing)。
         if (screenModel.selection.isActive || screenModel.selection.imageMenuShowing) {
             provider.dismissTextActionMenu(screenModel)
             screenModel.selection.cancel()
@@ -472,30 +501,7 @@ fun ReaderRoute(
             screenModel.restoreLastBookProcess()
             return@AppBackHandler
         }
-        // ② 朗读暂停 (原版: BaseReadAloudService.isPlay() = isRun && !pause, 暂停态不重复触发)
-        val readBookPlatform = ReadBookPlatforms.get()
-        if (readBookPlatform.isReadAloudRun && !readBookPlatform.isReadAloudPause) {
-            readBookPlatform.pauseReadAloud()
-            Toasters.get().toast(readAloudPauseText)
-            return@AppBackHandler
-        }
-        // ④ 自动翻页停止 (原版: isAutoPage → autoPageStop)
-        if (menuController.state.autoPage) {
-            provider.autoPageStop(screenModel)
-            return@AppBackHandler
-        }
-        // 未入架书退出确认 (原版 finish 的"加入书架"确认框，语义见上方注释)
-        val book = currentBook
-        if (book != null && book.isNotShelf) {
-            if (AppConfigProviders.get().showAddToShelfAlert) {
-                screenModel.postDialogEvent(ReaderDialogEvent.AddToShelfConfirm)
-            } else {
-                screenModel.exitRequested = true
-                book.discardUnshelvedAndExit(navigator)
-            }
-        } else {
-            exitRoute(navigator)
-        }
+        handleReaderExit()
     }
     // 方向键 (用户拍板 2026-08): 阅读键盘只保留方向键, PageUp/PageDown/Space 不再绑定;
     // 键位随翻页方向自适应——左右翻页模式 ←/→=翻页、↑/↓=章节切换;
@@ -909,16 +915,28 @@ fun ReaderRoute(
             } else {
                 UnshelvedBookExitDialog(
                     bookName = book.name,
+                    busy = unshelvedExitBusy,
                     onDismissRequest = { closeDialog() },
                     onAddToShelf = {
-                        screenModel.viewModel.addToBookshelf {
-                            closeDialog()
+                        unshelvedExitBusy = true
+                        book.sessionCopy().addUnshelvedToShelf(
+                            scope = scope,
+                            chapters = screenModel.viewModel.chapterList.value,
+                        ) { ok ->
+                            unshelvedExitBusy = false
+                            if (ok) closeDialog()
                         }
                     },
                     onCancelExit = {
-                        screenModel.exitRequested = true
-                        closeDialog()
-                        book.discardUnshelvedAndExit(navigator)
+                        unshelvedExitBusy = true
+                        book.sessionCopy().discardUnshelvedAndExit(
+                            navigator = navigator,
+                            onBeforeExit = {
+                                screenModel.viewModel.clearDiscardedCurrentBook(book.bookUrl)
+                                closeDialog()
+                            },
+                            onFinished = { unshelvedExitBusy = false },
+                        )
                     },
                 )
             }

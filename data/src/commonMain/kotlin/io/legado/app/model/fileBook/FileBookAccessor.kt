@@ -125,8 +125,22 @@ interface FileBookAccessor {
     /** 带真实调用方 Job 的导入入口; 各端覆盖后把 parent 接到内部 runBlocking/批次。 */
     fun importLocalFile(uriStr: String, parent: Job?): Book = importLocalFile(uriStr)
 
-    /** 以未入架临时书打开本地文件 (不判重、不写库)。 */
-    fun openTemporaryLocalFile(uriStr: String): Book
+    /** 以未入架临时书打开本地文件 (若同书址已在书架则直接返回在架书, 否则不写库)。 */
+    suspend fun openTemporaryLocalFile(uriStr: String, parent: Job? = null): Book
+
+    /** 确认入架前按需持久化临时源 (仅对重启后不可持久访问的来源拷贝; 可持久源原样返回)。 */
+    suspend fun persistTransientBookIfNeeded(book: Book, parent: Job? = null): Book = book
+
+    /** 释放临时书关联的暂存副本或进程内临时访问许可 (绝不删用户原文件)。 */
+    fun releaseTransientBook(book: Book) {
+        TempBookPersistence.deleteStagedTemporary(book.bookUrl)
+    }
+
+    /** 登记本进程正在投递的临时来源 (冷启动残留清理跳过)。 */
+    fun retainTransientFile(ref: String) = Unit
+
+    /** 冷启动清理平台自管的未入架残留副本 (如 iOS Inbox), 默认无操作。 */
+    suspend fun cleanOrphanedTransientFiles() = Unit
 
     /** 删除书籍 (对应 `FileBook.deleteBook`)。 */
     fun deleteBook(book: Book, deleteOriginal: Boolean)

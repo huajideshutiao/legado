@@ -25,54 +25,75 @@ import org.jetbrains.compose.resources.stringResource
 @Composable
 fun UnshelvedBookExitDialog(
     bookName: String,
+    busy: Boolean = false,
     onDismissRequest: () -> Unit,
     onAddToShelf: () -> Unit,
     onCancelExit: () -> Unit,
 ) {
     AppAlertDialog(
-        onDismissRequest = onDismissRequest,
+        onDismissRequest = { if (!busy) onDismissRequest() },
         title = stringResource(Res.string.add_to_bookshelf),
         message = stringResource(Res.string.check_add_bookshelf, bookName),
         okButton = AlertButton(
             text = stringResource(Res.string.ok),
             dismissOnClick = false,
-            onClick = onAddToShelf,
+            onClick = { if (!busy) onAddToShelf() },
         ),
         cancelButton = AlertButton(
             text = stringResource(Res.string.cancel),
             dismissOnClick = false,
-            onClick = onCancelExit,
+            onClick = { if (!busy) onCancelExit() },
         ),
     )
 }
 
-/** 路由退出: 有上一页正常出栈, 单页根栈交平台返回兜底 (Android 双击退出/退回调用方)。 */
+/** 路由退出: 有上一页正常出栈, 非主页单页根栈直接结束当前宿主 (Android finish 退回调用方)。 */
 fun exitRoute(navigator: AppNavigator) {
-    if (!navigator.pop()) PlatformCapabilityProviders.get().onBackUnconsumed()
+    if (!navigator.pop()) PlatformCapabilityProviders.get().finishCurrentHost()
 }
 
-/** 丢弃未入架临时书 (只清缓存/封面, 不删源文件) 并退出当前路由。 */
-fun Book.discardUnshelvedAndExit(navigator: AppNavigator) {
-    PlatformCapabilityProviders.get().deleteBookshelfBook(this, deleteOriginal = false) {
-        exitRoute(navigator)
+/**
+ * 丢弃未入架临时书 (只清缓存/封面与本应用暂存副本, 不删用户源文件) 并退出当前路由。
+ * 仅删除成功 (onComplete 返回 null) 时退出；失败留在当前页并回调 [onFinished](false)。
+ */
+fun Book.discardUnshelvedAndExit(
+    navigator: AppNavigator,
+    onBeforeExit: () -> Unit = {},
+    onFinished: (Boolean) -> Unit = {},
+) {
+    PlatformCapabilityProviders.get().deleteBookshelfBook(this, deleteOriginal = false) { result ->
+        if (result == null) {
+            onBeforeExit()
+            onFinished(true)
+            exitRoute(navigator)
+        } else {
+            onFinished(false)
+        }
     }
 }
 
-/** 把未入架书加入书架; 成功回调后才关框/留页, 失败提示并保持弹框。 */
+/** 把未入架书加入书架; 无论成功/失败均经 [onFinished] 回报以释放防重入状态, 成功才关框/留页。 */
 fun Book.addUnshelvedToShelf(
     scope: CoroutineScope,
     chapters: List<BookChapter>? = null,
-    onSuccess: () -> Unit,
+    onFinished: (Boolean) -> Unit,
 ) {
     scope.launch {
         val result = try {
             withContext(IoDispatcher) { toggleBookshelfCore(inBookshelf = false, chapters = chapters) }
         } catch (e: CancellationException) {
+            onFinished(false)
             throw e
         } catch (e: Throwable) {
             reportBookshelfFailure(this@addUnshelvedToShelf, e, deleting = false)
+            onFinished(false)
             return@launch
         }
-        if (result == true) onSuccess() else Toasters.get().toast("加入书架失败")
+        if (result == true) {
+            onFinished(true)
+        } else {
+            Toasters.get().toast("加入书架失败")
+            onFinished(false)
+        }
     }
 }

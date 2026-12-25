@@ -24,6 +24,7 @@ import io.legado.app.help.book.bookshelfJson
 import io.legado.app.help.book.effectiveBookSaveDir
 import io.legado.app.help.book.getExportFileName
 import io.legado.app.help.book.isImage
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.help.file.OhosDirAuthorizations
 import io.legado.app.help.file.OhosFilePickerException
@@ -797,17 +798,15 @@ object OhosPlatformCapabilities : NativePlatformCapabilities {
                             },
                         )
                     } else {
-                        // 仅普通书在复制/分发期间需要 K 侧临时读取旁路; 本批次结束即注销
+                        // 外部打开普通文件不提前拷贝: 登记进程内临时读许可后零拷贝打开;
+                        // 仅当未打开指向本路径的未入架临时书 (如 JSON/压缩包/失败/取消) 时立即注销,
+                        // 打开临时书后保留至退出丢弃或入架迁移时由 releaseTransientBook 注销。
                         OhosTransientFileAccess.remember(mountPath)
+                        var keepTransientAccess = false
                         try {
-                            // 资格取当前分发 coroutine (任务投主窗口队列随窗口存亡), 取消不留孤儿长期副本
-                            val durable = TempBookPersistence.persist(
+                            val expectedRef = "file://" + File(mountPath).absolutePath
+                            val opened = FileAssociationDispatch.dispatch(
                                 mountPath,
-                                fileName,
-                                currentCoroutineContext()[Job],
-                            )
-                            FileAssociationDispatch.dispatch(
-                                durable,
                                 onUnknownFile = { name ->
                                     stages.confirmUnknownFile(
                                         title = syncGetString("draw"),
@@ -816,8 +815,13 @@ object OhosPlatformCapabilities : NativePlatformCapabilities {
                                     )
                                 },
                             )
+                            keepTransientAccess = opened != null &&
+                                opened.isNotShelf &&
+                                opened.bookUrl == expectedRef
                         } finally {
-                            OhosTransientFileAccess.forget(mountPath)
+                            if (!keepTransientAccess) {
+                                OhosTransientFileAccess.forget(mountPath)
+                            }
                         }
                     }
                     return@withContext
@@ -888,18 +892,28 @@ object OhosPlatformCapabilities : NativePlatformCapabilities {
             if (!copied) {
                 error("文件读取通道未就绪")
             }
-            // 物化副本导入前落长期副本 (与 docs 分支同构): 分发完成清理临时目录不伤及已入库书籍
-            val durable = TempBookPersistence.persist(temp.path, name, currentCoroutineContext()[Job])
-            FileAssociationDispatch.dispatch(
-                durable,
-                onUnknownFile = { fileName ->
-                    stages.confirmUnknownFile(
-                        title = syncGetString("draw"),
-                        message = "无法识别的文件: $fileName\n是否按书籍文件尝试导入？",
-                        okText = syncGetString("ok"),
-                    )
-                },
-            )
+            // 非 docs 分享 URI 无 POSIX 挂载路径，先落缓存暂存目录供临时阅读，退出丢弃即删；
+            // 未打开指向该暂存文件的临时书 (JSON/压缩包/取消/失败) 时立即回收。
+            val staged = TempBookPersistence.stageTemporary(temp.path, name, currentCoroutineContext()[Job])
+            val expectedRef = "file://" + File(staged).absolutePath
+            var keepStaged = false
+            try {
+                val opened = FileAssociationDispatch.dispatch(
+                    staged,
+                    onUnknownFile = { fileName ->
+                        stages.confirmUnknownFile(
+                            title = syncGetString("draw"),
+                            message = "无法识别的文件: $fileName\n是否按书籍文件尝试导入？",
+                            okText = syncGetString("ok"),
+                        )
+                    },
+                )
+                keepStaged = opened != null && opened.isNotShelf && opened.bookUrl == expectedRef
+            } finally {
+                if (!keepStaged) {
+                    TempBookPersistence.deleteStagedTemporary(staged)
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: OhosFilePickerException) {

@@ -81,11 +81,13 @@ class DeepLinkImportSessionViewModel : ViewModel(), ImportSessionHolder, ImportU
     var workEpoch by mutableIntStateOf(0)
         private set
 
-    /**
-     * 待交打开结果 (按文件请求 key 归属): 文件流程在重建空档完成也不丢 ——
-     * [hasWork] 计入它, 壳不会在结果交付前收掉; 两条请求同帧完成互不覆盖。
-     */
-    val pendingOpenRoutes = mutableStateMapOf<String, LaunchRequest.OpenRoute>()
+    /** 待交打开结果：携带路由及可选的外部 content:// 只读权限接力 URI。 */
+    data class PendingOpenRoute(
+        val request: LaunchRequest.OpenRoute,
+        val grantUri: Uri? = null,
+    )
+
+    val pendingOpenRoutes = mutableStateMapOf<String, PendingOpenRoute>()
 
     init {
         // 移交方账目结清: 回执本体是持续状态 (adopt→consume 连发也丢不了),
@@ -217,8 +219,8 @@ class DeepLinkImportSessionViewModel : ViewModel(), ImportSessionHolder, ImportU
         flow.start()
     }
 
-    override fun openBook(sourceKey: String, request: LaunchRequest.OpenRoute) {
-        pendingOpenRoutes[sourceKey] = request
+    override fun openBook(sourceKey: String, request: LaunchRequest.OpenRoute, grantUri: Uri?) {
+        pendingOpenRoutes[sourceKey] = PendingOpenRoute(request, grantUri)
         notifyWorkChanged()
     }
 

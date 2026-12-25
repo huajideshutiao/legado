@@ -114,6 +114,7 @@ import io.legado.app.help.config.currentEInkMode
 import io.legado.app.help.config.currentNightTheme
 import io.legado.app.help.showSourceLogin
 import io.legado.app.help.toast.Toasters
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.book.manage.discardUnshelvedAndExit
 import io.legado.app.ui.book.manage.exitRoute
 import io.legado.app.ui.compose.component.AppDropdownMenu
@@ -387,6 +388,9 @@ open class BaseReadMenuState(
     /** 待执行的收起完成回调 (对照原版 ReadMenu.onMenuOutEnd) */
     private var onMenuOutEnd: (() -> Unit)? = null
 
+    /** 由 ReaderRoute 绑定的统一退出回调（与系统返回键复用停自动翻页/停朗读/防重入/退出确认）。 */
+    var onExitRequest: (() -> Unit)? = null
+
     open fun show() {
         animate = !currentEInkMode()
         refresh()
@@ -494,14 +498,20 @@ open class BaseReadMenuState(
     }
 
     override fun supportFinishAfterTransition() {
+        onExitRequest?.let {
+            it()
+            return
+        }
         val book = screenModel.currentBook
-        if (screenModel.exitRequested || book == null || !book.isNotShelf) {
+        if (book == null || !book.isNotShelf) {
             exitRoute(navigator)
         } else if (AppConfigProviders.get().showAddToShelfAlert) {
             screenModel.postDialogEvent(ReaderDialogEvent.AddToShelfConfirm)
         } else {
-            screenModel.exitRequested = true
-            book.discardUnshelvedAndExit(navigator)
+            book.sessionCopy().discardUnshelvedAndExit(
+                navigator = navigator,
+                onBeforeExit = { screenModel.viewModel.clearDiscardedCurrentBook(book.bookUrl) },
+            )
         }
     }
 

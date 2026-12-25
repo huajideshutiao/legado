@@ -13,6 +13,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.VideoResolution
 import io.legado.app.help.book.ContentProcessorProviders
 import io.legado.app.help.book.isNotShelf
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.mainDispatcher
@@ -1018,15 +1019,17 @@ class VideoPlayScreenModel : ScreenModel {
      * 不再拿 UiState 缓存值当分支判据; 完成回调按平台契约写回 (true=已上架, false=取消上架,
      * **null=下架成功**, 见 BookExtensionsShared.toggleBookshelfCore)。
      */
-    fun onToggleShelf() {
-        val book = shared.curBook ?: return
+    fun onToggleShelf(onFinished: ((Boolean) -> Unit)? = null) {
+        val book = shared.curBook?.sessionCopy() ?: run {
+            onFinished?.invoke(false)
+            return
+        }
         val inShelf = !book.isNotShelf
         PlatformCapabilityProviders.get().toggleBookshelf(
             book, inShelf, scope = ioScope, stages = importStages, onComplete = { result ->
-                // null = 下架成功: 上一版只接 true/false → 书已删但星永远亮着,
-                // 再点又是“删一本不存在的书”
                 val nowInShelf = if (result == null) false else result
                 _state.update { it.copy(inShelf = nowInShelf) }
+                onFinished?.invoke(if (inShelf) result == null else result == true)
             },
             // 上架时把已装载的目录一并落库 (对照原 addToBookshelf), 否则进阅读页要回源再拉一次
             chapters = shared.chapters,

@@ -377,6 +377,10 @@ class AndroidPlatformCapabilities(
         }
     }
 
+    override fun finishCurrentHost() {
+        activity.finish()
+    }
+
     private companion object {
 
         /**
@@ -888,14 +892,14 @@ class AndroidPlatformCapabilities(
     private fun delBook(book: Book, deleteOriginal: Boolean, onComplete: (Boolean?) -> Unit) {
         activity.lifecycleScope.launch(IO) {
             try {
-                // 删章节/删书/标记 notShelf/本地源文件走 shared 统一核心 delBookCore
-                book.delBookCore(deleteOriginal)
-                // 正文缓存
-                BookHelp.clearCache(book)
-                // 封面缓存 (对照 BaseReadViewModel.delBook; MultiDiskCache.remove 传裸 url 即双区双删)
-                ignoreError {
-                    val cache = coil3.SingletonImageLoader.get(activity).diskCache
-                    book.coverUrl?.let { cache?.remove(it) }
+                // 删章节/删书/标记 notShelf/本地源文件走 shared 统一核心 delBookCore;
+                // 仅在目标确实归属本次删除 (非库里同址正式在架书) 时才清应用缓存与封面缓存
+                if (book.delBookCore(deleteOriginal)) {
+                    BookHelp.clearCache(book)
+                    ignoreError {
+                        val cache = coil3.SingletonImageLoader.get(activity).diskCache
+                        book.coverUrl?.let { cache?.remove(it) }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

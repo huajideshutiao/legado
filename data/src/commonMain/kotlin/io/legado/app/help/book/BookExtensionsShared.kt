@@ -10,6 +10,7 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.BaseBook
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.exception.DuplicateBookException
 import io.legado.app.exception.LocalBookSourceFileDeleteException
 import io.legado.app.help.RuleBigDataProviders
 import io.legado.app.help.AppWebDavShared
@@ -20,6 +21,7 @@ import io.legado.app.lib.webdav.WebDav
 import io.legado.app.model.CacheBookShared
 import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.fileBook.FileBook
+import io.legado.app.model.fileBook.TempBookPersistence
 import io.legado.app.model.script.JsEngines
 import io.legado.app.model.script.buildScriptBindings
 import io.legado.app.model.session.BookSessionStore
@@ -30,6 +32,7 @@ import io.legado.app.utils.encodeStringMap
 import io.legado.app.utils.ignoreError
 import io.legado.app.utils.normalizeFileName
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -280,10 +283,9 @@ suspend fun Book.toggleBookshelfCore(
     chapters: List<BookChapter>? = null,
 ): Boolean? {
     val appDb = AppDbProviders.get()
-    var removed: Book? = null
-    var added: Pair<Book, List<BookChapter>?>? = null
-    val result = BookSessionStore.withCatalogWrite(bookUrl) {
-        if (inBookshelf) {
+    if (inBookshelf) {
+        var removed: Book? = null
+        val result = BookSessionStore.withCatalogWrite(bookUrl) {
             val latest = appDb.runInTransactionSuspending {
                 val current = appDb.bookDao.getBook(bookUrl)
                     ?: return@runInTransactionSuspending this@toggleBookshelfCore.takeIf { it.isNotShelf }
@@ -296,26 +298,58 @@ suspend fun Book.toggleBookshelfCore(
             } ?: return@withCatalogWrite false
             removed = latest
             null
-        } else {
+        }
+        removed?.takeIf { !it.isNotShelf }?.let { book ->
+            CacheBookShared.stopFor(book.sessionKey)
+            BookSessionStore.shelfChanged(book, null, false)
+        }
+        return result
+    }
+
+    val oldBookUrl = bookUrl
+    val oldSessionKey = sessionKey
+    val oldSnapshot = sessionCopy()
+    // 落盘拷贝前先判重，冲突即拒，不产生无效持久副本
+    requireNoConflictingShelfBook()
+    val persisted = if (isLocal) {
+        FileBook.persistTransientBookIfNeeded(this, currentCoroutineContext()[Job])
+    } else {
+        this
+    }
+    val targetUrl = persisted.bookUrl
+    val targetOrigin = persisted.origin
+    val migrated = targetUrl != oldBookUrl
+
+    var added: Pair<Book, List<BookChapter>?>? = null
+    val result = try {
+        BookSessionStore.withCatalogChange(oldBookUrl, targetUrl) {
             val merged = appDb.runInTransactionSuspending {
-                // 冲突判定必须早于任何状态/进度/写库副作用 (对齐原版 addToBookshelf 的顺序)
-                requireNoConflictingShelfBook()
-                val stored = appDb.bookDao.getBook(bookUrl)
-                check(stored == null || stored.origin == origin) { "同书址已属于另一来源" }
-                val current = BookSessionStore.find(sessionKey)?.state?.value
-                val candidate = (stored?.takeUnless { it.isNotShelf } ?: current?.book ?: this@toggleBookshelfCore)
-                    .sessionCopy().apply { group = this@toggleBookshelfCore.group }
-                appDb.bookDao.getBook(name, author)?.takeIf { it.bookUrl != bookUrl }?.let {
-                    candidate.durChapterIndex = it.durChapterIndex
-                    candidate.durChapterPos = it.durChapterPos
-                    candidate.durChapterTitle = it.durChapterTitle
+                persisted.requireNoConflictingShelfBook()
+                val stored = appDb.bookDao.getBook(targetUrl)
+                check(stored == null || stored.origin == targetOrigin) { "同书址已属于另一来源" }
+                val current = BookSessionStore.find(oldSessionKey)?.state?.value
+                val candidate = (stored?.takeUnless { it.isNotShelf } ?: current?.book ?: persisted)
+                    .sessionCopy().apply {
+                        bookUrl = targetUrl
+                        origin = targetOrigin
+                        group = this@toggleBookshelfCore.group
+                    }
+                if (!candidate.isLocal && !candidate.isRemoteVideo) {
+                    appDb.bookDao.getBook(name, author)?.takeIf { it.bookUrl != targetUrl }?.let {
+                        candidate.durChapterIndex = it.durChapterIndex
+                        candidate.durChapterPos = it.durChapterPos
+                        candidate.durChapterTitle = it.durChapterTitle
+                    }
                 }
                 candidate.removeType(BookType.notShelf)
                 if (stored != null) appDb.bookDao.update(candidate)
                 else appDb.bookDao.insert(candidate)
-                val full = current?.chapters?.takeIf { it.isNotEmpty() } ?: chapters
+                val rawChapters = current?.chapters?.takeIf { it.isNotEmpty() } ?: chapters
+                val full = rawChapters?.let { list ->
+                    if (migrated) list.map { it.copy(bookUrl = targetUrl) } else list
+                }
                 full?.takeIf { it.isNotEmpty() && (stored == null || stored.isNotShelf) }?.let {
-                    appDb.bookChapterDao.delByBook(bookUrl)
+                    appDb.bookChapterDao.delByBook(targetUrl)
                     appDb.bookChapterDao.insert(*it.toTypedArray())
                 }
                 candidate to full
@@ -323,75 +357,81 @@ suspend fun Book.toggleBookshelfCore(
             added = merged
             true
         }
-    }
-    if (inBookshelf) {
-        removed?.takeIf { !it.isNotShelf }?.let { book ->
-            CacheBookShared.stopFor(book.sessionKey)
-            BookSessionStore.shelfChanged(book, null, false)
+    } catch (e: Throwable) {
+        if (migrated) {
+            ignoreError { FileBook.deleteBook(persisted.copy(coverUrl = null), true) }
         }
-    } else if (result == true) {
+        throw e
+    }
+    if (result == true) {
         val (saved, full) = checkNotNull(added)
+        if (migrated) {
+            bookUrl = saved.bookUrl
+            origin = saved.origin
+        }
         copyProgressFrom(saved)
         removeType(BookType.notShelf)
-        BookSessionStore.shelfChanged(saved, full, true)
+        BookSessionStore.shelfChanged(saved, full, true, previousKey = oldSessionKey)
+        if (migrated) {
+            // 暂存目录解除本进程活跃标记交冷启动安全回收，不与引擎异步切换抢旧文件句柄
+            TempBookPersistence.unstageTemporary(oldSnapshot.bookUrl)
+        }
     }
     return result
 }
 
 /**
- * 远程 WebDav 文件视频入架前的唯一性检查: 同名同作者已属于另一个来源时拒绝入架。
- *
- * books 表对 (name, author) 唯一, 写入会顶掉另一来源的同名行; 视频没有作者,
- * 两个不同来源的同名视频因此会互相覆盖, 这里如实拒绝而不是替换。
- *
- * 只限这类视频: 网络视频沿用原版的同名合并进度/替换行为。
+ * 本地书与远程 WebDav 文件视频入架前的唯一性检查: 同名同作者已属于另一在架书时拒绝入架，
+ * 避免 books 表 (name, author) 唯一索引 REPLACE 静默覆盖书架原书。
  */
 @Throws(
     io.legado.app.exception.NoStackTraceException::class,
     CancellationException::class,
 )
 suspend fun Book.requireNoConflictingShelfBook() {
-    if (!isRemoteVideo) return
+    if (!isLocal && !isRemoteVideo) return
     val existing = AppDbProviders.get().bookDao.getBook(name, author) ?: return
-    if (existing.bookUrl == bookUrl) return
-    throw io.legado.app.exception.NoStackTraceException(
-        "书架已有同名同作者的另一来源视频, 不能同时上架"
-    )
+    if (existing.bookUrl == bookUrl || existing.isNotShelf) return
+    if (isRemoteVideo) {
+        throw io.legado.app.exception.NoStackTraceException(
+            "书架已有同名同作者的另一来源视频, 不能同时上架"
+        )
+    }
+    throw DuplicateBookException("书架已有同名同作者的另一本书, 请先移除或改名后再导入")
 }
 
 /**
  * 静默删除书籍核心 (四端共用): 删章节 + 删书 + 标记 notShelf, 本地书按需删源文件。
  *
- * 对照 app 端 [io.legado.app.base.BaseReadViewModel.delBook] 与 `Book.delete()`: 不弹确认框,
- * 供未入架临时书清理 (目录页返回未选章节) 与确认后的下架共用。
- * 应用缓存/封面由统一删除入口一并清理, 源文件按需删除。
- *
- * 正式记录/章节只在库中仍是同书址、同来源的在架行时由 [toggleBookshelfCore] 删除;
- * 临时书清理最多删同书址同来源的临时残留行, 不删正式记录, 也不删异源记录,
- * 普通临时书可以没有库行。来源或归属已改变时，记录、缓存与原件都不动。
- *
- * 本地书源文件删不掉时抛 [LocalBookSourceFileDeleteException], 供调用方如实提示。
- * 是否删源文件按 [canDeleteLocalSourceFile] 与勾选判定: 远端 bookUrl 只清应用缓存/封面,
- * 不发远端删除; 本地 bookUrl (含已下载的 WebDav 副本) 尊重用户勾选。
+ * @return true 表示已删除目标记录或确认为无库行临时书 (外层可安全清理应用缓存/封面);
+ *   false 表示库中存在归属不符的记录 (如正式在架书)，外层不得清理其缓存与封面。
  */
-suspend fun Book.delBookCore(deleteOriginal: Boolean = false) {
+suspend fun Book.delBookCore(deleteOriginal: Boolean = false): Boolean {
     if (toggleBookshelfCore(inBookshelf = true) == false) {
-        if (isNotShelf && !deleteOriginal) return
+        if (isNotShelf && !deleteOriginal) {
+            val stored = AppDbProviders.get().bookDao.getBook(bookUrl)
+            if (stored != null) return false
+            if (isLocal) {
+                ignoreError { FileBook.deleteBook(this, false) }
+                ignoreError { FileBook.releaseTransientBook(this) }
+            }
+            return true
+        }
         error("书籍已移除或归属已改变")
     }
-    // 对照 Book.delete(): 删库后内存对象要标记回临时书
     addType(BookType.notShelf)
-    if (!isLocal) return
-    // 库里的记录已删: 路径记忆只关缓存, 不碰文件 (与书架删除同一口径)
+    if (!isLocal) return true
     LocalBookLocators.get().removeLocalPathCache(this)
     try {
         FileBook.deleteBook(this, deleteOriginal && canDeleteLocalSourceFile())
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
-        // 访问器的删除失败只有源文件一种 (缓存与封面在它内部尽力而为), 包成专门类型供调用方如实提示
         throw LocalBookSourceFileDeleteException(e.message.orEmpty(), e)
+    } finally {
+        ignoreError { FileBook.releaseTransientBook(this) }
     }
+    return true
 }
 
 /**

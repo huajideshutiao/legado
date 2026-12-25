@@ -26,10 +26,10 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.AppConfigProviders
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.bookmark.BookmarkDialog
 import io.legado.app.ui.book.manage.UnshelvedBookExitDialog
-import io.legado.app.ui.book.manage.addUnshelvedToShelf
 import io.legado.app.ui.book.manage.discardUnshelvedAndExit
 import io.legado.app.ui.book.manage.exitRoute
 import io.legado.app.ui.book.video.VideoPlayScreenModel
@@ -204,11 +204,9 @@ fun VideoPlayRoute(
     // 未入架书退出确认复用阅读页同一套: 同一开关、同一组文案、同样的入架/退出动作。
     // 判定只有这一份: 标题栏返回钮与系统返回键/ESC/手势共用 (两套判定会漂移)
     var showAddToShelfConfirm by remember { mutableStateOf(false) }
-    var exitRequested by remember { mutableStateOf(false) }
+    var unshelvedExitBusy by remember { mutableStateOf(false) }
     val backAction: () -> Unit = {
-        if (exitRequested) {
-            exitRoute(navigator)
-        } else {
+        if (!unshelvedExitBusy) {
             val s = screenModel.state.value
             val curBook = screenModel.shared.curBook
             when {
@@ -218,8 +216,11 @@ fun VideoPlayRoute(
                     if (AppConfigProviders.get().showAddToShelfAlert) {
                         showAddToShelfConfirm = true
                     } else {
-                        exitRequested = true
-                        curBook.discardUnshelvedAndExit(navigator)
+                        unshelvedExitBusy = true
+                        curBook.sessionCopy().discardUnshelvedAndExit(
+                            navigator = navigator,
+                            onFinished = { unshelvedExitBusy = false },
+                        )
                     }
 
                 else -> exitRoute(navigator)
@@ -446,7 +447,7 @@ fun VideoPlayRoute(
                         tint = AppTheme.colors.primaryText,
                     )
                 }
-                IconButton(onClick = screenModel::onToggleShelf) {
+                IconButton(onClick = { screenModel.onToggleShelf() }) {
                     Icon(
                         painter = rememberPainter(
                             if (state.inShelf) "ic_star" else "ic_star_border"
@@ -480,21 +481,27 @@ fun VideoPlayRoute(
     // 导入链用户选择阶段 (webFile 书点"上架"时的下载导入): 阶段归模型, 本组合只呈现
     ImportStageDialog(screenModel.importStages)
 
-    // 未入架书退出确认 (与阅读页同一套文案与开关): 确定=入架留在本页, 取消=丢弃并退出
+    // 未入架书退出确认 (与阅读页同一套文案与开关): 确定=复用 onToggleShelf 入架留页, 取消=丢弃并退出
     if (showAddToShelfConfirm) {
         screenModel.shared.curBook?.let { curBook ->
             UnshelvedBookExitDialog(
                 bookName = curBook.name,
+                busy = unshelvedExitBusy,
                 onDismissRequest = { showAddToShelfConfirm = false },
                 onAddToShelf = {
-                    curBook.addUnshelvedToShelf(scope, chapters = screenModel.shared.chapters) {
-                        showAddToShelfConfirm = false
+                    unshelvedExitBusy = true
+                    screenModel.onToggleShelf { ok ->
+                        unshelvedExitBusy = false
+                        if (ok) showAddToShelfConfirm = false
                     }
                 },
                 onCancelExit = {
-                    exitRequested = true
-                    showAddToShelfConfirm = false
-                    curBook.discardUnshelvedAndExit(navigator)
+                    unshelvedExitBusy = true
+                    curBook.sessionCopy().discardUnshelvedAndExit(
+                        navigator = navigator,
+                        onBeforeExit = { showAddToShelfConfirm = false },
+                        onFinished = { unshelvedExitBusy = false },
+                    )
                 },
             )
         }

@@ -1,5 +1,6 @@
 package io.legado.app.model.fileBook
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
@@ -283,7 +284,7 @@ object FileBookAccessorImpl : FileBookAccessor {
     /** 导入本地文件 (原 `FileBook.importLocalFile(Uri)`)。Uri 传 String 形式。 */
     override fun importLocalFile(uriStr: String): Book = importLocalFile(uriStr, null)
 
-    override fun openTemporaryLocalFile(uriStr: String): Book {
+    override suspend fun openTemporaryLocalFile(uriStr: String, parent: Job?): Book {
         val fileDoc = FileDoc.fromUri(uriStr.toUri(), false)
         return FileBookLocalImportShared.openTemporaryLocalFile(
             accessor = this,
@@ -292,6 +293,57 @@ object FileBookAccessorImpl : FileBookAccessor {
             lastModified = fileDoc.lastModified,
             storedRef = fileDoc.uri.toString(),
         )
+    }
+
+    override suspend fun persistTransientBookIfNeeded(book: Book, parent: Job?): Book {
+        val needsPersist = when {
+            TempBookPersistence.isStagedTemporary(book.bookUrl) -> true
+            book.bookUrl.isContentScheme() -> {
+                val uri = book.bookUrl.toUri()
+                val cr = App.instance.contentResolver
+                val alreadyPersisted = cr.persistedUriPermissions.any {
+                    it.uri == uri && it.isReadPermission
+                }
+                if (alreadyPersisted) {
+                    false
+                } else {
+                    try {
+                        cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        false
+                    } catch (_: SecurityException) {
+                        true
+                    }
+                }
+            }
+            else -> false
+        }
+        if (!needsPersist) return book
+
+        val srcDoc = FileDoc.fromUri(book.bookUrl.toUri(), false)
+        val fileName = book.originName.ifBlank { srcDoc.name }
+        val newRef = if (!AppConfig.defaultBookTreeUri.isNullOrBlank()) {
+            try {
+                FileBookRemoteImportShared.requireNoDuplicateBeforeSave(fileName)
+                srcDoc.openInputStream().getOrThrow().use { input ->
+                    saveBookFile(input, fileName, parent)
+                }
+            } catch (_: InvalidBooksDirException) {
+                persistStreamToPrivateDir(srcDoc, fileName, parent)
+            } catch (_: SecurityException) {
+                persistStreamToPrivateDir(srcDoc, fileName, parent)
+            }
+        } else {
+            persistStreamToPrivateDir(srcDoc, fileName, parent)
+        }
+        return book.copy(bookUrl = newRef, origin = newRef)
+    }
+
+    private fun persistStreamToPrivateDir(srcDoc: FileDoc, fileName: String, parent: Job?): String {
+        val target = TempBookPersistence.newPersistentTargetPath(fileName)
+        srcDoc.openInputStream().getOrThrow().use { input ->
+            copyToFileAtomically(target, input, parent)
+        }
+        return Uri.fromFile(File(target)).toString()
     }
 
     override fun importLocalFile(uriStr: String, parent: kotlinx.coroutines.Job?): Book {

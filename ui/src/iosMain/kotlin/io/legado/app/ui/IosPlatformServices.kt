@@ -18,6 +18,7 @@ import io.legado.app.help.notification.cancelIosUpdateBookRefresh
 import io.legado.app.help.openURLIfPossible
 import io.legado.app.help.service.IosCacheBookNotifications
 import io.legado.app.help.toast.Toasters
+import io.legado.app.model.fileBook.FileBookProviders
 import io.legado.app.utils.ingestIosSecurityScopedFile
 import io.legado.app.help.topMostViewController
 import io.legado.app.help.writeBytesAtomically
@@ -749,7 +750,9 @@ fun handleIosLaunchRequest(uri: String): Boolean {
  */
 fun handleIosIncomingFile(url: NSURL): String? {
     val path = ingestIosSecurityScopedFile(url)
-    handleIosLaunchRequest(uri = path ?: url.absoluteString ?: return null)
+    val target = path ?: url.absoluteString ?: return null
+    FileBookProviders.get().retainTransientFile(target)
+    handleIosLaunchRequest(uri = target)
     return path
 }
 

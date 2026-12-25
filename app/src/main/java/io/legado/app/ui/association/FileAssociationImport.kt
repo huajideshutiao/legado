@@ -10,6 +10,7 @@ import io.legado.app.App
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.DirUsage
 import io.legado.app.data.entities.Book
+import io.legado.app.model.fileBook.FileBookRemoteImportShared
 import io.legado.app.model.fileBook.TempBookPersistence
 import io.legado.app.exception.InvalidBooksDirException
 import io.legado.app.exception.NoStackTraceException
@@ -67,8 +68,8 @@ sealed class ImportUiStage {
  */
 fun interface ImportUiSink {
 
-    /** [sourceKey] 标明是哪个文件请求的结果 —— 每个请求保自己的待交结果, 不互相覆盖。 */
-    fun openBook(sourceKey: String, request: LaunchRequest.OpenRoute)
+    /** [sourceKey] 标明是哪个文件请求的结果；[grantUri] 用于把外部 content:// 只读权限接力给 MainActivity。 */
+    fun openBook(sourceKey: String, request: LaunchRequest.OpenRoute, grantUri: Uri?)
 }
 
 /**
@@ -170,16 +171,12 @@ class FileAssociationImport(
         processBatch(viewModel.dispatchIntent(uri, workDir))
     }
 
-    /**
-     * 逐项处理批次: 全部条目完成/取消后才导航, 避免首个条目唤起主界面时销毁透明壳
-     * 取消后续批次; 单条失败按异常单出口结束整个流程。
-     */
     private suspend fun processBatch(items: List<DispatchOutcome>) {
         if (items.isEmpty()) {
             App.instance.toastOnUi("压缩包内没有可导入的书籍文件")
             return
         }
-        val imported = arrayListOf<Book>()
+        val bookUris = arrayListOf<Uri>()
         for (item in items) {
             when (item) {
                 is DispatchOutcome.Json -> {
@@ -188,15 +185,42 @@ class FileAssociationImport(
                     onHandOff(DeepLinkImportRequest(type, item.source))
                 }
 
-                is DispatchOutcome.Book -> importBookItem(item.uri)?.let { imported.add(it) }
+                is DispatchOutcome.Book -> bookUris.add(item.uri)
                 is DispatchOutcome.Unsupported ->
                     if (awaitUnsupportedConfirm(item.name)) {
-                        importBookItem(item.uri)?.let { imported.add(it) }
+                        bookUris.add(item.uri)
                     }
             }
         }
-        // 整批落库后再导航: 独立壳只在这里唤起一次主界面
-        imported.lastOrNull()?.let(::openBook)
+        if (bookUris.isEmpty()) return
+        if (bookUris.size == 1) {
+            val targetUri = bookUris[0]
+            val book = withContext(Dispatchers.IO) {
+                val parent = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                val openUri = if (isUnderWorkDir(targetUri)) {
+                    val path = targetUri.path
+                    if (path != null) {
+                        val fileDoc = FileDoc.fromUri(targetUri, false)
+                        Uri.fromFile(File(TempBookPersistence.stageTemporary(path, fileDoc.name, parent)))
+                    } else {
+                        targetUri
+                    }
+                } else {
+                    targetUri
+                }
+                viewModel.openTemporaryBook(openUri, parent)
+            }
+            val grantUri = targetUri.takeIf { it.isContentScheme() && book.bookUrl == it.toString() }
+            openBook(book, grantUri)
+            return
+        }
+        var importedCount = 0
+        for (bookUri in bookUris) {
+            if (importBookItem(bookUri) != null) importedCount++
+        }
+        if (importedCount > 0) {
+            App.instance.toastOnUi("已导入 ${importedCount} 本书到书架")
+        }
     }
 
     private suspend fun importBookItem(bookUri: Uri): Book? {
@@ -227,23 +251,22 @@ class FileAssociationImport(
         return path.startsWith(workDir + File.separator)
     }
 
-    /**
-     * 复制进书籍保存位置后以未入架临时书打开 (须在 IO 上调用): 读取/复制全部走 Application context
-     * 的同步流原语; SAF 目录保持 DocumentFile 直写。偏好与用途登记在目录可写性成立后才落。
-     * 外部打开 (含分享投递) 一律不落库, 退出时再确认是否加入书架。
-     */
-    private fun copyAndImport(treeUri: Uri?, bookUri: Uri, parent: kotlinx.coroutines.Job?): Book {
+    /** 批量入架 (多书压缩包等): 落书籍保存目录后直接入架。 */
+    private suspend fun copyAndImport(treeUri: Uri?, bookUri: Uri, parent: kotlinx.coroutines.Job?): Book {
         val fileDoc = FileDoc.fromUri(bookUri, false)
         if (treeUri == null) {
-            // 归档条目位于本请求暂存目录: 先落成应用内长期文件再打开, 否则 cleanup 会删掉新书;
-            // 用户原有的永久文件仍按引用打开 (不进这里)
             if (isUnderWorkDir(bookUri)) {
                 val path = bookUri.path
-                    ?: return viewModel.openTemporaryBook(bookUri)
+                    ?: return viewModel.importBook(bookUri, parent)
                 val durable = TempBookPersistence.persist(path, fileDoc.name, parent)
-                return viewModel.openTemporaryBook(Uri.fromFile(File(durable)))
+                return try {
+                    viewModel.importBook(Uri.fromFile(File(durable)), parent)
+                } catch (e: Throwable) {
+                    TempBookPersistence.deletePersistentCopy(durable)
+                    throw e
+                }
             }
-            return viewModel.openTemporaryBook(bookUri)
+            return viewModel.importBook(bookUri, parent)
         }
         if (treeUri.isContentScheme()) {
             val treeDoc = DocumentFile.fromTreeUri(App.instance, treeUri)
@@ -254,10 +277,9 @@ class FileAssociationImport(
             AppConfig.defaultBookTreeUri = treeUri.toString()
             AndroidDirAuthorizations.remember(treeUri.toString(), DirUsage.BookTree)
             val name = fileDoc.name
+            FileBookRemoteImportShared.requireNoDuplicateBeforeSave(name)
             var doc = treeDoc.findFile(name)
             if (doc == null || fileDoc.lastModified > doc.lastModified()) {
-                // 源整份先物化到本请求独占的暂存件 (每块前核父, 取消不再继续搬字节;
-                // 源读取中途失败不触碰正式目标, 也不会留下空正式件)
                 val staged = java.io.File(
                     io.legado.app.utils.atomicWriteTempPath(
                         java.io.File(java.io.File(App.instance.cacheDir, "bookSaveStage").apply { mkdirs() }, name).absolutePath
@@ -267,17 +289,12 @@ class FileAssociationImport(
                     parent?.ensureActive()
                     FileUtilsCommon.copyToFile(staged.absolutePath, fileDoc.openInputStream().getOrThrow(), parent)
                     if (doc == null) {
-                        // 新建目标: 整份写入原语同目录就位 (每块前核父 + 正式提交前核父),
-                        // 取消/失败不落半截正式件; 就位后按名取回正式 doc
                         check(copyToDocumentAtomically(App.instance, treeUri, name, staged.inputStream(), parent)) {
                             "写入书籍保存位置失败: $name"
                         }
                         doc = treeDoc.findFile(name)
                             ?: throw InvalidBooksDirException("请重新设置书籍保存位置")
                     } else {
-                        // 同名重存保留既有 documentId (rename 换 id 破坏既有书籍/阅读引用,
-                        // 与 FileBookAccessorImpl 的 SAF 语义一致): 本地→provider 短拷贝每块前核父,
-                        // 取消不写半截; 拷贝失败原样抛原始 IO 错误
                         App.instance.contentResolver.openOutputStream(doc.uri)!!.use { output ->
                             staged.inputStream().use { copyGatedTo(it, output, parent) }
                         }
@@ -286,7 +303,7 @@ class FileAssociationImport(
                     staged.delete()
                 }
             }
-            return viewModel.openTemporaryBook(doc.uri)
+            return viewModel.importBook(doc.uri, parent)
         }
         val treeFile = File(treeUri.path ?: treeUri.toString())
         if (!treeFile.checkWrite()) {
@@ -295,22 +312,18 @@ class FileAssociationImport(
         AppConfig.defaultBookTreeUri = treeUri.toString()
         AndroidDirAuthorizations.remember(treeUri.toString(), DirUsage.BookTree)
         val name = fileDoc.name
+        FileBookRemoteImportShared.requireNoDuplicateBeforeSave(name)
         val file = treeFile.getFile(name)
         if (!file.exists() || fileDoc.lastModified > file.lastModified()) {
-            // 同名重存的是书籍保存目录里的书文件, 阅读页可能正在整读它:
-            // 写同目录唯一临时件再原子改名, 读方只会拿到完整内容; 资格核验在原语内
-            // (每块前 + 正式替换前), 取消不动正式件
             fileDoc.openInputStream().getOrThrow().use { input ->
                 copyToFileAtomically(file.path, input, parent)
             }
         }
-        return viewModel.openTemporaryBook(Uri.fromFile(file))
+        return viewModel.importBook(Uri.fromFile(file), parent)
     }
 
-    private fun openBook(book: Book) {
-        // 待交打开结果按本请求 key 归属宿主 VM: 由当前有效 Activity 分发, 不经旧 Activity 引用;
-        // 重建空档完成也不丢 (宿主收尾会计入待交结果)
-        sink.openBook(importKey, LaunchRequest.OpenRoute(book.toReadRoute(), asRoot = isShellHost))
+    private fun openBook(book: Book, grantUri: Uri? = null) {
+        sink.openBook(importKey, LaunchRequest.OpenRoute(book.toReadRoute(), asRoot = isShellHost), grantUri)
     }
 
     /**

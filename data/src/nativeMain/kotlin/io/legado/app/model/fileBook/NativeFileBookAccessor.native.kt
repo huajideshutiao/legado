@@ -278,19 +278,31 @@ open class NativeFileBookAccessor : FileBookAccessor {
      */
     override fun importLocalFile(uriStr: String): Book = importLocalFile(uriStr, null)
 
-    override fun openTemporaryLocalFile(uriStr: String): Book = runBlocking {
+    override suspend fun openTemporaryLocalFile(uriStr: String, parent: kotlinx.coroutines.Job?): Book {
         val file = resolveLocalFile(uriStr)
-        val (size, lastModified) = withReadableFile(file.path) { readablePath ->
+        val (size, lastModified) = withReadableFile(file.path, parent) { readablePath ->
             val source = File(readablePath)
             source.length() to source.lastModified()
         }
-        FileBookLocalImportShared.openTemporaryLocalFile(
-            accessor = this@NativeFileBookAccessor,
+        return FileBookLocalImportShared.openTemporaryLocalFile(
+            accessor = this,
             fileName = file.name,
             size = size,
             lastModified = lastModified,
             storedRef = "file://" + file.absolutePath,
         )
+    }
+
+    override suspend fun persistTransientBookIfNeeded(
+        book: Book,
+        parent: kotlinx.coroutines.Job?,
+    ): Book {
+        if (!TempBookPersistence.isStagedTemporary(book.bookUrl)) return book
+        val src = resolveLocalFile(book.bookUrl)
+        val fileName = book.originName.ifBlank { src.name }
+        val durable = TempBookPersistence.persist(src.path, fileName, parent)
+        val newRef = "file://" + File(durable).absolutePath
+        return book.copy(bookUrl = newRef, origin = newRef)
     }
 
     override fun importLocalFile(uriStr: String, parent: kotlinx.coroutines.Job?): Book =

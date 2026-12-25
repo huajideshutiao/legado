@@ -46,6 +46,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.model.fileBook.TempBookPersistence
 import io.legado.app.help.showSourceLogin
 import io.legado.app.help.ui.OpenVideoPlayerProvider
 import io.legado.app.help.ui.OpenVideoPlayerProviders
@@ -338,6 +339,11 @@ fun LegadoApp(
                 throw e
             } catch (e: Throwable) {
                 AppLog.put("应用窗口策略失败", e)
+            }
+        }
+        LaunchedEffect(Unit) {
+            withContext(IoDispatcher) {
+                TempBookPersistence.cleanOrphanedTemporaryDirs()
             }
         }
         LaunchedEffect(Unit) {

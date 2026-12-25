@@ -141,9 +141,17 @@ object FileBook : BaseFileBook {
     fun importLocalFile(uriStr: String, parent: Job? = null): Book =
         accessor.importLocalFile(uriStr, parent)
 
-    /** 以未入架临时书打开本地文件 (不判重、不写库)。 */
-    fun openTemporaryLocalFile(uriStr: String): Book =
-        accessor.openTemporaryLocalFile(uriStr)
+    /** 以未入架临时书打开本地文件 (已在架则直接返回在架原书, 否则不写库)。 */
+    suspend fun openTemporaryLocalFile(uriStr: String, parent: Job? = null): Book =
+        accessor.openTemporaryLocalFile(uriStr, parent)
+
+    /** 确认入架前按需持久化临时源 (可持久源零拷贝原样返回)。 */
+    suspend fun persistTransientBookIfNeeded(book: Book, parent: Job? = null): Book =
+        accessor.persistTransientBookIfNeeded(book, parent)
+
+    /** 释放临时书关联的暂存副本或进程内临时读许可。 */
+    fun releaseTransientBook(book: Book) =
+        accessor.releaseTransientBook(book)
 
     /** 导入本地媒体/漫画目录 (目录引用即 bookUrl, 不复制媒体文件)。 */
     suspend fun importLocalMediaDir(

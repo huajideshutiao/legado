@@ -555,8 +555,6 @@ class ReaderScreenModel(
 
     val currentBook: Book? get() = viewModel.book.value
 
-    /** 未入架临时书已丢弃待退出: 单页根栈首次出栈失败提示后, 再按返回直接交平台兜底。 */
-    var exitRequested: Boolean = false
     val currentChapter get() = viewModel.chapterList.value.getOrNull(viewModel.durChapterIndex.value)
 
     /**
