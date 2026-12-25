@@ -175,11 +175,10 @@ class SimpleChapterLayout(
         }
 
         val paragraphMetricsList = mutableListOf<ParagraphLineMetrics>()
-        val isBlankContent = { text: String -> text.all { it.isWhitespace() } }
         val emptyContent = if (parsedParagraphs != null) {
-            parsedParagraphs.all { it.images.isEmpty() && isBlankContent(it.text) }
+            parsedParagraphs.all { it.images.isEmpty() && it.text.isBlank() }
         } else {
-            contents.all(isBlankContent)
+            contents.all { it.isBlank() }
         }
         val centerTitle = titleMode == 1 || emptyContent ||
             imageStyle?.uppercase() == Book.imgStyleSingle
@@ -229,9 +228,10 @@ class SimpleChapterLayout(
                 var paragraphSeq = 0
                 for (paragraph in contents) {
                     coroutineContext.ensureActive()
-                    if (isBlankContent(paragraph)) continue
-                    paragraphSeq++
+                    if (paragraph.isBlank()) continue
                     val processed = contentProcessor?.invoke(paragraph.trim()) ?: paragraph.trim()
+                    if (processed.isBlank()) continue
+                    paragraphSeq++
                     val line = if (paragraphIndent.isNotEmpty()) paragraphIndent + processed else processed
                     val reviewCountForLine = reviewCountMap?.get(paragraphSeq) ?: 0
                     val lineWithReview = if (reviewChar.isNotEmpty() && line.isNotEmpty() && reviewCountForLine > 0) {

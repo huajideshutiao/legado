@@ -94,7 +94,10 @@ object PaginationEngine {
             page.title = config.displayTitle
             page.doublePage = config.doublePage
             page.paddingTop = config.paddingTop
-            page.textBottomJustify = config.textBottomJustify
+            val isCenteredTitleOnlyPage =
+                (config.emptyContent || config.imageStyle?.uppercase() == Book.imgStyleSingle) &&
+                    page.lines.all { it.isTitle }
+            page.textBottomJustify = config.textBottomJustify && !isCenteredTitleOnlyPage
             page.visibleHeight = config.visibleHeight
             page.visibleBottom = config.paddingTop + config.visibleHeight
             page.contentPaintTextHeight = bodyTextHeight
@@ -274,32 +277,33 @@ object PaginationEngine {
 
             if (paragraph.isTitle) {
                 val isLastTitleParagraph = paragraphs.getOrNull(pIdx + 1)?.isTitle != true
-                // 标题垂直居中计算
-                if (config.emptyContent && pages.isEmpty()) {
-                    val textPage = pendingTextPage
-                    if (textPage.lineSize == 0) {
-                        val ty = (config.visibleHeight - paragraph.lineCount * paragraph.textHeight) / 2
-                        durY = if (ty > config.titleTopSpacing) ty else config.titleTopSpacing.toFloat()
+                if (pages.isEmpty() && pendingTextPage.lines.isEmpty()) {
+                    val centerVertically = config.emptyContent ||
+                        config.imageStyle?.uppercase() == Book.imgStyleSingle
+                    if (centerVertically) {
+                        var totalTitleHeight = 0f
+                        var lastLineHeight = 0f
+                        var titleIdx = pIdx
+                        while (titleIdx < paragraphs.size && paragraphs[titleIdx].isTitle) {
+                            val titlePara = paragraphs[titleIdx]
+                            if (!titlePara.isEmpty) {
+                                if (lastLineHeight > 0f) {
+                                    totalTitleHeight += titlePara.textHeight * config.paragraphSpacing / 10f
+                                }
+                                for (line in titlePara.lines) {
+                                    totalTitleHeight += line.textHeight * config.lineSpacingExtra
+                                    lastLineHeight = line.textHeight
+                                }
+                            }
+                            titleIdx++
+                        }
+                        if (lastLineHeight > 0f) {
+                            totalTitleHeight -= (config.lineSpacingExtra - 1f) * lastLineHeight
+                        }
+                        durY = ((config.visibleHeight - totalTitleHeight) / 2f)
+                            .coerceAtLeast(config.titleTopSpacing.toFloat())
                     } else {
-                        var textLayoutHeight = paragraph.lineCount * paragraph.textHeight
-                        val firstLine = textPage.getLine(0)
-                        if (firstLine.lineTop < textLayoutHeight + config.titleTopSpacing) {
-                            textLayoutHeight = firstLine.lineTop - config.titleTopSpacing
-                        }
-                        textPage.lines.forEach {
-                            it.lineTop -= textLayoutHeight
-                            it.lineBase -= textLayoutHeight
-                            it.lineBottom -= textLayoutHeight
-                        }
-                        durY -= textLayoutHeight
-                    }
-                } else if (pages.isEmpty() && pendingTextPage.lines.isEmpty()) {
-                    durY = when (config.imageStyle?.uppercase()) {
-                        Book.imgStyleSingle -> {
-                            val ty = (config.visibleHeight - paragraph.lineCount * paragraph.textHeight) / 2
-                            if (ty > config.titleTopSpacing) ty else config.titleTopSpacing.toFloat()
-                        }
-                        else -> durY + config.titleTopSpacing
+                        durY += config.titleTopSpacing
                     }
                 }
 
