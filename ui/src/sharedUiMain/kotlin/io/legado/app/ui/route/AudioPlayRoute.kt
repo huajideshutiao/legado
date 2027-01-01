@@ -111,7 +111,6 @@ fun AudioPlayRoute(
     val route = entry.route
     val bookRoute = route as? AppRoute.AudioPlay
     val directRoute = route as? AppRoute.AudioDirect
-    // asBook() 对搜索书每次新建实例, remember(route) 让同一路由内保持同一份
     val book = remember(route) { bookRoute?.book?.asBook() }
 
     val screenModel = screenModelStore.getOrCreateTyped(entry) { AudioPlayScreenModel() }

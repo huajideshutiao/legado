@@ -58,15 +58,14 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.legado.app.data.entities.BaseBook
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.model.webBook.ExploreOptionUiState
 import io.legado.app.model.webBook.PluginFilterSession
 import io.legado.app.model.webBook.SEARCH_LAYOUT_SOURCE_GROUP
+import io.legado.app.model.webBook.SearchResults
 import io.legado.app.model.webBook.SourceSearchGroup
 import io.legado.app.ui.main.home.SectionCoverRow
 import androidx.compose.foundation.lazy.staggeredgrid.items
@@ -143,8 +142,13 @@ interface SearchNavCallbacks {
     /** 返回 (标题栏返回箭头 / 系统返回手势)。 */
     fun onBack()
 
-    /** 点击书籍 (补 notShelf type 后进详情, 宿主实现跳转); [sharedToken] = 被点封面自签的共享配对 token。 */
-    fun onBookClick(book: BaseBook, longClick: Boolean = false, sharedToken: String? = null)
+    /** 点击书籍; [sharedToken] = 被点封面自签的共享配对 token; [fromShelf] = 书架帮助区命中项。 */
+    fun onBookClick(
+        book: Book,
+        longClick: Boolean = false,
+        sharedToken: String? = null,
+        fromShelf: Boolean = false,
+    )
 
     /** 按源分类区块标题点击: 进单源搜索结果页 (发现 show 界面, 数据走 [source] 的搜索 url);
      *  [tagValues]/[tagNames] 为本次搜索的已选标签值与显示名。 */
@@ -183,7 +187,7 @@ interface SearchNavCallbacks {
  */
 object NoOpSearchNavCallbacks : SearchNavCallbacks {
     override fun onBack() {}
-    override fun onBookClick(book: BaseBook, longClick: Boolean, sharedToken: String?) {}
+    override fun onBookClick(book: Book, longClick: Boolean, sharedToken: String?, fromShelf: Boolean) {}
     override fun onSourceSectionClick(
         source: BookSource,
         keyword: String,
@@ -228,7 +232,7 @@ fun SearchScreen(
     viewModel: SearchViewModel,
     navCallbacks: SearchNavCallbacks = NoOpSearchNavCallbacks,
     modifier: Modifier = Modifier,
-    coverSlot: (@Composable (SearchBook, Modifier, CoverSlotRatio) -> Unit)? = null,
+    coverSlot: (@Composable (Book, Modifier, CoverSlotRatio) -> Unit)? = null,
     shelfCoverSlot: (@Composable (Book, Modifier, CoverSlotRatio, Int) -> Unit)? = null,
 ) {
     val colors = AppTheme.colors
@@ -238,11 +242,10 @@ fun SearchScreen(
     val resolvedShelfCoverSlot = shelfCoverSlot ?: bookCoverSlot
     // 默认 lambda 只建一次: 每次重组换实例, 会让结果列表所有可见条目一起重组
     // (参照书架 BookshelfScreen.kt 的 bookCoverSlot 透传注释)
-    val resolvedCoverSlot: @Composable (SearchBook, Modifier, CoverSlotRatio) -> Unit =
+    val resolvedCoverSlot: @Composable (Book, Modifier, CoverSlotRatio) -> Unit =
         remember(coverSlot, bookCoverSlot, viewModel) {
             coverSlot ?: { book, coverModifier, coverRatio ->
-                // SearchBook → Book 适配 LocalBookCoverSlot 签名 (同 ExploreShowRoute);
-                // 渲染时就按书架态打 notShelf 标记, 非书架书的封面才不会落进持久缓存区
+                // 按书架态对齐 notShelf, 非书架书封面走临时缓存区
                 val inShelf = viewModel.isInBookShelf(book)
                 bookCoverSlot(
                     remember(book, inShelf) { book.toCoverBook(inShelf) },
@@ -260,7 +263,7 @@ fun SearchScreen(
     val selectedTags by viewModel.selectedTags.collectAsState()
     val tagSuggestions by viewModel.tagSuggestions.collectAsState()
     val bookshelfBooks by viewModel.bookshelfBooks.collectAsState()
-    val resultBooks by viewModel.searchBooks.collectAsState(initial = emptyList())
+    val searchResults by viewModel.searchBooks.collectAsState(initial = SearchResults())
     val searchGroups by viewModel.searchGroups.collectAsState(initial = emptyList<SourceSearchGroup>())
     val isSearching by viewModel.isSearching.collectAsState()
     val hasMore by viewModel.hasMore.collectAsState()
@@ -275,9 +278,9 @@ fun SearchScreen(
     // (新关键词重搜时搜索结果身份全部清出, 书架命中区仍在页内则保留);
     // 持有者在页面组合内, 页面离开组合即整体丢弃
     val coverRatioState = remember { CoverRatioLayoutState() }
-    val activeCoverResources = remember(resultBooks, searchGroups, bookshelfBooks, bookshelfVersion) {
+    val activeCoverResources = remember(searchResults.books, searchGroups, bookshelfBooks, bookshelfVersion) {
         buildSet {
-            resultBooks.forEach { add(it.coverResourceKey(viewModel.isInBookShelf(it))) }
+            searchResults.books.forEach { add(it.coverResourceKey(viewModel.isInBookShelf(it))) }
             searchGroups.forEach { group ->
                 group.books.forEach { add(it.coverResourceKey(viewModel.isInBookShelf(it))) }
             }
@@ -297,7 +300,7 @@ fun SearchScreen(
     // 搜索中, 或"失焦且结果非空且关键词非空且帮助列表未滚动"时收起输入帮助, 其余显示
     val onFieldFocusChange: (Boolean) -> Unit = { focused ->
         fieldFocused = focused
-        val hasResult = resultBooks.isNotEmpty() || searchGroups.isNotEmpty()
+        val hasResult = searchResults.books.isNotEmpty() || searchGroups.isNotEmpty()
         val hideHelp = isSearching || (
             !focused && hasResult && query.isNotBlank() &&
                 !shelfHelpGridState.isScrollInProgress &&
@@ -479,7 +482,7 @@ fun SearchScreen(
                         ResultArea(
                             viewModel = viewModel,
                             navCallbacks = navCallbacks,
-                            books = resultBooks,
+                            searchResults = searchResults,
                             groups = searchGroups,
                             sourceOptions = sourceOptionsMap,
                             isSourceGroupLayout = isSourceGroupLayout,
@@ -726,18 +729,20 @@ private fun ColumnScope.InputHelp(
             items(bookshelfBooks, key = { it.bookUrl }) { book ->
                 // 共享配对身份按条目下发 (被点的封面 = 出发端, token 由页面+区块+条目派生)
                 val binding = rememberSharedCoverSourceBinding(book.bookUrl, "search-shelf")
+                val onBookClick: () -> Unit = {
+                    navCallbacks.onBookClick(book, sharedToken = binding.pageToken, fromShelf = true)
+                }
+                val onBookLongClick: () -> Unit = {
+                    navCallbacks.onBookClick(book, true, binding.pageToken, fromShelf = true)
+                }
                 CompositionLocalProvider(LocalSharedCoverBinding provides binding) {
                     when {
                         // 视频网格卡 (cols>=1 且视频, 对照 ExploreShow 视频卡分支)
                         styleIsVideo && styleCols >= 1 -> ShelfVideoItem(
                             book = book,
                             coverReloadTick = bookshelfVersion,
-                            onClick = {
-                                navCallbacks.onBookClick(book, sharedToken = binding.pageToken)
-                            },
-                            onLongClick = {
-                                navCallbacks.onBookClick(book, true, binding.pageToken)
-                            },
+                            onClick = onBookClick,
+                            onLongClick = onBookLongClick,
                             coverSlot = tickedShelfCoverSlot,
                         )
 
@@ -749,12 +754,8 @@ private fun ColumnScope.InputHelp(
                             refreshingUrls = emptySet(),
                             showLastUpdateTime = true,
                             showKindIntro = true,
-                            onClick = {
-                                navCallbacks.onBookClick(book, sharedToken = binding.pageToken)
-                            },
-                            onLongClick = {
-                                navCallbacks.onBookClick(book, true, binding.pageToken)
-                            },
+                            onClick = onBookClick,
+                            onLongClick = onBookLongClick,
                             // 对照原版 BookAdapter: kind/intro/更新时间恒显(不受书架配置门控),
                             // flHasNew.gone() 故不画未读徽标
                             forceShowKind = true,
@@ -775,12 +776,8 @@ private fun ColumnScope.InputHelp(
                             book = book,
                             coverReloadTick = bookshelfVersion,
                             refreshingUrls = emptySet(),
-                            onClick = {
-                                navCallbacks.onBookClick(book, sharedToken = binding.pageToken)
-                            },
-                            onLongClick = {
-                                navCallbacks.onBookClick(book, true, binding.pageToken)
-                            },
+                            onClick = onBookClick,
+                            onLongClick = onBookLongClick,
                             coverSlot = tickedShelfCoverSlot,
                         )
                     }
@@ -835,7 +832,7 @@ private fun ColumnScope.InputHelp(
 private fun ColumnScope.ResultArea(
     viewModel: SearchViewModel,
     navCallbacks: SearchNavCallbacks,
-    books: List<SearchBook>,
+    searchResults: SearchResults,
     groups: List<SourceSearchGroup>,
     sourceOptions: Map<String, List<ExploreOptionUiState>>,
     isSourceGroupLayout: Boolean,
@@ -844,7 +841,7 @@ private fun ColumnScope.ResultArea(
     styleCols: Int,
     bookshelfVersion: Int,
     pluginFiltersVersion: Int,
-    coverSlot: @Composable (SearchBook, Modifier, CoverSlotRatio) -> Unit,
+    coverSlot: @Composable (Book, Modifier, CoverSlotRatio) -> Unit,
 ) {
     @Suppress("UNUSED_EXPRESSION") bookshelfVersion // 书架增删时重组刷新绿点
     if (isSourceGroupLayout) {
@@ -860,6 +857,9 @@ private fun ColumnScope.ResultArea(
         )
         return
     }
+    val books = searchResults.books
+    val gridCoverSlot: @Composable (Book, Modifier, CoverSlotRatio, Int) -> Unit =
+        { book, modifier, coverRatio, _ -> coverSlot(book, modifier, coverRatio) }
     // 统一响应式网格: 列数 0/1 走行样式 item, 宽屏经 rememberResponsiveColumns(1) 自动加列
     // (对齐书架 LIST 档 / 阅读记录页 / 发现页), 不再分 LazyColumn 单列分支
     val isVideoStaggered = styleIsVideo && styleCols >= 2
@@ -907,13 +907,8 @@ private fun ColumnScope.ResultArea(
                 contentType = { "searchBook" }) { book ->
                 val binding = rememberSharedCoverSourceBinding(book.bookUrl, "search-result")
                 CompositionLocalProvider(LocalSharedCoverBinding provides binding) {
-                    val displayBook = remember(book) { book.toBook() }
-                    val cover: @Composable (Book, Modifier, CoverSlotRatio, Int) -> Unit =
-                        { _, modifier, coverRatio, _ ->
-                            coverSlot(book, modifier, coverRatio)
-                        }
                     ShelfVideoItem(
-                        book = displayBook,
+                        book = book,
                         coverReloadTick = 0,
                         onClick = {
                             navCallbacks.onBookClick(book, sharedToken = binding.pageToken)
@@ -922,7 +917,7 @@ private fun ColumnScope.ResultArea(
                             navCallbacks.onBookClick(book, true, binding.pageToken)
                         },
                         inBookshelf = viewModel.isInBookShelf(book),
-                        coverSlot = cover,
+                        coverSlot = gridCoverSlot,
                     )
                 }
             }
@@ -945,13 +940,8 @@ private fun ColumnScope.ResultArea(
                     when {
                         // 视频网格卡 (cols>=1 且视频, 对照 ExploreShow 视频卡分支)
                         styleIsVideo && styleCols >= 1 -> {
-                            val displayBook = remember(book) { book.toBook() }
-                            val cover: @Composable (Book, Modifier, CoverSlotRatio, Int) -> Unit =
-                                { _, modifier, coverRatio, _ ->
-                                    coverSlot(book, modifier, coverRatio)
-                                }
                             ShelfVideoItem(
-                                book = displayBook,
+                                book = book,
                                 coverReloadTick = 0,
                                 onClick = {
                                     navCallbacks.onBookClick(book, sharedToken = binding.pageToken)
@@ -961,7 +951,7 @@ private fun ColumnScope.ResultArea(
                                 },
                                 // 书架命中标记 (对照原 VideoExploreShowAdapter 的 isInBookshelf)
                                 inBookshelf = viewModel.isInBookShelf(book),
-                                coverSlot = cover,
+                                coverSlot = gridCoverSlot,
                             )
                         }
 
@@ -973,7 +963,7 @@ private fun ColumnScope.ResultArea(
                                 isVideoStyle = isVideoStyle,
                                 inBookshelf = viewModel.isInBookShelf(book),
                                 showShelfDot = true,
-                                originCount = book.origins.size,
+                                originCount = searchResults.originCount(book),
                                 intro = book.intro,
                                 onClick = {
                                     navCallbacks.onBookClick(book, sharedToken = binding.pageToken)
@@ -990,13 +980,8 @@ private fun ColumnScope.ResultArea(
 
                         // 多列网格卡 (cols>=2 非视频)
                         else -> {
-                            val displayBook = remember(book) { book.toBook() }
-                            val cover: @Composable (Book, Modifier, CoverSlotRatio, Int) -> Unit =
-                                { _, modifier, coverRatio, _ ->
-                                    coverSlot(book, modifier, coverRatio)
-                                }
                             ShelfGridItem(
-                                book = displayBook,
+                                book = book,
                                 coverReloadTick = 0,
                                 refreshingUrls = emptySet(),
                                 onClick = {
@@ -1007,7 +992,7 @@ private fun ColumnScope.ResultArea(
                                 },
                                 // 书架命中标记 (对照原 GridExploreShowAdapter 的 isInBookshelf)
                                 inBookshelf = viewModel.isInBookShelf(book),
-                                coverSlot = cover,
+                                coverSlot = gridCoverSlot,
                             )
                         }
                     }
@@ -1028,7 +1013,7 @@ private fun ColumnScope.SourceGroupResultArea(
     styleIsVideo: Boolean,
     pluginFiltersVersion: Int,
     bookshelfVersion: Int,
-    coverSlot: @Composable (SearchBook, Modifier, CoverSlotRatio) -> Unit,
+    coverSlot: @Composable (Book, Modifier, CoverSlotRatio) -> Unit,
 ) {
     @Suppress("UNUSED_EXPRESSION") bookshelfVersion // 书架增删时重组刷新书架标记
     val state = rememberLazyListState()
@@ -1068,7 +1053,7 @@ private fun SourceSection(
     options: List<ExploreOptionUiState>,
     styleIsVideo: Boolean,
     pluginFiltersVersion: Int,
-    coverSlot: @Composable (SearchBook, Modifier, CoverSlotRatio) -> Unit,
+    coverSlot: @Composable (Book, Modifier, CoverSlotRatio) -> Unit,
 ) {
     val source = section.source
     // 区块留白对照主页展示项 (SectionHolder.root: top default=8 / bottom xs=4)

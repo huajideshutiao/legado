@@ -7,7 +7,6 @@ import io.legado.app.constant.BookSourceType
 import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.VirtualPluginSourcePrefix
 import io.legado.app.utils.KS_JSON
 import kotlinx.serialization.encodeToString
@@ -56,10 +55,11 @@ object AnimeSourceMapper {
     }
 }
 
-fun SAnime.toSearchBook(originUrl: String, originName: String): SearchBook {
+fun SAnime.toBook(originUrl: String, originName: String): Book {
     val bookUrl = toBookUrl(originUrl)
-    return SearchBook(
+    return Book(
         bookUrl = bookUrl,
+        tocUrl = bookUrl,
         origin = originUrl,
         originName = originName,
         type = BookType.video,
@@ -68,22 +68,8 @@ fun SAnime.toSearchBook(originUrl: String, originName: String): SearchBook {
         kind = displayKind,
         coverUrl = thumbnail_url,
         intro = description,
-        tocUrl = bookUrl,
     )
 }
-
-fun SAnime.toBook(originUrl: String, originName: String): Book = Book(
-    bookUrl = toBookUrl(originUrl),
-    tocUrl = toBookUrl(originUrl),
-    origin = originUrl,
-    originName = originName,
-    type = BookType.video,
-    name = title,
-    author = author.orEmpty(),
-    kind = displayKind,
-    coverUrl = thumbnail_url,
-    intro = description,
-)
 
 /**
  * 章节 url 存插件侧原始形态 (上游宿主不改写源侧 url): 请求面由插件自身拼 baseUrl,

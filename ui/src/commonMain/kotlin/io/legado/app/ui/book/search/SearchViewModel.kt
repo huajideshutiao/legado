@@ -6,7 +6,6 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.BaseBook
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.help.book.BookFilter
 import io.legado.app.help.book.incrementalFilter
@@ -21,6 +20,7 @@ import io.legado.app.model.webBook.ExploreOptionUiState
 import io.legado.app.model.webBook.PluginFilterSession
 import io.legado.app.model.webBook.SearchModel
 import io.legado.app.model.webBook.SearchRequest
+import io.legado.app.model.webBook.SearchResults
 import io.legado.app.model.webBook.SourceSearchGroup
 import io.legado.app.model.webBook.mergeExploreOptionDefinitions
 import io.legado.app.model.webBook.pluginFilterSessionOf
@@ -131,14 +131,9 @@ class SearchViewModel {
     private val _isSearching = MutableStateFlow(false)
     val isSearching = _isSearching.asStateFlow()
 
-    /**
-     * 搜索结果列表 (对照原 `_searchBookFlow: MutableSharedFlow<List<SearchBook>>`)。
-     *
-     * 必须是 SharedFlow: SearchBook 只按 bookUrl 比相等, 增量合并后列表常与上次相等,
-     * 用 StateFlow 会被吞掉, 新增的书源数/最新章就刷不出来。
-     */
-    private val _searchBooks = signalFlow<List<SearchBook>>()
-    val searchBooks: SharedFlow<List<SearchBook>> = _searchBooks.asSharedFlow()
+    /** 搜索结果批次事件 (replay=1 对齐 LiveData 投递, 每次发布均投递不吞重)。 */
+    private val _searchBooks = signalFlow<SearchResults>()
+    val searchBooks: SharedFlow<SearchResults> = _searchBooks.asSharedFlow()
 
     /**
      * 结果发布锁: 旧轮事件是否生效的检查与清空/发布在同一锁域, 不靠数字代次。
@@ -149,7 +144,7 @@ class SearchViewModel {
      * 搜索结果更新源: 每源完成一次全量发射, 经 [throttleLatest] 节流后再进 [_searchBooks]。
      * 事件携带轮次对象, 收集端按对象身份过滤, 无 replay。
      */
-    private val searchBooksSource = MutableSharedFlow<Pair<SearchRequest, List<SearchBook>>>(
+    private val searchBooksSource = MutableSharedFlow<SearchRequest>(
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
@@ -379,7 +374,7 @@ class SearchViewModel {
         get() = hasSearchInput()
 
     /**
-     * 书架书籍 key 集合, 用于判断 SearchBook 是否已在书架。
+     * 书架书籍 key 集合, 用于判断 Book 是否已在书架。
      *
      * KMP 化: 抽出 [newConcurrentSet] expect/actual,
      * - jvm/android: 仍用 ConcurrentHashMap.newKeySet() 保持线程安全;
@@ -458,8 +453,8 @@ class SearchViewModel {
             }
         }
 
-        override fun onSearchSuccess(request: SearchRequest, searchBooks: List<SearchBook>) {
-            searchBooksSource.tryEmit(request to searchBooks)
+        override fun onSearchSuccess(request: SearchRequest, searchBooks: SearchResults) {
+            searchBooksSource.tryEmit(request)
         }
 
         override fun onSearchGroupsChanged(request: SearchRequest, groups: List<SourceSearchGroup>) {
@@ -752,7 +747,7 @@ class SearchViewModel {
     private fun resetTagState() {
         currentRound.value = null
         synchronized(resultLock) {
-            _searchBooks.tryEmit(emptyList())
+            _searchBooks.tryEmit(SearchResults())
             _searchGroups.tryEmit(emptyList())
             _isSearching.value = false
             _hasMore.value = false
@@ -816,9 +811,9 @@ class SearchViewModel {
     private fun restartSearchBooksCollector() {
         searchBooksThrottleJob?.cancel()
         searchBooksThrottleJob = scope.launch {
-            searchBooksSource.throttleLatest(500).collect { (round, books) ->
-                synchronized(resultLock) {
-                    if (currentRound.value === round) _searchBooks.tryEmit(books)
+            searchBooksSource.throttleLatest(500).collect { round ->
+                withCurrentRound(round) {
+                    _searchBooks.tryEmit(searchModel.searchBooks)
                 }
             }
         }
@@ -851,7 +846,7 @@ class SearchViewModel {
         val round = SearchRequest(key, tagValues, SearchScope(searchScope.toString()), tagNames)
         currentRound.value = round
         synchronized(resultLock) {
-            _searchBooks.tryEmit(emptyList())
+            _searchBooks.tryEmit(SearchResults())
             _searchGroups.tryEmit(emptyList())
             _isSearching.value = true
             _hasMore.value = true

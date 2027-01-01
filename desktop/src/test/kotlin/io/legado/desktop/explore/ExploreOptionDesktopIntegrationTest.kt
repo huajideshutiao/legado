@@ -3,9 +3,9 @@
 package io.legado.desktop.explore
 
 import com.sun.net.httpserver.HttpServer
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.HomeSection
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.rule.ExploreRule
 import io.legado.app.data.entities.rule.SearchRule
@@ -27,6 +27,7 @@ import io.legado.app.model.Debug
 import io.legado.app.web.api.DebugWsHandler
 import io.legado.app.web.api.WsSession
 import io.legado.app.model.webBook.ExploreOptionUiState
+import io.legado.app.model.webBook.SearchResults
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.book.explore.ExploreShowScreenModel
 import io.legado.app.ui.book.source.debug.BookSourceDebugScreenModel
@@ -157,7 +158,7 @@ class ExploreOptionDesktopIntegrationTest {
         model.dispatch(ExploreShowUiEvent.StartLoad)
         model.dispatch(
             ExploreShowUiEvent.BooksLoaded(
-                books = listOf(SearchBook(name = "旧", bookUrl = "/old")),
+                books = listOf(Book(name = "旧", bookUrl = "/old")),
                 hasNextPage = true,
                 emptyText = "empty",
                 bottomLineText = "bottom",
@@ -537,8 +538,8 @@ class ExploreOptionDesktopIntegrationTest {
         val vm = SearchViewModel()
         try {
             vm.updateSearchScope(SearchScope(source).toString())
-            val books = Channel<List<SearchBook>>(Channel.UNLIMITED)
-            scope.launch { vm.searchBooks.collect { books.trySend(it) } }
+            val books = Channel<List<Book>>(Channel.UNLIMITED)
+            scope.launch { vm.searchBooks.collect { books.trySend(it.books) } }
             vm.onQueryChange("kw")
             vm.onQuerySubmit()
             books.receiveNonEmptyBookList()
@@ -556,7 +557,7 @@ class ExploreOptionDesktopIntegrationTest {
                 vm.sourceSearchOptionsFlow.value[source.bookSourceUrl]?.single()?.selectedValue,
             )
             assertEquals(1, requests.count { it.contains("page=2") })
-            assertEquals(listOf("书A"), vm.searchBooks.replayCache.lastOrNull()?.map { it.name } ?: emptyList<String>())
+            assertEquals(listOf("书A"), vm.searchBooks.replayCache.lastOrNull()?.books?.map { it.name } ?: emptyList<String>())
         } finally {
             vm.close()
             AppDbProviders.get().bookSourceDao.delete(source)
@@ -579,8 +580,8 @@ class ExploreOptionDesktopIntegrationTest {
         val vm = SearchViewModel()
         try {
             vm.updateSearchScope(SearchScope(source).toString())
-            val books = Channel<List<SearchBook>>(Channel.UNLIMITED)
-            scope.launch { vm.searchBooks.collect { books.trySend(it) } }
+            val books = Channel<List<Book>>(Channel.UNLIMITED)
+            scope.launch { vm.searchBooks.collect { books.trySend(it.books) } }
             vm.onQueryChange("kw")
             vm.onQuerySubmit()
             books.receiveNonEmptyBookList()
@@ -986,44 +987,58 @@ class ExploreOptionDesktopIntegrationTest {
             vm.onQuerySubmit()
             withTimeout(8_000) { while (vm.isSearching.value) kotlinx.coroutines.delay(20) }
             withTimeout(5_000) {
-                while (vm.searchBooks.replayCache.lastOrNull()?.singleOrNull()?.origins?.size != 2) {
+                while (vm.searchBooks.replayCache.lastOrNull()?.singleBookOriginCount() != 2) {
                     kotlinx.coroutines.delay(20)
                 }
             }
-            assertEquals(2, vm.searchBooks.replayCache.last().single().origins.size)
+            assertEquals(2, vm.searchBooks.replayCache.last().singleBookOriginCount())
             val groupsBefore = vm.searchGroups.replayCache.last()
             assertEquals(2, groupsBefore.size)
-            assertEquals(1, groupsBefore.first { it.source.bookSourceUrl == a.bookSourceUrl }.books.single().origins.size)
-            assertEquals(1, groupsBefore.first { it.source.bookSourceUrl == b.bookSourceUrl }.books.single().origins.size)
+            assertEquals(
+                a.bookSourceUrl,
+                groupsBefore.first { it.source.bookSourceUrl == a.bookSourceUrl }.books.single().origin,
+            )
+            assertEquals(
+                b.bookSourceUrl,
+                groupsBefore.first { it.source.bookSourceUrl == b.bookSourceUrl }.books.single().origin,
+            )
             val aRequests = requests.count { it.startsWith("/a") }
 
             assertTrue(vm.selectSourceOption(b.bookSourceUrl, "t", "2"))
             vm.restartSourceSearch(b)
             withTimeout(8_000) { while (vm.isSearching.value) kotlinx.coroutines.delay(20) }
             withTimeout(5_000) {
-                while (vm.searchBooks.replayCache.lastOrNull()?.singleOrNull()?.origins?.size != 1) {
+                while (vm.searchBooks.replayCache.lastOrNull()?.singleBookOriginCount() != 1) {
                     kotlinx.coroutines.delay(20)
                 }
             }
-            assertEquals(1, vm.searchBooks.replayCache.last().single().origins.size)
+            assertEquals(1, vm.searchBooks.replayCache.last().singleBookOriginCount())
             assertEquals(aRequests, requests.count { it.startsWith("/a") })
-            assertEquals(1, vm.searchGroups.replayCache.last().size)
-            assertEquals(1, vm.searchGroups.replayCache.last().single().books.single().origins.size)
+            val groupsOnlyA = vm.searchGroups.replayCache.last()
+            assertEquals(1, groupsOnlyA.size)
+            val onlyGroupA = groupsOnlyA.single()
+            assertEquals(a.bookSourceUrl, onlyGroupA.source.bookSourceUrl)
+            assertEquals(a.bookSourceUrl, onlyGroupA.books.single().origin)
 
             assertTrue(vm.selectSourceOption(b.bookSourceUrl, "t", "1"))
             vm.restartSourceSearch(b)
             withTimeout(8_000) { while (vm.isSearching.value) kotlinx.coroutines.delay(20) }
             withTimeout(5_000) {
-                while (vm.searchBooks.replayCache.lastOrNull()?.singleOrNull()?.origins?.size != 2) {
+                while (vm.searchBooks.replayCache.lastOrNull()?.singleBookOriginCount() != 2) {
                     kotlinx.coroutines.delay(20)
                 }
             }
-            assertEquals(2, vm.searchBooks.replayCache.last().single().origins.size)
-            assertEquals(2, vm.searchGroups.replayCache.last().size)
-            assertEquals(1, vm.searchGroups.replayCache.last()
-                .first { it.source.bookSourceUrl == a.bookSourceUrl }.books.single().origins.size)
-            assertEquals(1, vm.searchGroups.replayCache.last()
-                .first { it.source.bookSourceUrl == b.bookSourceUrl }.books.single().origins.size)
+            assertEquals(2, vm.searchBooks.replayCache.last().singleBookOriginCount())
+            val groupsAfter = vm.searchGroups.replayCache.last()
+            assertEquals(2, groupsAfter.size)
+            assertEquals(
+                a.bookSourceUrl,
+                groupsAfter.first { it.source.bookSourceUrl == a.bookSourceUrl }.books.single().origin,
+            )
+            assertEquals(
+                b.bookSourceUrl,
+                groupsAfter.first { it.source.bookSourceUrl == b.bookSourceUrl }.books.single().origin,
+            )
         } finally {
             vm.close()
             AppDbProviders.get().bookSourceDao.delete(a, b)
@@ -1626,8 +1641,8 @@ class ExploreOptionDesktopIntegrationTest {
         "<html><body><div class=\"item\"><a class=\"name\" href=\"/book/2\">书B</a>" +
             "<span class=\"author\">作者B</span></div></body></html>"
 
-    private fun collectBooks(vm: ExploreShowViewModelShared): Channel<List<SearchBook>> {
-        val channel = Channel<List<SearchBook>>(Channel.UNLIMITED)
+    private fun collectBooks(vm: ExploreShowViewModelShared): Channel<List<Book>> {
+        val channel = Channel<List<Book>>(Channel.UNLIMITED)
         scope.launch {
             vm.pageState.collect { page ->
                 if (page.requestId > 0 && !page.loading && page.error == null) {
@@ -1646,18 +1661,21 @@ class ExploreOptionDesktopIntegrationTest {
         return channel
     }
 
-    private suspend fun Channel<List<SearchBook>>.receiveBookList(): List<SearchBook> =
+    private suspend fun Channel<List<Book>>.receiveBookList(): List<Book> =
         withTimeout(5_000) { receiveCatching().getOrThrow() }
 
-    private suspend fun Channel<List<SearchBook>>.receiveNonEmptyBookList(): List<SearchBook> =
+    private suspend fun Channel<List<Book>>.receiveNonEmptyBookList(): List<Book> =
         withTimeout(5_000) {
             while (true) {
                 val books = receiveCatching().getOrThrow()
                 if (books.isNotEmpty()) return@withTimeout books
             }
             @Suppress("UNREACHABLE_CODE")
-            emptyList<SearchBook>()
+            emptyList<Book>()
         }
+
+    private fun SearchResults.singleBookOriginCount(): Int? =
+        books.singleOrNull()?.let { originCount(it) }
 
     private suspend fun Channel<String>.receiveError(): String =
         withTimeout(5_000) { receiveCatching().getOrThrow() }

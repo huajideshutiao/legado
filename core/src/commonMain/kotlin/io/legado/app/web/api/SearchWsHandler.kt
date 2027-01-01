@@ -1,16 +1,16 @@
 package io.legado.app.web.api
 
+import io.legado.app.api.controller.toSearchJson
 import io.legado.app.constant.AppLog
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.model.webBook.SearchModel
 import io.legado.app.model.webBook.SearchRequest
+import io.legado.app.model.webBook.SearchResults
 import io.legado.app.ui.book.search.SearchScope
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.isJson
-import io.legado.app.utils.toJson
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
  * 出站经注入的 [WsSession]; 平台壳负责帧解码与 30s ping。
  * @param cannotEmptyMsg 由平台壳注入的「不能为空」本地化文案 (原 R.string.cannot_empty)
  *
- * 下沉 commonMain: 依赖 (SearchModel/SearchBook/GSON) 均已下沉; 原 app 端 AppConfig.searchScope
+ * 下沉 commonMain: 依赖 (SearchModel/Book/GSON) 均已下沉; 原 app 端 AppConfig.searchScope
  * (app 专属) 替换为 AppConfigProviders.get().searchScope (shared 跨平台访问器, 值同源)。
  */
 class SearchWsHandler(
@@ -127,10 +127,10 @@ class SearchWsHandler(
 
     }
 
-    override fun onSearchSuccess(request: SearchRequest, searchBooks: List<SearchBook>) {
+    override fun onSearchSuccess(request: SearchRequest, searchBooks: SearchResults) {
         synchronized(roundLock) {
             if (closing || currentRound !== request) return
-            session.send(GSON.toJson(searchBooks))
+            session.send(searchBooks.books.toSearchJson().toString())
         }
     }
 

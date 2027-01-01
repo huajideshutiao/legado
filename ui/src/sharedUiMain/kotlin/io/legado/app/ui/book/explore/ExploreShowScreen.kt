@@ -37,15 +37,14 @@ import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.model.webBook.PluginFilterSession
 import io.legado.app.ui.bookshelf.CoverSlotRatio
 import io.legado.app.ui.bookshelf.LocalCoverRatioLayout
 import io.legado.app.ui.bookshelf.ShelfExploreListItem
 import io.legado.app.ui.bookshelf.ShelfGridItem
 import io.legado.app.ui.bookshelf.coverResourceKey
-import io.legado.app.ui.bookshelf.toCoverBook
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.root.LocalSharedCoverBinding
 import io.legado.app.ui.root.rememberSharedCoverSourceBinding
@@ -149,7 +148,7 @@ private sealed interface ExplorePreloadSignal {
  */
 data class ExploreShowUiState(
     val title: String,
-    val books: List<SearchBook>,
+    val books: List<Book>,
     val exploreStyle: Int,
     val isFavorite: Boolean,
     /**
@@ -215,11 +214,11 @@ interface ExploreShowUiActions {
     /** 触底预加载 (末项进入倒数第 [PRELOAD_THRESHOLD] 项时触发) */
     fun onScrollToBottom()
 
-    /** 书籍点击/长按 (补 notShelf type 后进详情, 宿主实现跳转); [sharedToken] = 被点封面自签的配对 token */
-    fun onBookClick(book: SearchBook, longClick: Boolean, sharedToken: String?)
+    /** 书籍点击/长按; [sharedToken] = 被点封面自签的配对 token */
+    fun onBookClick(book: Book, longClick: Boolean, sharedToken: String?)
 
     /** 查询书籍是否在书架 (绿点/徽标渲染用) */
-    fun isInBookshelf(book: SearchBook): Boolean
+    fun isInBookshelf(book: Book): Boolean
 
     /** 参数 chip 变化 (宿主清空 books + 重新 explore) */
     fun onExploreOptionChanged()
@@ -254,13 +253,13 @@ fun ExploreShowScreen(
     actions: ExploreShowUiActions,
     optionsRowSlot: @Composable () -> Unit,
     videoItemSlot: @Composable (
-        book: SearchBook,
+        book: Book,
         inBookshelf: Boolean,
         onClick: () -> Unit,
         onLongClick: () -> Unit,
     ) -> Unit,
     coverSlot: @Composable (
-        book: SearchBook,
+        book: Book,
         inBookshelf: Boolean,
         coverRatio: CoverSlotRatio,
         modifier: Modifier,
@@ -377,13 +376,13 @@ private fun ResultArea(
     actions: ExploreShowUiActions,
     pulledRefreshing: Boolean,
     videoItemSlot: @Composable (
-        book: SearchBook,
+        book: Book,
         inBookshelf: Boolean,
         onClick: () -> Unit,
         onLongClick: () -> Unit,
     ) -> Unit,
     coverSlot: @Composable (
-        book: SearchBook,
+        book: Book,
         inBookshelf: Boolean,
         coverRatio: CoverSlotRatio,
         modifier: Modifier,
@@ -512,11 +511,8 @@ private fun ResultArea(
                         }
 
                         else -> {
-                            val displayBook = remember(book, actions.isInBookshelf(book)) {
-                                book.toCoverBook(actions.isInBookshelf(book))
-                            }
                             ShelfGridItem(
-                                book = displayBook,
+                                book = book,
                                 coverReloadTick = 0,
                                 refreshingUrls = emptySet(),
                                 onClick = { actions.onBookClick(book, false, binding.pageToken) },

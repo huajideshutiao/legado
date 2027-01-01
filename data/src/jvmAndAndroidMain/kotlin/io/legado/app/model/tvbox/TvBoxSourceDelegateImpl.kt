@@ -6,7 +6,6 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookListPage
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.VideoResolution
 import io.legado.app.data.entities.VideoSource
 import io.legado.app.data.entities.rule.ExploreKind
@@ -220,7 +219,7 @@ object TvBoxSourceDelegateImpl : PluginSourceDelegate {
         page: Int,
     ): BookListPage {
         val items = root.optJSONArray("list") ?: org.json.JSONArray()
-        val books = ArrayList<SearchBook>(items.length())
+        val books = ArrayList<Book>(items.length())
         for (i in 0 until items.length()) {
             val item = items.optJSONObject(i) ?: continue
             val vodId = item.optString("vod_id").trim()
@@ -238,7 +237,7 @@ object TvBoxSourceDelegateImpl : PluginSourceDelegate {
                 else -> TvBoxSourceMapper.bookUrlOf(siteKey, vodId)
             }
             books.add(
-                SearchBook(
+                Book(
                     bookUrl = bookUrl,
                     origin = bookSource.bookSourceUrl,
                     originName = bookSource.bookSourceName,

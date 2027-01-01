@@ -46,7 +46,7 @@ class MangaSourceMapperTest {
     }
 
     @Test
-    fun `toSearchBook 映射书源身份与类型`() {
+    fun `toBook 映射书源身份与类型`() {
         val originUrl = MangaSourceMapper.sourceUrlOf(42L)
         val manga = SManga.create().apply {
             url = "https://example.com/m/9"
@@ -55,16 +55,16 @@ class MangaSourceMapperTest {
             description = "简介"
             thumbnail_url = "https://img.example.com/c.jpg"
         }
-        val searchBook = with(MangaSourceMapper) {
-            manga.toSearchBook(originUrl, "测试源")
+        val book = with(MangaSourceMapper) {
+            manga.toBook(originUrl, "测试源")
         }
-        assertEquals(MangaSourceMapper.bookUrlOf(42L, manga.url), searchBook.bookUrl)
-        assertEquals(originUrl, searchBook.origin)
-        assertEquals("测试源", searchBook.originName)
-        assertEquals("测试漫画", searchBook.name)
-        assertEquals("作者", searchBook.author)
-        assertEquals("简介", searchBook.intro)
-        assertEquals("https://img.example.com/c.jpg", searchBook.coverUrl)
-        assertEquals(searchBook.bookUrl, searchBook.tocUrl)
+        assertEquals(MangaSourceMapper.bookUrlOf(42L, manga.url), book.bookUrl)
+        assertEquals(originUrl, book.origin)
+        assertEquals("测试源", book.originName)
+        assertEquals("测试漫画", book.name)
+        assertEquals("作者", book.author)
+        assertEquals("简介", book.intro)
+        assertEquals("https://img.example.com/c.jpg", book.coverUrl)
+        assertEquals(book.bookUrl, book.tocUrl)
     }
 }

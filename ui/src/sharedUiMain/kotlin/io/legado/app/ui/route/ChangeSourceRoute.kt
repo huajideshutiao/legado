@@ -17,10 +17,7 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
-import io.legado.app.help.book.primaryStr
 import io.legado.app.help.coroutine.Coroutine
-import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.book.changesource.ChangeBookSourcePlatformProviders
 import io.legado.app.ui.book.changesource.ChangeBookSourceViewModelShared
 import io.legado.app.ui.book.changesource.ChangeSourceItemActions
@@ -147,9 +144,9 @@ fun ChangeSourceContent(
     var tocCoroutine by remember { mutableStateOf<Coroutine<*>?>(null) }
     var showEmptyGroupAlert by remember { mutableStateOf(false) }
     var showBookTypeDifferentAlert by remember { mutableStateOf(false) }
-    var pendingChangeBook by remember { mutableStateOf<SearchBook?>(null) }
+    var pendingChangeBook by remember { mutableStateOf<Book?>(null) }
     var showDeleteConfirmAlert by remember { mutableStateOf(false) }
-    var pendingDeleteBook by remember { mutableStateOf<SearchBook?>(null) }
+    var pendingDeleteBook by remember { mutableStateOf<Book?>(null) }
     // endregion
 
     // 预取格式化串 (rememberString 是 @Composable, 不能在 lambda 里调)
@@ -240,24 +237,15 @@ fun ChangeSourceContent(
 
     // region 切源流程 (对照 Dialog.changeTo + changeSource 第 284-345 行)
 
-    /**
-     * 切源核心: 显示 WaitDialog -> getToc -> 成功 onSourceChanged / 失败 AppLog。
-     * 对照 app 端 changeSource(searchBook, onSuccess)。
-     *
-     * 取目录会把源详情回写进传入的 Book (`tocUrl`/书名等), 所以命中 bookMap 时传隔离工作副本,
-     * 不让会话缓存的候选实例在提交前被改写; 副本随 onSourceChanged 交给宿主提交。
-     * 会话归属不在这里改, 提交成功后由宿主调 [io.legado.app.ui.book.changesource.onBookSourceChangeCommitted]。
-     */
-    fun changeSource(searchBook: SearchBook) {
+    /** 切源核心: 显示 WaitDialog -> getToc -> 成功 onSourceChanged / 失败 AppLog。 */
+    fun changeSource(searchBook: Book) {
         showWaitDialog = true
-        val cachedBook = viewModel.bookMap[searchBook.primaryStr()]
-        val targetBook = cachedBook?.sessionCopy() ?: searchBook.toBook()
         tocCoroutine = viewModel.getToc(
-            book = targetBook,
-            onSuccess = { toc, source ->
+            book = searchBook,
+            onSuccess = { book, toc, source ->
                 showWaitDialog = false
                 tocCoroutine = null
-                onSourceChanged(source, targetBook, toc)
+                onSourceChanged(source, book, toc)
             },
             onError = { e ->
                 showWaitDialog = false
@@ -271,7 +259,7 @@ fun ChangeSourceContent(
      * 切源入口: 检查书类型, 相同直接切, 不同弹确认 alert。
      * 对照 app 端 changeTo(searchBook)。
      */
-    fun changeTo(searchBook: SearchBook) {
+    fun changeTo(searchBook: Book) {
         val oldBookType = screenModel.state.value.book?.type ?: 0
         if (searchBook.sameBookTypeLocal(oldBookType)) {
             changeSource(searchBook)
@@ -285,7 +273,7 @@ fun ChangeSourceContent(
      * 删除书源后, 若删除的是当前源则自动换源。
      * 对照 app 端 deleteSource(searchBook)。
      */
-    fun deleteSource(searchBook: SearchBook) {
+    fun deleteSource(searchBook: Book) {
         viewModel.del(searchBook)
         val currentState = screenModel.state.value
         val isCurBook = (currentState.book == null || currentState.book.origin == searchBook.origin) &&
@@ -318,7 +306,7 @@ fun ChangeSourceContent(
             // searchMode 为 Screen 本地 rememberSaveable 状态, 此回调无额外动作
         }
 
-        override fun onItemClick(book: SearchBook) {
+        override fun onItemClick(book: Book) {
             // 对照 app 端 SearchBookItem onClick: if (book.bookUrl != curBookUrl) changeTo(book)
             val isCurBook = (screenModel.state.value.book == null || screenModel.state.value.book?.origin == book.origin) &&
                 book.bookUrl == screenModel.state.value.curBookUrl
@@ -365,29 +353,29 @@ fun ChangeSourceContent(
     }
 
     val itemActions = object : ChangeSourceItemActions {
-        override fun getScore(book: SearchBook): Int = viewModel.getBookScore(book)
+        override fun getScore(book: Book): Int = viewModel.getBookScore(book)
 
-        override fun setScore(book: SearchBook, score: Int) {
+        override fun setScore(book: Book, score: Int) {
             viewModel.setBookScore(book, score)
         }
 
-        override fun onTop(book: SearchBook) {
+        override fun onTop(book: Book) {
             viewModel.topSource(book)
         }
 
-        override fun onBottom(book: SearchBook) {
+        override fun onBottom(book: Book) {
             viewModel.bottomSource(book)
         }
 
-        override fun onEdit(book: SearchBook) {
+        override fun onEdit(book: Book) {
             onEditSource(book.origin)
         }
 
-        override fun onDisable(book: SearchBook) {
+        override fun onDisable(book: Book) {
             viewModel.disableSource(book)
         }
 
-        override fun onDelete(book: SearchBook) {
+        override fun onDelete(book: Book) {
             // 对照 app 端 deleteSourceConfirm (第 311-319 行)
             pendingDeleteBook = book
             showDeleteConfirmAlert = true

@@ -204,7 +204,7 @@ object CheckSourceShared {
                     source.addGroup("搜索失效")
                 } else {
                     source.removeGroup("搜索失效")
-                    checkBook(searchBooks.first().toBook(), source)
+                    checkBook(searchBooks.first(), source)
                 }
             } else {
                 source.addGroup("搜索链接规则为空")
@@ -229,7 +229,7 @@ object CheckSourceShared {
                     source.addGroup("发现失效")
                 } else {
                     source.removeGroup("发现失效")
-                    checkBook(exploreBooks.first().toBook(), source, false)
+                    checkBook(exploreBooks.first(), source, false)
                 }
             }
         }

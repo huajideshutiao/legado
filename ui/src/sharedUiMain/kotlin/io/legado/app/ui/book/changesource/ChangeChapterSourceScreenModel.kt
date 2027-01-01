@@ -2,7 +2,6 @@ package io.legado.app.ui.book.changesource
 
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.ui.root.ScreenModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,7 +31,7 @@ import kotlinx.coroutines.flow.update
  * - [book]: 当前书籍.
  */
 data class ChangeChapterSourceUiState(
-    val sources: List<SearchBook> = emptyList(),
+    val sources: List<Book> = emptyList(),
     val isLoading: Boolean = false,
     val chapterTitle: String = "",
     val chapterIndex: Int = 0,
@@ -137,7 +136,7 @@ sealed interface ChangeChapterSourceUiEvent {
     data class LoadingChanged(val isLoading: Boolean) : ChangeChapterSourceUiEvent
 
     /** 搜索结果更新 (searchDataFlow collect 触发) */
-    data class SourcesLoaded(val sources: List<SearchBook>) : ChangeChapterSourceUiEvent
+    data class SourcesLoaded(val sources: List<Book>) : ChangeChapterSourceUiEvent
 
     /** 章节信息更新 (initData 解析后写入) */
     data class ChapterInfoUpdated(val title: String, val index: Int) : ChangeChapterSourceUiEvent

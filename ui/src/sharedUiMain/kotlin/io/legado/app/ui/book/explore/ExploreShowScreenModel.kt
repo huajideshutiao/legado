@@ -1,6 +1,6 @@
 package io.legado.app.ui.book.explore
 
-import io.legado.app.data.entities.SearchBook
+import io.legado.app.data.entities.Book
 import io.legado.app.model.webBook.PluginFilterSession
 import io.legado.app.ui.bookshelf.CoverRatioLayoutState
 import io.legado.app.ui.root.ScreenModel
@@ -122,7 +122,7 @@ sealed interface ExploreShowUiEvent {
 
     /** books 数据到达 (对照 upData: stopLoad + 条件 noMore + books 更新) */
     data class BooksLoaded(
-        val books: List<SearchBook>,
+        val books: List<Book>,
         val hasNextPage: Boolean,
         val emptyText: String,
         val bottomLineText: String,

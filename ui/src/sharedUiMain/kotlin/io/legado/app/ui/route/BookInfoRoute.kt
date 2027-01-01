@@ -712,6 +712,7 @@ fun BookInfoRoute(
             )
         },
     )
+    val navPageVisible by rememberRouteVisibleState()
     CompositionLocalProvider(LocalSharedCoverBinding provides coverBinding) {
     BookInfoScreen(
         state = screenState,
@@ -788,7 +789,6 @@ fun BookInfoRoute(
     // webFile 下载导入成功后的阅读导航: 每请求一条待交结果, 真实分发后只消费本条。
     // 只在本页真正可见时交付: 被盖住/退后台保留结果 (不抢当前页), 回到本页再 push
     val readerNavs by screenModel.pendingReaderNavs.collectAsState()
-    val navPageVisible by rememberRouteVisibleState()
     LaunchedEffect(readerNavs, navPageVisible) {
         if (!navPageVisible) return@LaunchedEffect
         readerNavs.forEach { (navId, navRoute) ->

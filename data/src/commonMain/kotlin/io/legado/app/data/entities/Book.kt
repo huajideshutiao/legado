@@ -155,6 +155,18 @@ data class Book(
     @Transient
     var downloadUrls: List<String>? = null
 
+    @Ignore
+    @Transient
+    var chapterWordCountText: String? = null
+
+    @Ignore
+    @Transient
+    var chapterWordCount: Int = -1
+
+    @Ignore
+    @Transient
+    var respondTime: Int = -1
+
     @get:Ignore
     val lastChapterIndex get() = totalChapterNum - 1
 
@@ -190,25 +202,11 @@ data class Book(
     /** 书名、书址、书源可变，磁盘归属按当前实体计算。 */
     fun getFolderName(): String = getFolderNameNoCache()
 
-    fun toSearchBook() = SearchBook(
-        name = name,
-        author = author,
-        kind = kind,
-        bookUrl = bookUrl,
-        origin = origin,
-        originName = originName,
-        type = type,
-        wordCount = wordCount,
-        latestChapterTitle = latestChapterTitle,
-        coverUrl = coverUrl,
-        intro = intro,
-        tocUrl = tocUrl,
-        originOrder = originOrder,
-        variable = variable
-    ).apply {
-        this.infoHtml = this@Book.infoHtml
-        this.tocHtml = this@Book.tocHtml
-    }
+    fun getDisplayLastChapterTitle(): String =
+        latestChapterTitle?.takeIf { it.isNotEmpty() } ?: "无最新章节"
+
+    fun sameBookTypeLocal(bookType: Int): Boolean =
+        type and BookType.allBookTypeLocal == bookType and BookType.allBookTypeLocal
 
     fun save() {
         removeType(BookType.notShelf)

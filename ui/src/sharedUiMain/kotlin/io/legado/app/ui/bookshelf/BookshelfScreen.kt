@@ -43,13 +43,14 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookGroup
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.isNotShelf
+import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.model.BookCoverShared.CoverRatio
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.compose.component.AppScrollTabRow
 import io.legado.app.ui.compose.component.pagerPageFocus
 import io.legado.app.ui.compose.component.rememberPagerEdgeFlingBehavior
@@ -698,13 +699,13 @@ val LocalBookCoverSlot =
         }
 }
 
-/**
- * SearchBook → Book 适配 [LocalBookCoverSlot]: 非书架书补 notShelf 标记, 宿主端据此把封面
- * 落临时缓存区而非书架持久区 (对照原版 `BaseExploreShowAdapter.registerListener` 在 bind 时
- * `addType(notShelf)` + `ImageLoader.load(.., inBookshelf)` 的分流)。
- */
-fun SearchBook.toCoverBook(inBookshelf: Boolean = false): Book = toBook().apply {
-    if (!inBookshelf) addType(BookType.notShelf)
+/** 按书架归属对齐封面缓存分区的 notShelf 标志; 已一致时返回原引用, 调用方只读。 */
+fun Book.toCoverBook(inBookshelf: Boolean = false): Book {
+    val notShelf = !inBookshelf
+    if (isNotShelf == notShelf) return this
+    return sessionCopy().apply {
+        if (notShelf) addType(BookType.notShelf) else removeType(BookType.notShelf)
+    }
 }
 
 /**

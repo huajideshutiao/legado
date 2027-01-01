@@ -17,8 +17,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.ui.compose.component.FastScrollLazyColumn
 import io.legado.app.ui.compose.component.occurrenceKeys
 import kotlinx.coroutines.launch
@@ -52,7 +52,7 @@ interface ChangeChapterSourceUiActions {
     fun onSearchModeChange(enabled: Boolean)
 
     /** 点击源条目 (打开 toc 预览) */
-    fun onItemClick(book: SearchBook)
+    fun onItemClick(book: Book)
 }
 
 /**
@@ -73,13 +73,13 @@ interface ChangeChapterSourceMenuActions {
  * 章节换源列表项长按菜单回调 (对照 app 端 SearchBookItem 6 个操作)。
  */
 interface ChangeChapterSourceItemActions {
-    fun getScore(book: SearchBook): Int
-    fun setScore(book: SearchBook, score: Int)
-    fun onTop(book: SearchBook)
-    fun onBottom(book: SearchBook)
-    fun onEdit(book: SearchBook)
-    fun onDisable(book: SearchBook)
-    fun onDelete(book: SearchBook)
+    fun getScore(book: Book): Int
+    fun setScore(book: Book, score: Int)
+    fun onTop(book: Book)
+    fun onBottom(book: Book)
+    fun onEdit(book: Book)
+    fun onDisable(book: Book)
+    fun onDelete(book: Book)
 }
 
 /**

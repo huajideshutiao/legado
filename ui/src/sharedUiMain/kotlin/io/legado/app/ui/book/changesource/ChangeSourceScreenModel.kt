@@ -1,7 +1,6 @@
 package io.legado.app.ui.book.changesource
 
 import io.legado.app.data.entities.Book
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.ui.root.ScreenModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,7 +19,7 @@ import kotlinx.coroutines.flow.update
  * - book: 当前书籍 (oldBook, 用于切源时 sameBookTypeLocal 判断书类型)
  */
 data class ChangeSourceUiState(
-    val sources: List<SearchBook> = emptyList(),
+    val sources: List<Book> = emptyList(),
     val isLoading: Boolean = false,
     val curBookUrl: String? = null,
     val durText: String = "",
@@ -101,7 +100,7 @@ sealed interface ChangeSourceUiEvent {
     data class LoadingChanged(val isLoading: Boolean) : ChangeSourceUiEvent
 
     /** 搜索结果更新 (searchDataFlow collect 触发) */
-    data class SourcesLoaded(val sources: List<SearchBook>) : ChangeSourceUiEvent
+    data class SourcesLoaded(val sources: List<Book>) : ChangeSourceUiEvent
 
     /** 当前书源 URL 变化 (SOURCE_CHANGED 事件 / 初始化触发) */
     data class CurBookUrlChanged(val url: String?) : ChangeSourceUiEvent

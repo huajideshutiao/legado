@@ -8,15 +8,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import io.legado.app.constant.BookType
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.tagFilterText
-import io.legado.app.help.book.addType
-import io.legado.app.help.book.isAudio
-import io.legado.app.help.book.isRss
-import io.legado.app.help.book.isVideo
-import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.showSourceLogin
 import io.legado.app.help.toast.Toasters
 import io.legado.app.ui.book.explore.ExploreShowScreen
@@ -39,7 +33,6 @@ import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.OnRouteLifecycle
 import io.legado.app.ui.root.ScreenModelStore
 import io.legado.app.ui.root.screenModelScope
-import io.legado.app.ui.root.toRouteRef
 import io.legado.app.ui.widget.dialog.TextDialog
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -279,40 +272,20 @@ fun ExploreShowRoute(
             }
 
             // 对照 Activity.onBookClickImpl + showBookInfo
-            override fun onBookClick(book: SearchBook, longClick: Boolean, sharedToken: String?) {
-                // 补 notShelf type (对齐原 registerListener)
-                if (!vm.isInBookShelf(book)) {
-                    book.addType(BookType.notShelf)
-                }
-                // bookUrl 含 "::" 自跳转 ExploreShow (对照 showBookInfo 的 urlParts 分支)
-                val urlParts = book.bookUrl.split("::", limit = 2)
-                if (urlParts.size == 2) {
-                    val source = vm.bookSource ?: return
-                    navigator.push(AppRoute.ExploreShow(source, urlParts[0], urlParts[1]))
-                    return
-                }
-                // longClick || !devFeat → BookInfo; 否则按类型分流
-                if (longClick || !AppConfigProviders.get().devFeat) {
-                    navigator.push(AppRoute.BookInfo(book.toRouteRef()), sharedToken = sharedToken)
-                    return
-                }
-                when {
-                    book.isVideo -> navigator.push(AppRoute.VideoPlay(book.toRouteRef()))
-                    book.isRss -> navigator.push(AppRoute.ReadRss(book.toRouteRef()))
-                    // 音频书直达播放页 (与书架 startActivityForBook 分流一致)
-                    book.isAudio -> navigator.push(
-                        AppRoute.AudioPlay(book.toRouteRef()),
-                        sharedToken = sharedToken,
-                    )
-                    else -> navigator.push(
-                        AppRoute.BookInfo(book.toRouteRef()),
-                        sharedToken = sharedToken,
-                    )
-                }
+            override fun onBookClick(book: Book, longClick: Boolean, sharedToken: String?) {
+                navigator.openSearchBook(
+                    book = book,
+                    longClick = longClick,
+                    sharedToken = sharedToken,
+                    scope = vmScope,
+                    notShelf = !vm.isInBookShelf(book),
+                    exploreSource = vm.bookSource,
+                    exploreSourceUrl = null,
+                )
             }
 
             // 对照 Activity.isInBookshelf: viewModel.isInBookShelf(book)
-            override fun isInBookshelf(book: SearchBook): Boolean {
+            override fun isInBookshelf(book: Book): Boolean {
                 return vm.isInBookShelf(book)
             }
 
@@ -406,7 +379,6 @@ fun ExploreShowRoute(
             },
             // 封面: 复用 LocalBookCoverSlot (默认 SharedBookCover, 各端统一)
             coverSlot = { book, inBookshelf, coverRatio, modifier ->
-                // toCoverBook 结果缓存一次, 避免每次重组新建 Book (对照 SearchScreen coverSlot 写法)
                 LocalBookCoverSlot.current(
                     remember(book, inBookshelf) { book.toCoverBook(inBookshelf) },
                     modifier,

@@ -1,13 +1,17 @@
 package io.legado.app.ui.root
 
+import io.legado.app.constant.BookType
 import io.legado.app.constant.SourceType
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
+import io.legado.app.help.book.addType
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isImage
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.isRss
 import io.legado.app.help.book.isVideo
+import io.legado.app.help.book.removeType
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.book.searchContent.SearchResult
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Transient
@@ -410,23 +414,22 @@ enum class MainTab { HOME, BOOKSHELF, DISCOVERY, MY }
 
 /**
  * 路由只持有可序列化业务快照，不持有 Activity、UIViewController 或平台文件句柄。
- * SearchBook 与 Book 均已位于 commonMain 且可序列化。
  */
 @Serializable
 sealed interface BookRef {
-    val bookUrl: String
+    val value: Book
+    val bookUrl: String get() = value.bookUrl
 
     @Serializable
     @SerialName("book")
-    data class Stored(val value: Book) : BookRef {
-        override val bookUrl: String get() = value.bookUrl
-    }
+    data class Stored(override val value: Book) : BookRef
 
     @Serializable
     @SerialName("search_book")
-    data class Search(val value: SearchBook) : BookRef {
-        override val bookUrl: String get() = value.bookUrl
-    }
+    data class Search(
+        override val value: Book,
+        val notShelf: Boolean = true,
+    ) : BookRef
 }
 
 /**
@@ -435,10 +438,7 @@ sealed interface BookRef {
  * 搜索书与书架行都取自身 origin; 不从 Book 的可变字段反推。
  */
 val BookRef.originKey: String
-    get() = when (this) {
-        is BookRef.Stored -> value.origin
-        is BookRef.Search -> value.origin
-    }
+    get() = value.origin
 
 /** 内容身份 (书): 书址 + 来源。两个不可变值, 由路由快照拍下后冻结。 */
 @Serializable
@@ -459,18 +459,8 @@ data class ChapterSelection(
 
 val BookRef.contentKey: BookContentKey get() = BookContentKey(bookUrl, originKey)
 
-/**
- * Book → 路由可序列化快照。
- *
- * # 拷贝契约 (2026-08: 去掉内部 copy)
- * `toRouteRef`/`asBook` 不再拷贝, 直接共享调用方对象:
- * - **DB-flow 边界必须显式 `copy()`**: 书架列表/搜索页"书架"区块等来自
- *   `bookDao.observeAll()` flow 的实体, 进入路由前需 `book.copy().toRouteRef()`
- *   (否则路由与 flow 实体别名, DB 流无法正确捕捉修改)。
- * - **瞬态书直接共享**: 搜索结果/发现/深链抓取等一次性对象无别名风险, 零拷贝。
- */
+/** 路由书籍引用: 默认共享原 value, 仅搜索书 notShelf 位不一致时经 sessionBook 返回隔离副本。 */
 fun Book.toRouteRef(): BookRef = BookRef.Stored(this)
-fun SearchBook.toRouteRef(): BookRef = BookRef.Search(this)
 
 // 按 app 端 startActivityForBook 逻辑分流阅读类路由 (Audio/Video/Manga/Rss/Reader)
 fun Book.toReadRoute(): AppRoute = toRouteRef().toReadRoute()
@@ -546,7 +536,12 @@ internal fun AppRoute.withRestoreBookRef(ref: BookRef): AppRoute = when (this) {
     else -> this
 }
 
-fun BookRef.asBook(): Book = when (this) {
-    is BookRef.Stored -> value
-    is BookRef.Search -> value.toBook()
+fun BookRef.asBook(): Book =
+    if (this is BookRef.Search && notShelf != value.isNotShelf) sessionBook() else value
+
+internal fun BookRef.sessionBook(): Book = value.sessionCopy().apply {
+    val ref = this@sessionBook
+    if (ref is BookRef.Search) {
+        if (ref.notShelf) addType(BookType.notShelf) else removeType(BookType.notShelf)
+    }
 }

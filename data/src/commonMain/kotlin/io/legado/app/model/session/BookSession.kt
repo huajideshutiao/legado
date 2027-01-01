@@ -278,7 +278,7 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
         forceMediaDirReload: Boolean = false,
         prepare: suspend (Book) -> Unit = {},
     ) {
-        val seed = state.value.book.sessionCopy()
+        val seed = state.value.book
         val initial = AppDbProviders.get().readSnapshot {
             val resolved = BookChapterLoader.resolveShelfBook(seed, search)
             val source = if (resolved.isLocal) null else bookSourceDao.getBookSource(resolved.origin)
@@ -303,7 +303,8 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
         prepare(book)
         if (book.isRss && book.tocUrl.isEmpty()) book.tocUrl = book.bookUrl
         val oldToc = book.tocUrl
-        val needInfo = source != null && (refresh || oldToc.isEmpty())
+        val missingInfo = if (book.isWebFile) book.downloadUrls.isNullOrEmpty() else oldToc.isEmpty()
+        val needInfo = source != null && (refresh || missingInfo)
         if (book.isLocal) {
             FileBook.upBookInfo(book)
             if (!resolved.isNotShelf && !resolved.isMediaDirBook && resolved.totalChapterNum > 0) {
@@ -312,6 +313,7 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
             }
         }
         if (needInfo) {
+            if (refresh && book.isWebFile) book.infoHtml = null
             WebBook.getBookInfoAwait(source, book, canReName)
             if (search) {
                 val match = BookChapterLoader.resolveShelfBook(book, true)
@@ -321,8 +323,8 @@ class BookSession internal constructor(seed: Book, private val search: Boolean) 
                         return
                     }
                     match.updateTo(book)
-                    book.type = match.type
                 }
+                book.type = match.type
             }
         }
         currentCoroutineContext().ensureActive()

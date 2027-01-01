@@ -3,7 +3,6 @@ package io.legado.app.model.webBook
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookListPage
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.rule.BookListRule
 import io.legado.app.data.entities.rule.ExploreKind
 import io.legado.app.exception.NoStackTraceException
@@ -52,7 +51,7 @@ object BookList {
         body ?: throw NoStackTraceException(
             appString(AppStringKey.error_get_web_content, analyzeUrl.ruleUrl)
         )
-        val bookList = ArrayList<SearchBook>()
+        val bookList = ArrayList<Book>()
         SourceDebugLoggers.log(bookSource.bookSourceUrl, "≡获取成功:${analyzeUrl.url}")
         SourceDebugLoggers.log(bookSource.bookSourceUrl, body, state = 10, showTime = false)
         val analyzeRule = AnalyzeRuleFactories.create(ruleData, bookSource)
@@ -141,11 +140,8 @@ object BookList {
                     break
                 }
             }
-            // 去重按 bookUrl 判身份: SearchBook 已改结构相等, 而 time 是构造参数 (取当前毫秒),
-            // 用 LinkedHashSet 会导致去重几乎恒不命中, 下游 LazyColumn 的 bookUrl key 会重复
-            val deduped = bookList.distinctBy { it.bookUrl }
-            bookList.clear()
-            bookList.addAll(deduped)
+            val seen = HashSet<String>()
+            bookList.removeAll { !seen.add(it.bookUrl) }
             if (reverse) {
                 bookList.reverse()
             }
@@ -200,7 +196,7 @@ object BookList {
         variable: String?,
         isRedirect: Boolean,
         filter: ((name: String, author: String) -> Boolean)?
-    ): SearchBook? {
+    ): Book? {
         val book = Book(variable = variable)
         book.bookUrl = if (isRedirect) {
             baseUrl
@@ -225,7 +221,7 @@ object BookList {
             return null
         }
         if (book.name.isNotBlank()) {
-            return book.toSearchBook()
+            return book
         }
         return null
     }
@@ -247,12 +243,14 @@ object BookList {
         ruleWordCount: List<AnalyzeRuleCore.SourceRule>,
         ruleIntro: List<AnalyzeRuleCore.SourceRule>,
         ruleLastChapter: List<AnalyzeRuleCore.SourceRule>
-    ): SearchBook? {
-        val searchBook = SearchBook(variable = variable)
-        searchBook.type = bookSource.getBookType()
-        searchBook.origin = bookSource.bookSourceUrl
-        searchBook.originName = bookSource.bookSourceName
-        searchBook.originOrder = bookSource.customOrder
+    ): Book? {
+        val searchBook = Book(
+            variable = variable,
+            type = bookSource.getBookType(),
+            origin = bookSource.bookSourceUrl,
+            originName = bookSource.bookSourceName,
+            originOrder = bookSource.customOrder
+        )
         analyzeRule.ruleData = searchBook
         analyzeRule.setContent(item)
         currentCoroutineContext().ensureActive()

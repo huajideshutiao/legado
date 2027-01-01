@@ -244,21 +244,7 @@ fun BaseBook.releaseHtmlData() {
     tocHtml = null
 }
 
-/**
- * 书籍主键字符串 (origin + bookUrl), 用作 tocMap / bookMap 等 cache key。
- *
- * 原实现位于 app 端 BookExtensions.kt: `fun BaseBook.primaryStr(): String = origin + bookUrl`。
- * 下沉到 shared 供 [io.legado.app.ui.book.changesource.ChangeBookSourceViewModelShared] 使用,
- * 跨模块同包名同签名扩展自动合并, app 端调用方 import 零改动
- * (app 端 BookExtensions.kt 中同名扩展需删除以避免重复定义)。
- *
- * 注意与 [io.legado.app.data.entities.BookChapter.primaryStr] 区分:
- * - BaseBook.primaryStr() = `origin + bookUrl` (Book / SearchBook 用)
- * - BookChapter.primaryStr() = `bookUrl + url` (章节用, 成员方法)
- */
-fun BaseBook.primaryStr(): String {
-    return origin + bookUrl
-}
+fun BaseBook.primaryStr(): String = origin + bookUrl
 
 /**
  * 上架/下架统一核心 (四端共用, 避免各端维护多份拷贝)。

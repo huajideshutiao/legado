@@ -13,17 +13,14 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
-import io.legado.app.constant.BookType
 import io.legado.app.data.AppDbProviders
-import io.legado.app.data.entities.BaseBook
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
-import io.legado.app.help.book.addType
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isRss
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.config.AppConfigProviders
+import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.search.SearchNavCallbacks
 import io.legado.app.ui.book.search.SearchScopeDialog
@@ -36,13 +33,16 @@ import io.legado.app.ui.compose.platform.AppShortcutHandler
 import io.legado.app.ui.root.AppNavigator
 import io.legado.app.ui.root.AppOverlay
 import io.legado.app.ui.root.AppRoute
+import io.legado.app.ui.root.BookRef
 import androidx.compose.ui.input.key.Key
 import io.legado.app.ui.compose.platform.AppShortcut
 import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.OnRouteLifecycle
 import io.legado.app.ui.root.ScreenModelStore
 import io.legado.app.ui.root.toRouteRef
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.cancel
 import legado.ui.generated.resources.draw
@@ -88,7 +88,6 @@ fun SearchRoute(
         minState = Lifecycle.State.STARTED,
         onLeave = { viewModel.close() },
     )
-
     // 对话框状态
     var showSearchScope by remember { mutableStateOf(false) }
     var showAppLog by remember { mutableStateOf(false) }
@@ -115,57 +114,22 @@ fun SearchRoute(
             }
 
             // 对照 SearchActivity.onBookClick + showBookInfo:
-            // - 不在书架补 notShelf type
             // - bookUrl 含 "::" 是探索结果, 按 book.origin 查 BookSource 后跳 ExploreShow
-            // - longClick || !devFeat 直接进详情; 否则按 isVideo/isRss/isAudio/默认 分流
+            // - 书架命中用 Stored; 候选按书架查询结果构造 Search
             override fun onBookClick(
-                book: BaseBook,
+                book: Book,
                 longClick: Boolean,
                 sharedToken: String?,
+                fromShelf: Boolean,
             ) {
-                if (!viewModel.isInBookShelf(book)) {
-                    book.addType(BookType.notShelf)
-                }
-                val urlParts = book.bookUrl.split("::", limit = 2)
-                if (urlParts.size == 2) {
-                    // 对照 Activity.showBookInfo: ExploreShow 需 BookSource, 按 book.origin 查 DAO
-                    scope.launch {
-                        val source = AppDbProviders.get().bookSourceDao.getBookSource(book.origin)
-                        source?.let {
-                            navigator.push(
-                                AppRoute.ExploreShow(
-                                    it,
-                                    urlParts[0],
-                                    urlParts[1]
-                                )
-                            )
-                        }
-                    }
-                    return
-                }
-                val ref = when (book) {
-                    // Book: 可能是搜索页"书架"区块的 DB flow 实体 → 拷贝隔离;
-                    //      也可能是搜索源返回的瞬态 Book → 多一次浅拷贝, 无害
-                    is Book -> book.copy().toRouteRef()
-                    // SearchBook: 搜索结果, 瞬态, 直接共享 (toRouteRef 不再内部 copy)
-                    is SearchBook -> book.toRouteRef()
-                    else -> return
-                }
-                // 对照 Activity: longClick || !devFeat 进 BookInfo, 否则按类型分流
-                if (longClick || !AppConfigProviders.get().devFeat) {
-                    navigator.push(AppRoute.BookInfo(ref), sharedToken = sharedToken)
-                    return
-                }
-                when {
-                    book.isVideo -> navigator.push(AppRoute.VideoPlay(ref))
-                    book.isRss -> navigator.push(AppRoute.ReadRss(ref))
-                    // 音频书直达播放页 (与书架 startActivityForBook 分流一致)
-                    book.isAudio -> navigator.push(
-                        AppRoute.AudioPlay(ref),
-                        sharedToken = sharedToken,
-                    )
-                    else -> navigator.push(AppRoute.BookInfo(ref), sharedToken = sharedToken)
-                }
+                navigator.openSearchBook(
+                    book = book,
+                    longClick = longClick,
+                    sharedToken = sharedToken,
+                    scope = scope,
+                    fromShelf = fromShelf,
+                    notShelf = !viewModel.isInBookShelf(book),
+                )
             }
 
             override fun onManageBookSources() {
@@ -239,5 +203,54 @@ fun SearchRoute(
             },
             cancelButton = AlertButton(stringResource(Res.string.cancel)),
         )
+    }
+}
+
+/** 搜索/发现候选书点击分流: "::" 跳子分类探索, 其余按 devFeat 与书籍类型直达或进详情。 */
+internal fun AppNavigator.openSearchBook(
+    book: Book,
+    longClick: Boolean,
+    sharedToken: String?,
+    scope: CoroutineScope,
+    fromShelf: Boolean = false,
+    notShelf: Boolean = true,
+    allowDirectAudio: Boolean = true,
+    exploreSource: BookSource? = null,
+    exploreSourceUrl: String? = book.origin,
+    onExploreSourceMissing: () -> Unit = {},
+) {
+    val urlParts = book.bookUrl.split("::", limit = 2)
+    if (urlParts.size == 2) {
+        if (exploreSource != null) {
+            push(AppRoute.ExploreShow(exploreSource, urlParts[0], urlParts[1]))
+        } else {
+            val sourceUrl = exploreSourceUrl ?: return
+            scope.launch {
+                val source = withContext(IoDispatcher) {
+                    AppDbProviders.get().bookSourceDao.getBookSource(sourceUrl)
+                }
+                if (source != null) {
+                    push(AppRoute.ExploreShow(source, urlParts[0], urlParts[1]))
+                } else {
+                    onExploreSourceMissing()
+                }
+            }
+        }
+        return
+    }
+    val ref = if (fromShelf) {
+        book.copy().toRouteRef()
+    } else {
+        BookRef.Search(book, notShelf = notShelf)
+    }
+    val directOpen = !longClick && AppConfigProviders.get().devFeat
+    when {
+        directOpen && book.isVideo -> push(AppRoute.VideoPlay(ref))
+        directOpen && book.isRss -> push(AppRoute.ReadRss(ref))
+        allowDirectAudio && directOpen && book.isAudio -> push(
+            AppRoute.AudioPlay(ref),
+            sharedToken = sharedToken,
+        )
+        else -> push(AppRoute.BookInfo(ref), sharedToken = sharedToken)
     }
 }

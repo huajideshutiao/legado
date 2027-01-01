@@ -12,7 +12,6 @@ import io.legado.app.model.webBook.BookChapterList
 import io.legado.app.model.webBook.MangaFilterSession
 import io.legado.app.model.webBook.PluginFilterSession
 import io.legado.app.model.webBook.PluginSourceDelegate
-import io.legado.app.data.entities.SearchBook
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
@@ -90,11 +89,11 @@ object MangaSourceDelegateImpl : PluginSourceDelegate {
 
     /** MangasPage → BookListPage (搜索与发现共用同一映射)。 */
     private fun MangasPage.toBookListPage(bookSource: BookSource): BookListPage {
-        val books = ArrayList<SearchBook>(mangas.size)
+        val books = ArrayList<Book>(mangas.size)
         with(MangaSourceMapper) {
             for (manga in mangas) {
                 books.add(
-                    manga.toSearchBook(
+                    manga.toBook(
                         bookSource.bookSourceUrl,
                         bookSource.bookSourceName,
                     )

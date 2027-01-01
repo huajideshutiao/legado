@@ -2,9 +2,9 @@ package io.legado.app.ui.main.home
 
 import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.HomeSection
 import io.legado.app.data.entities.HomeTab
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.HomeTabHelpShared
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.model.webBook.BookListPager
@@ -62,7 +62,7 @@ class HomeViewModelShared(
 
         /** 本 tab 的所有读写都在这里串行 (UI 选择与 IO 结果共用)。 */
         val stateLock = SynchronizedObject()
-        val sectionBooksMap = mutableMapOf<String, List<SearchBook>>()
+        val sectionBooksMap = mutableMapOf<String, List<Book>>()
         val loadingSet = mutableSetOf<String>()
 
         /** 每个展示项的参数定义 + 原始选择快照。 */
@@ -84,7 +84,7 @@ class HomeViewModelShared(
         var infiniteLoading: Boolean = false
         var infinitePaused: Boolean = false
 
-        val infiniteBookMap = LinkedHashMap<String, SearchBook>()
+        val infiniteBookMap = LinkedHashMap<String, Book>()
     }
 
     // region 状态流: 外部只读 Flow, 适配 Compose 重组 / Android asLiveData 桥接
@@ -171,7 +171,7 @@ class HomeViewModelShared(
         return synchronized(state.stateLock) { state.infiniteSection }
     }
 
-    fun sectionBooks(tabTitle: String, sectionId: String): List<SearchBook> {
+    fun sectionBooks(tabTitle: String, sectionId: String): List<Book> {
         val state = existingState(tabTitle) ?: return emptyList()
         return synchronized(state.stateLock) {
             state.sectionBooksMap[sectionId] ?: emptyList()

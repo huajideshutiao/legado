@@ -7,7 +7,6 @@ import io.legado.app.constant.BookType
 import io.legado.app.constant.BookSourceType
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.VirtualPluginSourcePrefix
 import io.legado.app.help.image.PluginImageUrl
 import java.net.URLDecoder
@@ -53,10 +52,11 @@ object MangaSourceMapper {
     fun pluginImageUrlOf(sourceId: Long, imageUrl: String): String =
         PluginImageUrl.PREFIX + sourceId + "/" + URLEncoder.encode(imageUrl, "UTF-8")
 
-    fun SManga.toSearchBook(originUrl: String, originName: String): SearchBook {
+    fun SManga.toBook(originUrl: String, originName: String): Book {
         val bookUrl = toBookUrl(originUrl)
-        return SearchBook(
+        return Book(
             bookUrl = bookUrl,
+            tocUrl = bookUrl,
             origin = originUrl,
             originName = originName,
             type = BookType.image,
@@ -65,22 +65,8 @@ object MangaSourceMapper {
             kind = displayKind,
             coverUrl = thumbnail_url,
             intro = description,
-            tocUrl = bookUrl,
         )
     }
-
-    fun SManga.toBook(originUrl: String, originName: String): Book = Book(
-        bookUrl = toBookUrl(originUrl),
-        tocUrl = toBookUrl(originUrl),
-        origin = originUrl,
-        originName = originName,
-        type = BookType.image,
-        name = title,
-        author = author.orEmpty(),
-        kind = displayKind,
-        coverUrl = thumbnail_url,
-        intro = description,
-    )
 
     /** 详情刷新字段写回 (WebBook.getBookInfoAwait 语义: canReName=false 时保留用户已有名)。 */
     fun applyTo(book: Book, manga: SManga, canReName: Boolean) {

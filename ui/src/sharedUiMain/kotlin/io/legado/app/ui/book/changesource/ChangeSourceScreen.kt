@@ -47,7 +47,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.ui.compose.component.AppDropdownMenu
 import io.legado.app.ui.compose.component.AppMenuCheckbox
 import io.legado.app.ui.compose.component.AppRadioButton
@@ -307,7 +306,7 @@ private fun BottomBarIcon(iconKey: String, description: String, onClick: () -> U
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SearchBookItem(
-    book: SearchBook,
+    book: Book,
     isCurSource: Boolean,
     loadWordCount: Boolean,
     getScore: () -> Int,
@@ -588,7 +587,7 @@ interface ChangeSourceUiActions {
     fun onSearchModeChange(enabled: Boolean)
 
     /** 点击源条目 (触发切源流程) */
-    fun onItemClick(book: SearchBook)
+    fun onItemClick(book: Book)
 }
 
 /**
@@ -626,25 +625,25 @@ interface ChangeSourceMenuActions {
  */
 interface ChangeSourceItemActions {
     /** 取评分 (viewModel.getBookScore(book)) */
-    fun getScore(book: SearchBook): Int
+    fun getScore(book: Book): Int
 
     /** 设置评分 (viewModel.setBookScore(book, score)) */
-    fun setScore(book: SearchBook, score: Int)
+    fun setScore(book: Book, score: Int)
 
     /** 置顶 (viewModel.topSource(book)) */
-    fun onTop(book: SearchBook)
+    fun onTop(book: Book)
 
     /** 置底 (viewModel.bottomSource(book)) */
-    fun onBottom(book: SearchBook)
+    fun onBottom(book: Book)
 
     /** 编辑书源 (navigator.push(BookSourceEdit(book.origin))) */
-    fun onEdit(book: SearchBook)
+    fun onEdit(book: Book)
 
     /** 禁用书源 (viewModel.disableSource(book)) */
-    fun onDisable(book: SearchBook)
+    fun onDisable(book: Book)
 
     /** 删除书源 (弹确认 alert -> viewModel.del(book) -> 可能 autoChangeSource) */
-    fun onDelete(book: SearchBook)
+    fun onDelete(book: Book)
 }
 
 /**

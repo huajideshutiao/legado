@@ -27,7 +27,6 @@ import io.legado.app.ui.root.BookRef
 import io.legado.app.ui.root.ImportStageOwner
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.ScreenModel
-import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.screenModelScope
 import io.legado.app.ui.widget.dialog.WaitDialogHandle
 import io.legado.app.utils.ConvertUtils
@@ -92,24 +91,27 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
         _pendingReaderNavs.update { it - id }
     }
 
-    private val seedBook = initialRef.asBook()
+    // 页面绑定。owner 为普通模型实例; Session 只登记目标, 不在此处同步 IO。
+    private var acceptedSession: BookSession? = BookSessionStore.bind(this, initialRef)
     private val _state = MutableStateFlow(
-        BookInfoUiState(
-            book = seedBook,
-            bookTick = 0,
-            coverTick = 0,
-            refreshing = false,
-            inBookshelf = !seedBook.isNotShelf,
-            groupName = "",
-            // 目录文案初值 = 已入库的阅读进度 (零查询即知), 不在页面落定前显示假"加载中"
-            tocText = seedBook.durChapterTitle?.takeIf { it.isNotBlank() },
-            // 最新章节需套本地化模板 (getString 是挂起函数), 首帧留空 —— 对照原版该控件首帧无文本
-            lastedTitle = "",
-            wordCountText = null,
-            isLandscape = false,
-            useDevFeat = false,
-            isDarkTheme = false,
-        )
+        checkNotNull(acceptedSession).current.book.let { seedBook ->
+            BookInfoUiState(
+                book = seedBook,
+                bookTick = 0,
+                coverTick = 0,
+                refreshing = false,
+                inBookshelf = !seedBook.isNotShelf,
+                groupName = "",
+                // 目录文案初值 = 已入库的阅读进度 (零查询即知), 不在页面落定前显示假"加载中"
+                tocText = seedBook.durChapterTitle?.takeIf { it.isNotBlank() },
+                // 最新章节需套本地化模板 (getString 是挂起函数), 首帧留空 —— 对照原版该控件首帧无文本
+                lastedTitle = "",
+                wordCountText = null,
+                isLandscape = false,
+                useDevFeat = false,
+                isDarkTheme = false,
+            )
+        }
     )
     val state: StateFlow<BookInfoUiState> = _state.asStateFlow()
 
@@ -154,8 +156,6 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
      */
     fun currentBookVersion(): Int = bookVersion.load()
 
-    // 页面绑定。owner 为普通模型实例; Session 只登记目标, 不在此处同步 IO。
-    private var acceptedSession: BookSession? = null
     private var sessionObserver: Job? = null
     private var acceptedInitialized = false
     private var metaSignature: MetaSignature? = null
@@ -167,12 +167,10 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
     fun currentBook(): Book = acceptedSession?.current?.book ?: _state.value.book
 
     init {
-        bindSession(initialRef)
+        observeSession(checkNotNull(acceptedSession))
     }
 
-    private fun bindSession(ref: BookRef) {
-        val session = BookSessionStore.bind(this, ref)
-        acceptedSession = session
+    private fun observeSession(session: BookSession) {
         sessionObserver = scope.launch { session.state.collect { onSessionState(it) } }
     }
 
@@ -192,7 +190,9 @@ class BookInfoScreenModel(initialRef: BookRef) : ScreenModel {
         acceptedInitialized = false
         metaSignature = null
         bookSource = null
-        bindSession(ref)
+        val session = BookSessionStore.bind(this, ref)
+        acceptedSession = session
+        observeSession(session)
     }
 
     /**

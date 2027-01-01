@@ -76,7 +76,6 @@ fun MangaReaderRoute(
     screenModelStore: ScreenModelStore,
 ) {
     val route = entry.route as AppRoute.MangaReader
-    // asBook() 对搜索书每次新建实例, remember(route) 让同一路由内保持同一份
     val book = remember(route) { route.book.asBook() }
 
     val screenModel = screenModelStore.getOrCreateTyped(entry) { MangaReaderScreenModel() }

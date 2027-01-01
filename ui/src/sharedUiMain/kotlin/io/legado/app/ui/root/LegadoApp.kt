@@ -1327,7 +1327,7 @@ private fun ChangeCoverDialogContent(overlay: AppOverlay.Dialog, navigator: AppN
         onDispose { viewModel.onCleared() }
     }
 
-    // 封面 slot: 适配 LocalBookCoverSlot (Book, Modifier, Boolean) -> (SearchBook, Modifier)
+    // 封面 slot: 候选 Book 对齐非书架标记后交 LocalBookCoverSlot
     val bookCoverSlot = LocalBookCoverSlot.current
     ChangeCoverDialog(
         viewModel = viewModel,
@@ -1338,10 +1338,9 @@ private fun ChangeCoverDialogContent(overlay: AppOverlay.Dialog, navigator: AppN
             )
         },
         onDismiss = { navigator.dismissOverlay(overlay.key) },
-        coverSlot = { searchBook, modifier ->
-            // SearchBook → Book 适配 LocalBookCoverSlot 签名; 候选封面恒走临时缓存区
-            // (对照原版 CoverAdapter 的 ivCover.load(..) 默认 inBookshelf = false)
-            bookCoverSlot(searchBook.toCoverBook(), modifier, CoverSlotRatio.NOVEL, 0)
+        coverSlot = { book, modifier ->
+            // 候选封面恒走临时缓存区 (对照原版 CoverAdapter 的 ivCover.load(..) 默认 inBookshelf = false)
+            bookCoverSlot(book.toCoverBook(), modifier, CoverSlotRatio.NOVEL, 0)
         },
     )
 }

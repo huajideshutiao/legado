@@ -10,8 +10,8 @@ import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.constant.BookType
 import io.legado.app.ui.root.BookContentKey
 import io.legado.app.ui.root.BookRef
-import io.legado.app.ui.root.asBook
 import io.legado.app.ui.root.contentKey
+import io.legado.app.ui.root.sessionBook
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.sync.Mutex
@@ -28,7 +28,14 @@ object BookSessionStore {
         val session = synchronized(lock) {
             val previous = bindings[owner]
             val current = books.getOrPut(ref.contentKey) {
-                BookSession(ref.asBook().sessionCopy(), ref is BookRef.Search)
+                val book = ref.sessionBook()
+                if (ref is BookRef.Search) {
+                    val now = systemCurrentTimeMillis()
+                    book.durChapterTime = now
+                    book.latestChapterTime = now
+                    book.lastCheckTime = now
+                }
+                BookSession(book, ref is BookRef.Search)
             }
             if (previous?.target === current) return previous
             bindings[owner] = current

@@ -113,6 +113,7 @@ object WebBook {
         PluginSourceDelegates.resolve(bookSource)?.let { delegate ->
             val page = if (isSearch) delegate.getBookListAwait(bookSource, key, page ?: 1, pluginFilters)
                 else delegate.getExploreAwait(bookSource, key, page ?: 1, pluginFilters)
+            if (filter != null) page.books.removeAll { !filter(it.name, it.author) }
             return page.distinctByBookUrl()
         }
         var url = key
@@ -154,7 +155,7 @@ object WebBook {
             isRedirect = checkRedirect(bookSource, res),
             filter = filter,
             shouldBreak = shouldBreak,
-        ).distinctByBookUrl()
+        )
     }
 
     /**
@@ -542,9 +543,9 @@ object WebBook {
                 filter = { fName, fAuthor -> fName == name && fAuthor == author },
                 shouldBreak = { it > 0 },
                 pluginFilters = pluginFilterSessionOf(bookSource),
-            ).books.firstOrNull()?.let { searchBook ->
+            ).books.firstOrNull()?.let { book ->
                 currentCoroutineContext().ensureActive()
-                return@runCatching searchBook.toBook()
+                return@runCatching book
             }
             throw NoStackTraceException("未搜索到 $name($author) 书籍")
         }.onFailure {

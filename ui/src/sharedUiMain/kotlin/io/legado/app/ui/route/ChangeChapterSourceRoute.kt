@@ -16,7 +16,7 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.ui.book.changesource.ChangeBookSourcePlatformProviders
 import io.legado.app.ui.book.changesource.ChangeBookSourceViewModelShared
 import io.legado.app.ui.book.changesource.ChangeChapterSourceItemActions
@@ -146,7 +146,7 @@ fun ChangeChapterSourceContent(
     val state by screenModel.state.collectAsState()
 
     // 当前点击的源条目 (openToc 后用于 clickChapter 取 book 给 getContent)
-    var currentSearchBook by remember { mutableStateOf<SearchBook?>(null) }
+    var currentSearchBook by remember { mutableStateOf<Book?>(null) }
     // 空结果 alert 显示状态 (searchFinishCallback 触发)
     var showEmptyGroupAlert by remember { mutableStateOf(false) }
 
@@ -242,15 +242,14 @@ fun ChangeChapterSourceContent(
         override fun onSearchModeChange(enabled: Boolean) {}
 
         // 对照 Dialog.openToc 第 291-306 行
-        override fun onItemClick(book: SearchBook) {
-            currentSearchBook = book
+        override fun onItemClick(book: Book) {
             screenModel.dispatch(ChangeChapterSourceUiEvent.TocListLoaded(null))
             screenModel.dispatch(ChangeChapterSourceUiEvent.TocVisibleChanged(true))
             screenModel.dispatch(ChangeChapterSourceUiEvent.TocLoadingChanged(true))
-            val bookEntity = book.toBook()
             viewModel.getToc(
-                bookEntity,
-                { toc, _ ->
+                book,
+                { tocBook, toc, _ ->
+                    currentSearchBook = tocBook
                     // platform.getDurChapter 用 oldBook 版本 (BookHelp.getDurChapter(oldBook, chapters))
                     val dur = state.book?.let { platform.getDurChapter(it, toc) } ?: 0
                     screenModel.dispatch(ChangeChapterSourceUiEvent.DurChapterIndexChanged(dur))
@@ -296,29 +295,29 @@ fun ChangeChapterSourceContent(
 
     // 9. ChangeChapterSourceItemActions
     val itemActions = object : ChangeChapterSourceItemActions {
-        override fun getScore(book: SearchBook): Int = viewModel.getBookScore(book)
-        override fun setScore(book: SearchBook, score: Int) {
+        override fun getScore(book: Book): Int = viewModel.getBookScore(book)
+        override fun setScore(book: Book, score: Int) {
             viewModel.setBookScore(book, score)
         }
 
-        override fun onTop(book: SearchBook) {
+        override fun onTop(book: Book) {
             viewModel.topSource(book)
         }
 
-        override fun onBottom(book: SearchBook) {
+        override fun onBottom(book: Book) {
             viewModel.bottomSource(book)
         }
 
-        override fun onEdit(book: SearchBook) {
+        override fun onEdit(book: Book) {
             onEditSource(book.origin)
         }
 
-        override fun onDisable(book: SearchBook) {
+        override fun onDisable(book: Book) {
             viewModel.disableSource(book)
         }
 
         // 对照 Dialog.deleteSource 第 325-332 行
-        override fun onDelete(book: SearchBook) {
+        override fun onDelete(book: Book) {
             viewModel.del(book)
             val curBook = state.book
             val isCurBook = (curBook == null || curBook.origin == book.origin) &&
@@ -338,8 +337,8 @@ fun ChangeChapterSourceContent(
         currentSearchBook?.let { sb ->
             screenModel.dispatch(ChangeChapterSourceUiEvent.TocLoadingChanged(true))
             viewModel.getContent(
-                sb.toBook(),
-                chapter,
+                sb.sessionCopy(),
+                chapter.copy(),
                 nextChapterUrl,
                 { content ->
                     onChapterChanged(content)

@@ -3,9 +3,9 @@ package io.legado.app.model.webBook
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppConst.timeLimit
 import io.legado.app.constant.AppLog
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookListPage
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.releaseHtmlData
 import io.legado.app.help.config.AppConfigProviders
@@ -43,8 +43,15 @@ import kotlin.math.min
  */
 data class SourceSearchGroup(
     val source: BookSource,
-    val books: List<SearchBook>,
+    val books: List<Book>,
 )
+
+data class SearchResults(
+    val books: List<Book> = emptyList(),
+    private val origins: Map<Pair<String, String>, Set<String>> = emptyMap(),
+) {
+    fun originCount(book: Book): Int = origins.getValue(book.name to book.author).size
+}
 
 /** 单源单页结果: 带发出请求时的结果世代, 供丢弃重搜前发出的过期响应。 */
 private data class SourcePageResult(
@@ -109,13 +116,12 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
     /** 当前轮次令牌: 对象身份判断, 不存数字 id。close/换轮只换引用。 */
     private var currentRound: SearchRequest? = null
     private var bookSources = emptyList<BookSource>()
-    private var searchBooks = arrayListOf<SearchBook>()
+    @Volatile
+    var searchBooks = SearchResults()
+        private set
 
-    /**
-     * 按源分组的原始结果 (key=sourceUrl): 聚合列表 [searchBooks] 之外并行维护,
-     * 同一批 SearchBook 对象引用, 无复制开销。
-     */
-    private val searchGroupBooks = LinkedHashMap<String, MutableList<SearchBook>>()
+    /** 按源分组的原始结果 (key=sourceUrl): 组内为各源原始 Book, 聚合仅引用不拷贝。 */
+    private val searchGroupBooks = LinkedHashMap<String, MutableList<Book>>()
     private val searchGroupSources = HashMap<String, BookSource>()
 
     /** 源出现顺序 (只增不删, 重搜不清): 分组快照按此序输出, 重搜回填后区块不跳位。 */
@@ -199,7 +205,7 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
             } else {
                 closeLocked()
                 currentRound = round
-                searchBooks = arrayListOf()
+                searchBooks = SearchResults()
                 searchGroupBooks.clear()
                 searchGroupSources.clear()
                 sourceOrder.clear()
@@ -316,15 +322,14 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
                 }
                 var invalidated = false
                 var freshInvalidated = false
+                fun matches(name: String, author: String) =
+                    name.contains(request.round.key) || author.contains(request.round.key)
                 val page = withTimeout(timeLimit) {
                     WebBook.getBookListAwait(
                         request.source, request.round.key, request.page,
                         nextPageUrl = request.nextPageUrl,
                         allowFreshInvalidatedOptions = request.allowFreshInvalidated,
-                        filter = { name, author ->
-                            !request.precision || name.contains(request.round.key) ||
-                                author.contains(request.round.key)
-                        },
+                        filter = if (request.precision) ::matches else null,
                         onUrlResolved = { analyzeUrl: AnalyzeUrlCore ->
                             val resolved = synchronized(stateLock) {
                                 if (!isCurrentLocked(request)) null
@@ -463,10 +468,9 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
             searchGroupBooks.remove(sourceUrl)
             exhaustedSources.add(sourceUrl)
             failedSources.remove(sourceUrl)
-            rebuildAggregate(precision)
+            rebuildAggregate(round.key)
             recomputeHasMoreLocked()
-            callBack.onSearchSuccess(round, searchBooks)
-            callBack.onSearchGroupsChanged(round, groupSnapshot())
+            publishResultsLocked(round)
             callBack.onSearchHasMoreChanged(round, hasMore)
             callBack.onSearchOptionsInvalidated(round, sourceUrl)
         }
@@ -517,11 +521,10 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
                     nextPageUrls[sourceUrl] = nextPageUrl
                 }
                 mergeGroup(source, items)
-                rebuildAggregate(precision)
+                rebuildAggregate(result.round.key)
                 recomputeHasMoreLocked()
                 currentCoroutineContext().ensureActive()
-                callBack.onSearchSuccess(result.round, searchBooks)
-                callBack.onSearchGroupsChanged(result.round, groupSnapshot())
+                publishResultsLocked(result.round)
                 callBack.onSearchHasMoreChanged(result.round, hasMore)
                 if (result.freshInvalidated) {
                     callBack.onSearchOptionsRefreshed(result.round, sourceUrl)
@@ -555,10 +558,9 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
             nextPages[sourceUrl] = 1
             nextPageUrls.remove(sourceUrl)
             searchGroupBooks.remove(sourceUrl)
-            rebuildAggregate(precision)
+            rebuildAggregate(round.key)
             recomputeHasMoreLocked()
-            callBack.onSearchSuccess(round, searchBooks)
-            callBack.onSearchGroupsChanged(round, groupSnapshot())
+            publishResultsLocked(round)
             callBack.onSearchHasMoreChanged(round, hasMore)
             val fresh = SourcePageRequest(
                 source = source,
@@ -601,11 +603,7 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
         synchronized(stateLock) {
             if (currentRound !== round) return
             if (searchJob?.isActive == true || sourceCommandJobs.isNotEmpty()) return
-            if (searchBooks.isEmpty()) {
-                callBack.onSearchFinish(round, true, hasMore)
-            } else {
-                callBack.onSearchFinish(round, false, hasMore)
-            }
+            callBack.onSearchFinish(round, searchBooks.books.isEmpty(), hasMore)
         }
     }
 
@@ -613,7 +611,7 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
         synchronized(stateLock) {
             if (currentRound !== round || runId != searchRunId) return
             if (sourceCommandJobs.isNotEmpty()) return
-            callBack.onSearchFinish(round, searchBooks.isEmpty(), hasMore)
+            callBack.onSearchFinish(round, searchBooks.books.isEmpty(), hasMore)
         }
     }
 
@@ -673,64 +671,46 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
         )
     }
 
-    /**
-     * 从按源分组数据全量重建聚合列表 (聚合是分组的纯派生视图, 单源变更后重建即自动一致):
-     * 分级/聚合/排序语义与原增量版逐字一致。
-     */
-    private fun rebuildAggregate(precision: Boolean) {
-        val equalData = arrayListOf<SearchBook>()
-        val containsData = arrayListOf<SearchBook>()
-        val otherData = arrayListOf<SearchBook>()
-        val equalIndex = HashMap<Pair<String, String>, SearchBook>()
-        val containsIndex = HashMap<Pair<String, String>, SearchBook>()
-        val otherIndex = HashMap<Pair<String, String>, SearchBook>()
-        fun addOrMerge(
-            books: MutableList<SearchBook>,
-            index: MutableMap<Pair<String, String>, SearchBook>,
-            book: SearchBook,
-        ) {
-            val key = book.name to book.author
-            val existing = index[key]
-            if (existing == null) {
-                // 聚合列表持有独立副本; raw 分组里的 SearchBook.origins 不再被聚合写回污染。
-                val aggregate = book.copy().also {
-                    it.infoHtml = book.infoHtml
-                    it.tocHtml = book.tocHtml
-                }
-                books.add(aggregate)
-                index[key] = aggregate
-            } else {
-                existing.addOrigin(book.origin)
-            }
-        }
-        val key = currentRound?.key.orEmpty()
+    /** 从按源分组数据全量重建聚合列表 (聚合是分组的纯派生视图, 单源变更后重建即自动一致)。 */
+    private fun rebuildAggregate(key: String) {
+        val origins = HashMap<Pair<String, String>, MutableSet<String>>()
+        val equal = arrayListOf<Pair<Book, MutableSet<String>>>()
+        val contains = arrayListOf<Pair<Book, MutableSet<String>>>()
+        val other = arrayListOf<Book>()
         for (books in searchGroupBooks.values) {
             for (book in books) {
-                if (key.isEmpty()) {
-                    // 仅标签搜索无关键词: 不分解/精准分级, 直接入主列表
-                    addOrMerge(equalData, equalIndex, book)
-                } else if ((book.name == key) || (book.author == key)) {
-                    addOrMerge(equalData, equalIndex, book)
-                } else if (book.name.contains(key) || book.author.contains(key)) {
-                    addOrMerge(containsData, containsIndex, book)
-                } else if (!precision) {
-                    addOrMerge(otherData, otherIndex, book)
+                val pairTier = when {
+                    key.isEmpty() || book.name == key || book.author == key -> equal
+                    book.name.contains(key) || book.author.contains(key) -> contains
+                    else -> null
                 }
+                origins.getOrPut(book.name to book.author) {
+                    hashSetOf<String>().also { sources ->
+                        if (pairTier != null) pairTier.add(book to sources) else other.add(book)
+                    }
+                }.add(book.origin)
             }
         }
-        equalData.sortByDescending { it.origins.size }
-        equalData.addAll(containsData.sortedByDescending { it.origins.size })
-        if (!precision) {
-            equalData.addAll(otherData)
-        }
-        searchBooks = equalData
+        equal.sortByDescending { it.second.size }
+        contains.sortByDescending { it.second.size }
+        val result = ArrayList<Book>(equal.size + contains.size + other.size)
+        equal.mapTo(result) { it.first }
+        contains.mapTo(result) { it.first }
+        result.addAll(other)
+        searchBooks = SearchResults(books = result, origins = origins)
+    }
+
+    /** 调用方持锁: 发射同一批次的聚合结果与分组快照。 */
+    private fun publishResultsLocked(round: SearchRequest) {
+        callBack.onSearchSuccess(round, searchBooks)
+        callBack.onSearchGroupsChanged(round, groupSnapshot())
     }
 
     /**
      * 新源首次出现按完成顺序入组, 翻页追加到已有组尾; 零结果源不入组。
      * 按 bookUrl 去重: 劣质源翻页会重复返回上一页的书。
      */
-    private fun mergeGroup(source: BookSource, items: List<SearchBook>) {
+    private fun mergeGroup(source: BookSource, items: List<Book>) {
         if (items.isEmpty()) return
         val url = source.bookSourceUrl
         if (url !in searchGroupSources) sourceOrder.add(url)
@@ -844,7 +824,7 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
         /** 该请求是否仍是界面当前轮次; 跨轮判断只看对象身份。 */
         fun isCurrentRequest(request: SearchRequest): Boolean
         fun onSearchStart(request: SearchRequest)
-        fun onSearchSuccess(request: SearchRequest, searchBooks: List<SearchBook>)
+        fun onSearchSuccess(request: SearchRequest, searchBooks: SearchResults)
 
         /** 按源分组结果更新 (每源每页完成后全量发射) */
         fun onSearchGroupsChanged(request: SearchRequest, groups: List<SourceSearchGroup>) {}

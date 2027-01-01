@@ -4,8 +4,8 @@ import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppConst.timeLimit
 import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.closeIfCloseable
@@ -85,18 +85,19 @@ class ChangeCoverViewModelShared(
     private var bookSources = arrayListOf<BookSource>()
 
     /** 搜索结果原始列表 (searchSuccess 时 add)。 */
-    private val searchBooks = newSynchronizedList(arrayListOf<SearchBook>())
+    private val searchBooks = newSynchronizedList(arrayListOf<Book>())
 
     /**
      * 默认封面占位项 (对照原 `defaultCover by lazy`)。
      *
      * `originName = "默认封面"` + `coverUrl = "use_default_cover"` 标记,
      * 调用方 (Dialog) 点击后通过 `onCoverSelected("use_default_cover")` 回调,
-     * 由调用方决定如何处理 (app 端 BookHelp.clearCover / 桌面端清 customCoverUrl)。
+     * 由调用方写入 customCoverUrl (与原版一致)。
      */
-    private val defaultCover: List<SearchBook>
+    private val defaultCover: List<Book>
         get() = listOf(
-            SearchBook(
+            Book(
+                origin = "",
                 originName = "默认封面",
                 name = name,
                 author = author,
@@ -111,13 +112,13 @@ class ChangeCoverViewModelShared(
     private var searchPool: CoroutineDispatcher? = null
 
     /**
-     * 搜索成功回调 (对照原 `private var searchSuccess: ((SearchBook) -> Unit)?`)。
+     * 搜索成功回调。
      *
      * 由 [dataFlow] 的 callbackFlow 内部赋值 (订阅时设置, 取消时置 null),
      * search() 内命中 name/author/coverUrl 匹配时调用, 把 searchBook 加入 searchBooks
      * 并 trySend `defaultCover + searchBooks.sortedBy { it.originOrder }`。
      */
-    private var searchSuccess: ((SearchBook) -> Unit)? = null
+    private var searchSuccess: ((Book) -> Unit)? = null
 
     /**
      * 刷新列表回调 (对照原 `private var upAdapter: (() -> Unit)?`)。
@@ -137,7 +138,7 @@ class ChangeCoverViewModelShared(
      * app 端 Dialog 用 `viewModel.dataFlow.conflate().collect { items = it }` 消费;
      * 桌面端 Dialog 用 `LaunchedEffect(Unit) { dataFlow.conflate().collect { items = it } }`。
      */
-    val dataFlow: Flow<List<SearchBook>> = callbackFlow {
+    val dataFlow: Flow<List<Book>> = callbackFlow {
 
         searchSuccess = { searchBook ->
             if (searchBooks.none { it.bookUrl == searchBook.bookUrl }) {

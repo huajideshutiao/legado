@@ -4,9 +4,9 @@ import io.legado.app.constant.AppConst.timeLimit
 import io.legado.app.constant.AppLog
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.BaseBook
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.PinnedExplore
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.PluginExploreKindUrl
 import io.legado.app.data.entities.isTachiyomiPluginSource
 import io.legado.app.help.IntentData
@@ -56,7 +56,7 @@ import kotlinx.coroutines.withTimeout
 /** 发现页单一页面状态: 请求 id 与 books/loading/error/notice 一次提交。 */
 data class ExplorePageState(
     val requestId: Long = 0L,
-    val books: List<SearchBook> = emptyList(),
+    val books: List<Book> = emptyList(),
     val hasNextPage: Boolean = true,
     val loading: Boolean = false,
     val error: String? = null,
@@ -231,10 +231,8 @@ class ExploreShowViewModelShared(
     /** 最近一次拉取后, 是否还有下一页。 */
     val hasNextPage: Boolean get() = synchronized(stateLock) { pager.hasNextPage }
 
-    /** 已加载的发现结果 (按 bookUrl 去重, values 进入 [pageState])。
-     * 用 Map 而非 LinkedHashSet: SearchBook 已改结构相等, 而 time 是构造参数 (当前毫秒),
-     * Set 去重恒不命中会让下游 items(key = bookUrl) 撞重复 key 崩溃, 且触底兜底失效。 */
-    private val books = LinkedHashMap<String, SearchBook>()
+    /** 已加载的发现结果 (按 bookUrl 去重, values 进入 [pageState])。 */
+    private val books = LinkedHashMap<String, Book>()
     // endregion
 
     init {

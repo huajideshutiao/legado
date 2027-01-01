@@ -3,6 +3,7 @@ package io.legado.app.api.controller
 
 import io.legado.app.api.ReturnData
 import io.legado.app.data.AppDbProviders
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.source.exploreKinds
@@ -11,6 +12,9 @@ import io.legado.app.model.webBook.pluginFilterSessionOf
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * 书源 CRUD Web 接口 (shared commonMain 下沉版)。
@@ -131,9 +135,34 @@ object BookSourceController {
                 isSearch = false,
                 pluginFilters = pluginFilterSessionOf(bookSource),
             )
-            returnData.setData(pageResult.books)
+            returnData.setData(pageResult.books.toSearchJson())
         }.getOrElse {
             returnData.setErrorMsg("加载发现书籍失败: ${it.message}")
         }
     }
 }
+
+internal fun List<Book>.toSearchJson(): JsonArray = JsonArray(map { book ->
+    buildJsonObject {
+        put("bookUrl", book.bookUrl)
+        put("origin", book.origin)
+        put("originName", book.originName)
+        put("name", book.name)
+        put("author", book.author)
+        put("tocUrl", book.tocUrl)
+        put("type", book.type)
+        put("originOrder", book.originOrder)
+        book.kind?.let { put("kind", it) }
+        book.coverUrl?.let { put("coverUrl", it) }
+        book.intro?.let { put("intro", it) }
+        book.wordCount?.let { put("wordCount", it) }
+        book.latestChapterTitle?.let { put("latestChapterTitle", it) }
+        book.variable?.let { put("variable", it) }
+        book.chapterWordCountText?.let { put("chapterWordCountText", it) }
+        book.infoHtml?.let { put("infoHtml", it) }
+        book.tocHtml?.let { put("tocHtml", it) }
+        put("chapterWordCount", book.chapterWordCount)
+        put("respondTime", book.respondTime)
+        put("time", book.lastCheckTime)
+    }
+})

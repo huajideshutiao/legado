@@ -8,12 +8,11 @@ import io.legado.app.data.BundledDatabaseDriver
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.AppDatabaseProvider
 import io.legado.app.data.AppDatabaseProviders
 import io.legado.app.model.session.BookSessionStore
 import io.legado.app.utils.ignoreError
-import io.legado.app.ui.root.toRouteRef
+import io.legado.app.ui.root.BookRef
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -88,13 +87,13 @@ class BookChapterLoaderReconcileTest {
         insertChapters(bookUrl, 2)
 
         // 搜索/发现列表里的瞬态副本: 无进度、无目录、书籍详情字段全空
-        val thin = SearchBook(
+        val thin = Book(
             bookUrl = bookUrl,
             origin = sourceUrl,
             originName = "测试源",
             name = "在架书",
             author = "作者",
-        ).toBook()
+        )
         assertEquals(0, thin.durChapterIndex)
         assertEquals("", thin.tocUrl)
 
@@ -135,16 +134,16 @@ class BookChapterLoaderReconcileTest {
                 totalChapterNum = 10,
             )
         )
-        val thin = SearchBook(
+        val thin = Book(
             bookUrl = "$sourceUrl/book/temp",
             origin = sourceUrl,
             originName = "测试源",
             name = "同名书",
             author = "作者",
             tocUrl = "$sourceUrl/toc/temp",
-        ).toBook()
+        )
         thin.addType(BookType.notShelf)
-        val result = BookSessionStore.withBook(thin.toSearchBook().toRouteRef()) {
+        val result = BookSessionStore.withBook(BookRef.Search(thin)) {
             BookChapterLoader.commitCatalog(
                 thin, thin, listOf(BookChapter(bookUrl = thin.bookUrl, title = "第一篇", index = 0, url = "u0")),
             )

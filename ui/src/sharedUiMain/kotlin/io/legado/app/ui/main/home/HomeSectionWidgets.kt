@@ -23,7 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.legado.app.data.entities.SearchBook
+import io.legado.app.data.entities.Book
 import io.legado.app.ui.bookshelf.BookshelfBadge
 import io.legado.app.ui.bookshelf.CoverSlotRatio
 import io.legado.app.ui.bookshelf.ShelfVideoItem
@@ -102,13 +102,13 @@ fun SectionTitleRow(title: String, onMoreClick: () -> Unit) {
  */
 @Composable
 fun SectionCoverRow(
-    books: List<SearchBook>,
-    onBookClick: (SearchBook, String?) -> Unit,
-    onBookLongClick: (SearchBook, String?) -> Unit,
+    books: List<Book>,
+    onBookClick: (Book, String?) -> Unit,
+    onBookLongClick: (Book, String?) -> Unit,
     isVideoStyle: Boolean,
     blockId: String,
-    coverSlot: (@Composable (SearchBook, Modifier, CoverSlotRatio) -> Unit)? = null,
-    inBookshelf: ((SearchBook) -> Boolean)? = null,
+    coverSlot: (@Composable (Book, Modifier, CoverSlotRatio) -> Unit)? = null,
+    inBookshelf: ((Book) -> Boolean)? = null,
 ) {
     val listState = rememberLazyListState()
     val colors = AppTheme.colors
@@ -129,7 +129,7 @@ fun SectionCoverRow(
                 val binding = rememberSharedCoverSourceBinding(book.bookUrl, blockId)
                 CompositionLocalProvider(LocalSharedCoverBinding provides binding) {
                     ShelfVideoItem(
-                        book = book.toCoverBook(),
+                        book = book,
                         coverReloadTick = 0,
                         onClick = { onBookClick(book, binding.pageToken) },
                         onLongClick = { onBookLongClick(book, binding.pageToken) },
@@ -137,7 +137,7 @@ fun SectionCoverRow(
                         inBookshelf = inBookshelf?.invoke(book),
                         coverSlot = { b, m, coverRatio, tick ->
                             coverSlot?.invoke(book, m, coverRatio)
-                                ?: LocalBookCoverSlot.current(b, m, coverRatio, tick)
+                                ?: LocalBookCoverSlot.current(b.toCoverBook(), m, coverRatio, tick)
                         },
                     )
                 }

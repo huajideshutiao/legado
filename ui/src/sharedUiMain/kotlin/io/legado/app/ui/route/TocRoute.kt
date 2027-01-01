@@ -64,7 +64,6 @@ fun TocRoute(
     // 栈顶订阅: 目录页搜索拦截只在目录是栈顶时生效 (从搜索结果打开新阅读器后返回键
     // 不被不可见目录页吞掉, 否则第一下返回静默退出搜索, 第二下才退出阅读器)
     val backStack by navigator.backStack.collectAsState()
-    // asBook() 每次 copy() 新实例, remember(route) 固定后只在换路由时重启
     val book = remember(route) { route.book.asBook() }
     val resultKey = entry.resultKey
     TocContent(

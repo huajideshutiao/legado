@@ -2,7 +2,7 @@ package io.legado.app.help.source
 
 import io.legado.app.constant.AppPattern
 import io.legado.app.data.AppDbProviders
-import io.legado.app.data.entities.SearchBook
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.SourceFilterRule
 import io.legado.app.exception.RegexTimeoutException
 import io.legado.app.utils.RuleRegexes
@@ -74,7 +74,7 @@ object SearchBookFilter {
         reload()
     }
 
-    suspend fun apply(books: List<SearchBook>): Pair<List<SearchBook>, Int> {
+    suspend fun apply(books: List<Book>): Pair<List<Book>, Int> {
         val snap = ensure()
         if (snap.isEmpty) return books to 0
         val result = books.filterNot { it.matchesAnyRule(snap) }
@@ -123,7 +123,7 @@ object SearchBookFilter {
         }
     }
 
-    private fun SearchBook.matchesAnyRule(snap: Snapshot): Boolean {
+    private fun Book.matchesAnyRule(snap: Snapshot): Boolean {
         val bookGroups = snap.originToGroups[origin] ?: emptySet()
         for (rule in snap.rules) {
             if (!rule.inScope(origin, bookGroups)) continue
@@ -140,7 +140,7 @@ object SearchBookFilter {
             is SourceFilterRule.Scope.Groups -> bookGroups.any { it in scope.names }
         }
 
-    private fun CompiledRule.matchesAnyField(book: SearchBook): Boolean {
+    private fun CompiledRule.matchesAnyField(book: Book): Boolean {
         for (field in fields) {
             val text = field.extract(book) ?: continue
             if (text.isEmpty()) continue
@@ -157,7 +157,7 @@ object SearchBookFilter {
         return false
     }
 
-    private fun SourceFilterRule.Field.extract(book: SearchBook): String? = when (this) {
+    private fun SourceFilterRule.Field.extract(book: Book): String? = when (this) {
         SourceFilterRule.Field.NAME -> book.name
         SourceFilterRule.Field.AUTHOR -> book.author
         SourceFilterRule.Field.INTRO -> book.intro

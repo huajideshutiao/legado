@@ -5,7 +5,6 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookGroup
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.resolveImagePath
 import io.legado.app.model.BookCoverShared.CoverRatio
@@ -23,15 +22,11 @@ internal data class CoverResourceKey(
 )
 
 /** 条目 → 资源身份, 与封面渲染收到的字段同口径 ([SharedBookCover] / [SharedGroupCover]) */
-internal fun Book.coverResourceKey(): CoverResourceKey =
-    CoverResourceKey(getDisplayCover(), origin, !isNotShelf)
+internal fun Book.coverResourceKey(inBookshelf: Boolean = !isNotShelf): CoverResourceKey =
+    CoverResourceKey(getDisplayCover(), origin, inBookshelf)
 
 internal fun BookGroup.coverResourceKey(): CoverResourceKey =
     CoverResourceKey(resolveImagePath(cover), null, true)
-
-/** 搜索条目经真实转换取身份 (与 toCoverBook → [SharedBookCover] 渲染逐字段等值) */
-internal fun SearchBook.coverResourceKey(inBookshelf: Boolean): CoverResourceKey =
-    toCoverBook(inBookshelf).coverResourceKey()
 
 /**
  * AUTO 档已实际决议的布局比例 (16:9/3:4 高度档位), 不是原始图片尺寸元数据。

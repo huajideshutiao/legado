@@ -25,7 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.legado.app.data.entities.SearchBook
+import io.legado.app.data.entities.Book
 import io.legado.app.ui.compose.component.AppDialogScaffold
 import io.legado.app.ui.compose.component.AppDialogSizes
 import io.legado.app.ui.compose.component.listItemFocus
@@ -54,10 +54,9 @@ import org.jetbrains.compose.resources.stringResource
  * - 调用方在创建 [viewModel] 后立即调用 `viewModel.initData(book.name, book.author)` 初始化数据
  *   (与 [io.legado.app.ui.book.changesource.ChangeSourceScreen] 模式一致, initData 不在 Dialog 内部调用);
  * - [onCoverSelected] 回调: 用户点击某条搜索结果时触发, 参数为 `item.coverUrl`
- *   (可能为 `"use_default_cover"` 标记默认封面, 调用方按需处理: app 端 BookHelp.clearCover /
- *   桌面端清 customCoverUrl);
+ *   (可能为 `"use_default_cover"` 标记默认封面, 调用方写入 customCoverUrl, 与原版一致);
  * - [onDismiss] 回调: 用户关闭对话框时触发 (点击返回键 / 点击 item 后);
- * - [coverSlot] 槽: 由调用方注入封面渲染 Composable, 接收 `SearchBook` 与 `Modifier`
+ * - [coverSlot] 槽: 由调用方注入封面渲染 Composable, 接收 `Book` 与 `Modifier`
  *   (不传时经 [LocalBookCoverSlot] 落到 shared 统一封面实现)。
  *
  * # 与 app 端原实现的差异 (KMP 限制)
@@ -93,11 +92,11 @@ fun ChangeCoverDialog(
     viewModel: ChangeCoverViewModelShared,
     onCoverSelected: (String) -> Unit,
     onDismiss: () -> Unit,
-    coverSlot: @Composable (SearchBook, Modifier) -> Unit,
+    coverSlot: @Composable (Book, Modifier) -> Unit,
 ) {
     val colors = AppTheme.colors
-    // 搜索结果列表 (对照原 itemsFlow: MutableStateFlow<List<SearchBook>>)
-    var items by remember { mutableStateOf(emptyList<SearchBook>()) }
+    // 搜索结果列表
+    var items by remember { mutableStateOf(emptyList<Book>()) }
     // 搜索中状态 (对照原 searching var, 原版通过 Observer searchStateData 更新)
     var searching by remember { mutableStateOf(false) }
 
@@ -177,8 +176,8 @@ fun ChangeCoverDialog(
  */
 @Composable
 private fun CoverItem(
-    item: SearchBook,
-    coverSlot: @Composable (SearchBook, Modifier) -> Unit,
+    item: Book,
+    coverSlot: @Composable (Book, Modifier) -> Unit,
     onClick: () -> Unit,
 ) {
     Column(

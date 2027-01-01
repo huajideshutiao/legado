@@ -389,7 +389,7 @@ object Debug {
                     logFor(requestId, debugSource, showTime = false)
                     val book = exploreBooks[0]
                     if(book.bookUrl.contains("::"))exploreDebug(scope, bookSource, book.bookUrl.substringAfter("::"), null, requestId, callback)
-                    else infoDebug(scope, bookSource, book.toBook(), requestId)
+                    else infoDebug(scope, bookSource, book, requestId)
                 } else {
                     logFor(requestId, debugSource, "︽未获取到书籍", state = -1)
                 }
@@ -442,7 +442,7 @@ object Debug {
                     if (book.bookUrl.contains("::")) {
                         exploreDebug(scope, bookSource, book.bookUrl.substringAfter("::"), null, requestId, callback)
                     } else {
-                        infoDebug(scope, bookSource, book.toBook(), requestId)
+                        infoDebug(scope, bookSource, book, requestId)
                     }
                 } else {
                     logFor(requestId, debugSource, "︽未获取到书籍", state = -1)

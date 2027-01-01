@@ -7,7 +7,6 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.primaryStr
 import io.legado.app.help.book.releaseHtmlData
@@ -16,9 +15,9 @@ import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.coroutine.closeIfCloseable
 import io.legado.app.help.coroutine.newFixedThreadPoolDispatcher
 import io.legado.app.help.source.SourceHelp
+import io.legado.app.model.session.sessionCopy
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.model.webBook.pluginFilterSessionOf
-import io.legado.app.utils.concurrent.newConcurrentMap
 import io.legado.app.utils.concurrent.newSynchronizedList
 import io.legado.app.utils.internString
 import io.legado.app.utils.mapParallel
@@ -67,7 +66,7 @@ import kotlin.math.min
  * (走 PreferenceProviders), 仍经 platform 注入保持聚合一致; toastOnUi Context 专属。
  *
  * 与 app 端的一处语义差异: 同一本书再次进入换源页时复用上次会话已搜到的结果与目录缓存
- * (原版每次点"换源"都新建 Fragment + ViewModel, 结果与 tocMap/bookMap 必然全丢, 从 0 重搜;
+ * (原版每次点"换源"都新建 Fragment + ViewModel, 结果与 tocMap 必然全丢, 从 0 重搜;
  * 而搜索结果只由书名 + 作者决定, 与当前书源无关), 见 [ChangeSourceSessionCache]。
  *
  * 设计: 组合委托; 换源与章节换源两 Route (ChangeSourceRoute/ChangeChapterSourceRoute)
@@ -164,15 +163,14 @@ class ChangeBookSourceViewModelShared(
         get() = bookSources.size
 
     /** 搜索结果原始列表 (searchCallback.searchSuccess 时 add)。 */
-    private val searchBooks = newSynchronizedList(arrayListOf<SearchBook>())
+    private val searchBooks = newSynchronizedList(arrayListOf<Book>())
 
-    /** 已加载章节列表的缓存 (loadBookToc 时填充, getToc 命中缓存)。 */
-    private val tocMap = newConcurrentMap<String, List<BookChapter>>()
+    private val tocMapLock = SynchronizedObject()
 
-    /** 已加载详情的书籍缓存 (loadBookToc 时填充, Dialog.changeSource 取 book 用)。 */
-    val bookMap = newConcurrentMap<String, Book>()
+    /** 已加载书籍与章节列表的缓存 (loadBookToc / getToc 填充, getToc 命中缓存; 与计数同在 tocMapLock 内访问)。 */
+    private val tocMap = mutableMapOf<String, Pair<Book, List<BookChapter>>>()
 
-    /** tocMap 累计章节数 (限制 < 30000 防内存爆炸, 对照原逻辑)。 */
+    /** tocMap 累计章节数 (与 tocMap 同在 tocMapLock 内变更, 整份入缓存上限 30000)。 */
     private var tocMapChapterCount = 0
 
     /** 章节字数文本中的章节序号正则 (对照原 `chapterNumRegex`)。 */
@@ -180,7 +178,7 @@ class ChangeBookSourceViewModelShared(
 
     /** 排序基准: 分数降序 → 源评分降序 (对照原 `comparatorBase`)。 */
     private val comparatorBase by lazy {
-        compareByDescending<SearchBook> { getBookScore(it) }.thenByDescending {
+        compareByDescending<Book> { getBookScore(it) }.thenByDescending {
             platform.getSourceScore(
                 it.origin
             )
@@ -209,14 +207,14 @@ class ChangeBookSourceViewModelShared(
      * 搜索回调 (对照原 `private var searchCallback: SourceCallback? = null`)。
      *
      * 由 [searchDataFlow] 的 callbackFlow 内部赋值 (订阅时设置, 取消时置 null),
-     * search/onCompletion/loadBookInfo/loadBookToc/loadBookWordCount/refresh/screen/
+     * search/onCompletion/loadBookInfo/loadBookToc/refresh/screen/
      * disableSource/topSource/bottomSource/del/setBookScore 等处通过 `searchCallback?.xxx` 调用
      * 触发 trySend 把最新 searchBooks 推给下游订阅者。
      */
     private var searchCallback: SourceCallback? = null
 
     /**
-     * 搜索结果 Flow (对照原 `searchDataFlow: Flow<List<SearchBook>>`)。
+     * 搜索结果 Flow。
      *
      * - `callbackFlow` 内创建 [SourceCallback] 接收搜索结果 (searchSuccess / upAdapter),
      *   每 add 一条立即 trySend 当前 searchBooks;
@@ -227,12 +225,11 @@ class ChangeBookSourceViewModelShared(
      *
      * app 端 Dialog 用 `viewModel.searchDataFlow.conflate().collect { items = it }` 消费。
      */
-    val searchDataFlow: Flow<List<SearchBook>> = callbackFlow {
+    val searchDataFlow: Flow<List<Book>> = callbackFlow {
 
         searchCallback = object : SourceCallback {
 
-            override fun searchSuccess(searchBook: SearchBook) {
-                searchBook.releaseHtmlData()
+            override fun searchSuccess(searchBook: Book) {
                 when {
                     screenKey.isEmpty() -> searchBooks.add(searchBook)
                     searchBook.name.contains(screenKey) -> searchBooks.add(searchBook)
@@ -253,9 +250,11 @@ class ChangeBookSourceViewModelShared(
         if (session != null && session.searchBooks.isNotEmpty() && sessionSourceSetUnchanged(session)) {
             bookSources.addAll(session.bookSources)
             searchBooks.addAll(session.searchBooks)
-            tocMap.putAll(session.tocMap)
-            bookMap.putAll(session.bookMap)
-            tocMapChapterCount = session.tocMapChapterCount
+            synchronized(tocMapLock) {
+                tocMap.clear()
+                tocMap.putAll(session.tocMap)
+                tocMapChapterCount = tocMap.values.sumOf { it.second.size }
+            }
         }
 
         // 订阅时先按当前 screenKey 过滤已存在结果 (对照原 callbackFlow 启动块)
@@ -371,7 +370,7 @@ class ChangeBookSourceViewModelShared(
      * 启动搜索 (对照原 `startSearch()`)。
      *
      * 1. stopSearch 取消旧任务
-     * 2. 清空 searchBooks / bookSources / tocMap / bookMap / tocMapChapterCount
+     * 2. 清空 searchBooks / bookSources / tocMap / tocMapChapterCount
      * 3. 按 searchGroup 取启用书源 (空 group 取全部)
      * 4. initSearchPool 创建线程池
      * 5. search() 并发搜索
@@ -384,9 +383,7 @@ class ChangeBookSourceViewModelShared(
             if (searchBooks.isNotEmpty()) searchBooks.clear()
             searchCallback?.upAdapter()
             bookSources.clear()
-            tocMap.clear()
-            bookMap.clear()
-            tocMapChapterCount = 0
+            clearTocCache()
             _changeSourceProgress.value = 0 to ""
             bookSources.addAll(loadSearchSources())
             initSearchPool()
@@ -433,7 +430,7 @@ class ChangeBookSourceViewModelShared(
     /**
      * 启动单源搜索 (对照原 `startSearch(origin: String)`)。
      *
-     * 编辑书源后单独搜该源, 不清空 bookSources 但清空 tocMap/bookMap,
+     * 编辑书源后单独搜该源, 清空 bookSources 与目录缓存,
      * 移除 searchBooks 中该源的旧结果, 再 search()。
      */
     fun startSearch(origin: String) {
@@ -441,9 +438,7 @@ class ChangeBookSourceViewModelShared(
             stopSearch()
             ChangeSourceSessionCache.clear()
             bookSources.clear()
-            tocMap.clear()
-            bookMap.clear()
-            tocMapChapterCount = 0
+            clearTocCache()
             // 原版此处为强解包 (源已不在库即抛异常中断, 无任何提示); 现按无源可搜处理:
             // 清掉该源旧结果后结束, 不进入空源搜索
             val source = appDb.bookSourceDao.getBookSource(origin)
@@ -520,10 +515,11 @@ class ChangeBookSourceViewModelShared(
         resultBooks.forEach { searchBook ->
             when {
                 loadInfo || loadToc || loadWordCount -> {
-                    loadBookInfo(source, searchBook.toBook())
+                    loadBookInfo(source, searchBook)
                 }
 
                 else -> {
+                    searchBook.releaseHtmlData()
                     searchCallback?.searchSuccess(searchBook)
                 }
             }
@@ -544,50 +540,54 @@ class ChangeBookSourceViewModelShared(
             loadBookToc(source, book)
         } else {
             // 从详情页里获取最新章节
-            val searchBook = book.toSearchBook()
-            searchCallback?.searchSuccess(searchBook)
+            book.releaseHtmlData()
+            searchCallback?.searchSuccess(book)
         }
     }
 
-    /**
-     * 加载目录 (对照原 `loadBookToc`)。
-     *
-     * 1. getChapterListAwait 取章节列表, internString 去重字符串;
-     * 2. tocMapChapterCount < 30000 时缓存到 tocMap;
-     * 3. bookMap 缓存 book (Dialog.changeSource 用);
-     * 4. releaseHtmlData 清 HTML;
-     * 5. 若需 loadWordCount 则 loadBookWordCount, 否则 searchSuccess。
-     */
+    /** 加载目录 (对照原 `loadBookToc`)。 */
     private suspend fun loadBookToc(source: BookSource, book: Book) {
         val chapters = WebBook.getChapterListAwait(source, book).getOrThrow()
         for (chapter in chapters) {
             chapter.internString()
         }
-        if (tocMapChapterCount < 30000) {
-            tocMapChapterCount += chapters.size
-            tocMap[book.primaryStr()] = chapters
-        }
-        bookMap[book.primaryStr()] = book
         book.releaseHtmlData()
+        cacheToc(book.primaryStr(), book, chapters)
         if (platform.changeSourceLoadWordCount) {
             loadBookWordCount(source, book, chapters)
-        } else {
-            val searchBook = book.toSearchBook()
-            searchCallback?.searchSuccess(searchBook)
+        }
+        searchCallback?.searchSuccess(book)
+    }
+
+    /** 目录缓存唯一写入点: 锁内先确认协程活跃, 再移除并扣旧条目章节数; 总数加整份不超上限才存, 否则旧不留。 */
+    private suspend fun cacheToc(key: String, book: Book, chapters: List<BookChapter>) {
+        val context = currentCoroutineContext()
+        synchronized(tocMapLock) {
+            context.ensureActive()
+            tocMap.remove(key)?.let { tocMapChapterCount -= it.second.size }
+            if (tocMapChapterCount + chapters.size <= 30000) {
+                tocMap[key] = book.sessionCopy().apply { releaseHtmlData() } to chapters
+                tocMapChapterCount += chapters.size
+            }
         }
     }
 
-    /**
-     * 加载字数 (对照原 `loadBookWordCount`)。
-     *
-     * 1. fromReadBookActivity=true 则用 [ChangeBookSourcePlatform.getDurChapter] 定位当前章节,
-     *    否则取末章;
-     * 2. WebBook.getContentAwait 取正文;
-     * 3. [ChangeBookSourcePlatform.processContent] 走正文处理 (替换规则/简繁等);
-     * 4. 算字数 + 拼接字数文本 "[index] title\n字数：len";
-     * 5. 失败时字数=-1, 文本标注"获取字数失败";
-     * 6. 设置 searchBook.chapterWordCountText / chapterWordCount / respondTime, searchSuccess。
-     */
+    private fun removeTocCache(keys: Collection<String>) {
+        synchronized(tocMapLock) {
+            for (key in keys) {
+                tocMap.remove(key)?.let { tocMapChapterCount -= it.second.size }
+            }
+        }
+    }
+
+    private fun clearTocCache() {
+        synchronized(tocMapLock) {
+            tocMap.clear()
+            tocMapChapterCount = 0
+        }
+    }
+
+    /** 加载字数并写入 book 的字数与耗时字段 (对照原 `loadBookWordCount`)。 */
     private suspend fun loadBookWordCount(
         source: BookSource, book: Book, chapters: List<BookChapter>
     ) = coroutineScope {
@@ -596,7 +596,7 @@ class ChangeBookSourceViewModelShared(
         } else {
             chapters.lastIndex
         }
-        val bookChapter = chapters[chapterIndex]
+        val bookChapter = chapters[chapterIndex].copy()
         var title = bookChapter.title.trim()
         if (title.length > 20) {
             title = title.take(20) + "…"
@@ -604,7 +604,7 @@ class ChangeBookSourceViewModelShared(
         val startTime = systemCurrentTimeMillis()
         val pair = try {
             val nextChapterUrl = chapters.getOrNull(chapterIndex + 1)?.url
-            var content = WebBook.getContentAwait(source, book, bookChapter, nextChapterUrl, false)
+            var content = WebBook.getContentAwait(source, book.sessionCopy(), bookChapter, nextChapterUrl, false)
             content = platform.processContent(oldBook!!, bookChapter, content, false).toString()
             val len = content.length
             len to "[${chapterIndex + 1}] ${title}\n字数：${len}"
@@ -613,12 +613,9 @@ class ChangeBookSourceViewModelShared(
             -1 to "[${chapterIndex + 1}] ${title}\n获取字数失败：${t.message}"
         }
         val endTime = systemCurrentTimeMillis()
-        val searchBook = book.toSearchBook().apply {
-            chapterWordCountText = pair.second
-            chapterWordCount = pair.first
-            respondTime = (endTime - startTime).toInt()
-        }
-        searchCallback?.searchSuccess(searchBook)
+        book.chapterWordCountText = pair.second
+        book.chapterWordCount = pair.first
+        book.respondTime = (endTime - startTime).toInt()
     }
 
     /**
@@ -633,25 +630,23 @@ class ChangeBookSourceViewModelShared(
     }
 
     /**
-     * 刷新列表 (对照原 `startRefreshList`)。
-     *
-     * 1. stopSearch 取消旧任务;
-     * 2. onlyRefreshNoWordCountBook=true: 把无字数书籍移到 searchBookList 重新加载;
-     *    false: 全量重新加载;
-     * 3. initSearchPool + refreshList()。
+     * 刷新列表 (书源编辑同走此入口): 先 stopSearch 取消旧任务并移除被刷 key 的旧目录缓存,
+     * 部分刷新只清被刷项缓存, 完整刷新清空目录缓存, 再重新加载。
      */
     fun startRefreshList(onlyRefreshNoWordCountBook: Boolean = false) {
         Coroutine.async(scope) {
             stopSearch()
-            val searchBookList = arrayListOf<SearchBook>()
+            val searchBookList = arrayListOf<Book>()
             if (onlyRefreshNoWordCountBook) {
                 searchBooks.filterTo(searchBookList) {
                     it.chapterWordCountText == null
                 }
                 searchBooks.removeAll { it.chapterWordCountText == null }
+                removeTocCache(searchBookList.map { it.primaryStr() })
             } else {
                 searchBookList.addAll(searchBooks)
                 searchBooks.clear()
+                clearTocCache()
             }
             searchCallback?.upAdapter()
             initSearchPool()
@@ -664,7 +659,7 @@ class ChangeBookSourceViewModelShared(
      *
      * 与 search() 类似, 但每个 searchBook 用 origin 反查 BookSource 后 loadBookInfo。
      */
-    private fun refreshList(searchBookList: List<SearchBook>) {
+    private fun refreshList(searchBookList: List<Book>) {
         task = scope.launch(searchPool!!) {
             flow {
                 for (searchBook in searchBookList) {
@@ -680,7 +675,7 @@ class ChangeBookSourceViewModelShared(
                     AppLog.put("换源刷新列表跳过: 书源不存在\n${it.origin}")
                 } else {
                     withTimeout(timeLimit) {
-                        loadBookInfo(source, it.toBook())
+                        loadBookInfo(source, it.sessionCopy())
                     }
                 }
             }.onCompletion {
@@ -733,35 +728,28 @@ class ChangeBookSourceViewModelShared(
         _searchState.value = false
     }
 
-    /**
-     * 获取目录 (带回调, 对照原 `getToc(book, onSuccess, onError): Coroutine`)。
-     *
-     * 1. tocMap 命中则直接返回;
-     * 2. 否则 WebBook 取目录, 缓存到 tocMap;
-     * 3. onSuccess / onError 回调。
-     *
-     * [book] 会被回写取到的源详情 (`tocUrl`/书名等), 调用方须传独立工作副本而非会话缓存里的实例。
-     *
-     * 返回 [Coroutine] 供调用方 cancel (Dialog.waitDialog.onCancelListener)。
-     */
+    /** 取目录并交付配套书籍; 入参 book 只读, 返回书籍隔离副本与共享章节列表。 */
     fun getToc(
         book: Book,
-        onSuccess: (toc: List<BookChapter>, source: BookSource) -> Unit,
+        onSuccess: (book: Book, toc: List<BookChapter>, source: BookSource) -> Unit,
         onError: (e: Throwable) -> Unit
-    ): Coroutine<Pair<List<BookChapter>, BookSource>> {
+    ): Coroutine<Triple<Book, List<BookChapter>, BookSource>> {
         return Coroutine.async(scope) {
-            val toc = tocMap[book.primaryStr()]
-            if (toc != null) {
-                // 原版此处为强解包, 与其非缓存路径的"源不存在"报错口径不一致; 现统一走同一错误
+            val key = book.primaryStr()
+            val cached = synchronized(tocMapLock) { tocMap[key] }
+            if (cached != null) {
                 val source = appDb.bookSourceDao.getBookSource(book.origin)
                     ?: throw NoStackTraceException("书源不存在")
-                return@async Pair(toc, source)
+                return@async Triple(cached.first.sessionCopy(), cached.second, source)
             }
-            val result = getToc(book).getOrThrow()
-            tocMap[book.primaryStr()] = result.first
-            result
+            val working = book.sessionCopy()
+            val result = getToc(working).getOrThrow()
+            val toc = result.first
+            val source = result.second
+            cacheToc(key, working, toc)
+            Triple(working, toc, source)
         }.onSuccess {
-            onSuccess.invoke(it.first, it.second)
+            onSuccess.invoke(it.first, it.second, it.third)
         }.onError {
             onError.invoke(it)
         }
@@ -827,7 +815,7 @@ class ChangeBookSourceViewModelShared(
      *
      * source.enabled = false + dao.update + 从 searchBooks 移除 + upAdapter。
      */
-    fun disableSource(searchBook: SearchBook) {
+    fun disableSource(searchBook: Book) {
         Coroutine.async(scope) {
             appDb.bookSourceDao.getBookSource(searchBook.origin)?.let { source ->
                 source.enabled = false
@@ -843,7 +831,7 @@ class ChangeBookSourceViewModelShared(
      *
      * source.customOrder = minOrder - 1 + dao.update + upAdapter。
      */
-    fun topSource(searchBook: SearchBook) {
+    fun topSource(searchBook: Book) {
         Coroutine.async(scope) {
             appDb.bookSourceDao.getBookSource(searchBook.origin)?.let { source ->
                 val minOrder = appDb.bookSourceDao.minOrder() - 1
@@ -860,7 +848,7 @@ class ChangeBookSourceViewModelShared(
      *
      * source.customOrder = maxOrder + 1 + dao.update + upAdapter。
      */
-    fun bottomSource(searchBook: SearchBook) {
+    fun bottomSource(searchBook: Book) {
         Coroutine.async(scope) {
             appDb.bookSourceDao.getBookSource(searchBook.origin)?.let { source ->
                 val maxOrder = appDb.bookSourceDao.maxOrder() + 1
@@ -874,28 +862,30 @@ class ChangeBookSourceViewModelShared(
 
     /**
      * 用新实例替换 searchBooks 中的条目 (原地改 originOrder 会让新旧 state 共享实例, 判不出变化)。
-     * copy 丢失非构造属性, 故手动带上 infoHtml/tocHtml 缓存。
+     * 换源字数/耗时是类体字段, sessionCopy 不复制, 需显式保留。
      */
-    private fun replaceSearchBook(searchBook: SearchBook, originOrder: Int) {
+    private fun replaceSearchBook(searchBook: Book, originOrder: Int) {
         val index = indexOfSearchBook(searchBook)
         if (index < 0) return
-        searchBooks[index] = searchBook.copy(originOrder = originOrder).also {
-            it.infoHtml = searchBook.infoHtml
-            it.tocHtml = searchBook.tocHtml
+        searchBooks[index] = searchBook.sessionCopy().apply {
+            this.originOrder = originOrder
+            chapterWordCountText = searchBook.chapterWordCountText
+            chapterWordCount = searchBook.chapterWordCount
+            respondTime = searchBook.respondTime
         }
     }
 
     /**
      * 按 origin + bookUrl 在 searchBooks 中定位条目 (身份语义)。
      *
-     * SearchBook 已改 data class 结构相等, indexOf/remove(obj) 会因 originOrder 等字段被改写
-     * 而匹配不上 (置顶后再置底、刷新回填字数), 故一律走这里显式比 origin + bookUrl。
+     * Book 为 data class 全字段相等, originOrder 被改写后 indexOf/remove(obj) 匹配不上,
+     * 故一律走这里显式比 origin + bookUrl。
      */
-    private fun indexOfSearchBook(searchBook: SearchBook): Int =
+    private fun indexOfSearchBook(searchBook: Book): Int =
         searchBooks.indexOfFirst { it.origin == searchBook.origin && it.bookUrl == searchBook.bookUrl }
 
     /** 按 bookUrl 移除条目, 语义对齐原 `searchBooks.remove(searchBook)` (只移除首个匹配)。 */
-    private fun removeSearchBook(searchBook: SearchBook) {
+    private fun removeSearchBook(searchBook: Book) {
         val index = indexOfSearchBook(searchBook)
         if (index >= 0) searchBooks.removeAt(index)
     }
@@ -905,7 +895,7 @@ class ChangeBookSourceViewModelShared(
      *
      * SourceHelp.deleteBookSource + 从 searchBooks 移除 + upAdapter。
      */
-    fun del(searchBook: SearchBook) {
+    fun del(searchBook: Book) {
         Coroutine.async(scope) {
             SourceHelp.deleteBookSource(searchBook.origin)
         }
@@ -925,7 +915,7 @@ class ChangeBookSourceViewModelShared(
         Coroutine.async(scope) {
             searchBooks.forEach {
                 if (it.type == bookType) {
-                    val book = it.toBook()
+                    val book = it.sessionCopy()
                     val result = getToc(book).getOrNull()
                     if (result != null) {
                         return@async Triple(book, result.first, result.second)
@@ -945,7 +935,7 @@ class ChangeBookSourceViewModelShared(
      *
      * 通过 [ChangeBookSourcePlatform.setBookScore] 持久化 + upAdapter。
      */
-    fun setBookScore(searchBook: SearchBook, score: Int) {
+    fun setBookScore(searchBook: Book, score: Int) {
         Coroutine.async(scope) {
             platform.setBookScore(searchBook.origin, searchBook.name, searchBook.author, score)
             searchCallback?.upAdapter()
@@ -957,7 +947,7 @@ class ChangeBookSourceViewModelShared(
      *
      * 通过 [ChangeBookSourcePlatform.getBookScore] 读取。
      */
-    fun getBookScore(searchBook: SearchBook): Int {
+    fun getBookScore(searchBook: Book): Int {
         return platform.getBookScore(searchBook.origin, searchBook.name, searchBook.author)
     }
 
@@ -982,7 +972,7 @@ class ChangeBookSourceViewModelShared(
     }
 
     /**
-     * 存本次搜索会话 (结果 + 书源列表 + tocMap/bookMap) 到 [ChangeSourceSessionCache]。
+     * 存本次搜索会话 (结果 + 书源列表 + tocMap) 到 [ChangeSourceSessionCache]。
      *
      * 一条源都没搜过时直接返回: 这种退出 (打开即关) 不该把上一本/上一轮的可用结果清掉。
      */
@@ -994,9 +984,7 @@ class ChangeBookSourceViewModelShared(
                 author = author,
                 bookSources = bookSources.toList(),
                 searchBooks = searchBooks.toList(),
-                tocMap = tocMap.toMap(),
-                bookMap = bookMap.toMap(),
-                tocMapChapterCount = tocMapChapterCount,
+                tocMap = synchronized(tocMapLock) { tocMap.toMap() },
             )
         )
     }
@@ -1008,7 +996,7 @@ class ChangeBookSourceViewModelShared(
      */
     interface SourceCallback {
 
-        fun searchSuccess(searchBook: SearchBook)
+        fun searchSuccess(searchBook: Book)
 
         fun upAdapter()
 
@@ -1020,16 +1008,14 @@ class ChangeBookSourceViewModelShared(
  * 一次换源搜索会话 (换源页退出时留存, 同一本书再次进入时复用)。
  *
  * 承载 [ChangeBookSourceViewModelShared] 的全部跨订阅状态: 搜索结果 + 当时用的书源列表
- * (复用前要确认集合未变) + 目录/详情缓存 (避免选中源后再拉一次目录)。
+ * (复用前要确认集合未变) + 目录缓存 (避免选中源后再拉一次目录)。
  */
 private data class ChangeSourceSession(
     val name: String,
     val author: String,
     val bookSources: List<BookSource>,
-    val searchBooks: List<SearchBook>,
-    val tocMap: Map<String, List<BookChapter>>,
-    val bookMap: Map<String, Book>,
-    val tocMapChapterCount: Int,
+    val searchBooks: List<Book>,
+    val tocMap: Map<String, Pair<Book, List<BookChapter>>>,
 )
 
 /**

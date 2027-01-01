@@ -15,7 +15,6 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookListPage
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.extension.MangaExtensionManager
 import io.legado.app.model.webBook.AnimeFilterSession
 import io.legado.app.model.webBook.BookChapterList
@@ -101,10 +100,10 @@ object VideoSourceDelegateImpl : PluginSourceDelegate {
 
     /** AnimesPage → BookListPage (搜索与发现共用同一映射)。 */
     private fun AnimesPage.toBookListPage(bookSource: BookSource): BookListPage {
-        val books = ArrayList<SearchBook>(animes.size)
+        val books = ArrayList<Book>(animes.size)
         for (anime in animes) {
             books.add(
-                anime.toSearchBook(bookSource.bookSourceUrl, bookSource.bookSourceName)
+                anime.toBook(bookSource.bookSourceUrl, bookSource.bookSourceName)
             )
         }
         return BookListPage(books, hasNextPage)

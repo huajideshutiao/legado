@@ -16,6 +16,7 @@ import io.legado.app.model.session.sessionKey
 import io.legado.app.model.session.sessionState
 import io.legado.app.model.webBook.PluginSourceDelegates
 import io.legado.app.model.webBook.WebBook
+import io.legado.app.ui.root.BookRef
 import io.legado.app.ui.root.toRouteRef
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -37,7 +38,7 @@ object BookChapterLoader {
         isSearchBook: Boolean = false,
         forceReload: Boolean = false,
     ): BookLoadResult {
-        val ref = if (isSearchBook) book.toSearchBook().toRouteRef() else book.toRouteRef()
+        val ref = if (isSearchBook) BookRef.Search(book) else book.toRouteRef()
         return BookSessionStore.withBook(ref) { session ->
             if (forceReload) session.refreshBook(runPreUpdateJs = runPreUpdateJs, forceMediaDirReload = true)
             else session.ensureLoaded()
@@ -51,6 +52,7 @@ object BookChapterLoader {
             dao.getBook(book.name, book.author)
         } else null
         if (row != null && row.origin == book.origin && !row.isNotShelf) return row
+        if (book.isNotShelf) return book
         return book.sessionCopy().apply { addType(BookType.notShelf) }
     }
 

@@ -38,9 +38,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.HomeSection
 import io.legado.app.data.entities.HomeTab
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.model.webBook.ExploreOptionUiState
 import io.legado.app.ui.compose.component.AppScrollTabRow
 import io.legado.app.ui.compose.component.FastScrollLazyVerticalGrid
@@ -96,7 +96,7 @@ import org.jetbrains.compose.resources.stringResource
  *     → infiniteHeaderSlot: @Composable (tabTitle: String, section: HomeSection) -> Unit
  *   - InfiniteGridCard (原 HomeSectionComposables.kt): 封面/视频卡单元
  *     → infiniteGridCardSlot: @Composable (tabTitle: String, section: HomeSection,
- *       book: SearchBook) -> Unit
+ *       book: Book) -> Unit
  *
  * 原不下沉的相关文件 (全 L3; app 端 HomeSectionComposables.kt 已随 View 版封面组件移除,
  * 现 shared 端纯 Compose 实现):
@@ -135,7 +135,7 @@ data class HomeUiState(
     val tabs: List<HomeTab>,
     val currentPage: Int,
     val tabSections: Map<String, List<HomeSection>>,
-    val sectionBooks: Map<String, List<SearchBook>>,
+    val sectionBooks: Map<String, List<Book>>,
     val sectionLoading: Map<String, Boolean>,
     val sectionError: Map<String, String>,
     val sectionInvalidated: Map<String, Boolean>,
@@ -205,7 +205,7 @@ fun HomeScreen(
     active: Boolean,
     sectionBlockSlot: @Composable (tabTitle: String, section: HomeSection) -> Unit,
     infiniteHeaderSlot: @Composable (tabTitle: String, section: HomeSection) -> Unit,
-    infiniteGridCardSlot: @Composable (tabTitle: String, section: HomeSection, book: SearchBook) -> Unit,
+    infiniteGridCardSlot: @Composable (tabTitle: String, section: HomeSection, book: Book) -> Unit,
 ) {
     val colors = AppTheme.colors
     val eInk = LocalEInk.current
@@ -224,7 +224,7 @@ fun HomeScreen(
         { tabTitle, section -> currentInfiniteHeaderSlot.value(tabTitle, section) }
     }
     val currentInfiniteGridCardSlot = rememberUpdatedState(infiniteGridCardSlot)
-    val stableInfiniteGridCardSlot: @Composable (String, HomeSection, SearchBook) -> Unit = remember {
+    val stableInfiniteGridCardSlot: @Composable (String, HomeSection, Book) -> Unit = remember {
         { tabTitle, section, book -> currentInfiniteGridCardSlot.value(tabTitle, section, book) }
     }
     Column(Modifier.fillMaxSize()) {
@@ -406,7 +406,7 @@ private fun HomeTabPage(
     actions: HomeUiActions,
     sectionBlockSlot: @Composable (String, HomeSection) -> Unit,
     infiniteHeaderSlot: @Composable (String, HomeSection) -> Unit,
-    infiniteGridCardSlot: @Composable (String, HomeSection, SearchBook) -> Unit,
+    infiniteGridCardSlot: @Composable (String, HomeSection, Book) -> Unit,
 ) {
     val colors = AppTheme.colors
     val gridState = rememberLazyGridState()

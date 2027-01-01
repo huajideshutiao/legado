@@ -51,15 +51,14 @@ import androidx.compose.ui.unit.sp
 import io.legado.app.constant.BottomNavTag
 import io.legado.app.constant.EventBus
 import io.legado.app.data.AppDbProviders
+import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.HomeSection
 import io.legado.app.data.entities.PinnedExplore
-import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.rule.ExploreKind
-import io.legado.app.help.book.isRss
-import io.legado.app.help.book.isVideo
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.AppConfigAccessor
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.coroutine.IoDispatcher
@@ -463,7 +462,7 @@ private fun computeHomePageIndex(visibleTags: List<String>, defaultHomePage: Str
  *
  * slots (SectionBlock/InfiniteHeader/InfiniteGridCard) 原 app 端含 AndroidView/ShelfCover (L3),
  * 此处用 shared 端纯 Compose 实现占位 UI (标题 + 占位封面 + 书名/作者), 不依赖 L3 组件;
- * 书籍点击对照 ExploreShowRoute.onBookClick: 跳 BookInfo 详情页 (SearchBook.toRouteRef())。
+ * 书籍点击经 openSearchBook 分流: 跳 BookInfo 详情页 (候选书以 BookRef.Search 进入)。
  */
 @Composable
 private fun HomeTabContent(
@@ -482,9 +481,18 @@ private fun HomeTabContent(
 
     // 对照 HomeTabFragment.sectionCallback.onBookClick 的分流
     // sharedToken: 被点封面自签的页转场配对 token (只有进详情/音频页时才交给导航)
-    val onBook: (SearchBook, HomeSection, Boolean, String?) -> Unit =
+    val onBook: (Book, HomeSection, Boolean, String?) -> Unit =
         { book, section, longClick, sharedToken ->
-            openHomeBook(book, section, longClick, sharedToken, navigator, scope)
+            navigator.openSearchBook(
+                book = book,
+                longClick = longClick,
+                sharedToken = sharedToken,
+                scope = scope,
+                notShelf = book.isNotShelf,
+                allowDirectAudio = false,
+                exploreSourceUrl = section.sourceUrl,
+                onExploreSourceMissing = { Toasters.get().toast("Source not found") },
+            )
         }
     // 对照 sectionCallback.onMoreClick: 标题行整行点击 → ExploreShow (该展示项的发现地址)
     val onMore: (HomeSection) -> Unit = { section ->
@@ -574,45 +582,6 @@ private fun HomeTabContent(
     }
 }
 
-/**
- * 主页书籍点击分流 (对照 HomeTabFragment.sectionCallback.onBookClick)。
- *
- * bookUrl 含 "::" 伪 URL → ExploreShow (分类跳转); 否则长按/未开 devFeat 走 BookInfo,
- * 开了 devFeat 时按书籍类型分流 video/rss/其他。
- */
-private fun openHomeBook(
-    book: SearchBook,
-    section: HomeSection,
-    longClick: Boolean,
-    sharedToken: String?,
-    navigator: AppNavigator,
-    scope: CoroutineScope,
-) {
-    val urlParts = book.bookUrl.split("::", limit = 2)
-    if (urlParts.size == 2) {
-        scope.launch {
-            val source = withContext(IoDispatcher) {
-                AppDbProviders.get().bookSourceDao.getBookSource(section.sourceUrl)
-            }
-            if (source != null) {
-                navigator.push(AppRoute.ExploreShow(source, urlParts[0], urlParts[1]))
-            } else {
-                Toasters.get().toast("Source not found")
-            }
-        }
-        return
-    }
-    val ref = book.toRouteRef()
-    when {
-        longClick || !AppConfigProviders.get().devFeat ->
-            navigator.push(AppRoute.BookInfo(ref), sharedToken = sharedToken)
-
-        book.isVideo -> navigator.push(AppRoute.VideoPlay(ref))
-        book.isRss -> navigator.push(AppRoute.ReadRss(ref))
-        else -> navigator.push(AppRoute.BookInfo(ref), sharedToken = sharedToken)
-    }
-}
-
 /** 对照 sectionCallback.onMoreClick: 按 section 的 sourceUrl 取书源后跳 ExploreShow (搜索类展示项跳搜索模式) */
 private suspend fun openExploreShow(section: HomeSection, navigator: AppNavigator) {
     val source = withContext(IoDispatcher) {
@@ -634,7 +603,7 @@ private suspend fun openExploreShow(section: HomeSection, navigator: AppNavigato
 @Composable
 private fun HomeSectionBlock(
     section: HomeSection,
-    books: List<SearchBook>,
+    books: List<Book>,
     loading: Boolean,
     errorMessage: String?,
     invalidated: Boolean,
@@ -642,8 +611,8 @@ private fun HomeSectionBlock(
     onOptionSelect: (String, String) -> Unit,
     onOptionsSelect: (String, Set<String>) -> Unit,
     onOptionReset: (String) -> Unit,
-    onBookClick: (SearchBook, String?) -> Unit,
-    onBookLongClick: (SearchBook, String?) -> Unit,
+    onBookClick: (Book, String?) -> Unit,
+    onBookLongClick: (Book, String?) -> Unit,
     onMoreClick: () -> Unit,
 ) {
     // 稳定化回调: 上层槽每次调用都新建 lambda 实例, 直接透传时数据未变也会全量重组本区块
@@ -657,10 +626,10 @@ private fun HomeSectionBlock(
     val stableOnOptionReset: (String) -> Unit =
         remember { { name -> currentOnOptionReset.value(name) } }
     val currentOnBookClick = rememberUpdatedState(onBookClick)
-    val stableOnBookClick: (SearchBook, String?) -> Unit =
+    val stableOnBookClick: (Book, String?) -> Unit =
         remember { { book, token -> currentOnBookClick.value(book, token) } }
     val currentOnBookLongClick = rememberUpdatedState(onBookLongClick)
-    val stableOnBookLongClick: (SearchBook, String?) -> Unit =
+    val stableOnBookLongClick: (Book, String?) -> Unit =
         remember { { book, token -> currentOnBookLongClick.value(book, token) } }
     val currentOnMoreClick = rememberUpdatedState(onMoreClick)
     val stableOnMoreClick: () -> Unit = remember { { currentOnMoreClick.value() } }
@@ -769,9 +738,9 @@ private const val HOME_RANK_LIMIT = 5
 /** 排行榜列 (对照 RankBookAdapter showRank=true): 序号 + 封面 + 书名/作者, 窄屏单列5项 / 宽屏(>=600dp)双列10项 */
 @Composable
 private fun HomeRankList(
-    books: List<SearchBook>,
-    onBookClick: (SearchBook, String?) -> Unit,
-    onBookLongClick: (SearchBook, String?) -> Unit,
+    books: List<Book>,
+    onBookClick: (Book, String?) -> Unit,
+    onBookLongClick: (Book, String?) -> Unit,
     blockId: String,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = DesignTokens.spacingDefault)) {
@@ -822,9 +791,9 @@ private val HomeFourColumnPageSize = PageSize.Fixed(HomeFourColumnWidth)
 
 @Composable
 private fun HomeFourRow(
-    books: List<SearchBook>,
-    onBookClick: (SearchBook, String?) -> Unit,
-    onBookLongClick: (SearchBook, String?) -> Unit,
+    books: List<Book>,
+    onBookClick: (Book, String?) -> Unit,
+    onBookLongClick: (Book, String?) -> Unit,
     blockId: String,
 ) {
     val columns = remember(books) { books.chunked(4) }
@@ -865,10 +834,10 @@ private fun HomeFourRow(
 @Composable
 private fun HomeRankItem(
     rank: Int,
-    book: SearchBook,
+    book: Book,
     showRank: Boolean,
-    onBookClick: (SearchBook, String?) -> Unit,
-    onBookLongClick: (SearchBook, String?) -> Unit,
+    onBookClick: (Book, String?) -> Unit,
+    onBookLongClick: (Book, String?) -> Unit,
     // 本条目封面的共享配对身份: 由外层按条目提供 (HomeFourRow / HomeRankList);
     // 未提供时本条目不参与共享飞行 (封面仍然正常渲染)
     coverBinding: SharedCoverBinding? = null,
@@ -984,7 +953,7 @@ private fun HomeInfiniteHeader(
 /** 无限流网格单元 (对照 InfiniteGridCard): 封面 + 书名, 占满单格宽度 */
 @Composable
 private fun HomeInfiniteGridCard(
-    book: SearchBook,
+    book: Book,
     coverVideo: Boolean,
     blockId: String,
     onBookClick: (String?) -> Unit,
