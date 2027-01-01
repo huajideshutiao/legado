@@ -141,6 +141,11 @@ fun PreferenceScreen(
 
 /** 分组标题：accent 色，复刻 PreferenceCategory (网格下跨整行) */
 fun PreferenceScope.preferenceCategory(title: String) = preferenceItem(fullLine = true) {
+    PreferenceCategoryTitle(title)
+}
+
+@Composable
+internal fun PreferenceCategoryTitle(title: String) {
     Text(
         text = title,
         color = AppTheme.colors.accent,

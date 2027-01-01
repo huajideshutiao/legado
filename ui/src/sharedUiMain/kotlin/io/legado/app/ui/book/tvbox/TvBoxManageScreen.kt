@@ -2,25 +2,25 @@ package io.legado.app.ui.book.tvbox
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
 import androidx.compose.material.LinearProgressIndicator
 import androidx.compose.material.Text
-import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -34,7 +34,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,11 +45,15 @@ import io.legado.app.ui.compose.component.AlertButton
 import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.component.AppSearchField
 import io.legado.app.ui.compose.component.AppSwitch
+import io.legado.app.ui.compose.component.AppTextButton
 import io.legado.app.ui.compose.component.AppTextField
 import io.legado.app.ui.compose.component.AppTitleBar
 import io.legado.app.ui.compose.component.FastScrollLazyColumn
 import io.legado.app.ui.compose.platform.AppBackHandler
+import io.legado.app.ui.compose.platform.rememberColor
+import io.legado.app.ui.compose.preference.PreferenceCategoryTitle
 import io.legado.app.ui.compose.theme.AppTheme
+import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.help.compat.CompatModule
 import io.legado.app.help.compat.CompatPackService
 import io.legado.app.help.compat.CompatPackServices
@@ -67,13 +73,16 @@ import legado.ui.generated.resources.compat_pack_section
 import legado.ui.generated.resources.compat_pack_update
 import legado.ui.generated.resources.compat_pack_uninstall
 import legado.ui.generated.resources.delete
+import legado.ui.generated.resources.refresh
 import legado.ui.generated.resources.retry
 import legado.ui.generated.resources.ic_add
 import legado.ui.generated.resources.ic_refresh_black_24dp
 import legado.ui.generated.resources.ic_search
 import legado.ui.generated.resources.search
+import legado.ui.generated.resources.search_result_empty
 import legado.ui.generated.resources.tvbox
 import legado.ui.generated.resources.tvbox_add_source
+import legado.ui.generated.resources.tvbox_add_source_hint
 import legado.ui.generated.resources.tvbox_delete_source
 import legado.ui.generated.resources.tvbox_filterable
 import legado.ui.generated.resources.tvbox_jar_failed
@@ -87,24 +96,16 @@ import legado.ui.generated.resources.tvbox_no_site
 import legado.ui.generated.resources.tvbox_no_source
 import legado.ui.generated.resources.tvbox_remove_source_confirm
 import legado.ui.generated.resources.tvbox_searchable
+import legado.ui.generated.resources.tvbox_site_added
+import legado.ui.generated.resources.tvbox_site_not_added
 import legado.ui.generated.resources.tvbox_sites
+import legado.ui.generated.resources.tvbox_sites_hint
+import legado.ui.generated.resources.tvbox_sources
 import legado.ui.generated.resources.tvbox_unsupported
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
-/** 错误红 (与 MangaExtensionScreen 危险动作色同源)。 */
-private val ErrorColor = Color(0xFFF53F3F)
-
-/** 类型标记底色 (JAR/CMS/不支持三种)。 */
-private val TagColor = Color(0x14607D8B)
-
-/**
- * 影视源 (TVBox) 管理页 (shared, 已注册 TvBoxService 的端有入口; 未注册端隐藏不会进入)。
- *
- * 自上而下: 使用说明 → 配置来源 → 兼容包 → Spider jar 下载状态 →
- * 站点列表 (类型/可搜索/可筛选标记 + 已添加开关; 开关落虚拟书源行的存在与否,
- * 是否参与搜索归书源界面管)。
- */
+/** 站点开关只控制虚拟书源的存在，是否参与搜索仍由书源页管理。 */
 @Composable
 fun TvBoxManageScreen(
     state: TvBoxUiState,
@@ -127,12 +128,16 @@ fun TvBoxManageScreen(
     val confirmText = stringResource(Res.string.confirm)
     val addSourceText = stringResource(Res.string.tvbox_add_source)
     val emptySourceText = stringResource(Res.string.tvbox_no_source)
-    val sourcesTitle = stringResource(Res.string.tvbox_add_source)
+    val addSourceHint = stringResource(Res.string.tvbox_add_source_hint)
+    val sourcesTitle = stringResource(Res.string.tvbox_sources)
     val sitesTitle = stringResource(Res.string.tvbox_sites)
+    val sitesHintText = stringResource(Res.string.tvbox_sites_hint)
     val jarsTitle = stringResource(Res.string.tvbox_jars)
     val deleteSourceTitle = stringResource(Res.string.tvbox_delete_source)
     val removeSourceConfirm = stringResource(Res.string.tvbox_remove_source_confirm)
-    val emptySiteText = stringResource(Res.string.tvbox_no_site)
+    val emptySiteText = stringResource(
+        if (state.sites.isEmpty()) Res.string.tvbox_no_site else Res.string.search_result_empty
+    )
     val loadingText = stringResource(Res.string.tvbox_loading)
     val unsupportedText = stringResource(Res.string.tvbox_unsupported)
     val searchableText = stringResource(Res.string.tvbox_searchable)
@@ -215,7 +220,7 @@ fun TvBoxManageScreen(
                 IconButton(onClick = onRefresh) {
                     Icon(
                         painter = painterResource(Res.drawable.ic_refresh_black_24dp),
-                        contentDescription = null,
+                        contentDescription = stringResource(Res.string.refresh),
                         tint = colors.primaryText,
                     )
                 }
@@ -237,46 +242,49 @@ fun TvBoxManageScreen(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(horizontal = DesignTokens.spacingLg, vertical = DesignTokens.spacingMd),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CircularProgressIndicator(Modifier.height(16.dp).width(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(loadingText, fontSize = 13.sp, color = colors.secondaryText)
+                        CircularProgressIndicator(Modifier.size(DesignTokens.spacingLg))
+                        Spacer(Modifier.width(DesignTokens.spacingDefault))
+                        Text(loadingText, color = colors.secondaryText)
                     }
                 }
             }
-            // 最近一次错误 (导入/切换/刷新/jar 装载失败)
             val errorText = state.error
             if (errorText != null) {
                 item(key = "error") {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = DesignTokens.spacingLg, vertical = DesignTokens.spacingMd),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = errorText,
-                            fontSize = 12.sp,
-                            color = ErrorColor,
+                            color = DesignTokens.arcoDanger,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = onClearError) {
-                            Text(cancelText, fontSize = 12.sp, color = colors.secondaryText)
-                        }
+                        AppTextButton(
+                            text = cancelText,
+                            color = colors.secondaryText,
+                            onClick = onClearError,
+                        )
                     }
                 }
             }
-            item(key = "sec_sources") { SectionHeader(sourcesTitle) }
+            item(key = "sec_sources") { PreferenceCategoryTitle(sourcesTitle) }
             if (state.sources.isEmpty()) {
                 item(key = "sources_empty") {
-                    Text(
-                        text = emptySourceText,
-                        fontSize = 13.sp,
-                        color = colors.secondaryText,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    )
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = DesignTokens.spacingLg, vertical = DesignTokens.spacingMd),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.spacingDefault),
+                    ) {
+                        Text(emptySourceText, fontSize = 16.sp, color = colors.primaryText)
+                        Text(addSourceHint, color = colors.secondaryText)
+                    }
                 }
             } else {
                 items(state.sources, key = { "src_$it" }) { url ->
@@ -301,13 +309,27 @@ fun TvBoxManageScreen(
                 }
             }
             if (state.jars.isNotEmpty()) {
-                item(key = "sec_jars") { SectionHeader(jarsTitle) }
+                item(key = "sec_jars") { PreferenceCategoryTitle(jarsTitle) }
                 items(state.jars, key = { "jar_${it.spec}" }) { jar ->
                     JarRow(jar = jar, onRetry = onProbeJars)
                 }
             }
-            if (visibleSites.isNotEmpty()) {
-                item(key = "sec_sites") { SectionHeader(sitesTitle) }
+            if (visibleSites.isNotEmpty() || !state.loading) {
+                item(key = "sec_sites") {
+                    Column {
+                        PreferenceCategoryTitle(sitesTitle)
+                        Text(
+                            text = sitesHintText,
+                            color = colors.secondaryText,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(
+                                start = DesignTokens.spacingLg,
+                                end = DesignTokens.spacingLg,
+                                bottom = DesignTokens.spacingDefault,
+                            ),
+                        )
+                    }
+                }
                 items(visibleSites, key = { "site_${it.key}" }) { site ->
                     SiteRow(
                         site = site,
@@ -317,14 +339,17 @@ fun TvBoxManageScreen(
                         filterableText = filterableText,
                     )
                 }
-            } else if (!state.loading) {
-                item(key = "sites_empty") {
-                    Text(
-                        text = emptySiteText,
-                        fontSize = 13.sp,
-                        color = colors.secondaryText,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    )
+                if (visibleSites.isEmpty()) {
+                    item(key = "sites_empty") {
+                        Text(
+                            text = emptySiteText,
+                            color = colors.secondaryText,
+                            modifier = Modifier.padding(
+                                horizontal = DesignTokens.spacingLg,
+                                vertical = DesignTokens.spacingMd,
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -374,21 +399,6 @@ fun TvBoxManageScreen(
     }
 }
 
-/** 分区标题 (同 MangaExtensionScreen 的小标题样式)。 */
-@Composable
-private fun SectionHeader(title: String) {
-    val colors = AppTheme.colors
-    Text(
-        text = title,
-        fontSize = 13.sp,
-        color = colors.secondaryText,
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.fillet)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-    )
-}
-
 /** 配置来源条目: ✓ 前缀标当前生效源, 点条目切换, 末尾删除。 */
 @Composable
 private fun SourceRow(
@@ -403,31 +413,30 @@ private fun SourceRow(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onActivate)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .heightIn(min = 60.dp)
+            .padding(horizontal = DesignTokens.spacingLg, vertical = DesignTokens.spacingMd),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (active) {
             Text(
                 text = "✓",
-                fontSize = 13.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
-                color = colors.primaryText,
+                color = colors.accent,
             )
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(DesignTokens.spacingDefault))
         }
         Text(
             text = url,
-            fontSize = 13.sp,
+            fontSize = 16.sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-            color = if (active) colors.primaryText else colors.secondaryText,
+            color = if (active) colors.accent else colors.primaryText,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(8.dp))
-        TextButton(onClick = onRemove) {
-            Text(removeText, fontSize = 12.sp, color = ErrorColor)
-        }
+        Spacer(Modifier.width(DesignTokens.spacingDefault))
+        AppTextButton(text = removeText, color = DesignTokens.arcoDanger, onClick = onRemove)
     }
 }
 
@@ -449,7 +458,6 @@ private fun CompatPackSection(
     val restartRequiredText = stringResource(Res.string.compat_pack_restart_required)
     val retryText = stringResource(Res.string.retry)
     val uninstallText = stringResource(Res.string.compat_pack_uninstall)
-    val confirmText = stringResource(Res.string.confirm)
     val cancelText = stringResource(Res.string.cancel)
     var pendingRemoval by remember { mutableStateOf<CompatModule?>(null) }
 
@@ -464,45 +472,43 @@ private fun CompatPackSection(
     }
 
     Column {
-        SectionHeader(sectionTitle)
+        PreferenceCategoryTitle(sectionTitle)
         packs.forEach { pack ->
             val errorText = pack.error ?: operationErrors[pack.module]
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .heightIn(min = 60.dp)
+                    .padding(horizontal = DesignTokens.spacingLg, vertical = DesignTokens.spacingMd),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.spacingDefault),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = pack.module.title,
+                        fontSize = 16.sp,
                         color = colors.primaryText,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(
+                    AppTextButton(
+                        text = when {
+                            pack.installed -> updateText
+                            errorText != null -> retryText
+                            else -> installText
+                        },
                         enabled = canInstall(pack.module),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         onClick = {
                             if (canInstall(pack.module)) onInstall(pack.module)
                         },
-                    ) {
-                        Text(
-                            when {
-                                pack.installed -> updateText
-                                errorText != null -> retryText
-                                else -> installText
-                            },
-                        )
-                    }
+                    )
                     if (pack.installed) {
-                        TextButton(
+                        AppTextButton(
+                            text = uninstallText,
                             enabled = canRemove(pack.module),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            color = DesignTokens.arcoDanger,
                             onClick = {
                                 if (canRemove(pack.module)) pendingRemoval = pack.module
                             },
-                        ) {
-                            Text(uninstallText, color = ErrorColor)
-                        }
+                        )
                     }
                 }
                 val status = when {
@@ -527,18 +533,18 @@ private fun CompatPackSection(
                     Text(restartRequiredText, color = colors.secondaryText)
                 }
                 errorText?.let {
-                    Text(it, color = ErrorColor)
+                    Text(it, color = DesignTokens.arcoDanger)
                 }
                 if (pack.downloading) {
                     if (pack.total > 0L) {
                         LinearProgressIndicator(
                             progress = (pack.downloaded.toFloat() / pack.total.toFloat())
                                 .coerceIn(0f, 1f),
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = DesignTokens.spacingXs),
                         )
                     } else {
                         LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = DesignTokens.spacingXs),
                         )
                     }
                 }
@@ -588,7 +594,7 @@ private fun JarRow(jar: TvBoxJarItem, onRetry: () -> Unit) {
     }
     val statusColor = when (jar.status) {
         TvBoxJarStatus.READY -> colors.accent
-        TvBoxJarStatus.FAILED -> ErrorColor
+        TvBoxJarStatus.FAILED -> DesignTokens.arcoDanger
         else -> colors.secondaryText
     }
     Column(
@@ -601,42 +607,34 @@ private fun JarRow(jar: TvBoxJarItem, onRetry: () -> Unit) {
                     Modifier
                 }
             )
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .heightIn(min = 60.dp)
+            .padding(horizontal = DesignTokens.spacingLg, vertical = DesignTokens.spacingMd),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.spacingDefault),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = statusText,
-                fontSize = 13.sp,
+                fontSize = 16.sp,
                 color = statusColor,
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(DesignTokens.spacingDefault))
             Text(
                 text = countText,
-                fontSize = 12.sp,
                 color = colors.secondaryText,
             )
             if (jar.status == TvBoxJarStatus.LOADING) {
-                Spacer(Modifier.width(8.dp))
-                CircularProgressIndicator(
-                    Modifier.height(14.dp).width(14.dp),
-                )
+                Spacer(Modifier.width(DesignTokens.spacingDefault))
+                CircularProgressIndicator(Modifier.size(DesignTokens.spacingLg))
             }
         }
         Text(
             text = jar.spec,
-            fontSize = 12.sp,
             color = colors.secondaryText,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
         jar.message?.let { message ->
-            Text(
-                text = message,
-                fontSize = 12.sp,
-                color = ErrorColor,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(text = message, color = DesignTokens.arcoDanger)
         }
     }
 }
@@ -651,56 +649,61 @@ private fun SiteRow(
     filterableText: String,
 ) {
     val colors = AppTheme.colors
+    val addedStateText = stringResource(Res.string.tvbox_site_added)
+    val notAddedStateText = stringResource(Res.string.tvbox_site_not_added)
     Row(
         Modifier
             .fillMaxWidth()
             .then(
                 if (site.supported) {
-                    Modifier.clickable { onToggle(!site.added) }
+                    Modifier
+                        .toggleable(site.added, role = Role.Switch, onValueChange = onToggle)
+                        .semantics {
+                            stateDescription = if (site.added) addedStateText else notAddedStateText
+                        }
                 } else {
                     Modifier
                 }
             )
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .heightIn(min = 60.dp)
+            .padding(horizontal = DesignTokens.spacingLg, vertical = DesignTokens.spacingMd),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
+        Column(
+            Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.spacingXs),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = site.name,
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     color = if (site.supported) colors.primaryText else colors.secondaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (!site.supported) {
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(DesignTokens.spacingDefault))
                     SiteTag(unsupportedText)
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacingXs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 SiteTag(site.kind.name)
-                if (site.searchable) {
-                    Spacer(Modifier.width(4.dp))
-                    SiteTag(searchableText)
-                }
-                if (site.filterable) {
-                    Spacer(Modifier.width(4.dp))
-                    SiteTag(filterableText)
-                }
+                if (site.searchable) SiteTag(searchableText)
+                if (site.filterable) SiteTag(filterableText)
             }
             Text(
                 text = site.api,
-                fontSize = 12.sp,
                 color = colors.secondaryText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(DesignTokens.spacingDefault))
         if (site.supported) {
-            // 只读展示: 切换由整行点击驱动 (onCheckedChange = null 不消费点击、视觉仍为正常态)
             AppSwitch(checked = site.added, onCheckedChange = null)
         }
     }
@@ -712,13 +715,13 @@ private fun SiteTag(text: String) {
     val colors = AppTheme.colors
     Box(
         Modifier
-            .background(TagColor, RoundedCornerShape(3.dp))
-            .padding(horizontal = 4.dp, vertical = 1.dp),
+            .background(rememberColor("btn_bg"), DesignTokens.shapeSm)
+            .padding(horizontal = DesignTokens.spacingXs, vertical = DesignTokens.spacingXs / 2),
     ) {
         Text(
             text = text,
             color = colors.secondaryText,
-            fontSize = 10.sp,
+            fontSize = 12.sp,
         )
     }
 }

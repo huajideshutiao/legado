@@ -4,9 +4,7 @@ package io.legado.app.ui.book.group
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,10 +31,7 @@ import io.legado.app.ui.bookshelf.SharedGroupCover
 import io.legado.app.ui.compose.component.AlertButton
 import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.component.AppCheckbox
-import io.legado.app.ui.compose.component.AppDialogScaffold
-import io.legado.app.ui.compose.component.AppDialogSizes
 import io.legado.app.ui.compose.component.AppDropdownField
-import io.legado.app.ui.compose.component.AppTextButton
 import io.legado.app.ui.compose.component.AppUnderlineTextField
 import io.legado.app.ui.compose.platform.rememberString
 import io.legado.app.ui.compose.theme.AppTheme
@@ -89,13 +84,12 @@ import org.jetbrains.compose.resources.stringResource
  *
  * # 样式 (Arco Design 规范)
  *
- * - 主色: arcoblue-6 (#165DFF) —— 确定按钮文字 + DialogTitleBar 返回箭头
- * - 圆角: arco_radius_lg = 16dp —— Surface shape
- * - 无阴影 (Surface 默认无阴影)
+ * - 使用 AppAlertDialog 基类: 标题为纯文字, 无工具条底色与返回箭头; 正文水平边距由共享槽提供
+ * - 确定按钮为主色, 取消按钮为次级文字色, 删除按钮靠左
  *
  * @param group 待编辑的分组 (null=新增); 编辑态基于副本修改并通过 [onConfirm] 回传
  * @param onConfirm 用户点击确定按钮, 参数为更新后的 group (新增态为 new BookGroup())
- * @param onDismiss 用户取消 (返回按钮 / 取消按钮)
+ * @param onDismiss 用户取消 (返回键 / 取消按钮)
  * @param onDelete 可选, 删除回调; 编辑态且 groupId 合法时显示删除按钮, 二次确认后调用
  * @param coverSlot 可选, 分组封面渲染槽 (入参为分组记录里的封面引用, 可空; 缺省取
  *   [LocalGroupCoverSlot] 书架同源实现, 即 3:4 NOVEL 比例 + 默认封面链; 自行解析相对引用
@@ -165,24 +159,13 @@ fun GroupEditDialog(
         stringResource(Res.string.book_sort_author),
     )
 
-    AppDialogScaffold(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = rememberString(titleKey),
-        bottomBar = {
-            val showDelete = !isNew &&
-                (editingGroup.groupId > 0L || editingGroup.groupId == Long.MIN_VALUE)
-            if (showDelete) {
-                AppTextButton(text = stringResource(Res.string.delete)) {
-                    showDeleteDialog = true
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            AppTextButton(
-                text = stringResource(Res.string.cancel),
-                color = colors.secondaryText,
-                onClick = onDismiss,
-            )
-            AppTextButton(text = stringResource(Res.string.ok)) {
+        okButton = AlertButton(
+            text = stringResource(Res.string.ok),
+            dismissOnClick = false,
+            onClick = {
                 if (groupName.isEmpty()) {
                     Toasters.get().toast("分组名称不能为空")
                 } else {
@@ -192,15 +175,23 @@ fun GroupEditDialog(
                     editingGroup.cover = cover
                     onConfirm(editingGroup)
                 }
-            }
-        },
-        contentPadding = PaddingValues(0.dp),
-        properties = AppDialogSizes.properties(),
-    ) {
+            },
+        ),
+        cancelButton = AlertButton(text = stringResource(Res.string.cancel)),
+        neutralButton = if (!isNew &&
+            (editingGroup.groupId > 0L || editingGroup.groupId == Long.MIN_VALUE)
+        ) {
+            AlertButton(
+                text = stringResource(Res.string.delete),
+                dismissOnClick = false,
+                onClick = { showDeleteDialog = true },
+            )
+        } else null,
+        content = {
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = DesignTokens.spacingDefault, vertical = DesignTokens.spacingLg),
+                .padding(vertical = DesignTokens.spacingLg),
         ) {
             // 封面区恒显示 (对照原版 ivCover: 新分组为占位, 编辑态显示 cover)
             Box(
@@ -260,7 +251,8 @@ fun GroupEditDialog(
                 }
             }
         }
-    }
+        },
+    )
 
     // 删除二次确认弹窗 (对齐原 alert(R.string.delete, R.string.sure_del) { yesButton { ... } })
     if (showDeleteDialog) {

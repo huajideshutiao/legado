@@ -84,6 +84,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -390,8 +391,13 @@ fun CodeTextField(
     // internalScroll 偏移"驱动 (见 gutterWindow)。
     val gutterShown = showLineNumbers && hasNewline
     // 固定行高 fontSize*1.5, 单行/多行一致: 单行与多行的垂直几何统一 (行高恒定, 高度只随行数增长,
-    // 回车换行时行距不跳变); 也是内容推导 minHeight 与行号逐行对齐的前提
-    val codeStyle = baseStyle.copy(lineHeight = fontSize * 1.5f)
+    // 回车换行时行距不跳变); 也是内容推导 minHeight 与行号逐行对齐的前提。
+    // Trim.None: Compose 默认 Trim.Both 会裁掉首行顶/末行底的行高增量, 单行文本框缩回字体自然高度,
+    // 而 minHeight 仍按整行高预留, 差额全堆在文本与下划线之间
+    val codeStyle = baseStyle.copy(
+        lineHeight = fontSize * 1.5f,
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Proportional, LineHeightStyle.Trim.None),
+    )
     val textColor = codeStyle.color.takeOrElse { colors.textColor(enabled).value }
     // MD2 纯下划线: 水平起点 4dp (下划线形态收窄, 对齐 AppTextField; showIndicator=false 内嵌时 0dp);
     // 垂直: top 走 M2 默认 (无 label 16dp / label 基线 20dp), bottom 固定 4dp —— 本组件顶对齐

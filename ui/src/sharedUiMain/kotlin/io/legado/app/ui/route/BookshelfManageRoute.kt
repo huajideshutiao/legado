@@ -397,9 +397,8 @@ fun BookshelfManageRoute(
         AppLogDialog(onDismiss = { showLogDialog = false })
     }
 
-    // 分组管理对话框
+    val groupVm = remember(scope) { GroupViewModelShared(scope) }
     if (showGroupManage) {
-        val groupVm = remember(scope) { GroupViewModelShared(scope) }
         GroupManageDialog(
             groups = uiState.groups,
             onAddGroup = { addingSelectedGroup = true },
@@ -413,7 +412,6 @@ fun BookshelfManageRoute(
 
     // 分组选择对话框 (移入分组/加入分组/单项改分组)
     groupSelectTarget?.let { target ->
-        val groupVm = remember(scope) { GroupViewModelShared(scope) }
         GroupSelectDialog(
             initialGroupId = selectingGroupId,
             onConfirm = { groupId ->
@@ -425,30 +423,30 @@ fun BookshelfManageRoute(
             onAddGroup = { addingSelectedGroup = true },
             onEditGroup = { editingSelectedGroup = it },
         )
-        if (addingSelectedGroup || editingSelectedGroup != null) {
-            GroupEditDialog(
-                group = editingSelectedGroup,
-                onConfirm = { updated ->
-                    if (addingSelectedGroup) {
-                        groupVm.addGroup(
-                            updated.groupName,
-                            updated.bookSort,
-                            updated.enableRefresh,
-                            updated.cover,
-                        ) { addingSelectedGroup = false }
-                    } else {
-                        groupVm.upGroup(updated) { editingSelectedGroup = null }
-                    }
-                },
-                onDismiss = {
-                    addingSelectedGroup = false
-                    editingSelectedGroup = null
-                },
-                onDelete = { group ->
-                    groupVm.delGroup(group) { editingSelectedGroup = null }
-                },
-            )
-        }
+    }
+    if (addingSelectedGroup || editingSelectedGroup != null) {
+        GroupEditDialog(
+            group = editingSelectedGroup,
+            onConfirm = { updated ->
+                if (addingSelectedGroup) {
+                    groupVm.addGroup(
+                        updated.groupName,
+                        updated.bookSort,
+                        updated.enableRefresh,
+                        updated.cover,
+                    ) { addingSelectedGroup = false }
+                } else {
+                    groupVm.upGroup(updated) { editingSelectedGroup = null }
+                }
+            },
+            onDismiss = {
+                addingSelectedGroup = false
+                editingSelectedGroup = null
+            },
+            onDelete = { group ->
+                groupVm.delGroup(group) { editingSelectedGroup = null }
+            },
+        )
     }
 
     // 删除确认对话框 (单项/批量)

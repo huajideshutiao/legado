@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
@@ -18,12 +19,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,7 +49,7 @@ class UiToastMsg(
  * 供桌面端 (Toaster 链路经 `DesktopTrayNotifier.uiSender`) 与 iOS 端 `IosToaster` 统一收口,
  * 由各端宿主在 Compose 根挂 [UiToastHost] 呈现。
  *
- * 呈现 = 窗口内底部 toast (app 端 Toast 语义): 深色半透明胶囊 + 白字, 自动消失, 不拦截点击。
+ * 呈现 = 窗口内底部 toast (app 端 Toast 语义): 自动消失, 不拦截点击。
  * 不走模态弹窗: iOS 无系统 toast 组件, 曾用 UIAlertController 代替, 每条都要用户点"确定",
  * 打断当前操作且期间后续提示只能落日志。
  */
@@ -72,10 +73,10 @@ private const val TOAST_EXIT_MILLIS = 200
 /**
  * 窗口内 Toast 宿主, 由各端宿主挂在 Compose 根容器顶层 (与主内容处于同一根 Box, 排在最后)。
  *
- * 采用 Compose 顶层 Overlay 呈现: 位于最外层 Box 顶层 (Z-Order 天然最高),
- * 锚定窗口底部居中 (48dp safe padding), 点击事件天然穿透到底层页面。
+ * 位于最外层 Box 顶层 (Z-Order 天然最高), 锚定窗口底部居中 (距底 48dp), 点击事件穿透到底层页面。
  * 当前由桌面端与 iOS 端挂载 (Android 用系统 `Toast`, 鸿蒙用 `promptAction.showToast`)。
- * 外观对齐 Android 原版 Toast 标准语义 (高对比度深色半透明胶囊 + 白色文本)。
+ * 外观对照 Android 系统 toast (AOSP text_toast.xml): 居中文本, 28dp 圆角, 最宽 300dp,
+ * 最多 2 行; 底色/文字色随应用主题。
  */
 @Composable
 fun UiToastHost(
@@ -96,9 +97,12 @@ fun UiToastHost(
             delay(TOAST_EXIT_MILLIS.toLong())
             UiToasts.dismiss()
         }
+        val shape = RoundedCornerShape(28.dp)
+        val colors = AppTheme.colors
         Box(
             modifier = modifier
                 .fillMaxSize()
+                .padding(horizontal = DesignTokens.spacingLg)
                 .padding(bottom = 48.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {
@@ -107,26 +111,19 @@ fun UiToastHost(
                 enter = fadeIn(),
                 exit = fadeOut(tween(TOAST_EXIT_MILLIS)),
             ) {
-                val corner = 8.dp
-                val shadowOffset = 2.dp
                 Text(
                     text = current.text,
-                    color = Color.White,
+                    color = colors.menuText,
                     fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        // 阴影自绘在 bounds 内, 与淡入淡出动画同步
-                        .drawBehind {
-                            val dy = shadowOffset.toPx()
-                            drawRoundRect(
-                                color = Color.Black.copy(alpha = 0.36f),
-                                topLeft = Offset(0f, dy),
-                                size = size.copy(height = size.height - dy),
-                                cornerRadius = CornerRadius(corner.toPx()),
-                            )
-                        }
-                        .padding(bottom = shadowOffset)
-                        .background(Color(0xE6212121), RoundedCornerShape(corner))
-                        .padding(horizontal = DesignTokens.spacingLg, vertical = 10.dp),
+                        .widthIn(max = 300.dp)
+                        .shadow(2.dp, shape)
+                        .background(colors.fillet, shape)
+                        .padding(horizontal = DesignTokens.spacingLg, vertical = DesignTokens.spacingMd),
                 )
             }
         }

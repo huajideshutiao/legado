@@ -65,9 +65,8 @@ import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
  * - label 浮动到输入区上方; 配色状态化: 未聚焦/聚焦均为 accent
  * - 文字水平起始 4dp (DecorationBox contentPadding 收窄; M2 TextField 默认 16dp 是 filled 容器所需,
  *   下划线形态下会与周边 4dp 对齐的布局明显错位, 如 BookInfoEditScreen 封面按钮行)
- * - 高度内容推导: 最小高度 = 顶留白 + 固定行高 (fontSize*1.5) + 底部 4dp, 单行字段贴合内容
- *   (对齐 CodeTextField, 消除 56dp minHeight 死区, 文本不再悬浮于线上方)
- * - 行高固定 fontSize*1.5 (16sp → 24sp), 文本底恒距指示线 4dp —— 与 CodeTextField 几何统一
+ * - 高度内容自撑, 不设最小高 (对齐原版 EditText wrap_content): 行高取字体自然度量,
+ *   文本底恒距指示线 4dp, 单行/多行一致; 固定行高仅 CodeTextField 保留 (行号列对齐前提)
  *
  * 配色适配 Arco Design 主题: 聚焦色 = AppTheme.colors.accent (arcoblue-6 #165DFF),
  * 错误色 = Arco danger (#F53F3F), 直接用 AppTheme.colors 注入 TextFieldDefaults.textFieldColors,
@@ -273,12 +272,7 @@ private fun AppTextFieldVisual(
         val interactionSource = remember { MutableInteractionSource() }
         val textColor = textStyle.color.takeOrElse { colors.textColor(enabled).value }
         // 输入字号统一 16sp: 调用点显式传 textStyle 但未指定 fontSize 时归一化 (否则渲染回落 14sp)
-        val effectiveFontSize = textStyle.fontSize.takeOrElse { 16.sp }
-        // 固定行高 fontSize*1.5 (对齐 CodeTextField): 单行/多行垂直几何统一, 行高不随字体默认漂移
-        val effectiveTextStyle = textStyle.copy(
-            fontSize = effectiveFontSize,
-            lineHeight = effectiveFontSize * 1.5f,
-        )
+        val effectiveTextStyle = textStyle.copy(fontSize = textStyle.fontSize.takeOrElse { 16.sp })
         BasicTextField(
             state = state,
             modifier = Modifier
@@ -286,14 +280,7 @@ private fun AppTextFieldVisual(
                 .focusRequester(focusRequester)
                 .singleLineVerticalKeyGuard(singleLine)
                 .indicatorLine(enabled, isError, interactionSource, colors)
-                // 最小高度内容推导 (对齐 CodeTextField): 单行字段贴合内容, 消除 56dp 死区
-                .defaultMinSize(
-                    minWidth = TextFieldDefaults.MinWidth,
-                    minHeight = appFieldDefaultMinHeight(
-                        label != null,
-                        effectiveFontSize,
-                    ),
-                )
+                .defaultMinSize(minWidth = TextFieldDefaults.MinWidth)
                 // 最大高度兜底 (见 SafeMaxFieldHeightPx): 多行内容超物理上限时字段封顶并内部滚动
                 // (TextFieldCoreModifier 原生钳制 + scrollState, 光标可见/拖选滚动照常)
                 .heightIn(max = safeMaxFieldHeight(LocalDensity.current)),
@@ -364,10 +351,8 @@ internal val TextFieldLabelToText = 2.dp
 internal val TextFieldBottomInset = DesignTokens.spacingXs
 
 /**
- * 输入框默认最小高度 = 顶留白 + 固定行高 (fontSize*1.5) + 底部 [DesignTokens.spacingXs]:
- * 单行字段高度正好贴合内容, 消除 minHeight 死区 —— 死区是"单行文本离下划线太远"的根源
- * (56dp 最小高 + 顶对齐下, 文本下方空出 56-(顶留白+行高+4dp) ≈ 19dp)。
- * 多行时内容自然超过该值, 高度随内容增长, 文本底距指示线恒为 [TextFieldBottomInset]。
+ * 固定行高字段 (CodeTextField) 的最小高度 = 顶留白 + 行高 (fontSize*1.5) + 底部 [DesignTokens.spacingXs]:
+ * 单行字段高度正好贴合内容; 多行时内容自然超过该值, 高度随内容增长。
  * (fontScale=1 时 sp 与 dp 等价; 非 1 时此项仅为下限, 内容更高则自动撑开)
  */
 internal fun appFieldDefaultMinHeight(hasLabel: Boolean, fontSize: TextUnit): Dp {
