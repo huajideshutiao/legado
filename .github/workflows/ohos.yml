@@ -54,8 +54,10 @@ jobs:
       - name: Build HarmonyOS shared library
         # 镜像只有 CPF 专用包, 标准 LLVM essentials 仅在 JetBrains 源, 依赖源必须两段都给
         run: |
+          source .github/scripts/native-link.sh
           chmod +x gradlew
-          ./gradlew stageOhosNativeLibraries \
+          ./gradlew verifyOhosNativeLibraries \
+            --max-workers=2 \
             -PenableOhosTarget=true \
             -PrendererBackend=fusion-renderer \
             -Pkotlin.native.dependenciesUrl=https://cache-redirector.jetbrains.com/download.jetbrains.com/kotlin/native,https://maven-global.eazytec-cloud.com/repository/file-storage \
@@ -69,9 +71,31 @@ jobs:
           LEGADO_SKIP_OHOS_NATIVE_STAGE: '1'
         run: hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon
 
+      - name: Rename HAP with version
+        # 版本号由 hvigorfile.ts 在构建时生成, 以包内 module.json 为准
+        working-directory: ohosApp/entry/build/default/outputs/default
+        shell: bash
+        run: |
+          VERSION="$(unzip -p entry-default-unsigned.hap module.json | jq -er '.app.versionName | strings | select(length > 0)')"
+          mv entry-default-unsigned.hap "legado-$VERSION-unsigned.hap"
+          ls -lh *.hap
+
       - name: Upload HAP artifact
         uses: actions/upload-artifact@v6
         with:
           name: ohos-hap-unsigned
-          path: ohosApp/entry/build/default/outputs/default/entry-default-unsigned.hap
+          path: ohosApp/entry/build/default/outputs/default/legado-*-unsigned.hap
           if-no-files-found: error
+
+  # 出包后发布到 multiplatform-test 测试 Release, 只替换 hap, iOS 的 ipa 不动
+  publish-multiplatform-test:
+    needs: ohos
+    permissions:
+      contents: write
+    uses: ./.github/workflows/_publish.yml
+    with:
+      tag: multiplatform-test
+      artifact-name-pattern: ohos-hap-unsigned
+      # 测试包不得抢占 releases/latest: 正式版链接要停在含安卓与桌面安装件的版本上
+      prerelease: true
+      name: multiplatform-test

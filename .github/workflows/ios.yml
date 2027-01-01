@@ -3,7 +3,7 @@ name: iOS Build
 # 手动触发不挂 push/PR: iOS 编译在 ubuntu-24.04-arm 上通过 iDroid 客体运行 macOS/Xcode 工具链完成, 不占 macOS runner。
 # 本文件是 iOS 端唯一的编译入口 (klib / link / ipa 全在这里), 需要时手动 dispatch。
 # stage 控制深度: 调试 Kotlin/cinterop 用 klib, 调链接用 link, 完整出包用 ipa。
-# ipa 产物发布到 multiplatform-test 测试 Release (重建 Release 使提交与排位刷到最新), 供真机自签侧载。
+# ipa 产物发布到 multiplatform-test 测试 Release (只替换 ipa, 鸿蒙 hap 不动), 供真机自签侧载。
 on:
   workflow_dispatch:
     inputs:
@@ -145,15 +145,17 @@ jobs:
           export GIT_CONFIG_VALUE_0="*"
 
           cd /work/workspace
-          mkdir -p "$TMPDIR" ci-logs
+          mkdir -p "$TMPDIR" "$GRADLE_USER_HOME" ci-logs
+          # Xcode 的版本同步和 framework 嵌入还会各启动一次 Gradle，客体内统一禁用 Android NDK 配置。
+          printf '%s\n' enableAndroidNative=false org.gradle.daemon=false org.gradle.vfs.watch=false \
+            org.gradle.workers.max=2 org.gradle.caching=true > "$GRADLE_USER_HOME/gradle.properties"
 
           sw_vers
           uname -a
           java -version
           xcodebuild -version
 
-          # 客体无 Android SDK: 带 CMake 的 quickjs-android-native 在 AGP 配置期就要定位 NDK, 关掉
-          GRADLE_FLAGS=(--no-daemon --no-watch-fs --max-workers=2 --build-cache --stacktrace --warning-mode all --console=plain -PenableAndroidNative=false)
+          GRADLE_FLAGS=(--stacktrace --warning-mode all --console=plain)
 
           if [ "$STAGE" != "klib" ] && [ "$NATIVE_CACHE_HIT" != "true" ]; then
             bash scripts/build-ios-native.sh ios_arm64 2>&1 | tee ci-logs/10-build-ios-native.log
@@ -176,8 +178,7 @@ jobs:
 
               (cd iosApp && xcodegen generate) 2>&1 | tee ci-logs/50-xcodegen.log
 
-              # 未签名包: 关全部签名绕开 Automatic 无 DEVELOPMENT_TEAM 报错;
-              # preBuildScript 的 embedAndSignAppleFrameworkForXcode 已预链接会直接命中 UP-TO-DATE。
+              # 未签名归档仍通过 embedAndSignAppleFrameworkForXcode 嵌入 framework 与 Compose 资源。
               (cd iosApp && xcodebuild archive \
                 -project iosApp.xcodeproj \
                 -scheme iosApp \
@@ -190,6 +191,9 @@ jobs:
                 CODE_SIGNING_ALLOWED=NO \
                 DEVELOPMENT_TEAM="" \
                 PROVISIONING_PROFILE_SPECIFIER="" \
+                JAVA_HOME="$JAVA_HOME" \
+                GRADLE_USER_HOME="$GRADLE_USER_HOME" \
+                KONAN_DATA_DIR="$KONAN_DATA_DIR" \
                 LEGADO_APP_VERSION="$APP_VERSION") 2>&1 | tee ci-logs/60-archive.log
               ;;
             *)
@@ -200,6 +204,9 @@ jobs:
           GUEST
           chmod +x "$GUEST_ROOT/work/legado-ios-build.sh"
 
+          if [ "$STAGE" = ipa ]; then
+            source .github/scripts/native-link.sh
+          fi
           "$GUEST_RUNNER" \
             --root "$GUEST_ROOT" \
             --ikernel "$GUEST_IKERNEL" \
@@ -212,7 +219,7 @@ jobs:
           set -euo pipefail
           VERSION="${{ steps.ver.outputs.version }}"
           cd iosApp
-          APP_PATH="$(find build/iosApp.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -1)"
+          APP_PATH="$(find build/iosApp.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)"
           test -n "$APP_PATH"
           # 未签名 ipa 不走 xcodebuild -exportArchive, 直接按规范打 Payload/ zip 供侧载工具重签
           rm -rf build/ipa && mkdir -p build/ipa/Payload
@@ -221,7 +228,7 @@ jobs:
           zip -qry "legado-${VERSION}-ios-unsigned.ipa" Payload
           rm -rf Payload
           ls -lh *.ipa
-          unzip -l *.ipa | head -30
+          unzip -l *.ipa | awk 'NR <= 30'
 
       - name: Upload IPA artifact
         if: inputs.stage == 'ipa'
@@ -242,7 +249,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # 真机 ipa 手动构建完成后发布到 multiplatform-test 测试 Release (重建 Release);
+  # 真机 ipa 手动构建完成后发布到 multiplatform-test 测试 Release (只替换 Release 里的 ipa);
   # klib/link 是调试档无产物, 不发布。
   publish-multiplatform-test:
     needs: ios

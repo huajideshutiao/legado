@@ -1,18 +1,18 @@
 name: Publish release
 
-# _publish.yml 是全部发布路径共用的收口 (三个调用方: test.yml 出 beta, release.yml 出正式,
-# ios.yml 手动发包到 multiplatform-test): 只读 artifact 目录并一次性建 Release。
+# _publish.yml 是全部发布路径共用的收口 (四个调用方: test.yml 出 beta, release.yml 出正式,
+# ios.yml / ohos.yml 手动发包到 multiplatform-test): 只读 artifact 目录并写 Release。
 # 单发布者是刻意设计 —— 多 job 各自 allowUpdates 写同一 tag 会撞 already_exists,
 # 且后来者不带 bodyFile 会把更新日志清空 (旧实现靠 omitBodyDuringUpdate 逐处打补丁)。
 on:
   workflow_call:
     inputs:
       tag:
-        description: 'Release tag; test.yml 固定 beta, release.yml 正式用版本号、ios.yml 手动发布用 multiplatform-test'
+        description: 'Release tag; test.yml 固定 beta, release.yml 正式用版本号、ios.yml / ohos.yml 手动发布用 multiplatform-test'
         required: true
         type: string
       artifact-name-pattern:
-        description: '下载 artifact 的名称 glob；可将手动 iOS beta 限定到专用 artifact'
+        description: '下载 artifact 的名称 glob；ios.yml / ohos.yml 用它限定到各自平台的产物'
         required: false
         default: '*'
         type: string
@@ -26,7 +26,7 @@ on:
         default: false
         type: boolean
 
-# 同一目标 tag 的所有写入（统一发布与 iOS 手动追加）共用一把锁。
+# 同一目标 tag 的所有写入（统一发布与 ios.yml / ohos.yml 单平台发布）共用一把锁。
 concurrency:
   group: publish-release-${{ github.repository }}-${{ inputs.tag }}
   cancel-in-progress: false
@@ -55,7 +55,7 @@ jobs:
           fi
 
       - name: Delete Old Release
-        # 正式发布保持重建语义；iOS 手动发布不走这里，在下方单独重建 multiplatform-test。
+        # 正式发布保持重建语义；ios.yml / ohos.yml 的单平台发布不走这里，在下方原地替换。
         if: inputs.artifact-name-pattern == '*'
         continue-on-error: true
         run: gh release delete "${{ inputs.tag }}" -y --cleanup-tag --repo ${{ github.repository }}
@@ -75,30 +75,33 @@ jobs:
           removeArtifacts: true
           artifacts: "artifacts/*.apk,artifacts/*.msi,artifacts/*.zip,artifacts/*.deb,artifacts/*.rpm,artifacts/*.dmg,artifacts/*.ipa"
 
-      - name: Publish iOS assets to multiplatform-test
-        # 真机 ipa 发包 (ios.yml 固定传 ios-ipa-unsigned): 删除 Release+tag 重建, tag 指向触发时 HEAD,
-        # 提交与排位刷到最新; 重建清空全部旧资产 (手动上传的 hap 需重新上传), 正文原样写回
+      - name: Publish single-platform assets in place
+        # ios.yml / ohos.yml 各传自己平台的 artifact: Release 不存在才新建, 存在则只替换与产物
+        # 同扩展名的资产 (产物名带版本号, 不删会越积越多), 其他平台的资产、tag 与正文不动
         if: inputs.artifact-name-pattern != '*'
         run: |
-          shopt -s nullglob
-          files=(artifacts/*.ipa)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::Downloaded artifact contains no IPA"
-            exit 1
-          fi
+          set -o pipefail
+          files=(artifacts/*)
           TAG="${{ inputs.tag }}"
-          # 预发布标记沿用 inputs.prerelease, 与全产物发布路径同一语义:
+          # 预发布标记只在新建 Release 时按 inputs.prerelease 设置, 已存在的 Release 不改:
           # multiplatform-test 不保持预发布就会被 GitHub 当成 latest, releases/latest 漂到只含
           # ipa/hap 的版本上, README 的桌面/安卓下载链接取不到安装件。
           PRERELEASE_FLAG=""
           if [ "${{ inputs.prerelease }}" = "true" ]; then
             PRERELEASE_FLAG="--prerelease"
           fi
-          BODY="$(gh release view "$TAG" --repo "$GH_REPO" --json body --jq .body 2>/dev/null || true)"
-          [ -n "$BODY" ] || BODY="iOS 未签名 ipa (SideStore/AltStore 自签侧载)"
-          gh release delete "$TAG" -y --cleanup-tag --repo "$GH_REPO" || true
-          gh release create "$TAG" --target "${{ github.sha }}" --repo "$GH_REPO" \
-            --title "${{ inputs.name }}" --notes "$BODY" $PRERELEASE_FLAG
+          if ! gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "${{ github.sha }}" --repo "$GH_REPO" \
+              --title "${{ inputs.name }}" \
+              --notes "iOS 未签名 ipa (SideStore/AltStore 自签侧载) 与鸿蒙未签名 hap" $PRERELEASE_FLAG
+          fi
+          for ext in $(printf '%s\n' "${files[@]##*.}" | sort -u); do
+            gh release view "$TAG" --repo "$GH_REPO" --json assets \
+              --jq ".assets[].name | select(endswith(\".$ext\"))" \
+              | while read -r name; do
+                gh release delete-asset "$TAG" "$name" -y --repo "$GH_REPO"
+              done
+          done
           gh release upload "$TAG" "${files[@]}" --repo "$GH_REPO" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
