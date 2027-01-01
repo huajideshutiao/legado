@@ -17,7 +17,6 @@ import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.isJsonObject
-import io.legado.app.utils.systemCurrentTimeMillis
 import kotlinx.coroutines.CoroutineScope
 
 /**
@@ -30,7 +29,7 @@ import kotlinx.coroutines.CoroutineScope
  * Android 专属依赖通过构造 lambda 注入: Intent 解析留 app 端 (改传 [sourceUrl] 按 URL 查 DB,
  * KMP 路由只传稳定 ID/URL); 剪贴板 [clipTextProvider] / Toast [Toasters.get] / 校验文案
  * [nonNullNameUrlMessage] / okHttpClient [OkHttpClientProviders.get] / [sourceConfigRemover] /
- * [cookieRemover] / [systemCurrentTimeMillis]。
+ * [cookieRemover]。
  *
  * 设计: 组合委托而非 `expect abstract class` (BaseViewModel 是 AndroidViewModel,
  * commonMain 不可用且单继承冲突); app 端持有本类实例注入 scope + lambda, desktop 端
@@ -112,11 +111,7 @@ class BookSourceEditViewModelShared(
             }
             val oldSource = bookSource ?: BookSource()
             val oldUrl = bookSource?.bookSourceUrl
-            // 比较必须在写 lastUpdateTime 之前取: 同址改规则也要算变更 (重写行 + 失效缓存)
-            val changed = !source.equal(oldSource)
-            if (changed) {
-                source.lastUpdateTime = systemCurrentTimeMillis()
-            }
+            val changed = source.stampUpdateTime(bookSource)
             SourceHelp.saveBookSource(bookSource, source)
             if (changed) {
                 if (oldSource.exploreUrl != source.exploreUrl) {

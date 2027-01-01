@@ -6,17 +6,22 @@ import io.legado.app.api.controller.BookController
 import io.legado.app.api.controller.BookSourceController
 import io.legado.app.api.controller.ReplaceRuleController
 import io.legado.app.utils.toInputStream
+import io.legado.app.web.mcp.McpServer
 
 /**
  * 平台无关的 web API 路由层。
  *
  * 把原 HttpServer.serve 的 method/path when 分派上移至此 (11 GET + 11 POST 逐字等价)，
- * nanohttpd/Ktor/ContentProvider 各壳只负责「原生请求 -> [WebApiRequest] -> handle ->
+ * nanohttpd/Ktor 各壳只负责「原生请求 -> [WebApiRequest] -> handle ->
  * [WebApiResponse] -> 原生响应」的薄适配。路径/参数名/错误分支零改动。
  */
 object WebApi {
 
     suspend fun handle(request: WebApiRequest): WebApiResponse {
+        if (request.path == McpServer.PATH) {
+            return if (request.method == "POST") McpServer.handle(request.postData.orEmpty())
+            else McpServer.methodNotAllowed()
+        }
         if (request.path == "/mediaStream") {
             return mediaStreamGone(request.method)
         }
@@ -39,7 +44,7 @@ object WebApi {
 
         val data = returnData.data
         return if (data is ByteArray) {
-            WebApiResponse.Bytes(data, "image/png", returnData)
+            WebApiResponse.Bytes(data, "image/png")
         } else {
             WebApiResponse.Json(returnData)
         }
@@ -48,7 +53,7 @@ object WebApi {
     private suspend fun handlePost(request: WebApiRequest): ReturnData? {
         val postData = request.postData
         return when (request.path) {
-            "/saveBookSource" -> BookSourceController.saveSource(postData)
+            "/saveBookSource" -> BookSourceController.saveSource(postData, request.query["stamp"]?.firstOrNull() != "false")
             "/saveBookSources" -> BookSourceController.saveSources(postData)
             "/deleteBookSources" -> BookSourceController.deleteSources(postData)
             "/saveBook" -> BookController.saveBook(postData)
@@ -104,9 +109,6 @@ object WebApi {
                 "Cache-Control" to "no-store",
                 "X-Content-Type-Options" to "nosniff",
             ),
-            returnData = ReturnData().apply {
-                setErrorMsg("Media stream proxy is gone")
-            },
         )
     }
 }

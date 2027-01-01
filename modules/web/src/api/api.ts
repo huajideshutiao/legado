@@ -259,7 +259,8 @@ const addLocalBook = async (file: File): Promise<LeagdoApiResponse<unknown>> => 
   return (await resp.json()) as LeagdoApiResponse<unknown>
 }
 
-const saveSource = (data: Source | RawSource) => ajax.post<LeagdoApiResponse<unknown>>('saveBookSource', data)
+const saveSource = (data: Source | RawSource, stamp = true) =>
+  ajax.post<LeagdoApiResponse<unknown>>(`saveBookSource${stamp ? '' : '?stamp=false'}`, data)
 
 const saveSources = (data: (Source | RawSource)[]) => ajax.post<LeagdoApiResponse<unknown>>('saveBookSources', data)
 

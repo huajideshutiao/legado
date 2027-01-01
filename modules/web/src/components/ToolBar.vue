@@ -112,7 +112,7 @@ const saveSource = () => {
   const source = store.currentSource
   if (isInvaildSource(source)) {
     normalizeSource(source as Record<string, unknown>)
-    API.saveSource(source).then(({ data }) => {
+    API.saveSource(source, false).then(({ data }) => {
       const sourceName = getSourceName(source)
       if (data.isSuccess) {
         toast.success(`源《${sourceName}》已成功保存到「阅读3.0APP」`)

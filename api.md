@@ -1,8 +1,8 @@
-# 阅读[API](/app/src/main/java/io/legado/app/api/controller)
+# 阅读 [API](/core/src/commonMain/kotlin/io/legado/app/api/controller)
 
-## 对于[Web](/app/src/main/java/io/legado/app/web/)的配置
+## 对于 [Web](/core/src/commonMain/kotlin/io/legado/app/web/) 的配置
 
-您需要先在设置中启用"Web 服务"。
+您需要先在设置中启用"Web 服务"。HTTP 占 `port`（默认 1122），WebSocket 占 `port + 1`（默认 1123）。
 
 ## 使用
 
@@ -14,21 +14,23 @@
 #### 插入单个书源
 
 请求BODY内容为`JSON`字符串，  
-格式参考[这个文件](/app/src/main/java/io/legado/app/data/entities/BookSource.kt)
+格式参考[这个文件](/data/src/commonMain/kotlin/io/legado/app/data/entities/BookSource.kt)。
 
 ```
 URL = http://127.0.0.1:1122/saveBookSource
+URL = http://127.0.0.1:1122/saveBookSource?stamp=false
 Method = POST
 ```
 
-#### 插入多个书源or订阅源
+内容有变化或新建时刷新 `lastUpdateTime`；启停、推送等非保存场景加 `stamp=false`，按提交值写入不刷新。
+
+#### 插入多个书源
 
 请求BODY内容为`JSON`字符串，  
-格式参考[这个文件](/app/src/main/java/io/legado/app/data/entities/BookSource.kt)，**为数组格式**。
+格式参考[这个文件](/data/src/commonMain/kotlin/io/legado/app/data/entities/BookSource.kt)，**为数组格式**。这是导入语义，`lastUpdateTime` 保留 JSON 原值不刷新。
 
 ```
 URL = http://127.0.0.1:1122/saveBookSources
-URL = http://127.0.0.1:1122/saveRssSources
 Method = POST
 ```
 
@@ -36,36 +38,53 @@ Method = POST
 
 ```
 URL = http://127.0.0.1:1122/getBookSource?url=xxx
-URL = http://127.0.0.1:1122/getRssSource?url=xxx
 Method = GET
-``` 
+```
 
-#### 获取所有书源or订阅源
+#### 获取所有书源
 
 ```
 URL = http://127.0.0.1:1122/getBookSources
-URL = http://127.0.0.1:1122/getRssSources
+URL = http://127.0.0.1:1122/getBookSourcesPart
 Method = GET
 ```
 
-#### 删除多个书源or订阅源
+`getBookSources` 返回完整书源；`getBookSourcesPart` 只返回摘要（地址、名称、分组、排序、启用状态、是否启用发现），不含规则。
+
+#### 删除多个书源
 
 请求BODY内容为`JSON`字符串，  
-格式参考[这个文件](/app/src/main/java/io/legado/app/data/entities/BookSource.kt)，**为数组格式**。
+格式参考[这个文件](/data/src/commonMain/kotlin/io/legado/app/data/entities/BookSource.kt)，**为数组格式**。
 
 ```
 URL = http://127.0.0.1:1122/deleteBookSources
-URL = http://127.0.0.1:1122/deleteRssSources
 Method = POST
 ```
 
-#### 调试源
-
-key为书源搜索关键词，tag为源链接
+#### 发现分类
 
 ```
-URL = ws://127.0.0.1:1235/bookSourceDebug
-URL = ws://127.0.0.1:1235/rssSourceDebug
+URL = http://127.0.0.1:1122/getExploreKinds?url=xxx
+Method = GET
+```
+
+返回指定书源的发现分类列表。
+
+#### 发现书籍
+
+```
+URL = http://127.0.0.1:1122/getExploreBooks?url=xxx&exploreUrl=xxx&page=1
+Method = GET
+```
+
+`url` 为书源地址，`exploreUrl` 为分类地址，`page` 可选。
+
+#### 调试源
+
+key 为调试输入：搜索关键词、`分类名::发现地址`、`++目录地址`、`--正文地址` 或详情页地址；tag 为书源地址。源必须已保存，服务端按 tag 读库。
+
+```
+URL = ws://127.0.0.1:1123/bookSourceDebug
 Message = { key: [String], tag: [String] }
 ```
 
@@ -79,7 +98,7 @@ Method = GET
 #### 替换规则管理
 
 请求BODY内容为`JSON`字符串，  
-替换规则参考[这个文件](/app/src/main/java/io/legado/app/data/entities/ReplaceRule.kt)。
+替换规则参考[这个文件](/data/src/commonMain/kotlin/io/legado/app/data/entities/ReplaceRule.kt)。
 
 ##### 删除
 
@@ -111,14 +130,14 @@ Body = { rule: [ReplaceRule], text: [String] }
 搜索结果可直接调用 `getChapterList`/`refreshToc` 加载试读目录，无需预先插入书籍。正式书的目录响应在顶层附带 `shelfBook`，试读响应省略该字段；试读后如需保存再调用 `saveBook`（请求体携带 `isSeachBook: true`），放弃试读时调用 `deleteBook` 并携带 `isSeachBook: true` 释放临时预览。
 
 ```
-URL = ws://127.0.0.1:1235/searchBook
+URL = ws://127.0.0.1:1123/searchBook
 Message = { key: [String] }
 ```
 
 #### 插入书籍
 
 请求BODY内容为`JSON`字符串，  
-格式参考[这个文件](/app/src/main/java/io/legado/app/data/entities/Book.kt)。
+格式参考[这个文件](/data/src/commonMain/kotlin/io/legado/app/data/entities/Book.kt)。
 
 ```
 URL = http://127.0.0.1:1122/saveBook
@@ -233,3 +252,67 @@ Method = POST
 ```
 
 若请求的 `durChapterTime` 早于当前已接纳进度，响应仍成功，但 `data` 返回当前实际接纳的进度；前端只能在成功后按响应合入序号和标题，不得用请求快照覆盖书架缓存。
+
+#### Web 阅读界面配置
+
+```
+URL = http://127.0.0.1:1122/getReadConfig
+Method = GET
+
+URL = http://127.0.0.1:1122/saveReadConfig
+Method = POST
+```
+
+`getReadConfig` 返回已保存的 Web 阅读界面配置 JSON，未保存时返回错误；`saveReadConfig` 的 BODY 为配置 JSON。
+
+#### 上传本地书籍
+
+multipart 表单：`fileName` 为文件名，`fileData` 为文件内容。
+
+```
+URL = http://127.0.0.1:1122/addLocalBook
+Method = POST
+```
+
+#### 备份与恢复
+
+```
+URL = http://127.0.0.1:1122/getBackupZip
+Method = GET
+
+URL = http://127.0.0.1:1122/restoreBackup
+Method = POST
+```
+
+`getBackupZip` 返回与应用内备份同格式的 zip 文件；`restoreBackup` 为 multipart 上传，文件字段名 `fileData`。
+
+## MCP 服务
+
+开启 Web 服务后，同一端口的 `/mcp` 提供 [MCP](https://modelcontextprotocol.io) 服务端（Streamable HTTP，无状态，协议 2025-11-25），供 Claude、Cursor 等 AI 客户端编写和调试书源。与 Web API 一样不做鉴权。
+
+客户端配置示例（Cursor `~/.cursor/mcp.json`）：
+
+```json
+{ "mcpServers": { "legado": { "url": "http://127.0.0.1:1122/mcp" } } }
+```
+
+### 工具
+
+| 工具 | 作用 | 写库 |
+|---|---|---|
+| `list_book_sources` | 列书源摘要（地址、名称、分组、启用状态），不含规则；`filter` 按名称或地址子串过滤 | 否 |
+| `get_book_source` | 读已保存书源的完整规则 JSON；`omit` 可省略 `jsLib` 等长字段，回写时须原样补回 | 否 |
+| `debug_source_step` | 用书源规则跑一步链路，返回解析结果 `result`、原始响应 `rawBody` 及其引用 `pageId` | 否 |
+| `test_rule` | 对一段内容执行一条规则；`content` 直接给文本，或用 `pageId` 引用最近的原始响应 | 否 |
+| `patch_book_source` | 按 JSON Merge Patch (RFC 7386) 修改已保存书源的指定字段，其余保留 | 两段式 |
+| `save_book_source` | 保存或整体替换书源；库里没有该地址时须 `allowCreate=true` | 两段式 |
+
+### debug_source_step
+
+`step` 取 `search`（`keyword` 缺省"我的"）/ `explore`（需 `exploreUrl`）/ `bookInfo`（需 `bookUrl`）/ `toc`（需 `bookUrl`，可选 `tocUrl`）/ `content`（需 `bookUrl` 和 `chapterUrl`）。`sourceUrl` 读已保存的源，`source` 传完整 JSON 调试未保存的源，二选一。`requestUrl`、`status` 仅 search/explore 步有值；`maxChars` 控制 `rawBody` 与正文的截断长度（缺省 20000，0 不截断）。不落库、不写缓存，不影响 App 内的调试页。
+
+典型顺序：`search` 拿到 `bookUrl` → `bookInfo` → `toc` 拿到 `chapterUrl` → `content`。返回的 `pageId` 可交给 `test_rule` 迭代单条规则，不必重传整段 HTML。
+
+### 两段式写入
+
+`patch_book_source` 与 `save_book_source` 首次调用只返回字段级 `diff`（`before`/`after`）且 `applied=false`，同一请求加 `confirm=true` 再调才落库。`respondTime`、`weight`、`lastUpdateTime` 由本机持有，不接纳回传值。

@@ -383,7 +383,7 @@ const toggleSourceEnabled = async (source: BookSource) => {
   const prev = source.enabled !== false
   source.enabled = !prev
   try {
-    const resp = await API.saveSource(source as unknown as Source)
+    const resp = await API.saveSource(source as unknown as Source, false)
     if (resp.data.isSuccess) {
       toast.success(source.enabled ? '已启用书源' : '已禁用书源')
     } else {

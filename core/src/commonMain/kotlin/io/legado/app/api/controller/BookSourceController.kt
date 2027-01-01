@@ -44,7 +44,8 @@ object BookSourceController {
         } else returnData.setData(bookSources)
     }
 
-    suspend fun saveSource(postData: String?): ReturnData {
+    /** stamp=false 时不刷新更新时间, 供启停、推送等非保存语义的调用方使用。 */
+    suspend fun saveSource(postData: String?, stamp: Boolean = true): ReturnData {
         val returnData = ReturnData()
         postData ?: return returnData.setErrorMsg("数据不能为空")
         val bookSource = GSON.fromJsonObject<BookSource>(postData).getOrNull()
@@ -52,7 +53,9 @@ object BookSourceController {
             if (bookSource.bookSourceName.isEmpty() || bookSource.bookSourceUrl.isEmpty()) {
                 returnData.setErrorMsg("源名称和URL不能为空")
             } else {
-                AppDbProviders.get().bookSourceDao.insert(bookSource)
+                val dao = AppDbProviders.get().bookSourceDao
+                if (stamp) bookSource.stampUpdateTime(dao.getBookSource(bookSource.bookSourceUrl))
+                dao.insert(bookSource)
                 returnData.setData("")
             }
         } else {
@@ -61,6 +64,7 @@ object BookSourceController {
         return returnData
     }
 
+    /** 批量端点只服务导入、推送与启停, 保留 JSON 原值不刷新 (导入语义下它是版本向量)。 */
     suspend fun saveSources(postData: String?): ReturnData {
         postData ?: return ReturnData().setErrorMsg("数据为空")
         val okSources = arrayListOf<BookSource>()

@@ -6,7 +6,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /**
- * Web API / ContentProvider 统一返回结构 (shared commonMain 下沉版)。
+ * Web API 统一返回结构 (shared commonMain 下沉版)。
  *
  * 原 app 端实现仅依赖 kotlinx-serialization 与 [toJsonElement] 扩展 (已下沉 commonMain),
  * 唯一 Android 特有处是 `@androidx.annotation.Keep` (ProGuard 保留注解, 与运行逻辑无关)。

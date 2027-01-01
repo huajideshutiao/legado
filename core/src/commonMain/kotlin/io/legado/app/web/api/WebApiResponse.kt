@@ -11,26 +11,16 @@ import io.legado.app.utils.InputStream
  */
 sealed interface WebApiResponse {
 
-    /** 命中路由的原始 ReturnData (ContentProvider 直接 Gson 序列化本字段) */
-    val returnData: ReturnData?
-
     /** 普通 JSON 结果; 壳按 data 是否为大 List 决定定长/流式 */
-    data class Json(override val returnData: ReturnData) : WebApiResponse
+    data class Json(val returnData: ReturnData) : WebApiResponse
 
-    /**
-     * 原始字节 + mime (封面/正文图, image/png)。
-     * 同时保留 [returnData], 供 ContentProvider 走 Gson 序列化 (行为等价旧实现)。
-     */
+    /** 原始字节 + mime (封面/正文图, image/png)。 */
     class Bytes(
         val bytes: ByteArray,
         val contentType: String,
-        override val returnData: ReturnData,
     ) : WebApiResponse
 
-    /**
-     * 流式响应 (音视频/大文件透传中转)。
-     * 直连输入流, 避免把大文件缓冲入内存。
-     */
+    /** 带状态码的原始字节响应 (备份下载、MCP 固定 JSON、410 下线提示); 壳按 contentLength 决定定长/分块。 */
     class Stream(
         val inputStream: InputStream,
         val contentType: String,
@@ -38,11 +28,8 @@ sealed interface WebApiResponse {
         val statusCode: Int = 200,
         val statusMessage: String = "OK",
         val headers: Map<String, String> = emptyMap(),
-        override val returnData: ReturnData? = null,
     ) : WebApiResponse
 
     /** 非 API 路由, 回退到平台静态资源 */
-    data class StaticAsset(val path: String) : WebApiResponse {
-        override val returnData: ReturnData? get() = null
-    }
+    data class StaticAsset(val path: String) : WebApiResponse
 }

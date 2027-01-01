@@ -19,6 +19,7 @@ import io.legado.app.utils.KS_JSON
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.splitNotBlank
+import io.legado.app.utils.systemCurrentTimeMillis
 import com.script.jsdispatch.JsApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -345,6 +346,16 @@ data class BookSource(
         return bookSourceGroup?.splitNotBlank(AppPattern.splitGroupRegex)?.toHashSet()?.filter {
             "失效" in it || it == "校验超时"
         }?.joinToString() ?: ""
+    }
+
+    /** 内容有变或新建时刷新更新时间并返回 true; 未变则沿用旧值返回 false。 */
+    fun stampUpdateTime(old: BookSource?): Boolean {
+        if (old != null && equal(old)) {
+            lastUpdateTime = old.lastUpdateTime
+            return false
+        }
+        lastUpdateTime = systemCurrentTimeMillis()
+        return true
     }
 
     fun equal(source: BookSource): Boolean {
