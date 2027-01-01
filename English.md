@@ -30,7 +30,7 @@ platforms:
 | Android                           | ✅ Primary platform, full features                                      |
 | Desktop (Windows / macOS / Linux) | ✅ Compose Multiplatform desktop app                                    |
 | iOS                               | 🟡 Basically usable (iosApp)                                           |
-| HarmonyOS (OpenHarmony)           | 🚧 Theoretically available, requires the `enableOhosTarget` build flag |
+| HarmonyOS (OpenHarmony)           | 🚧 Theoretically available, minimum HarmonyOS 6.0.0 (API 20), requires the `enableOhosTarget` build flag |
 
 > Note: iOS and HarmonyOS are currently distributed as unsigned packages only; features are subject
 > to the Android version.
@@ -67,7 +67,7 @@ platforms:
 #### iOS / HarmonyOS
 
 * Unsigned iOS IPA and HarmonyOS HAP - [multiplatform-test release](https://github.com/huajideshutiao/legado/releases/tag/multiplatform-test) (
-  sideload the IPA with SideStore / AltStore)
+  sideload the IPA with SideStore / AltStore; HarmonyOS requires 6.0.0 / API 20 or newer)
 
 <a href="#readme">
     <img src="https://img.shields.io/badge/-Top-orange.svg" alt="#" align="right">

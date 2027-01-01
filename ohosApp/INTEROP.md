@@ -154,7 +154,7 @@ Android 走 `ShortcutManagerCompat.setDynamicShortcuts` 动态注册, 鸿蒙只�
   文案定义在 `entry/src/main/resources/*/element/string.json`。
 - `icon` 复用 AppScope 既有的 `app_icon_foreground` (`$media` 资源跨模块可见); 它是 288x288
   的前景图层, 未达官方推荐的 450x450 (未新增图片资源, 如后续要按规范补齐再换)。
-- `bundleName` 缺省: 本工程实际包名由 `ohosApp/hvigorfile.ts` 的 appOpt 在构建期按 buildMode
+- `bundleName` 缺省: 本工程实际包名由 `ohosApp/hvigorfile.ts` 的 afterNodeEvaluate 钩子在构建期按 buildMode
   覆盖 (debug → `shutiao.reader.debug`, release → `shutiao.reader.release`), 而这份 profile
   里的字符串不参与该覆盖 —— 写死任一变体都会在另一个变体上指向不存在的包 (快捷方式失效)。
   故缺省后由系统按当前应用包名解析。本机 SDK 与官方文档中未查证到 profile 文件里可用的

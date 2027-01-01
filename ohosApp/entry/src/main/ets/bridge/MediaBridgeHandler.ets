@@ -6,7 +6,6 @@ import image from '@ohos.multimedia.image';
 import avSession from '@ohos.multimedia.avsession';
 import wantAgent, { WantAgent } from '@ohos.app.ability.wantAgent';
 import common from '@ohos.app.ability.common';
-import deviceInfo from '@ohos.deviceInfo';
 import { BusinessError } from '@kit.BasicServicesKit';
 import type Want from '@ohos.app.ability.Want';
 import { BridgeCommand, parseBridgeCommand } from './BridgeDispatch';
@@ -578,10 +577,7 @@ async function writePixelMapJpeg(pixelMap: image.PixelMap, destPath: string): Pr
   try {
     packer = image.createImagePacker();
     const option: image.PackingOption = { format: 'image/jpeg', quality: 90 };
-    // packToData 需要 API 13；当前 compatibleSdkVersion 为 12，低版本保留旧 packing 回退
-    const data: ArrayBuffer = deviceInfo.sdkApiVersion >= 13
-      ? await packer.packToData(pixelMap, option)
-      : await packer.packing(pixelMap, option);
+    const data: ArrayBuffer = await packer.packToData(pixelMap, option);
     const file = fs.openSync(destPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
     try {
       fs.writeSync(file.fd, data);
@@ -1317,14 +1313,14 @@ function registerPlayerEvents(id: string, player: media.AVPlayer, slot: PlayerSl
   }
 
   // 音频最大电平值定时上报 (API 13+) → 发 onAmplitude, Kotlin 侧据此驱动歌词辉光
-  // 只有音频书实例消费该事件; 低版本系统没有该事件, 订阅会抛错, 记一次日志即放弃 (不影响发声)
+  // 只有音频书实例消费该事件; 订阅失败时记一次日志即放弃 (不影响发声)
   if (id === PLAYER_ID_AUDIO_BOOK) {
     try {
       player.on('amplitudeUpdate', (value: Array<number>) => {
         emitEvent(id, { event: 'onAmplitude', amplitude: value });
       });
     } catch (e) {
-      console.warn('[MediaBridge] amplitudeUpdate 订阅失败(系统版本过低): ' + JSON.stringify(e));
+      console.warn('[MediaBridge] amplitudeUpdate 订阅失败: ' + JSON.stringify(e));
     }
   }
 

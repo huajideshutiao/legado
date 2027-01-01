@@ -71,7 +71,7 @@ import { base64ToUint8, uint8ToBase64 } from './BridgeCodec';
  * - AES: `AES<keybits>|<mode>|NoPadding` (ECB/CBC/CFB/OFB/CTR, key 16/24/32B)
  * - SM4: `SM4_128|<mode>|NoPadding` (SM4 CFB → CFB128 对齐 JCA)
  * - DESede: `3DES192|<mode>|NoPadding` (仅 24 字节密钥; 16 字节 2-key EDE 无规格, 点名报错)
- * - DES: `DES64|<mode>|NoPadding` (系统侧 API 20+, 低版本设备报错透传)
+ * - DES: `DES64|<mode>|NoPadding` (系统侧 API 20+)
  *
  * - RSA encrypt/decrypt:
  *     "RSA" / "RSA/ECB/PKCS1Padding"                 → `RSA<size>|PKCS1`
@@ -408,7 +408,7 @@ function mapSymSpec(algorithm: string, mode: string, keyByteLength: number): Sym
       keyGenSpec = '3DES192';
       break;
     case 'DES':
-      // DES64 系统侧 API 20+, 低版本设备由 createCipher 报错透传
+      // DES64 系统侧 API 20+
       if (keyByteLength !== 8) {
         throw new Error('invalid DES key length: ' + keyByteLength + ' (must be 8)');
       }

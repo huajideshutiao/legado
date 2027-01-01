@@ -3,7 +3,7 @@
  *
  * # 为什么要仲裁
  * 1. **数量**: 一个 UIAbility 在 API<=20 同时只允许一条长时任务 (API 21 起才放宽到 10 条,
- *    本模块 compatibleSdkVersion 为 12, 不能依赖), 两条业务各自直接申请时, 后申请的那条直接失败。
+ *    本模块最低兼容 API 20, 仍不能依赖), 两条业务各自直接申请时, 后申请的那条直接失败。
  * 2. **优先级**: 音频播放/朗读必须绝对优先 —— 不允许出现"因为导出/缓存/校验/更新书籍/Web 服务
  *    占着槽位, 音频保活失败"的情况。
  *
@@ -44,7 +44,6 @@
 import backgroundTaskManager from '@ohos.resourceschedule.backgroundTaskManager';
 import notificationManager from '@ohos.notificationManager';
 import common from '@ohos.app.ability.common';
-import deviceInfo from '@ohos.deviceInfo';
 import type { WantAgent } from '@ohos.app.ability.wantAgent';
 import { ContinuousTaskCancelEvent } from './PlatformEventBridge';
 import { emitPlatformEvent } from './PlatformEventBridge';
@@ -429,14 +428,11 @@ export async function verifyWorkTasks(context: common.UIAbilityContext): Promise
 /**
  * 查系统里本应用真实持有的长时任务 (含被挂起的)。
  *
- * @returns true=本次记录的持有态仍在; false=系统里已没有该任务; undefined=无法判定 (API<20 或查询失败)
+ * @returns true=本次记录的持有态仍在; false=系统里已没有该任务; undefined=查询失败
  */
 async function verifyHeldTask(
   context: common.UIAbilityContext, holder: TaskHolder
 ): Promise<boolean | undefined> {
-  if (deviceInfo.sdkApiVersion < 20) {
-    return undefined;
-  }
   try {
     const tasks: backgroundTaskManager.ContinuousTaskInfo[] =
       await backgroundTaskManager.getAllContinuousTasks(context, true);

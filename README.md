@@ -30,7 +30,7 @@ Legado 已基于 Kotlin Multiplatform (KMP) 重构，同一套代码覆盖以下
 | Android                      | ✅ 主力平台，功能完整                          |
 | 桌面端（Windows / macOS / Linux） | ✅ Compose Multiplatform 桌面版          |
 | iOS                          | 🟡 基本可用（iosApp）                      |
-| 鸿蒙（HarmonyOS / OpenHarmony）  | 🚧 理论可用，构建时需开启 `enableOhosTarget` 开关 |
+| 鸿蒙（HarmonyOS / OpenHarmony）  | 🚧 理论可用，最低 HarmonyOS 6.0.0（API 20），构建时需开启 `enableOhosTarget` 开关 |
 
 > 注：iOS 与鸿蒙暂只提供未签名包；功能完善度以 Android 版为准。
 
@@ -63,7 +63,7 @@ Legado 已基于 Kotlin Multiplatform (KMP) 重构，同一套代码覆盖以下
 #### iOS / 鸿蒙（HarmonyOS）
 
 * 未签名 IPA 与未签名 HAP - [多平台测试版](https://github.com/huajideshutiao/legado/releases/tag/multiplatform-test)（iOS 可用
-  SideStore / AltStore 自签侧载）
+  SideStore / AltStore 自签侧载；鸿蒙需 HarmonyOS 6.0.0 / API 20 及以上）
 
 <a href="#readme">
     <img src="https://img.shields.io/badge/-返回顶部-orange.svg" alt="#" align="right">

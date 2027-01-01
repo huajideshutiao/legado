@@ -1,5 +1,4 @@
 import image from '@ohos.multimedia.image';
-import deviceInfo from '@ohos.deviceInfo';
 
 /**
  * ArkTS 侧图片操作处理器 (KP8+)。
@@ -271,10 +270,7 @@ async function handleEncode(payload: string): Promise<ImageActionResult> {
     // format 规范: "jpeg" → "image/jpeg", "png" → "image/png"
     const formatStr = p.format.startsWith('image/') ? p.format : 'image/' + p.format;
     const option: image.PackingOption = { format: formatStr, quality: p.quality };
-    // packToData 需要 API 13；当前 compatibleSdkVersion 为 12，低版本保留旧 packing 回退
-    const packed: ArrayBuffer = deviceInfo.sdkApiVersion >= 13
-      ? await packer.packToData(entry.pixelMap, option)
-      : await packer.packing(entry.pixelMap, option);
+    const packed: ArrayBuffer = await packer.packToData(entry.pixelMap, option);
     // packed 是 ArrayBuffer: 原样裸传 (零拷贝, 二进制保真)
     return { resp: { ok: true }, body: packed };
   } catch (e) {

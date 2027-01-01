@@ -4,6 +4,7 @@ local.properties
 .DS_Store
 /build
 build/
+build-logic/libs/
 /captures
 .externalNativeBuild
 .cxx
@@ -28,9 +29,6 @@ docs/
 # hvigor 构建时经 CMake 前置的 gradle 任务自动重新生成, 不进版本库）
 ohosApp/entry/libs/
 ohosApp/entry/src/main/cpp/include/arm64-v8a/
-
-# CMP 插件字节码补丁产物（scripts/patch-cmp-plugin-for-agp9.sh 生成, 可由脚本重建）
-build-logic/libs/
 
 # 图标生成脚本的编译输出（scripts/Generate*Icons.kt 手工跑时的临时 classes 目录）
 /scripts/*-icons-out/

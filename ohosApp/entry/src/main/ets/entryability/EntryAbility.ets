@@ -11,7 +11,6 @@ import display from '@ohos.display';
 import notificationManager from '@ohos.notificationManager';
 // 长时任务: 申请/释放统一走仲裁器 (音频绝对优先), 长时任务取消监听是 API 15 接口
 import backgroundTaskManager from '@ohos.resourceschedule.backgroundTaskManager';
-import deviceInfo from '@ohos.deviceInfo';
 import type { WantAgent } from '@ohos.app.ability.wantAgent';
 import {
   acquireWorkTask,
@@ -240,7 +239,7 @@ function isSupportedShareUtd(utd: string): boolean {
 }
 
 /**
- * UTD 的首个 MIME (mimeTypes 自 @since 12, 与模块 compatibleSdkVersion 同级)。
+ * UTD 的首个 MIME (mimeTypes 自 @since 12)。
  * 官方预置表确认申报类型均有 MIME; 取首项原样使用, 不做格式校验。
  */
 function mimeOfShareUtd(utd: string): string {
@@ -374,13 +373,9 @@ function dispatchNotificationAction(want: Want): boolean {
  * 注册长时任务被取消的监听 (用户删除长时任务通知、系统管控取消等)。
  *
  * 只做两件事: 把"被取消"告诉仲裁器 (清持有态 + 按接入规范抑制立即重申请 + 回送 KMP 取消事件),
- * 以及记日志。该接口 @since 15, 本模块 compatibleSdkVersion 为 API 12, 低版本设备上直接调用会报错。
+ * 以及记日志。
  */
 function registerContinuousTaskCancelListener(): void {
-  if (deviceInfo.sdkApiVersion < 15) {
-    console.info('[Legado] continuousTaskCancel listener skipped, api=' + deviceInfo.sdkApiVersion);
-    return;
-  }
   try {
     backgroundTaskManager.on('continuousTaskCancel',
       (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
@@ -659,7 +654,7 @@ export default class EntryAbility extends UIAbility {
     }, '[Legado] system event sources installed (callState/netAvailable)', '[Legado] installSystemEventSources failed: ');
 
     // 长时任务被取消 (用户删除长时任务通知/系统管控): 回送 KMP 停服务并撤业务通知。
-    // 须在 initPlatformEvent 之后 (事件通道未注入时事件被丢弃); 低版本设备上内部自行跳过。
+    // 须在 initPlatformEvent 之后 (事件通道未注入时事件被丢弃)。
     registerSafely((): void => {
       registerContinuousTaskCancelListener();
     }, '[Legado] continuous task cancel listener installed', '[Legado] registerContinuousTaskCancelListener failed: ');

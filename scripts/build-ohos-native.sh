@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
-# 鸿蒙 shared 库 (.so + 生成的头文件) 的一站式本地/自托管校验入口。
+# 鸿蒙 shared 库 (.so + 生成的头文件) 的一站式本地/CI 校验入口。
 #
-# 定位: CI-hosted runner 跑不了鸿蒙 (共享库依赖的 CPF fork 构件只在私有 Nexus
-# maven.eazytec-cloud.com, 且 HAP 打包需工程 targetSdkVersion 6.1.1(24) 对应的
-# HarmonyOS SDK, 无 API 24 公开下载渠道 —— 查证结论见 .github/workflows/test.yml 的
-# 鸿蒙注释块)。故这里只把"能本地做的那部分"固化成一条命令, 供开发者与将来的
-# self-hosted runner 调用; 本脚本不引入任何新的外部服务与密钥。
+# 定位: 把"编译 shared 库并 stage 到 ohosApp"固化成一条命令, 供开发者与 CI 调用;
+# HAP 打包由 .github/workflows/ohos.yml (Linux) 或本地 DevEco Studio 完成。
 #
 # 做的事: 调用仓库既有的 verifyOhosNativeLibraries 任务 (它依赖 stage 任务并校验产物)。
 #       Gradle 通过 OHOS 链接前置任务 prepareOhosNativeAnnotationAgent 自动准备并注入
 #       Native 补丁 agent (上游缺陷 KT-90051, Kotlin 2.5.0 已修; CPF 鸿蒙工具链升至
 #       2.5.0+ 时整块删除), 裸 gradlew 调用也走同一逻辑。
-#       不做 HAP 打包 (那一步需要 DevEco Studio 的 hvigorw, 见下方"后续步骤")。
+#       不做 HAP 打包 (见下方"后续步骤"或 .github/workflows/ohos.yml)。
 #
 # 用法:
 #   scripts/build-ohos-native.sh                 # release 构建 (默认)

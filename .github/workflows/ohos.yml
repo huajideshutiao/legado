@@ -1,0 +1,77 @@
+name: HarmonyOS Build
+
+# 手动触发, 不挂 push: 依赖 eazytec 下载且 release 链接耗时较长
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ohos-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ohos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # ohosApp/hvigorfile.ts 用 git rev-list --count HEAD 计算 versionCode, shallow 下恒为 1
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Install libxml2
+        # CPF K/N 预编译 LLVM 的 ld.lld 依赖 libxml2.so.2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxml2
+
+      - name: Install HarmonyOS command-line tools
+        uses: ErBWs/setup-ohos@v2.0.0
+        with:
+          version: '6.1.1.280'
+          cache: false
+
+      - name: Configure HarmonyOS environment
+        run: |
+          echo "DEVECO_SDK_HOME=$HOS_SDK_HOME" >> "$GITHUB_ENV"
+          echo "DEVECO_NODE_HOME=$(dirname "$HOS_SDK_HOME")/tool/node" >> "$GITHUB_ENV"
+
+      - name: Install OHPM dependencies
+        working-directory: ohosApp
+        run: ohpm install --all
+
+      - name: Build HarmonyOS shared library
+        # 镜像只有 CPF 专用包, 标准 LLVM essentials 仅在 JetBrains 源, 依赖源必须两段都给
+        run: |
+          chmod +x gradlew
+          ./gradlew stageOhosNativeLibraries \
+            -PenableOhosTarget=true \
+            -PrendererBackend=fusion-renderer \
+            -Pkotlin.native.dependenciesUrl=https://cache-redirector.jetbrains.com/download.jetbrains.com/kotlin/native,https://maven-global.eazytec-cloud.com/repository/file-storage \
+            --no-daemon \
+            --warning-mode all \
+            --console=plain
+
+      - name: Build HarmonyOS HAP
+        working-directory: ohosApp
+        env:
+          LEGADO_SKIP_OHOS_NATIVE_STAGE: '1'
+        run: hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon
+
+      - name: Upload HAP artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: ohos-hap-unsigned
+          path: ohosApp/entry/build/default/outputs/default/entry-default-unsigned.hap
+          if-no-files-found: error

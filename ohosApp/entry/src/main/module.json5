@@ -15,14 +15,6 @@
     // 额外占用存储空间并增加安装耗时 (默认 false = 不压缩, 安装期直接加载).
     "compressNativeLibs": true,
     "pages": "$profile:main_pages",
-    // 图片菜单"保存到相册"所需权限 (user_grant, 运行时经 abilityAccessCtrl 申请,
-    // 见 Index.ets saveImageToGallery; photoAccessHelper.createAsset 写入图库需要)
-    // 注: 不声明 ohos.permission.NOTIFICATION —— 本机 SDK 的 permissions.d.ts 权限联合类型与
-    // toolchains/lib/PermissionDefinitions.json (735 条) 中都**不存在**该权限, 只有 11 个
-    // 名称含 NOTIFICATION 的其它权限 (均非它); @ohos.notificationManager.d.ts 里
-    // requestEnableNotification/isNotificationEnabled/publish 也均无 @permission 标注。
-    // KMP 侧 core/src/ohosMain NotificationProgress.ohos.kt 类注释里"需声明该权限"的说法
-    // 与本机 SDK 不符, 不要据此添加不存在的权限名 (会导致校验/安装失败)。
     "requestPermissions": [
       {
         "name": "ohos.permission.WRITE_IMAGEVIDEO",
@@ -65,14 +57,6 @@
       // 仅具备 FolderAuthorization syscap 的设备实际执行 (ArkTS 侧 canIUse 检测)
       {
         "name": "ohos.permission.FILE_ACCESS_PERSIST"
-      },
-      // 来电状态监听 (system_grant, normal 级; 本机 SDK PermissionDefinitions.json 中
-      // availableLevel=normal, provisionEnable=true): 朗读中来电自动暂停、
-      // 结束后继续 (对照 Android 的 READ_PHONE_STATE + LISTEN_CALL_STATE)。
-      // @ohos.telephony.observer.d.ts 的 on('callStateChange') 本身未标 @permission,
-      // 但取号码/需受限号码时报错需要它, 故按常规惯例申报 (安装即授予, 不弹窗)。
-      {
-        "name": "ohos.permission.GET_TELEPHONY_STATE"
       }
     ],
     "abilities": [
