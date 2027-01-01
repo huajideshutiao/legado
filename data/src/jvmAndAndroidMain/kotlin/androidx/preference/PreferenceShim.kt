@@ -50,7 +50,9 @@ class SharedPreferencesDataStore(private val prefs: SharedPreferences) : Prefere
 }
 
 @SuppressWarnings("unused")
-open class Preference {
+open class Preference() {
+
+    constructor(context: Context) : this()
 
     open var title: CharSequence? = null
     open var summary: CharSequence? = null

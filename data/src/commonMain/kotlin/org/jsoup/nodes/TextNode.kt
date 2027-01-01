@@ -10,7 +10,9 @@ public open class TextNode internal constructor(node: KsTextNode) : Node(node) {
     private val ksoupTextNode: KsTextNode
         get() = ksoupNode as KsTextNode
 
-    public constructor(text: String, baseUri: String = "") : this(KsTextNode(text)) {
+    public constructor(text: String) : this(text, "")
+
+    public constructor(text: String, baseUri: String) : this(KsTextNode(text)) {
         if (baseUri.isNotEmpty()) setBaseUri(baseUri)
     }
 

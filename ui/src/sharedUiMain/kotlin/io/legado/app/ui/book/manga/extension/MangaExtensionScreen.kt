@@ -101,9 +101,6 @@ private const val NsfwLabel = "NSFW"
  *
  * 标题栏搜索图标点开后标题位换成搜索框 (搜索态下该图标隐藏, 退出靠系统返回/返回箭头), 匹配扩展名、源名、
  * 源 id 与源站点 (忽略大小写, 逗号分隔多个子串按"或"匹配; 对齐 Mihon searchQueryPredicate)。
- * 筛选条紧贴标题栏下方: 语言 (仅多语言时展示) / 类型 / 内容分级统一按选项数裁决 (选项数 > 4
- * 出 chip 行, 否则并排下拉并显示当前档位), 三路均为单选语义 (选中即当前档位, 再选同档无动作,
- * 选「全部」回到不过滤); 只过滤「可用」列表, 档位仅存活于本页 (退出页面恢复「全部」, 不落盘)。
  * 列表分区自上而下: 未信任 (确认后信任) → 未装载原因 (直接展示) → 可更新 → 已装 (按语言分组) → 可用。
  * 列表区下拉刷新仓库索引 (刷新中列表保持可用, 仅首屏加载整页转圈)。
  * 条目尾部动作全部为
@@ -224,11 +221,9 @@ fun MangaExtensionScreen(
                 }
             },
         )
-        // 筛选条: 语言 (仅多语言时展示) / 类型 / 内容分级统一按选项数裁决
-        // (选项数 > 4 出 chip 行, 否则下拉并排)
         AppChoiceRowGroup(
             buildList {
-                if (state.availableLanguages.size > 1) {
+                if (state.availableLanguages.size > 1 || filter.language != null) {
                     // "all" 恒在首位: 下拉用下标表达"全部", 不能依赖语言码的字典序
                     // (af/ar 等排在 "all" 之前会顶掉它)。已选但已不在可用列表的语言补到末尾,
                     // 让下拉如实显示当前过滤值而不是回退成"全部"。
@@ -246,12 +241,8 @@ fun MangaExtensionScreen(
                             options = languages.map { if (it == "all") allText else it },
                             selectedIndex = languages.indexOf(chosen ?: "all"),
                             onSelect = { index ->
-                                val lang = languages[index]
-                                when {
-                                    lang == chosen -> Unit
-                                    lang == "all" -> onSelectLanguage(null)
-                                    else -> onSelectLanguage(lang)
-                                }
+                                val lang = languages[index].takeUnless { it == "all" }
+                                if (lang != chosen) onSelectLanguage(lang)
                             },
                         ),
                     )

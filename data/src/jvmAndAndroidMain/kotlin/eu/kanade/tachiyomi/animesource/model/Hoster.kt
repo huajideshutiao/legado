@@ -25,6 +25,15 @@ class Hoster(
     val lazy: Boolean = false,
     val memo: JsonObject = JsonObject(emptyMap()),
 ) {
+    @Suppress("DEPRECATION", "DEPRECATION_ERROR")
+    constructor(
+        hosterUrl: String = "",
+        hosterName: String = "",
+        videoList: List<Video>? = null,
+        internalData: String = "",
+        lazy: Boolean = false,
+    ) : this(hosterUrl, hosterName, videoList, internalData, lazy, JsonObject(emptyMap()))
+
     companion object {
         const val NO_HOSTER_LIST = "no_hoster_list"
 

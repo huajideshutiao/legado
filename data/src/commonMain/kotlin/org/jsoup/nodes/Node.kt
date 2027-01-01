@@ -33,6 +33,10 @@ public open class Node internal constructor(internal val ksoupNode: KsNode) {
 
     public open fun nodeName(): String = ksoupNode.nodeName()
 
+    public open fun normalName(): String = ksoupNode.normalName()
+
+    public open fun attributes(): Attributes = Attributes(ksoupNode.attributes())
+
     public fun attr(attributeKey: String): String = ksoupNode.attr(attributeKey)
 
     public open fun attr(attributeKey: String, attributeValue: String): Node {
@@ -117,6 +121,8 @@ public open class Node internal constructor(internal val ksoupNode: KsNode) {
     }
 
     public fun siblingNodes(): List<Node> = ksoupNode.siblingNodes().map { asFacadeNode(it) }
+
+    public fun siblingIndex(): Int = ksoupNode.siblingIndex()
 
     public fun nextSibling(): Node? = ksoupNode.nextSibling()?.let { asFacadeNode(it) }
 

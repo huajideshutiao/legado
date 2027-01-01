@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.manga.extension
 
 import io.legado.app.constant.AppLog
+import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.toast.Toasters
 import io.legado.app.ui.root.ScreenModel
 import io.legado.app.ui.root.screenModelScope
@@ -19,6 +20,9 @@ import kotlinx.coroutines.launch
 
 /** 搜索输入防抖 (同 Mihon `ExtensionsViewModel`: `searchQuery.debounce(0.25s)`)。 */
 private const val SearchDebounceMillis = 250L
+private const val FilterLanguageKey = "mangaExtensionFilterLanguage"
+private const val FilterKindKey = "mangaExtensionFilterKind"
+private const val FilterContentKey = "mangaExtensionFilterContent"
 
 /**
  * 漫画插件管理页 ScreenModel。
@@ -31,6 +35,7 @@ private const val SearchDebounceMillis = 250L
 class MangaExtensionScreenModel : ScreenModel {
 
     private val service = MangaExtensionServiceProviders.getOrNull()
+    private val prefs = PreferenceProviders.get()
 
     private val scope = screenModelScope("漫画插件管理")
 
@@ -282,23 +287,36 @@ class MangaExtensionScreenModel : ScreenModel {
         }
     }
 
-    // region 页面内筛选 (不持久化, 随页面销毁恢复默认)
+    // region 页面筛选
 
-    private val _filter = MutableStateFlow(MangaExtensionFilterState())
+    private val _filter = MutableStateFlow(
+        MangaExtensionFilterState(
+            language = prefs.getString(FilterLanguageKey, "all").takeUnless { it == "all" },
+            kind = MangaExtensionKindFilter.valueOf(
+                prefs.getString(FilterKindKey, MangaExtensionKindFilter.ALL.name),
+            ),
+            content = MangaContentFilter.valueOf(
+                prefs.getString(FilterContentKey, MangaContentFilter.ALL.name),
+            ),
+        ),
+    )
 
     /** 语言/类型/内容分级筛选 (只作用「可用」列表显示)。 */
     val filter: StateFlow<MangaExtensionFilterState> = _filter.asStateFlow()
 
     /** 单选语言筛选: null=全部。 */
     fun selectLanguage(language: String?) {
+        prefs.putString(FilterLanguageKey, language ?: "all")
         _filter.update { it.copy(language = language) }
     }
 
     fun selectKind(kind: MangaExtensionKindFilter) {
+        prefs.putString(FilterKindKey, kind.name)
         _filter.update { it.copy(kind = kind) }
     }
 
     fun selectContent(content: MangaContentFilter) {
+        prefs.putString(FilterContentKey, content.name)
         _filter.update { it.copy(content = content) }
     }
 

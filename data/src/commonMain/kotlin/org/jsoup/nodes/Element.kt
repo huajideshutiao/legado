@@ -3,6 +3,7 @@
 package org.jsoup.nodes
 
 import com.fleeksoft.ksoup.nodes.Element as KsElement
+import org.jsoup.parser.Tag
 import org.jsoup.select.Elements
 import org.jsoup.select.Evaluator
 
@@ -19,7 +20,7 @@ public open class Element internal constructor(element: KsElement) : Node(elemen
 
     public final override fun nodeName(): String = ksoupElement.nodeName()
 
-    // 对齐 jsoup 的 tag(): Tag 不提供 —— Tag 类型未纳入门面 (扩展 0 引用), 宁可缺失也不给错类型
+    public fun tag(): Tag = Tag(ksoupElement.tag())
 
     public fun tagName(): String = ksoupElement.tagName()
 
@@ -187,6 +188,17 @@ public open class Element internal constructor(element: KsElement) : Node(elemen
 
     public fun getElementsByAttributeValue(key: String, value: String): Elements =
         asFacadeElements(ksoupElement.getElementsByAttributeValue(key, value))
+
+    public fun getElementsContainingText(searchText: String): Elements =
+        asFacadeElements(ksoupElement.getElementsContainingText(searchText))
+
+    public fun closest(cssQuery: String): Element? =
+        ksoupElement.closest(cssQuery)?.let { asFacadeElement(it) }
+
+    public fun insertChildren(index: Int, inNodes: Collection<Node>): Element {
+        ksoupElement.insertChildren(index, inNodes.map { it.ksoupNode })
+        return this
+    }
 
     public fun getAllElements(): Elements = asFacadeElements(ksoupElement.getAllElements())
 
