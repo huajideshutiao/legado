@@ -1,18 +1,14 @@
 name: iOS Build
 
-# ⚠️ 手动触发不挂 push/PR: macOS runner 排队久 (标准 runner 在 public 仓库不计费,
-# 但每次 push 都占一个 macOS 槽位会拖慢其它构建)。
-# 本文件是 iOS 端唯一的编译入口 (从 klib 档到 link/ipa/simulator 全在这里), 需要时手动 dispatch。
-# 改 klib 任务名或 -PenableIosTarget=true 开关时, 只需同步本文件内的 stage 分支。
-# stage 控制深度, 调试 YAML/脚本语法时用 klib 即可, 不必每次跑完整 ipa。
-# iOS 不进 release.yml 流水线: 手动 dispatch 本 workflow, 产物由自带 publish job 发布到
-# multiplatform-test 测试 Release (真机 ipa 发包时重建 Release 使提交与排位刷到最新,
-# 模拟器包只追加), 供真机侧载与 ios-remote 拉取。
+# 手动触发不挂 push/PR: iOS 编译在 ubuntu-24.04-arm 上通过 iDroid 客体运行 macOS/Xcode 工具链完成, 不占 macOS runner。
+# 本文件是 iOS 端唯一的编译入口 (klib / link / ipa 全在这里), 需要时手动 dispatch。
+# stage 控制深度: 调试 Kotlin/cinterop 用 klib, 调链接用 link, 完整出包用 ipa。
+# ipa 产物发布到 multiplatform-test 测试 Release (重建 Release 使提交与排位刷到最新), 供真机自签侧载。
 on:
   workflow_dispatch:
     inputs:
       stage:
-        description: '构建深度: klib=只编 Kotlin iOS klib / link=编静态库+链接 framework / ipa=完整出未签名 ipa / simulator=出模拟器构建包'
+        description: '构建深度: klib=只编 Kotlin iOS klib / link=编静态库+链接 framework / ipa=完整出未签名 ipa'
         required: true
         default: 'ipa'
         type: choice
@@ -20,13 +16,8 @@ on:
           - klib
           - link
           - ipa
-          - simulator
 
-# 组名不能用 github.workflow: 本文件已无 workflow_call (不被其它工作流调用), 但这个 token
-# 在手动触发时就是本工作流名, 与下面拆 stage 的组名不是一路; 保留按 ref+stage 拆分的显式
-# 组名, 避免将来恢复 workflow_call 时又撞成调用方占组、被调用 job 等同一个组的死锁。
 concurrency:
-  # 组按 stage 拆分: 并行发起 ipa 与 simulator 两条构建腿时互不取消
   group: ios-build-${{ github.ref }}-${{ inputs.stage }}
   cancel-in-progress: true
 
@@ -35,263 +26,199 @@ permissions:
 
 jobs:
   ios:
-    # 采用已 GA 的 xcode-27 runner (默认 Xcode 27.1 + iOS 27.1 SDK) 以提供 iOS 27 SDK
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v5
         with:
-          # syncIosVersion 用 git rev-list HEAD --count 算 versionCode,
-          # shallow 下恒为 1 (与 test.yml 同款取版本方式, 两边必须一致)
+          # syncIosVersion 用 git rev-list HEAD --count 算 versionCode, shallow 下恒为 1
           fetch-depth: 0
 
       - name: Set version
         id: ver
-        # 手动触发无版本号入参, 恒按当前时间生成 (test.yml/release.yml 那套上游版本号不再传入)
         run: |
-          v="${{ inputs.version }}"
-          [ -n "$v" ] || v="$(TZ=Asia/Shanghai date +3.%y.%m%d%H%M)"
-          echo "version=$v" >> $GITHUB_OUTPUT
+          echo "version=$(TZ=Asia/Shanghai date +3.%y.%m%d%H%M)" >> "$GITHUB_OUTPUT"
 
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v5
+      - name: Provision Xcode on ARM64 Linux (iDroid)
+        id: xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@v1
         with:
-          distribution: 'temurin'
-          java-version: 21
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v5
-      - name: Gradle build-cache 共享
-        # key 必须每次运行唯一: GitHub 对已存在的 key 跳过保存, 固定 key 会让缓存自首次写入后永久冻结;
-        # 取用走 restore-keys 前缀 (同 OS 同分支最近一次), 与桌面 macOS 腿共享同一份缓存
-        uses: actions/cache@v5
-        with:
-          path: ~/.gradle/caches/build-cache-1
-          key: gradle-buildcache-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
-          restore-keys: |
-            gradle-buildcache-${{ runner.os }}-${{ github.ref_name }}-
-            gradle-buildcache-${{ runner.os }}-
+          work-dir: /tmp/idroid-work
+          enable-network: "true"
+          mount-workspace: "true"
+          prepare-swiftpm: "false"
 
-      # ===== 环境诊断: 一次跑完就能定位环境类问题, 避免为查 SDK 路径再开一轮 =====
-      - name: Environment diagnostics
-        id: diag
-        continue-on-error: true
+      # 客体里跑 Gradle / cinterop / link 需要 macOS arm64 JDK (Linux 宿主的 JDK 不能在客体执行)。
+      # 放进客体后才满足 isMacHost=true, 走真实 cinterop 与 shared.framework 配置而非 iosWindowsCheckMain 桩。
+      - name: Install macOS arm64 JDK 21 into guest
+        uses: ./.github/actions/idroid-jdk
+        with:
+          guest-root: ${{ steps.xcode.outputs.root }}
+
+      # 客体内无 Homebrew, 直接预置官方预编译 xcodegen (保留 bin + share/xcodegen 相对目录供查找 SettingPresets)。
+      - name: Install XcodeGen into guest
+        if: inputs.stage == 'ipa'
+        env:
+          GUEST_ROOT: ${{ steps.xcode.outputs.root }}
         run: |
-          set -x
-          mkdir -p "$GITHUB_WORKSPACE/ci-logs"
-          exec > >(tee -a "$GITHUB_WORKSPACE/ci-logs/00-diagnostics.log") 2>&1
-          echo "===== stage = ${{ inputs.stage }} ====="
-          sw_vers || true
-          xcodebuild -version || true
-          xcode-select -p || true
-          xcrun --sdk iphoneos --show-sdk-path || true
-          xcrun --sdk iphoneos --show-sdk-version || true
-          xcrun --sdk iphonesimulator --show-sdk-path || true
-          xcrun --sdk iphoneos --find clang || true
-          java -version || true
-          df -h || true
-          sysctl -n hw.ncpu || true
-          echo "===== konan ====="
-          ls -la ~/.konan 2>/dev/null || echo "(no ~/.konan yet)"
-          grep -n "kotlin *=" gradle/libs.versions.toml || true
+          set -euo pipefail
+          TMP_XG="$(mktemp -d)"
+          trap 'rm -rf "$TMP_XG"' EXIT
+          curl -fsSL -o "$TMP_XG/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $TMP_XG/xcodegen.zip" | sha256sum --check -
+          unzip -q "$TMP_XG/xcodegen.zip" -d "$TMP_XG/unpack"
+          rm -rf "$GUEST_ROOT/opt/xcodegen"
+          mkdir -p "$GUEST_ROOT/opt"
+          mv "$TMP_XG/unpack/xcodegen" "$GUEST_ROOT/opt/xcodegen"
 
-      # Kotlin/Native 工具链 (~1GB) 缓存, 省掉每轮重新下载
+      # 缓存只取 rootfs 内的工具/依赖子目录, actions/cache 直接在 Linux 宿主读写这些宿主路径;
+      # 不缓存整个 rootfs (约 22GB, 超 GitHub 10GB 缓存配额)。
       - name: Cache Kotlin/Native toolchain
         uses: actions/cache@v5
         with:
-          path: ~/.konan
-          key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
-          restore-keys: konan-${{ runner.os }}-
+          path: /tmp/idroid-work/root/work/konan
+          key: konan-idroid-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            konan-idroid-
 
-      # 静态库最低系统版本读自 iosApp/project.yml, 故与 C 源、构建脚本共同决定缓存键, 命中即跳过
-      # (quickjs.c 2MB, -O2 编译约 1~2 分钟; project.yml 的实际构建号在缓存步骤后才同步)
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            /tmp/idroid-work/root/work/gradle-home/caches/modules-2
+            /tmp/idroid-work/root/work/gradle-home/caches/jars-9
+            /tmp/idroid-work/root/work/gradle-home/wrapper
+          key: gradle-deps-idroid-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-deps-idroid-
+
+      - name: Gradle build-cache 共享
+        # key 每次唯一, restore-keys 取同分支最近一次
+        uses: actions/cache@v5
+        with:
+          path: /tmp/idroid-work/root/work/gradle-home/caches/build-cache-1
+          key: gradle-buildcache-idroid-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gradle-buildcache-idroid-${{ github.ref_name }}-
+            gradle-buildcache-idroid-
+
       - name: Cache iOS native static libs
         id: cache-native
         if: inputs.stage != 'klib'
         uses: actions/cache@v5
         with:
           path: data/build/iosNativeLibs
-          key: ios-native-${{ runner.os }}-${{ hashFiles('modules/quickjs/src/main/cinterop/quickjs-ng/**', 'scripts/build-ios-native.sh', 'iosApp/project.yml') }}
+          key: ios-native-idroid-${{ runner.os }}-${{ hashFiles('modules/quickjs/src/main/cinterop/quickjs-ng/**', 'scripts/build-ios-native.sh', 'iosApp/project.yml') }}
 
-      - name: Build iOS native static libs (quickjs-ng)
-        id: native
-        if: inputs.stage != 'klib' && steps.cache-native.outputs.cache-hit != 'true'
-        continue-on-error: true
+      - name: Build iOS (inside iDroid guest)
+        env:
+          GUEST_ROOT: ${{ steps.xcode.outputs.root }}
+          GUEST_RUNNER: ${{ steps.xcode.outputs.runner }}
+          GUEST_IKERNEL: ${{ steps.xcode.outputs.ikernel }}
+          STAGE: ${{ inputs.stage }}
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+          NATIVE_CACHE_HIT: ${{ steps.cache-native.outputs.cache-hit }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/ci-logs"
-          chmod +x scripts/build-ios-native.sh
-          ./scripts/build-ios-native.sh ios_arm64 ios_simulator_arm64 2>&1 \
-            | tee "$GITHUB_WORKSPACE/ci-logs/10-build-ios-native.log"
 
-      - name: Verify static libs
-        if: inputs.stage != 'klib'
-        continue-on-error: true
-        run: |
-          set -x
-          ls -lR data/build/iosNativeLibs || true
-          for a in $(find data/build/iosNativeLibs -name '*.a'); do
-            lipo -info "$a" || true
-          done
+          cat > "$GUEST_ROOT/work/legado-ios-build.sh" <<'GUEST'
+          #!/bin/bash
+          set -euo pipefail
 
-      # ===== Kotlin 侧编译 =====
-      # --continue: 一个 task 失败仍继续其他 task, 一轮拿到全部错误 (Kotlin 编译器本身也一次报全部错误)
-      - name: List iOS gradle tasks
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          ./gradlew :ui:tasks --all --console=plain 2>&1 \
-            | grep -i -E "ios|cinterop|framework" \
-            | tee "$GITHUB_WORKSPACE/ci-logs/20-ios-tasks.log" || true
+          STAGE="$1"
+          APP_VERSION="$2"
+          NATIVE_CACHE_HIT="$3"
 
-      - name: Compile shared iOS klib
-        id: klib
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          # klib 档用途是语法/类型校验, 与最终产物无关, 固定真机 target。
-          # 下面这套 --info/--continue 是手动作业的排查便利; 换 target 时与上面 stage
-          # 输入的可选值同步。
-          ./gradlew :ui:compileKotlinIosArm64 -PenableIosTarget=true \
-            --info --stacktrace --warning-mode all --continue --console=plain 2>&1 \
-            | tee "$GITHUB_WORKSPACE/ci-logs/30-compile-klib.log"
+          export JAVA_HOME="/opt/jdk"
+          export PATH="$JAVA_HOME/bin:/opt/xcodegen/bin:$PATH"
+          export GRADLE_USER_HOME="/work/gradle-home"
+          export KONAN_DATA_DIR="/work/konan"
+          export TMPDIR="/work/workspace/build/idroid-tmp"
+          export LANG="en_US.UTF-8"
+          export CI="true"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="safe.directory"
+          export GIT_CONFIG_VALUE_0="*"
 
-      - name: Link shared framework
-        id: link
-        # stage=simulator 的 framework 由 xcodebuild 内部 Gradle 链接, 真机 framework 无用
-        if: inputs.stage != 'klib' && inputs.stage != 'simulator'
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          if [ "${{ inputs.stage }}" = "ipa" ]; then
-            TASK=":ui:linkReleaseFrameworkIosArm64"
-          else
-            TASK=":ui:linkDebugFrameworkIosArm64"
+          cd /work/workspace
+          mkdir -p "$TMPDIR" ci-logs
+
+          sw_vers
+          uname -a
+          java -version
+          xcodebuild -version
+
+          # 客体无 Android SDK: 带 CMake 的 quickjs-android-native 在 AGP 配置期就要定位 NDK, 关掉
+          GRADLE_FLAGS=(--no-daemon --no-watch-fs --max-workers=2 --build-cache --stacktrace --warning-mode all --console=plain -PenableAndroidNative=false)
+
+          if [ "$STAGE" != "klib" ] && [ "$NATIVE_CACHE_HIT" != "true" ]; then
+            bash scripts/build-ios-native.sh ios_arm64 2>&1 | tee ci-logs/10-build-ios-native.log
           fi
-          echo "===== gradle $TASK ====="
-          ./gradlew "$TASK" \
-            --info --stacktrace --warning-mode all --continue --console=plain 2>&1 \
-            | tee "$GITHUB_WORKSPACE/ci-logs/40-link-framework.log"
-          echo "===== framework 产物 ====="
-          find ui/build/bin -maxdepth 4 -name "*.framework" -exec ls -ld {} \; || true
 
-      # ===== ipa (未签名, 供 SideStore/AltStore/Xcode 自签侧载) =====
-      - name: Install XcodeGen
-        if: inputs.stage == 'ipa' || inputs.stage == 'simulator'
-        continue-on-error: true
-        run: brew install xcodegen
+          case "$STAGE" in
+            klib)
+              ./gradlew :ui:compileKotlinIosArm64 -PenableIosTarget=true "${GRADLE_FLAGS[@]}" 2>&1 \
+                | tee ci-logs/30-compile-klib.log
+              ;;
+            link)
+              ./gradlew :ui:linkDebugFrameworkIosArm64 -PenableIosTarget=true "${GRADLE_FLAGS[@]}" 2>&1 \
+                | tee ci-logs/40-link-framework.log
+              ;;
+            ipa)
+              # 先跑 syncIosVersion 再 xcodegen generate: xcodegen 会用 project.yml 重写 Info.plist。
+              ./gradlew syncIosVersion :ui:linkReleaseFrameworkIosArm64 \
+                -PappVersion="$APP_VERSION" -PenableIosTarget=true "${GRADLE_FLAGS[@]}" 2>&1 \
+                | tee ci-logs/40-link-framework.log
 
-      # 必须在 xcodegen generate 之前把版本号落进 project.yml/Info.plist。
-      # 不能只靠 iosApp 的 preBuildScript: 该阶段与 ProcessInfoPlistFile 并发,
-      # 写入落在 plist 处理之后, 产物里仍是 project.yml 里的占位值。
-      # 传 -PappVersion 用上游算好的版本号, 保证 bundle 版本 = ipa 文件名 = 安卓 versionName。
-      - name: Sync iOS version
-        id: syncver
-        if: inputs.stage == 'ipa' || inputs.stage == 'simulator'
-        run: ./gradlew syncIosVersion -PappVersion=${{ steps.ver.outputs.version }} --console=plain
+              (cd iosApp && xcodegen generate) 2>&1 | tee ci-logs/50-xcodegen.log
 
-      - name: Generate Xcode project
-        if: inputs.stage == 'ipa' || inputs.stage == 'simulator'
-        continue-on-error: true
-        working-directory: iosApp/
-        run: |
-          set -o pipefail
-          xcodegen generate 2>&1 | tee "$GITHUB_WORKSPACE/ci-logs/50-xcodegen.log"
+              # 未签名包: 关全部签名绕开 Automatic 无 DEVELOPMENT_TEAM 报错;
+              # preBuildScript 的 embedAndSignAppleFrameworkForXcode 已预链接会直接命中 UP-TO-DATE。
+              (cd iosApp && xcodebuild archive \
+                -project iosApp.xcodeproj \
+                -scheme iosApp \
+                -configuration Release \
+                -destination 'generic/platform=iOS' \
+                -archivePath build/iosApp.xcarchive \
+                CODE_SIGN_STYLE=Manual \
+                CODE_SIGN_IDENTITY="" \
+                CODE_SIGNING_REQUIRED=NO \
+                CODE_SIGNING_ALLOWED=NO \
+                DEVELOPMENT_TEAM="" \
+                PROVISIONING_PROFILE_SPECIFIER="" \
+                LEGADO_APP_VERSION="$APP_VERSION") 2>&1 | tee ci-logs/60-archive.log
+              ;;
+            *)
+              echo "unknown stage: $STAGE" >&2
+              exit 2
+              ;;
+          esac
+          GUEST
+          chmod +x "$GUEST_ROOT/work/legado-ios-build.sh"
 
-      # ===== 模拟器包 (stage=simulator, 供 multiplatform-test 与 ios-remote) =====
-      - name: Build for simulator
-        id: simbuild
-        if: inputs.stage == 'simulator'
-        continue-on-error: true
-        working-directory: iosApp/
-        run: |
-          set -o pipefail
-          # build (不是 archive): 模拟器要的是 iphonesimulator SDK 下的 .app。
-          # Debug 配置: 本仓只注册了 iosArm64/iosSimulatorArm64 (无 iosX64), Release 下
-          # xcodebuild 传 ARCHS="arm64 x86_64", Gradle 的 syncComposeResourcesForIos
-          # 直接报 Unknown iOS simulator arch; generic destination 无 active arch,
-          # 故显式钉 ARCHS=arm64, 不依赖 ONLY_ACTIVE_ARCH 的默认值。
-          xcodebuild build \
-            -project iosApp.xcodeproj \
-            -scheme iosApp \
-            -configuration Debug \
-            -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build/simdd \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=YES \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            LEGADO_APP_VERSION="${{ steps.ver.outputs.version }}" 2>&1 \
-            | tee "$GITHUB_WORKSPACE/ci-logs/70-xcodebuild-sim.log"
-
-      - name: Package simulator zip
-        id: simzip
-        if: inputs.stage == 'simulator'
-        continue-on-error: true
-        working-directory: iosApp/
-        run: |
-          set -ex
-          APPS_DIR=build/simdd/Build/Products/Debug-iphonesimulator
-          APP_PATH="$(find "$APPS_DIR" -maxdepth 1 -name '*.app' | head -1)"
-          test -n "$APP_PATH"
-          cd "$APPS_DIR"
-          zip -qry "$GITHUB_WORKSPACE/iosApp/build/legado-${{ steps.ver.outputs.version }}-ios-simulator.zip" "$(basename "$APP_PATH")"
-          ls -lh "$GITHUB_WORKSPACE/iosApp/build/"*-ios-simulator.zip
-
-      - name: Upload simulator artifact
-        if: inputs.stage == 'simulator'
-        uses: actions/upload-artifact@v6
-        with:
-          name: ios-simulator
-          path: ${{ github.workspace }}/iosApp/build/*-ios-simulator.zip
-          # 模拟器包是 multiplatform-test 的发布契约; 缺失或上传失败必须让工作流失败。
-          if-no-files-found: error
-
-      - name: Archive (unsigned)
-        id: archive
-        if: inputs.stage == 'ipa'
-        continue-on-error: true
-        working-directory: iosApp/
-        run: |
-          set -o pipefail
-          # 无 Apple 证书: 关掉全部签名。CODE_SIGN_STYLE=Manual 是为了绕开
-          # Automatic 在 DEVELOPMENT_TEAM 为空时的 "requires a development team" 报错。
-          xcodebuild archive \
-            -project iosApp.xcodeproj \
-            -scheme iosApp \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -archivePath build/iosApp.xcarchive \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            LEGADO_APP_VERSION="${{ steps.ver.outputs.version }}" 2>&1 \
-            | tee "$GITHUB_WORKSPACE/ci-logs/60-archive.log"
+          "$GUEST_RUNNER" \
+            --root "$GUEST_ROOT" \
+            --ikernel "$GUEST_IKERNEL" \
+            --timeout 6600 \
+            -- /bin/bash /work/legado-ios-build.sh "$STAGE" "$APP_VERSION" "${NATIVE_CACHE_HIT:-false}"
 
       - name: Package unsigned IPA
-        id: ipa
         if: inputs.stage == 'ipa'
-        continue-on-error: true
-        working-directory: iosApp/
         run: |
-          set -ex
-          # 未签名 ipa 不走 xcodebuild -exportArchive (它一定要签名身份+描述文件),
-          # 直接按 ipa 规范打 Payload/ zip —— 侧载工具会自行重签。
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.version }}"
+          cd iosApp
           APP_PATH="$(find build/iosApp.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -1)"
           test -n "$APP_PATH"
+          # 未签名 ipa 不走 xcodebuild -exportArchive, 直接按规范打 Payload/ zip 供侧载工具重签
           rm -rf build/ipa && mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
           cd build/ipa
-          zip -qry "legado-${{ steps.ver.outputs.version }}-ios-unsigned.ipa" Payload
+          zip -qry "legado-${VERSION}-ios-unsigned.ipa" Payload
           rm -rf Payload
           ls -lh *.ipa
           unzip -l *.ipa | head -30
@@ -302,17 +229,7 @@ jobs:
         with:
           name: ios-ipa-unsigned
           path: ${{ github.workspace }}/iosApp/build/ipa/*.ipa
-          # IPA 是 stage=ipa 的发布契约；缺失或上传失败必须让工作流失败。
           if-no-files-found: error
-
-      # 失败时最需要日志, 故 always()
-      - name: Collect logs
-        if: always()
-        continue-on-error: true
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/ci-logs"
-          cp -R "$HOME/.konan/kotlin-native-prebuilt"*/konan/konan.properties "$GITHUB_WORKSPACE/ci-logs/" 2>/dev/null || true
-          find "$GITHUB_WORKSPACE/ui/build/reports" -type f 2>/dev/null | head -50 || true
 
       - name: Upload logs
         if: always()
@@ -325,42 +242,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      # 各步都是 continue-on-error, 这里统一判定成败, 保证一轮跑完能同时看到所有失败点
-      - name: Summarize result
-        if: always()
-        run: |
-          FAILED=0
-          report() {
-            echo "- $1: $2"
-            echo "- $1: $2" >> $GITHUB_STEP_SUMMARY
-            if [ "$2" = "failure" ]; then FAILED=1; fi
-          }
-          echo "## iOS build (stage=${{ inputs.stage }}) 结果" >> $GITHUB_STEP_SUMMARY
-          report "native static libs" "${{ steps.native.outcome || 'skipped' }}"
-          report "sync iOS version" "${{ steps.syncver.outcome || 'skipped' }}"
-          report "compile klib" "${{ steps.klib.outcome || 'skipped' }}"
-          report "link framework" "${{ steps.link.outcome || 'skipped' }}"
-          report "xcodebuild archive" "${{ steps.archive.outcome || 'skipped' }}"
-          report "package ipa" "${{ steps.ipa.outcome || 'skipped' }}"
-          report "simulator build" "${{ steps.simbuild.outcome || 'skipped' }}"
-          report "package simulator" "${{ steps.simzip.outcome || 'skipped' }}"
-          if [ "$FAILED" = "1" ]; then
-            echo "有步骤失败, 详见 ios-build-logs artifact"
-            exit 1
-          fi
-
-  # 手动构建完成后发布到 multiplatform-test 测试 Release: 真机 ipa 重建 Release
-  # (提交与排位刷到最新, 旧资产清空), 模拟器包只追加不动既有资产;
+  # 真机 ipa 手动构建完成后发布到 multiplatform-test 测试 Release (重建 Release);
   # klib/link 是调试档无产物, 不发布。
   publish-multiplatform-test:
     needs: ios
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.stage == 'ipa' || inputs.stage == 'simulator') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.stage == 'ipa' }}
     permissions:
       contents: write
     uses: ./.github/workflows/_publish.yml
     with:
       tag: multiplatform-test
-      artifact-name-pattern: ${{ inputs.stage == 'simulator' && 'ios-simulator' || 'ios-ipa-unsigned' }}
+      artifact-name-pattern: ios-ipa-unsigned
       # 测试包不得抢占 releases/latest: 正式版链接要停在含安卓与桌面安装件的版本上
       prerelease: true
       name: multiplatform-test

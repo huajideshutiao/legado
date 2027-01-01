@@ -37,9 +37,6 @@ jobs:
           - os: ubuntu-latest
             gradlew: ./gradlew
             tasks: ':desktop:packageReleaseDeb :desktop:packageReleaseRpm'
-          - os: macos-latest
-            gradlew: ./gradlew
-            tasks: ':desktop:packageReleaseDmg'
     runs-on: ${{ matrix.os }}
     env:
       APP_VERSION: ${{ inputs.version }}
@@ -59,7 +56,8 @@ jobs:
         # 取用走 restore-keys 前缀 (同 OS 同分支最近一次), 各端 runner 共享同一份缓存
         uses: actions/cache@v5
         with:
-          path: ~/.gradle/caches/build-cache-1
+          # Windows 上 setup-gradle 把 GRADLE_USER_HOME 指到 D:\a\.gradle, ~ 解析不到那里, 写 ~ 永远存不了
+          path: ${{ env.GRADLE_USER_HOME }}/caches/build-cache-1
           key: gradle-buildcache-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           restore-keys: |
             gradle-buildcache-${{ runner.os }}-${{ github.ref_name }}-
@@ -113,50 +111,12 @@ jobs:
           retention-days: 14
 
       - name: Verify final app image (quickjs library + jar signatures)
-        # 校验 jpackage 最终 app-image（安装器和便携包的共同输入），不接受仅资源输入目录有库。
-        # jar 签名文件一并查: 产物里每个 jar 都被 ProGuard 重写过, 残留 META-INF/*.SF 就会让 JVM
-        # 按签名 jar 逐条校验被改写的 class 摘要, 加载即抛 SecurityException (2026-11-02 beta 桌面
-        # 三端启动必崩即此); 只在最终产物上查才拦得住新增打包链绕过重写钩子的情况。
         run: |
           case "$RUNNER_OS" in
             Windows) lib=legado_quickjs.dll ;;
-            macOS)   lib=liblegado_quickjs.dylib ;;
             *)       lib=liblegado_quickjs.so ;;
           esac
-          app_images="desktop/build/compose/binaries/main-release/app"
-          test -d "$app_images"
-          matches=()
-          while IFS= read -r -d '' file; do matches+=("$file"); done < <(find "$app_images" -type f -name "$lib" -print0)
-          if [ "${#matches[@]}" -eq 0 ]; then
-            echo "::error::QuickJS library $lib is missing from final app image tree: $app_images"
-            exit 1
-          fi
-          printf 'Verified packaged QuickJS library: %s\n' "${matches[@]}"
-
-          # 判定口径与 JVM 一致 (SignatureFileVerifier.isSigningRelated): META-INF 直接子层、
-          # 扩展名 SF/DSA/RSA/EC、大小写不敏感。
-          jars=0
-          signed=()
-          while IFS= read -r -d '' jar; do
-            jars=$((jars + 1))
-            if ! listing=$(jar tf "$jar" 2>&1); then
-              printf '::error::cannot read jar entries: %s\n%s\n' "$jar" "$listing"
-              exit 1
-            fi
-            hits=$(printf '%s\n' "$listing" | tr -d '\r' | grep -iE '^META-INF/[^/]+\.(SF|DSA|RSA|EC)$' || true)
-            if [ -n "$hits" ]; then
-              signed+=("$jar: $(echo "$hits" | tr '\n' ' ')")
-            fi
-          done < <(find "$app_images" -type f -name '*.jar' -print0)
-          if [ "$jars" -eq 0 ]; then
-            echo "::error::no jar found under final app image tree: $app_images"
-            exit 1
-          fi
-          if [ "${#signed[@]}" -ne 0 ]; then
-            printf '::error::%s\n' "jar in final app image still carries signature files (JVM will verify rewritten classes and throw SecurityException):" "${signed[@]}"
-            exit 1
-          fi
-          printf 'Verified %d packaged jars carry no signature files\n' "$jars"
+          bash scripts/verify-app-image.sh desktop/build/compose/binaries/main-release/app "$lib"
 
       - name: Collect packages
         # 统一命名: 平台_架构[_特殊版本].扩展名, 不带版本号; 包内 packageVersion 仍是实际版本,
@@ -204,3 +164,139 @@ jobs:
           name: desktop-${{ runner.os }}
           path: dist/*
           if-no-files-found: error
+
+  # macOS 腿: 不占 macOS runner (arm64 池常抢不到), 在 ubuntu-24.04-arm 的 iDroid 客体里出 .app。
+  # 客体没有块设备, hdiutil 只是只读挂载桩, jpackage 的 dmg 档打不了; DMG 在宿主用纯 Python UDIF 写入器打。
+  package-mac:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      APP_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Set up JDK 21
+        # 宿主侧只用 jar 命令做 app-image 校验, Gradle 跑在客体里
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: 21
+      - name: Provision macOS on ARM64 Linux (iDroid)
+        id: xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@v1
+        with:
+          work-dir: /tmp/idroid-work
+          enable-network: "true"
+          mount-workspace: "true"
+          prepare-swiftpm: "false"
+      - name: Install macOS arm64 JDK 21 into guest
+        uses: ./.github/actions/idroid-jdk
+        with:
+          guest-root: ${{ steps.xcode.outputs.root }}
+      - name: Install CMake into guest
+        # QuickJS JVM native 在宿主现编, 探测顺序是 legado.cmake.path → PATH 上的 cmake → sdk.dir/cmake; 版本对齐 macOS runner 镜像
+        env:
+          GUEST_ROOT: ${{ steps.xcode.outputs.root }}
+        run: |
+          set -euo pipefail
+          TMP_CM="$(mktemp -d)"
+          trap 'rm -rf "$TMP_CM"' EXIT
+          curl -fsSL -o "$TMP_CM/cmake.tar.gz" \
+            https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-macos-universal.tar.gz
+          echo "e1fb288543e4eb2a410e385ecebc64323bda51f0205782f2b094ccd5d572ca2d  $TMP_CM/cmake.tar.gz" | sha256sum --check -
+          tar -xzf "$TMP_CM/cmake.tar.gz" -C "$TMP_CM"
+          rm -rf "$GUEST_ROOT/opt/cmake.app"
+          mv "$TMP_CM/cmake-4.5.1-macos-universal/CMake.app" "$GUEST_ROOT/opt/cmake.app"
+      - name: Cache Gradle dependencies
+        # 与 ios.yml 同路径同 key, 两个客体重建共用依赖缓存
+        uses: actions/cache@v5
+        with:
+          path: |
+            /tmp/idroid-work/root/work/gradle-home/caches/modules-2
+            /tmp/idroid-work/root/work/gradle-home/caches/jars-9
+            /tmp/idroid-work/root/work/gradle-home/wrapper
+          key: gradle-deps-idroid-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-deps-idroid-
+      - name: Gradle build-cache 共享
+        uses: actions/cache@v5
+        with:
+          path: /tmp/idroid-work/root/work/gradle-home/caches/build-cache-1
+          key: gradle-buildcache-idroid-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gradle-buildcache-idroid-${{ github.ref_name }}-
+            gradle-buildcache-idroid-
+      - name: Build macOS app image (inside iDroid guest)
+        env:
+          GUEST_ROOT: ${{ steps.xcode.outputs.root }}
+          GUEST_RUNNER: ${{ steps.xcode.outputs.runner }}
+          GUEST_IKERNEL: ${{ steps.xcode.outputs.ikernel }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/ci-logs"
+
+          cat > "$GUEST_ROOT/work/legado-desktop-build.sh" <<'GUEST'
+          #!/bin/bash
+          set -euo pipefail
+
+          export JAVA_HOME="/opt/jdk"
+          export PATH="/opt/jdk/bin:/opt/cmake.app/Contents/bin:$PATH"
+          export GRADLE_USER_HOME="/work/gradle-home"
+          export TMPDIR="/work/workspace/build/idroid-tmp"
+          export LANG="en_US.UTF-8"
+          export CI="true"
+
+          cd /work/workspace
+          mkdir -p "$TMPDIR" ci-logs
+
+          java -version
+          cmake --version
+          test -x "$JAVA_HOME/bin/jpackage"
+
+          ./gradlew :desktop:createReleaseDistributable -PappVersion="$1" -PenableAndroidNative=false \
+            --no-daemon --no-watch-fs --max-workers=2 --build-cache --warning-mode all --console=plain 2>&1 \
+            | tee ci-logs/10-create-distributable.log
+          GUEST
+          chmod +x "$GUEST_ROOT/work/legado-desktop-build.sh"
+
+          "$GUEST_RUNNER" \
+            --root "$GUEST_ROOT" \
+            --ikernel "$GUEST_IKERNEL" \
+            --timeout 6600 \
+            -- /bin/bash /work/legado-desktop-build.sh "$APP_VERSION"
+
+      - name: Verify final app image (quickjs library + jar signatures)
+        run: bash scripts/verify-app-image.sh desktop/build/compose/binaries/main-release/app liblegado_quickjs.dylib
+
+      - name: Build DMG from app image
+        # 收现成 .app, 卷内放 /Applications 快捷方式; identity 给 none 保持不签 (不给会默认 adhoc 签)
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@v1
+        with:
+          app-bundle: desktop/build/compose/binaries/main-release/app/legado.app
+          app-name: legado
+          bundle-id: legado
+          version: ${{ inputs.version }}
+          codesign-identity: "none"
+          dmg-out: ${{ github.workspace }}/dist/macos_arm64.dmg
+
+      - name: Verify package
+        run: test -s dist/macos_arm64.dmg
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop-macOS
+          path: dist/macos_arm64.dmg
+          if-no-files-found: error
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop-logs-macOS
+          path: |
+            ci-logs/**
+            desktop/build/compose/logs/**
+          if-no-files-found: warn
+          retention-days: 14

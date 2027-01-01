@@ -1,0 +1,43 @@
+name: macOS arm64 JDK 21 into iDroid guest
+description: 客体里跑 Gradle / cinterop / link 要 macOS arm64 JDK (Linux 宿主的 JDK 不能在客体执行); 从 Azul 元数据取 latest GA 并校验 sha256
+inputs:
+  guest-root:
+    description: iDroid 客体 rootfs 在宿主上的路径
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GUEST_ROOT: ${{ inputs.guest-root }}
+      run: |
+        set -euo pipefail
+        readarray -t META < <(python3 - <<'PY'
+        import json, urllib.request
+        base = "https://api.azul.com/metadata/v1/zulu/packages/"
+        query = (
+            "?java_version=21&os=macos&arch=arm&hw_bitness=64"
+            "&archive_type=tar.gz&java_package_type=jdk"
+            "&javafx_bundled=false&crac_supported=false"
+            "&latest=true&release_status=ga"
+        )
+        with urllib.request.urlopen(base + query, timeout=30) as resp:
+            pkgs = json.load(resp)
+        if not pkgs:
+            raise SystemExit("no Zulu JDK 21 macOS arm64 package found")
+        with urllib.request.urlopen(f"{base}{pkgs[0]['package_uuid']}", timeout=30) as resp:
+            pkg = json.load(resp)
+        print(pkg["download_url"])
+        print(pkg["sha256_hash"])
+        PY
+        )
+        TMP_JDK="$(mktemp -d)"
+        trap 'rm -rf "$TMP_JDK"' EXIT
+        curl -fsSL "${META[0]}" -o "$TMP_JDK/jdk.tar.gz"
+        echo "${META[1]}  $TMP_JDK/jdk.tar.gz" | sha256sum --check -
+        tar -xzf "$TMP_JDK/jdk.tar.gz" -C "$TMP_JDK"
+        JDK_HOME="$(find "$TMP_JDK" -type d -path '*/Contents/Home' -print -quit)"
+        test -n "$JDK_HOME" && test -x "$JDK_HOME/bin/java"
+        rm -rf "$GUEST_ROOT/opt/jdk"
+        mkdir -p "$GUEST_ROOT/opt"
+        mv "$JDK_HOME" "$GUEST_ROOT/opt/jdk"

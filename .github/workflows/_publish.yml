@@ -54,11 +54,6 @@ jobs:
             exit 1
           fi
 
-      - name: Exclude simulator builds from formal release
-        # 模拟器包只进 multiplatform-test 测试 Release, 正式发布剔除
-        if: inputs.artifact-name-pattern == '*'
-        run: rm -fv artifacts/*-ios-simulator.zip
-
       - name: Delete Old Release
         # 正式发布保持重建语义；iOS 手动发布不走这里，在下方单独重建 multiplatform-test。
         if: inputs.artifact-name-pattern == '*'
@@ -68,7 +63,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
       - name: Publish Release (全产物)
-        # iOS-only beta 只追加 IPA，保留 beta 现有 APK/桌面资产与正文。
         if: inputs.artifact-name-pattern == '*'
         uses: ncipollo/release-action@v1
         with:
@@ -82,12 +76,14 @@ jobs:
           artifacts: "artifacts/*.apk,artifacts/*.msi,artifacts/*.zip,artifacts/*.deb,artifacts/*.rpm,artifacts/*.dmg,artifacts/*.ipa"
 
       - name: Publish iOS assets to multiplatform-test
+        # 真机 ipa 发包 (ios.yml 固定传 ios-ipa-unsigned): 删除 Release+tag 重建, tag 指向触发时 HEAD,
+        # 提交与排位刷到最新; 重建清空全部旧资产 (手动上传的 hap 需重新上传), 正文原样写回
         if: inputs.artifact-name-pattern != '*'
         run: |
           shopt -s nullglob
-          files=(artifacts/*.ipa artifacts/*-ios-simulator.zip)
+          files=(artifacts/*.ipa)
           if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::Downloaded artifact contains no IPA or simulator zip"
+            echo "::error::Downloaded artifact contains no IPA"
             exit 1
           fi
           TAG="${{ inputs.tag }}"
@@ -98,21 +94,11 @@ jobs:
           if [ "${{ inputs.prerelease }}" = "true" ]; then
             PRERELEASE_FLAG="--prerelease"
           fi
-          if [ "${{ inputs.artifact-name-pattern }}" = "ios-ipa-unsigned" ]; then
-            # 真机 ipa 发包: 删除 Release+tag 重建, tag 指向触发时 HEAD, 提交与排位都刷到最新;
-            # 重建清空全部旧资产 (模拟器包与手动上传的 hap 需重新上传), 正文原样写回
-            BODY="$(gh release view "$TAG" --repo "$GH_REPO" --json body --jq .body 2>/dev/null || true)"
-            [ -n "$BODY" ] || BODY="iOS 未签名 ipa (SideStore/AltStore 自签侧载) 与模拟器构建包"
-            gh release delete "$TAG" -y --cleanup-tag --repo "$GH_REPO" || true
-            gh release create "$TAG" --target "${{ github.sha }}" --repo "$GH_REPO" \
-              --title "${{ inputs.name }}" --notes "$BODY" $PRERELEASE_FLAG
-          else
-            # 模拟器包发包: 只上传不动 Release 与既有资产 (ios-remote 按资产名排序取最新)
-            gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1 || \
-              gh release create "$TAG" --repo "$GH_REPO" \
-                --title "${{ inputs.name }}" \
-                --notes "iOS 未签名 ipa (SideStore/AltStore 自签侧载) 与模拟器构建包" $PRERELEASE_FLAG
-          fi
+          BODY="$(gh release view "$TAG" --repo "$GH_REPO" --json body --jq .body 2>/dev/null || true)"
+          [ -n "$BODY" ] || BODY="iOS 未签名 ipa (SideStore/AltStore 自签侧载)"
+          gh release delete "$TAG" -y --cleanup-tag --repo "$GH_REPO" || true
+          gh release create "$TAG" --target "${{ github.sha }}" --repo "$GH_REPO" \
+            --title "${{ inputs.name }}" --notes "$BODY" $PRERELEASE_FLAG
           gh release upload "$TAG" "${files[@]}" --repo "$GH_REPO" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
