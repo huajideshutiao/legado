@@ -558,7 +558,7 @@ class AndroidVideoPlayPlatformProvider(
         }
         return remember(androidController, audioManager, maxVolume) {
             VideoGestureController(
-                isPlaying = { androidController.player.isPlaying },
+                playWhenReady = { androidController.player.playWhenReady },
                 positionMs = { androidController.player.currentPosition },
                 durationMs = { androidController.player.duration },
                 speed = { androidController.player.playbackParameters.speed },

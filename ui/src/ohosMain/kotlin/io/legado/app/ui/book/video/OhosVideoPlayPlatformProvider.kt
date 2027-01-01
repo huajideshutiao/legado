@@ -128,9 +128,9 @@ object OhosVideoPlayPlatformProvider : VideoPlayPlatformProvider {
         val ohosController = controller as? OhosVideoPlayerController ?: return null
         return remember(ohosController) {
             VideoGestureController(
-                // 手势侧读数保持原样 (读控制器字段): playing/speed/亮度/音量都是本端真值;
-                // 快照只是给共享层回显用的唯一数据源
-                isPlaying = { ohosController.isPlaying },
+                // 手势侧读数保持原样 (读控制器字段): speed/亮度/音量都是本端真值;
+                // 快照只是给共享层回显用的唯一数据源 (播放意图例外, 快照里有现成的)
+                playWhenReady = { ohosController.playback.value.playWhenReady },
                 positionMs = { ohosController.positionMs },
                 durationMs = { ohosController.durationMs },
                 speed = { ohosController.speed },

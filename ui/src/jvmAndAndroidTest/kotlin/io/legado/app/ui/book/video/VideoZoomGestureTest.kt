@@ -32,7 +32,7 @@ class VideoZoomGestureTest {
     }
 
     private fun controller(zoom: FakeZoom?): VideoGestureController = VideoGestureController(
-        isPlaying = { true },
+        playWhenReady = { true },
         positionMs = { 0L },
         durationMs = { 600_000L },
         speed = { 1f },

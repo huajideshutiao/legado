@@ -224,13 +224,13 @@ private class IosAvAudioPlayController : AudioPlayController {
             onReady = {
                 // observer 自身已按 item 地址过滤; 这里再核仍是当前 item/attempt, 旧 item 迟到不认领。
                 if (item?.objcPtr() == watchedItem.objcPtr() && itemAttempt == watchedAttempt) {
-                    statusObserver = null
                     onItemReady(watchedAttempt)
                     signal.complete(Unit)
                 }
             },
             onFailed = { message ->
-                // 旧 item 的失败不能冒认当前 attempt; 当前 item 失败仍走原有错误路径。
+                // 旧 item 的失败不能冒认当前 attempt; 当前 item 失败仍走原有错误路径
+                // (就绪后流中途转 Failed 也走这里, 此时 await 已醒, signal.complete 为空操作)。
                 if (item?.objcPtr() == watchedItem.objcPtr() && itemAttempt == watchedAttempt) {
                     statusObserver = null
                     state = AudioPlayController.STATE_IDLE
@@ -325,6 +325,8 @@ private class IosAvAudioPlayController : AudioPlayController {
             `object` = target,
             queue = NSOperationQueue.mainQueue,
         ) { _ ->
+            // 同一次失败 status KVO 同步先到已置 IDLE (或会话已 stop) 时, 这条迟到通知不得再报一次
+            if (state == AudioPlayController.STATE_IDLE) return@addObserverForName
             if (item?.objcPtr() == target.objcPtr() && itemAttempt == targetAttempt) {
                 listener?.onPlaybackError(
                     targetAttempt,

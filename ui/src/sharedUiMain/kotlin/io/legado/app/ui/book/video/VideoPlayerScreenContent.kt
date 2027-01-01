@@ -1023,7 +1023,7 @@ fun VideoPlayerHostContainer(
     val customGestureController = platform.rememberGestureController(controller, screenModel)
     val defaultGestureController = remember(controller, screenModel) {
         VideoGestureController(
-            isPlaying = { controller.playback.value.isPlaying },
+            playWhenReady = { controller.playback.value.playWhenReady },
             positionMs = { controller.positionMs },
             durationMs = { controller.durationMs },
             speed = { controller.playback.value.speed },

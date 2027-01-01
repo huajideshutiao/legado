@@ -56,7 +56,7 @@ import platform.darwin.dispatch_get_main_queue
  *
  * - [setRequest]: 与 Android 共用 AnalyzeUrl 音频请求，下载后通过本地 URL 播放
  * - [setUrl]: 保留普通媒体 URL 的直接播放入口
- * - [prepare]: KVO 观察 AVPlayerItem.status，到 ReadyToPlay 才 onReady (对标 ExoPlayer STATE_READY)
+ * - [prepare]: KVO 观察 AVPlayerItem.status，到 ReadyToPlay 才 onReady (对标 ExoPlayer STATE_READY)，就绪后转 Failed 同样 onError (对标 onPlayerError)
  * - 播放结束经 NSNotificationCenter [AVPlayerItemDidPlayToEndTimeNotification] 转 onEndOfMedia
  */
 class IosHttpTtsPlayer : HttpTtsPlayer {
@@ -247,22 +247,23 @@ class IosHttpTtsPlayer : HttpTtsPlayer {
         val generation = requestGeneration
         val callback = listener
         var completed = false
+        fun isCurrent() = preparation == prepareGeneration &&
+            generation == requestGeneration && item === target
         fun complete(message: String?) {
-            if (completed || preparation != prepareGeneration ||
-                generation != requestGeneration || item !== target
-            ) return
+            if (completed || !isCurrent()) return
             completed = true
             prepareJob?.cancel()
             prepareJob = null
+            if (message == null) {
+                // 观察器留到 stop/换源: 就绪后 item 仍可能转 Failed, 由 onFailed 继续上报
+                callback?.onReady()
+                return
+            }
             statusObserver?.dispose()
             statusObserver = null
-            if (message == null) {
-                callback?.onReady()
-            } else {
-                player?.pause()
-                AppLog.put("iOS HTTP TTS：音频加载失败，$message")
-                callback?.onError(message)
-            }
+            player?.pause()
+            AppLog.put("iOS HTTP TTS：音频加载失败，$message")
+            callback?.onError(message)
         }
         val observer = AvPlayerItemStatusObserver(
             item = target,
@@ -270,7 +271,14 @@ class IosHttpTtsPlayer : HttpTtsPlayer {
                 onMain { complete(null) }
             },
             onFailed = { message ->
-                onMain { complete(message) }
+                onMain {
+                    if (completed) {
+                        // 就绪后中途失败 (流断掉): 同样上报, 否则朗读停在半句且无任何提示
+                        if (isCurrent()) listener?.onError(message)
+                    } else {
+                        complete(message)
+                    }
+                }
             },
         )
         statusObserver = observer

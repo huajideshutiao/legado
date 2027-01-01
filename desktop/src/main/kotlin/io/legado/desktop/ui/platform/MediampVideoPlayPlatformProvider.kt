@@ -146,7 +146,7 @@ class MediampVideoPlayPlatformProvider(
         val mediampController = controller as? MediampVideoPlayerController ?: return null
         return remember(mediampController) {
             VideoGestureController(
-                isPlaying = { mediampController.playback.value.isPlaying },
+                playWhenReady = { mediampController.playback.value.playWhenReady },
                 positionMs = { mediampController.positionMs },
                 durationMs = { mediampController.durationMs },
                 speed = { mediampController.playback.value.speed },

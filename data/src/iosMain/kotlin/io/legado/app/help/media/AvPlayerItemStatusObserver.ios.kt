@@ -17,7 +17,12 @@ import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 
-/** AVPlayerItem.status 的可释放 KVO 观察器。 */
+/**
+ * AVPlayerItem.status 的可释放 KVO 观察器。
+ *
+ * 就绪后继续观察: item 在 ReadyToPlay 之后仍可能转 Failed (流中途断掉、seek 落点分片拉不到),
+ * 届时回调 [onFailed]; 转 Failed 时自行移除观察, 卸源时调用方仍须 [dispose]。
+ */
 class AvPlayerItemStatusObserver(
     private val item: AVPlayerItem,
     private val onReady: () -> Unit,
@@ -62,10 +67,7 @@ class AvPlayerItemStatusObserver(
     private fun notifyStatus() {
         if (!observing) return
         when (item.status) {
-            AVPlayerItemStatusReadyToPlay -> {
-                dispose()
-                onReady()
-            }
+            AVPlayerItemStatusReadyToPlay -> onReady()
 
             AVPlayerItemStatusFailed -> {
                 val message = item.error?.localizedDescription ?: "AVPlayerItem 加载失败"

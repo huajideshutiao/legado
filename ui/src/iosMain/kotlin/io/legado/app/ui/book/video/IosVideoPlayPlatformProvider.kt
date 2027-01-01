@@ -68,6 +68,7 @@ import platform.AVFoundation.AVPlayerItem
 import platform.AVFoundation.AVPlayerLayer
 import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
 import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeNotification
+import platform.AVFoundation.AVPlayerTimeControlStatusPlaying
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.currentTime
 import platform.AVFoundation.duration
@@ -78,6 +79,7 @@ import platform.AVFoundation.replaceCurrentItemWithPlayerItem
 import platform.AVFoundation.seekToTime
 import platform.AVFoundation.setRate
 import platform.AVFoundation.setVolume
+import platform.AVFoundation.timeControlStatus
 import platform.AVFoundation.volume
 import platform.AVKit.AVPictureInPictureController
 import platform.AVKit.AVPictureInPictureControllerDelegateProtocol
@@ -279,11 +281,11 @@ object IosVideoPlayPlatformProvider : VideoPlayPlatformProvider {
         val iosController = controller as? IosVideoPlayerController ?: return null
         return remember(iosController) {
             VideoGestureController(
-                // 播放态/倍速一律读快照: 读 player.rate() 会在暂停态读到 0 ——
-                // 暂停态长按倍速取不到原速、松手把暂停的视频擅自恢复播放 (已确认缺陷)
-                isPlaying = { iosController.playback.value.isPlaying },
+                playWhenReady = { iosController.playback.value.playWhenReady },
                 positionMs = { iosController.positionMs },
                 durationMs = { iosController.durationMs },
+                // 倍速读快照: 读 player.rate() 会在暂停态读到 0 ——
+                // 暂停态长按倍速取不到原速、松手把暂停的视频擅自恢复播放 (已确认缺陷)
                 speed = { iosController.playback.value.speed },
                 setSpeed = { iosController.setSpeed(it) },
                 onPlayPause = { iosController.playPause() },
@@ -820,7 +822,7 @@ class IosVideoPlayerController(
         _playback.update {
             it.copy(
                 playWhenReady = playWhenReady && hasMedia,
-                isPlaying = hasMedia && pl.rate() > 0f,
+                isPlaying = hasMedia && pl.timeControlStatus() == AVPlayerTimeControlStatusPlaying,
                 isBuffering = buffering,
                 speed = requestedSpeed,
                 ended = ended,
@@ -887,7 +889,6 @@ class IosVideoPlayerController(
         val observer = AvPlayerItemStatusObserver(
             item = target,
             onReady = {
-                statusObserver = null
                 ready = true
                 screenModel.shared.resetRetryOnPlayError()
                 // item 就绪才 seek: AVPlayer 在 ReadyToPlay 前 seek 不可靠, 也不用 delay 掩盖时序
@@ -899,6 +900,7 @@ class IosVideoPlayerController(
                 if (playWhenReady && requestedSpeed != 1f) player?.setRate(requestedSpeed)
                 publishPlayback()
             },
+            // 就绪前装载失败、就绪后流中途断掉 / seek 落点分片拉不到, 同走这条重试通道
             onFailed = { message ->
                 statusObserver = null
                 ready = false
@@ -944,6 +946,8 @@ class IosVideoPlayerController(
             `object` = target,
             queue = NSOperationQueue.mainQueue,
         ) { _ ->
+            // 已卸载媒体 (换章/退出) 后迟到的播完通知不得再推下一章
+            if (item !== target) return@addObserverForName
             // ENDED 先落快照再推下一章: 否则末章 (无下一章) 停在末帧时钮还画着暂停条
             ended = true
             playWhenReady = false
@@ -955,6 +959,8 @@ class IosVideoPlayerController(
             `object` = target,
             queue = NSOperationQueue.mainQueue,
         ) { _ ->
+            // 同一次失败 status KVO 同步先到并已卸载媒体时, 这条迟到通知不得再报一次
+            if (item !== target) return@addObserverForName
             ended = false
             playWhenReady = false
             val message = target.error?.localizedDescription ?: "视频播放失败"

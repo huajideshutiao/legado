@@ -66,7 +66,7 @@ class VideoZoomHandle(
  * - 方向判定死区统一 15dp (原 app 15dp / desktop 4px)
  * - 竖滑响应高度 = 实际容器半高 (原 app 350dp 硬编码 / desktop 整高)
  * - 横滑进度映射用实际容器宽 (原 app screenWidth), 范围恒 ±3 分钟
- * - 拖动结束仅原在播才续播 (原 app 无条件 play() / desktop 恒续播)
+ * - 拖动结束仅原有播放意图才续播 (原 app 无条件 play() / desktop 恒续播)
  * - 长按反馈文字格式统一 "%.1fX" (去掉 app Locale 显式格式差异)
  * - seek 落点仍走平台注入的 seekTo (两端一致); 控制栏前进/后退按钮保留各平台跳转函数
  *
@@ -74,7 +74,8 @@ class VideoZoomHandle(
  * 单指手势语义完全不变。
  */
 class VideoGestureController(
-    private val isPlaying: () -> Boolean,
+    /** 播放意图 (对照 media3 playWhenReady): 松手续播只比它, 缓冲中时钟未前进不算暂停。 */
+    private val playWhenReady: () -> Boolean,
     private val positionMs: () -> Long,
     private val durationMs: () -> Long,
     private val speed: () -> Float,
@@ -108,7 +109,7 @@ class VideoGestureController(
     private var gestureMode = VideoGestureMode.NONE
     private var startX = 0f
     private var startY = 0f
-    private var wasPlayingAtDown = false
+    private var playWhenReadyAtDown = false
     private var lastScrollTime = 0L
     private val scrollThrottleInterval = 32L // ms, 对照原版
     private val brightnessAdjuster = VideoGestureAdjuster()
@@ -129,7 +130,7 @@ class VideoGestureController(
     fun onDown(x: Float, y: Float) {
         startX = x
         startY = y
-        wasPlayingAtDown = isPlaying()
+        playWhenReadyAtDown = playWhenReady()
     }
 
     /** 长按 → 当前倍速 ×2 (对照原版 onLongPress), 松手恢复。 */
@@ -221,8 +222,8 @@ class VideoGestureController(
         when (gestureMode) {
             VideoGestureMode.PROGRESS -> {
                 seekTo(position)
-                // 仅原在播才续播 (用户拍板 2026-08; 拖动前已暂停则不强制播放)
-                if (wasPlayingAtDown && !isPlaying()) onPlayPause()
+                // 仅原有播放意图才续播 (用户拍板 2026-08; 拖动前已暂停则不强制播放)
+                if (playWhenReadyAtDown && !playWhenReady()) onPlayPause()
             }
 
             else -> {}
