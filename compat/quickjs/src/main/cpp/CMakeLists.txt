@@ -35,10 +35,12 @@ target_include_directories(quickjs PRIVATE
     "${QUICKJS_CORE_DIR}"
 )
 
-# JNI 头: Android 由 NDK 提供, 桌面/JVM 用传入的 JDK include 目录。
-# include/share、include/windows 是上游的 Windows 适配补丁 (带 __declspec), 只能给非 Android 用
+# Android 使用 NDK 的 JNI 头，交叉编译 macOS 时使用仓库内的 Unix 头。
 if (ANDROID)
     # NDK 自带 jni.h, 无需额外路径
+elseif(APPLE AND CMAKE_CROSSCOMPILING)
+    target_include_directories(quickjs PRIVATE "${COMPAT_QUICKJS_ROOT}/include/share"
+                                              "${COMPAT_QUICKJS_ROOT}/include/unix")
 else ()
     if (NOT JDK_INCLUDE_DIR AND DEFINED ENV{JAVA_HOME})
         set(JDK_INCLUDE_DIR "$ENV{JAVA_HOME}/include")

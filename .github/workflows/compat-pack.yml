@@ -38,9 +38,9 @@ jobs:
           - target: windows-arm64
             runner: windows-11-arm
           - target: macos-x64
-            runner: macos-15-intel
+            runner: ubuntu-24.04
           - target: macos-arm64
-            runner: macos-15
+            runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -81,18 +81,33 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
               output.write('LLVM_MINGW=' + str(toolchain) + '\n')
           PY
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        if: startsWith(matrix.target, 'macos-')
+        with:
+          version: '0.17.1'
+          cache-key: ${{ matrix.target }}
       - name: Package original QuickJS
         env:
           QUICKJS_TARGET: ${{ matrix.target }}
         run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            ./gradlew -p compat/quickjs :jvm:packageJvmQuickJs \
-              -PskipAndroid=true \
-              -PquickjsTarget="$QUICKJS_TARGET" \
-              -PquickjsToolchainFile="$GITHUB_WORKSPACE/compat/quickjs/toolchains/llvm-mingw.cmake"
-          else
-            ./gradlew -p compat/quickjs :jvm:packageJvmQuickJs -PskipAndroid=true -PquickjsTarget="$QUICKJS_TARGET"
-          fi
+          args=()
+          case "$QUICKJS_TARGET" in
+            windows-*) args+=("-PquickjsToolchainFile=$GITHUB_WORKSPACE/compat/quickjs/toolchains/llvm-mingw.cmake") ;;
+            macos-*) args+=("-PquickjsToolchainFile=$GITHUB_WORKSPACE/compat/quickjs/toolchains/zig-macos.cmake") ;;
+          esac
+          ./gradlew -p compat/quickjs :jvm:packageJvmQuickJs -PskipAndroid=true -PquickjsTarget="$QUICKJS_TARGET" "${args[@]}"
+      - name: Verify macOS architecture and bundled JNI library
+        if: startsWith(matrix.target, 'macos-')
+        env:
+          QUICKJS_TARGET: ${{ matrix.target }}
+        run: |
+          case "$QUICKJS_TARGET" in
+            macos-x64) arch=x86_64; jni=amd64 ;;
+            macos-arm64) arch=arm64; jni=aarch64 ;;
+          esac
+          unzip "compat-pack/compat-quickjs-$QUICKJS_TARGET.zip" quickjs.jar libquickjs.dylib -d "$RUNNER_TEMP"
+          file "$RUNNER_TEMP/libquickjs.dylib" | grep -F "Mach-O 64-bit $arch"
+          unzip -p "$RUNNER_TEMP/quickjs.jar" "jni/$jni/libquickjs.dylib" | cmp - "$RUNNER_TEMP/libquickjs.dylib"
       - uses: actions/upload-artifact@v6
         with:
           name: quickjs-engine-${{ matrix.target }}
@@ -179,8 +194,7 @@ jobs:
           sudo apt-get install -y patchelf
           # sdkmanager 在 runner 自带的 cmdline-tools 下, 不在默认 PATH
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          # 公开 SDK 仓库没有 platforms;android-37 (最高 36), 本模块 compileSdk=36
-          "$SDKMANAGER" 'platforms;android-36' 'build-tools;37.0.0' 'ndk;28.1.13356709' 'cmake;3.22.1'
+          "$SDKMANAGER" 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;28.1.13356709' 'ndk;30.0.16248370' 'cmake;3.22.1'
       - name: Prepare private APK signing configuration
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEY_STORE }}
@@ -230,6 +244,15 @@ jobs:
               --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" \
               --quickjs-sources compat/quickjs/src/main/java \
               --quickjs-libs compat-pack/quickjs-android
+          done
+      - name: Verify QuickJS reflection and JNI entry points in release APKs
+        run: |
+          analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          for apk in compat-pack/compat-{python,nodejs}-android-{armeabi-v7a,arm64-v8a}.apk; do
+            echo "$apk"
+            "$analyzer" dex code --class io.legado.compat.quickjs.TimedScripts "$apk" | grep -F 'evaluate(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;'
+            "$analyzer" dex code --class app.cash.zipline.QuickJsException "$apk" | grep -F '<init>(Ljava/lang/String;Ljava/lang/String;)V'
+            "$analyzer" dex code --class app.cash.zipline.InterruptHandler "$apk" | grep -F 'poll()Z'
           done
       - uses: actions/upload-artifact@v6
         with:

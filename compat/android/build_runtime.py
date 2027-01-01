@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -23,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_UPSTREAM = REPO_ROOT / "compat-upstream"
 UPSTREAM_COMMIT = "cdc311120b03c310f8b475ae89108b6e178a052d"
 PYTHON_ANDROID_COMMIT = "4cabf1d1bce37d1fc517d939c54b8087af8f9cd3"
+CXX_NDK = "30.0.16248370"
 PYTHON_ANDROID_LICENSE_URL = (
     "https://raw.githubusercontent.com/FongMi/python-android/"
     f"{PYTHON_ANDROID_COMMIT}/LICENSE.md"
@@ -33,6 +35,7 @@ NODE_COMMIT = "e922fb64b53530af4ad2e3df298a302225645f5b"
 NODE_LICENSE_URL = f"https://raw.githubusercontent.com/nodejs/node/{NODE_COMMIT}/LICENSE"
 NODE_LICENSE_SHA256 = "66233b87054d6bca9b0c2f23b027bb2caf1ebd961a6f981616d098dade33af34"
 ABI_FLAVORS = {"arm32": "armeabi-v7a", "arm64": "arm64-v8a"}
+CXX_TRIPLE = {"armeabi-v7a": "arm-linux-androideabi", "arm64-v8a": "aarch64-linux-android"}
 LICENSE_BASENAME = re.compile(r"^(licenses?|licences?|copying|notice|copyright)(?:[._-].*)?$", re.IGNORECASE)
 
 
@@ -123,7 +126,7 @@ def gradle_command(upstream: Path, project: str, *tasks_and_options: str) -> Non
         command.append(subprocess.list2cmdline([str(wrapper), "-p", project, *tasks_and_options]))
     else:
         wrapper = upstream / "gradlew"
-        command = [str(wrapper), "-p", project, *tasks_and_options]
+        command = ["sh", str(wrapper), "-p", project, *tasks_and_options]
     if not wrapper.is_file():
         raise RuntimeError(f"Gradle wrapper is missing: {wrapper}")
     run(command, upstream)
@@ -259,6 +262,7 @@ def runtime_license_assets(upstream: Path, module: str, python_lock: dict | None
     overlay.mkdir(parents=True)
     try:
         shutil.copyfile(upstream / "LICENSE.md", overlay / "LICENSE-FongMi-GPL-3.0.md")
+        shutil.copytree(REPO_ROOT / "compat/quickjs/build/upstream/licenses", overlay / "quickjs")
         if module == "python":
             (overlay / "LICENSE-python-android-v1.1.0.md").write_bytes(
                 fixed_license(
@@ -303,21 +307,18 @@ def quickjs_engine_sources(upstream: Path, sources: Path, libraries: Path):
     def groovy_path(path: Path) -> str:
         return str(path.resolve()).replace("\\", "/").replace("'", "\\'")
 
-    newline = b"" if original.endswith(b"\n") else b"\n"
+    rules = Path(__file__).with_name("quickjs.pro")
+    # The pinned Python build restricts main.java to PackageAbi.java.
     addition = (
-        "\n// 兼容包注入: Python/Node 包同时携带 js.eval 引擎\n"
-        "android {\n"
-        "    sourceSets {\n"
-        "        main {\n"
-        f"            java.srcDir '{groovy_path(sources)}'\n"
-        f"            jniLibs.srcDir '{groovy_path(libraries)}'\n"
-        "        }\n"
-        "    }\n"
+        "\nandroid {\n"
+        f"    sourceSets.release.java.srcDir '{groovy_path(sources)}'\n"
+        f"    sourceSets.release.jniLibs.srcDir '{groovy_path(libraries)}'\n"
+        f"    buildTypes.release.proguardFile '{groovy_path(rules)}'\n"
         "}\n"
-        "dependencies { compileOnly 'androidx.annotation:annotation:1.9.1' }\n"
+        "dependencies { compileOnly libs.annotation }\n"
     ).encode("utf-8")
     try:
-        build_gradle.write_bytes(original + newline + addition)
+        build_gradle.write_bytes(original + addition)
         yield
     finally:
         build_gradle.write_bytes(original)
@@ -325,8 +326,7 @@ def quickjs_engine_sources(upstream: Path, sources: Path, libraries: Path):
             build_gradle.chmod(original_mode)
 
 
-@contextlib.contextmanager
-def signing_properties(upstream: Path) -> None:
+def signing_properties() -> dict[str, str]:
     keystore_value = os.environ.get("COMPAT_ANDROID_KEYSTORE")
     key_alias = os.environ.get("COMPAT_ANDROID_KEY_ALIAS")
     store_password = os.environ.get("COMPAT_ANDROID_STORE_PASSWORD")
@@ -342,6 +342,11 @@ def signing_properties(upstream: Path) -> None:
     if not keystore.is_file():
         raise RuntimeError(f"Android signing keystore is missing: {keystore}")
 
+    return dict(storeFile=str(keystore), keyAlias=key_alias, storePassword=store_password, keyPassword=key_password)
+
+
+@contextlib.contextmanager
+def runtime_properties(upstream: Path, **properties: str):
     local_properties = upstream / "local.properties"
     original = local_properties.read_bytes() if local_properties.exists() else None
     original_mode = local_properties.stat().st_mode if original is not None else None
@@ -355,16 +360,11 @@ def signing_properties(upstream: Path) -> None:
     content = original or b""
     if content and not content.endswith((b"\n", b"\r")):
         content += b"\n"
-    content += (
-        "\nstoreFile=" + escape_property(str(keystore)) + "\n" +
-        "keyAlias=" + escape_property(key_alias) + "\n" +
-        "storePassword=" + escape_property(store_password) + "\n" +
-        "keyPassword=" + escape_property(key_password) + "\n"
-    ).encode("iso-8859-1")
-    local_properties.write_bytes(content)
-    if os.name != "nt":
-        local_properties.chmod(0o600)
+    content += "".join(f"{key}={escape_property(value)}\n" for key, value in properties.items()).encode("iso-8859-1")
     try:
+        local_properties.write_bytes(content)
+        if os.name != "nt":
+            local_properties.chmod(0o600)
         yield
     finally:
         if original is None:
@@ -445,6 +445,26 @@ def locate_tool(name: str, env_name: str, sdk_env: str | None = None) -> str:
     raise RuntimeError(f"Required Android tool {name} not found; add it to PATH or set {env_name}")
 
 
+def write_cxx_aar(upstream: Path) -> None:
+    # 上游从这个 aar 只读 jni/<abi>/libc++_shared.so，并要求 arm64 的 RELRO 16 KB 对齐：
+    # python-android 构建用的 NDK 27.3 原版不满足，r30 是唯一满足的官方原版；ABI 命名空间同为 __ndk1
+    sdk_root = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or ""
+    sysroots = list((Path(sdk_root) / "ndk" / CXX_NDK / "toolchains/llvm/prebuilt").glob("*/sysroot"))
+    if not sysroots:
+        raise RuntimeError(
+            f"NDK {CXX_NDK} not found under {sdk_root or 'ANDROID_HOME/ANDROID_SDK_ROOT'}/ndk; "
+            "install it and set ANDROID_HOME or ANDROID_SDK_ROOT"
+        )
+    prebuilt = sysroots[0].parent
+    strip = prebuilt / "bin" / ("llvm-strip.exe" if os.name == "nt" else "llvm-strip")
+    with zipfile.ZipFile(upstream / "app/libs/lib-mpvplayer-release.aar", "w", zipfile.ZIP_DEFLATED) as aar:
+        for abi, triple in CXX_TRIPLE.items():
+            with tempfile.TemporaryDirectory() as temporary:
+                stripped = Path(temporary) / "libc++_shared.so"
+                run([str(strip), "--strip-debug", "-o", str(stripped), str(sysroots[0] / "usr/lib" / triple / "libc++_shared.so")], upstream)
+                aar.write(stripped, f"jni/{abi}/libc++_shared.so")
+
+
 
 def verify_runtime_apk(apk_path: Path, module: str, abi: str, version_code: int, version_name: str, profile: dict) -> None:
     with zipfile.ZipFile(apk_path) as apk:
@@ -500,7 +520,12 @@ def verify_runtime_apk(apk_path: Path, module: str, abi: str, version_code: int,
         for name in all_native:
             if apk.getinfo(name).compress_type != zipfile.ZIP_STORED:
                 raise RuntimeError(f"Native library is compressed: {name}")
-        required_licenses = ["assets/compat-licenses/LICENSE-FongMi-GPL-3.0.md"]
+        required_licenses = [
+            "assets/compat-licenses/LICENSE-FongMi-GPL-3.0.md",
+            "assets/compat-licenses/quickjs/Apache-2.0.txt",
+            "assets/compat-licenses/quickjs/QuickJS-MIT.txt",
+            "assets/compat-licenses/quickjs/GPL-3.0.txt",
+        ]
         if module == "python":
             required_licenses.extend([
                 "assets/compat-licenses/LICENSE-python-android-v1.1.0.md",
@@ -552,17 +577,11 @@ def main() -> int:
         lock = ensure_python_lock(upstream)
         if not (upstream / "scripts/sync_python_runtime.py").is_file():
             raise RuntimeError("Pinned Python runtime sync script is missing")
-        if not (upstream / "app/libs/lib-mpvplayer-release.aar").is_file():
-            raise RuntimeError("Python runtime packaging requires app/libs/lib-mpvplayer-release.aar")
+        write_cxx_aar(upstream)
         patchelf = resolve_patchelf(args.patchelf)
         gradle_wrapper_python(upstream)
-        gradle_command(
-            upstream,
-            "chaquo/runtime",
-            f"-PtvPatchelf={patchelf}",
-            "assembleArm32Release",
-            "assembleArm64Release",
-        )
+        with runtime_properties(upstream, tvPatchelf=str(patchelf)):
+            gradle_command(upstream, "chaquo/runtime", "assembleArm32Release", "assembleArm64Release")
     else:
         lock = None
         print(
@@ -577,18 +596,20 @@ def main() -> int:
     ]
 
     with runtime_license_assets(upstream, args.module, lock):
-        with quickjs_engine_sources(upstream, args.quickjs_sources, args.quickjs_libs):
-            with signing_properties(upstream):
-                with runtime_key_password_source(upstream):
-                    with node_client_runtime_revision_source(upstream, args.module):
-                        gradle_command(
-                            upstream,
-                            "runtime",
-                            f"-PtvRuntimeModule={args.module}",
-                            *gradle_options,
-                            "assembleArm32Release",
-                            "assembleArm64Release",
-                        )
+        with (
+            quickjs_engine_sources(upstream, args.quickjs_sources, args.quickjs_libs),
+            runtime_properties(upstream, **signing_properties()),
+            runtime_key_password_source(upstream),
+            node_client_runtime_revision_source(upstream, args.module),
+        ):
+            gradle_command(
+                upstream,
+                "runtime",
+                f"-PtvRuntimeModule={args.module}",
+                *gradle_options,
+                "assembleArm32Release",
+                "assembleArm64Release",
+            )
         for flavor, abi, apk in outputs:
             if not apk.is_file():
                 raise RuntimeError(f"Upstream Gradle task did not produce its ABI APK: {apk}")

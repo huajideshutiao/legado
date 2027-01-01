@@ -112,11 +112,12 @@ fun quickJsCmakeConfigureArgs(): List<String> {
             }
         }
         "macos" -> {
-            require(hostOs.contains("mac")) { "macOS targets must be built on a macOS host with its SDK." }
-            args += listOf(
-                "-DCMAKE_SYSTEM_PROCESSOR=$processor",
-                "-DCMAKE_OSX_ARCHITECTURES=${if (arch == "arm64") "arm64" else "x86_64"}",
-            )
+            if (toolchain.isNullOrBlank()) {
+                require(hostOs.contains("mac")) { "$target requires -PquickjsToolchainFile for cross-compilation." }
+                args += "-DCMAKE_OSX_ARCHITECTURES=${if (arch == "arm64") "arm64" else "x86_64"}"
+            } else {
+                args += "-DCMAKE_TOOLCHAIN_FILE=$toolchain"
+            }
         }
     }
     return args
@@ -128,7 +129,7 @@ val configureJvmNative = tasks.register<Exec>("configureJvmNative") {
     inputs.property("quickjsTarget", quickjsTargetName)
     inputs.property("quickjsCmakeGenerator", quickjsCmakeGenerator)
     inputs.property("quickjsToolchainFile", quickjsToolchainFile.orElse(""))
-    inputs.files(quickjsToolchainFileInput)
+    if (quickjsToolchainFile.isPresent) inputs.files(quickjsToolchainFileInput)
     inputs.file(nativeCmakeLists)
     inputs.dir(rootProject.file("src/main/cpp"))
     outputs.file(nativeCmakeCache)
