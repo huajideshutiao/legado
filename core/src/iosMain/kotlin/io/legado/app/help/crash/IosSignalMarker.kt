@@ -22,6 +22,7 @@ import platform.posix.SIGSYS
 import platform.posix.SIGTRAP
 import platform.posix.close
 import platform.posix.open
+import platform.posix.raise
 import platform.posix.signal
 import platform.posix.write
 
@@ -38,8 +39,10 @@ import platform.posix.write
  * 标记文件只在崩溃时创建 —— 安装期预创建会让"文件存在"变成常态, 下次启动会被误判成崩溃。
  *
  * # 与系统报告的关系
- * 处理器写完标记后把该信号的处置交还 `SIG_DFL` 再返回: 返回时内核重新执行出错指令、再次触发
- * 同一信号, 这次走默认处置终止进程 —— 系统 ReportCrash 照常生成 `.ips`。
+ * 处理器写完标记后把处置交还 `SIG_DFL`: 故障类信号 (SIGSEGV/SIGBUS/SIGILL 等) 直接返回, 内核重新
+ * 执行出错指令、再次触发同一信号, 走默认处置终止, `.ips` 保留真实故障地址; SIGABRT 这类软件信号
+ * 没有出错指令可重跑, 必须 `raise` 重发一次 —— 否则 `abort()` 会继续跑到 `__abort()` 的 `brk`,
+ * 报告就显示成 SIGTRAP 而不是 SIGABRT。两种情况系统 ReportCrash 都照常生成 `.ips`。
  */
 internal object IosSignalMarker {
 
@@ -91,10 +94,14 @@ private const val FILE_MODE = 0x1A4
 /** `SIG_DFL` 的 C 表示 (宏 `((__sighandler_t)0)`, cinterop 不为该宏生成常量)。 */
 private val SigDfl: CPointer<CFunction<(Int) -> Unit>>? = null
 
+/** 没有出错指令可重跑的软件信号: 交还处置后必须重发, 进程才会终止 (故障类信号返回即重跑)。 */
+private val SOFTWARE_SIGNALS = listOf(SIGHUP, SIGABRT, SIGSYS)
+
 /**
  * 信号处理器 (顶层无捕获函数, 见 `staticCFunction` 约束)。
  *
- * 只写标记文件后交还处置并返回; 任一步失败静默 (崩溃路径上不能再出错)。
+ * 写完标记后交还处置: 故障类信号返回, 软件信号 [SOFTWARE_SIGNALS] 重发;
+ * 任一步失败静默 (崩溃路径上不能再出错)。
  */
 private fun onSignal(sig: Int) {
     val text = IosSignalMarker.markerText
@@ -105,4 +112,5 @@ private fun onSignal(sig: Int) {
         close(fd)
     }
     signal(sig, SigDfl)
+    if (sig in SOFTWARE_SIGNALS) raise(sig)
 }

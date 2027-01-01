@@ -225,8 +225,8 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
      *
      * # 为何先用深链再回落
      * 系统报告的归档页在设置里要逐级翻 (分析与改进 → 分析数据), 而 iOS 没有公开 API 能直达
-     * 该页 —— 公开的 `openSettingsURLString` 只能到本应用自己的设置页。这里用系统仍认的
-     * `prefs:` 深链直达; 它是未公开接口, 随系统版本可能失效, 故**必须**带回落:
+     * 该页 —— 公开的 `openSettingsURLString` 只能到本应用自己的设置页。这里用未公开的设置深链
+     * 直达 (按系统版本分流, 见 [crashDeepLinks]); 它随系统版本可能失效, 故**必须**带回落:
      * 打不开时弹对话框说明取件路径, 不让用户碰到“点了没反应”。同理, 页面深层路径在不同
      * 小版本上有差异, 故先试“分析数据”深层, 再退一级试“分析与改进”。
      *
@@ -236,25 +236,36 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
      * 该条将未公开 scheme 一并纳入管控, 审核会据此驳回。
      *
      * 上架时的处理办法 (二选一, 不要只删深链而把入口变成点了没反应):
-     * - 删掉 [CRASH_DEEP_LINKS] 里的两条深链, 让入口直接走 [showCrashLogFallback] 的说明框; 或
+     * - 删掉 [crashDeepLinks] 里的全部深链, 让入口直接走 [showCrashLogFallback] 的说明框; 或
      * - 换成公开的 `UIApplication.openSettingsURLString` 跳本应用设置页, 再接说明框。
      * 两种改法都无需改调用方 —— 回落链路已存在, 去掉深链即自然落到说明框。
      */
     override fun showCrashLogs() {
-        tryDeepLink(CRASH_DEEP_LINKS) { showCrashLogFallback() }
+        tryDeepLink(crashDeepLinks()) { showCrashLogFallback() }
     }
 
     /**
-     * 待试的系统报告取件深链 (按页层深度排序, 逐个试)。
+     * 待试的系统报告取件深链 (按页层深度排序, 逐个试), 均为未公开 scheme, 上架前必须移除 ——
+     * 理由与改法见 [showCrashLogs] 的上架说明。
      *
-     * 均为未公开 scheme, 上架前必须移除 —— 理由与改法见 [showCrashLogs] 的上架说明。
+     * iOS 26 起 Settings 对第三方 App 的 `App-prefs:` 不再导航, 只打开本应用设置页且 openURL
+     * 仍回调成功 (不会落到回落说明框); 26+ 改先试 Settings 新的 `settings-navigation://` 目标
+     * (路径段与 `prefs:root=Privacy&path=` 同名, iOS 27 快捷指令实测仍有效), 再退回 `App-prefs:`。
      */
-    private val CRASH_DEEP_LINKS = listOf(
-        // 分析与改进 → 分析数据 (目标页)
-        "App-prefs:root=Privacy&path=PROBLEM_REPORTING/DIAGNOSTIC_USAGE_DATA",
-        // 退一级: 分析与改进 (再手动点进“分析数据”)
-        "App-prefs:root=Privacy&path=PROBLEM_REPORTING",
-    )
+    private fun crashDeepLinks(): List<String> {
+        val prefs = listOf(
+            // 分析与改进 → 分析数据 (目标页)
+            "App-prefs:root=Privacy&path=PROBLEM_REPORTING/DIAGNOSTIC_USAGE_DATA",
+            // 退一级: 分析与改进 (再手动点进“分析数据”)
+            "App-prefs:root=Privacy&path=PROBLEM_REPORTING",
+        )
+        val navigation = listOf(
+            "settings-navigation://com.apple.Settings.PrivacyAndSecurity/PROBLEM_REPORTING/DIAGNOSTIC_USAGE_DATA",
+            "settings-navigation://com.apple.Settings.PrivacyAndSecurity/PROBLEM_REPORTING",
+        )
+        val ios26Plus = NSProcessInfo.processInfo.operatingSystemVersion.useContents { majorVersion >= 26 }
+        return if (ios26Plus) navigation + prefs else prefs
+    }
 
     /**
      * 依次试 [urls], 任一被系统接受即止; 全不接受时调 [onAllFailed]。
@@ -262,7 +273,7 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
      * `openURL` 的 completionHandler 按系统文档在主线程回调; 仍保留既有的显式主队列派发,
      * 不以回调线程为前提。
      *
-     * 纯机制函数, 不含任何未公开 scheme —— 上架前需处理 [CRASH_DEEP_LINKS] 与 [TTS_DEEP_LINKS]。
+     * 纯机制函数, 不含任何未公开 scheme —— 上架前需处理 [crashDeepLinks] 与 [TTS_DEEP_LINKS]。
      */
     private fun tryDeepLink(urls: List<String>, onAllFailed: () -> Unit) {
         fun attempt(index: Int) {
