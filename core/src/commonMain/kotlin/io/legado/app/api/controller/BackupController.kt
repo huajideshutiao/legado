@@ -7,6 +7,7 @@ import io.legado.app.help.storage.BackupShared
 import io.legado.app.help.storage.RestoreShared
 import io.legado.app.utils.InputStream
 import io.legado.app.web.api.WebApiResponse
+import kotlinx.coroutines.CancellationException
 
 /**
  * Web 服务备份/恢复控制器 (2026-09-06 用户裁决: 必须用全端统一的 zip 备份格式,
@@ -80,16 +81,14 @@ object BackupController {
     suspend fun restoreBackup(files: Map<String, String>): ReturnData {
         val zipPath = files["fileData"]
             ?: return ReturnData().setErrorMsg("备份文件不能为空")
-        return runCatching {
-            val success = RestoreShared.restoreFromZip(zipPath)
-            if (success) {
-                ReturnData().setData(true)
-            } else {
-                ReturnData().setErrorMsg("恢复备份失败，请检查备份文件是否完整有效")
-            }
-        }.getOrElse {
-            AppLog.put("恢复备份异常", it)
-            ReturnData().setErrorMsg("恢复备份异常: ${it.message ?: "未知错误"}")
+        return try {
+            RestoreShared.restoreFromZip(zipPath)
+            ReturnData().setData(true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.put("恢复备份异常", e)
+            ReturnData().setErrorMsg("恢复备份异常: ${e.message ?: "未知错误"}")
         }
     }
 }

@@ -101,7 +101,7 @@ private struct ReceivingItem {
 ///
 /// # 生效前提 (未签名产物上不生效)
 /// App Group 靠 entitlement 落地, 而本仓 CI 产出的 ipa 是**未签名**的
-/// (CODE_SIGNING_ALLOWED=NO, 与 iCloud 容器同样原因), 拿不到 entitlement →
+/// (CODE_SIGNING_ALLOWED=NO), 拿不到 entitlement →
 /// `FileManager.containerURL(forSecurityApplicationGroupIdentifier:)` 恒返回 nil。
 /// 此时**当场把原因摆给用户看** ([InboxUnavailable.noSharedContainer]): 用户在分享面板里
 /// 点了本应用却什么都没发生, 至少在这里知道为什么、还能怎么导 —— 不静默丢件。

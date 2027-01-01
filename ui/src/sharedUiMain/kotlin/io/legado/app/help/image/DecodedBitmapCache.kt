@@ -1,11 +1,29 @@
 package io.legado.app.help.image
 
 import androidx.compose.ui.graphics.ImageBitmap
+import io.legado.app.constant.AppLog
+import io.legado.app.constant.EventBus
+import io.legado.app.constant.PreferKey
 import io.legado.app.help.CommonLruCache
+import io.legado.app.help.FileUtilsCommon
+import io.legado.app.help.config.PreferenceProviders
+import io.legado.app.help.coroutine.IoDispatcher
+import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.help.image.DecodedBitmapCache.clear
 import io.legado.app.help.image.DecodedBitmapCache.put
+import io.legado.app.model.BookCoverShared
+import io.legado.app.model.BookCoverShared.DefaultCoverEntry
+import io.legado.app.model.bakeCoverVariantsToCache
+import io.legado.app.model.coverOriginalDir
+import io.legado.app.model.defaultCoverDisplayPath
+import io.legado.app.model.deleteBakedImages
+import io.legado.app.ui.book.read.page.ReaderBackgroundImageCache
+import io.legado.app.utils.postEvent
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * 解码后位图的进程级 LRU (I1, 图片加载深度优化)。
@@ -141,6 +159,111 @@ object DecodedBitmapCache {
     fun clear() {
         synchronized(lock) { table?.clear() }
         currentCoverReuseStore()?.clearCoverEntries()
+    }
+
+    /** 只清封面用途条目与封面复用登记 (封面原图变更时保留其他解码位图)。 */
+    fun clearCovers() {
+        synchronized(lock) { table?.clearCoverEntries() }
+        currentCoverReuseStore()?.clearCoverEntries()
+    }
+}
+
+/**
+ * 图片原图实际变更后的派生缓存清理、按需默认封面重建、按受影响种类的缓存清理与刷新广播。
+ *
+ * 落盘后的失效处理包在 [IoDispatcher] + [NonCancellable] 内完成，结束后原取消/异常照常向外传播。
+ *
+ * @param paths 本次实际成功写入或删除的原图绝对路径集合
+ */
+suspend fun invalidateGalleryImages(paths: Set<String>, beforeBroadcast: () -> Unit = {}) {
+    withContext(IoDispatcher + NonCancellable) {
+        val coversDir = coverOriginalDir()
+        val platformCoversDir = AppFilesDirs.get().coversDir
+        val prefs = PreferenceProviders.get()
+        val selectedEntries = BookCoverShared.listDefaultCovers(prefs, PreferKey.defaultCover) +
+            BookCoverShared.listDefaultCovers(prefs, PreferKey.defaultCoverDark)
+        val selectedNormalIds = selectedEntries.filterNot { it.ninePatch }.mapTo(HashSet()) { it.id }
+
+        val filesBase = AppFilesDirs.get().externalFilesDir ?: AppFilesDirs.get().filesDir
+        val readerBgDirs = listOf(
+            FileUtilsCommon.getPath(filesBase, "customImg", "novelBg"),
+            FileUtilsCommon.getPath(filesBase, "bg"),
+        )
+        val wallpaperPaths = ArrayList<String>()
+        val coverBakedPaths = ArrayList<String>()
+        val changedCoverIds = LinkedHashSet<String>()
+        var coverChanged = false
+        var readerBgChanged = false
+        for (path in paths) {
+            val name = FileUtilsCommon.getName(path)
+            if (FileUtilsCommon.getPath(coversDir, name) == path) {
+                if (path.endsWith(".9.png", ignoreCase = true)) continue
+                coverChanged = true
+                val id = name.substringBeforeLast('.')
+                changedCoverIds.add(id)
+                val entry = DefaultCoverEntry(id)
+                BookCoverShared.CoverRatio.entries.forEach { ratio ->
+                    coverBakedPaths.add(defaultCoverDisplayPath(entry, ratio))
+                }
+            } else if (platformCoversDir != null &&
+                (path.startsWith(platformCoversDir + "/") || path.startsWith(platformCoversDir + "\\"))
+            ) {
+                coverChanged = true
+                continue
+            } else {
+                wallpaperPaths.add(path)
+                val isReaderBg = readerBgDirs.any { dir ->
+                    path.startsWith(dir + "/") || path.startsWith(dir + "\\")
+                }
+                if (isReaderBg) readerBgChanged = true
+            }
+        }
+        val rebuildIds = changedCoverIds.filterTo(LinkedHashSet()) { it in selectedNormalIds }
+
+        coverBakedPaths.forEach { FileUtilsCommon.delete(it) }
+        wallpaperPaths.forEach { deleteBakedImages(it) }
+
+        if (rebuildIds.isNotEmpty()) {
+            var dirFiles: List<String>? = null
+            for (id in rebuildIds) {
+                try {
+                    val inBatch = paths.firstOrNull { p ->
+                        FileUtilsCommon.getPath(coversDir, FileUtilsCommon.getName(p)) == p &&
+                            !p.endsWith(".9.png", ignoreCase = true) &&
+                            FileUtilsCommon.getName(p).substringBeforeLast('.') == id &&
+                            FileUtilsCommon.exist(p)
+                    }
+                    val srcPath = inBatch ?: (dirFiles ?: FileUtilsCommon.listFiles(coversDir).also { dirFiles = it })
+                        .firstOrNull { p ->
+                            !p.endsWith(".9.png", ignoreCase = true) &&
+                                FileUtilsCommon.getName(p).substringBeforeLast('.') == id &&
+                                FileUtilsCommon.exist(p)
+                        }
+                    val bytes = srcPath?.let { FileUtilsCommon.readBytes(it) }
+                    if (bytes != null && !bakeCoverVariantsToCache(bytes, id)) {
+                        AppLog.put("封面烘焙失败: $srcPath")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    AppLog.put("封面烘焙失败: $id\n${e.message}", e)
+                }
+            }
+        }
+
+        if (readerBgChanged) {
+            ReaderBackgroundImageCache.clear()
+            DecodedBitmapCache.clearDecoded()
+        }
+        if (coverChanged) {
+            DecodedBitmapCache.clearCovers()
+            BookImageLoaders.getOrNull()?.clearMemoryCache()
+            beforeBroadcast()
+            postEvent(EventBus.BOOKSHELF_REFRESH, "")
+        }
+        if (wallpaperPaths.isNotEmpty()) {
+            postEvent(EventBus.RECREATE, "")
+        }
     }
 }
 

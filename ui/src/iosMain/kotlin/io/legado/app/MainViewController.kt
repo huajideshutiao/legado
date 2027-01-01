@@ -13,7 +13,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalPlatformWindowInsets
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.window.ComposeUIViewController
-import io.legado.app.constant.AppLog
 import io.legado.app.help.config.NativeSystemTheme
 import io.legado.app.help.config.LocalReadConfigProviders
 import io.legado.app.help.config.ReadConfigProviders
@@ -21,7 +20,6 @@ import io.legado.app.help.StartupMaintenanceShared
 import io.legado.app.help.AppVersionProvider
 import io.legado.app.help.AppVersionProviders
 import io.legado.app.help.versionNameToVersionCode
-import io.legado.app.help.AppWebDavShared
 import io.legado.app.ui.book.info.LocalBlurCoverBgSlot
 import io.legado.app.ui.root.ImportStageDialog
 import io.legado.app.ui.root.ImportStageOwner
@@ -65,12 +63,6 @@ import io.legado.app.ui.root.LegadoApp
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.PlatformServiceProviders
 import io.legado.app.ui.root.ScreenModelStore
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.IO
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 import platform.UIKit.UIViewController
 
 /**
@@ -184,29 +176,6 @@ fun MainViewController(): UIViewController {
                             // cacheExtraMayHaveWork=false: iOS 的 clearCacheExtra 是空实现
                             StartupMaintenanceShared.clearInvalidCacheIfDue(cacheExtraMayHaveWork = false)
                             StartupMaintenanceShared.syncBookProgressOnStartup()
-                            // 云端有新备份时弹本端确认框 (对照 app 端 MainActivity.backupSync):
-                            // 标题 restore / 正文 webdav_after_local_restore_confirm, 用户确认后走共享恢复
-                            // 入口 AppWebDavShared.restoreWebDav; 判定函数在"判定成立"时已回写"已提示过的
-                            // 时间戳"(用户这次拒绝也不会重复弹), 故这里只在拿到 NewBackup 时弹。
-                            // lastBackUp 会走网络, 下沉件自身不切线程, 故判定与认证都留在 IO。
-                            val newBackup = withContext(Dispatchers.IO) {
-                                // 认证先补一次: lastBackUp 首行是 authorization ?: return, app 端那份认证
-                                // 来自 AppWebDav 的初始化块, 本端只有 syncBookProgress 开启时上一行才认证过
-                                // (关闭时为 null → 判定恒 None, 提示永不出现), 故这里与
-                                // syncBookProgressOnStartup 同款补认证 (已认证则跳过, 不重复建目录)
-                                if (AppWebDavShared.authorization == null) {
-                                    runCatching { AppWebDavShared.upConfig() }
-                                        .onFailure {
-                                            if (it is CancellationException) throw it
-                                            currentCoroutineContext().ensureActive()
-                                            AppLog.put("启动期 WebDav 认证失败\n${it.message}", it)
-                                        }
-                                }
-                                StartupMaintenanceShared.checkNewWebDavBackup()
-                            }
-                            if (newBackup is StartupMaintenanceShared.NewBackupCheckResult.NewBackup) {
-                                IosPlatformCapabilities.presentWebDavNewBackupConfirm(newBackup.name)
-                            }
                             IosPlatformCapabilities.getAppVersionName()?.let { versionName ->
                                 upVersion(
                                     versionNameToVersionCode(versionName),

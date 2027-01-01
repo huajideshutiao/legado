@@ -79,6 +79,9 @@ expect open class WebDav(
     @Throws(WebDavException::class, CancellationException::class)
     suspend fun download(): ByteArray
 
+    /** 仅 HTTP 404 表示没有文档，其余读取失败向上传播。 */
+    internal suspend fun downloadIfExists(): ByteArray?
+
     /**
      * 上传文件(本地路径)
      */

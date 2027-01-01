@@ -1,10 +1,15 @@
 package io.legado.app.help
 
+import io.legado.app.data.AppDbProviders
+import io.legado.app.data.entities.Cache
+import io.legado.app.help.coroutine.runBlockingInScope
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.help.source.SourceCacheProvider
 import io.legado.app.help.source.SourceCacheProviders
 import io.legado.app.utils.File
+import io.legado.app.utils.systemCurrentTimeMillis
 import okio.IOException
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * nativeMain: [SourceCacheProvider] 的 iOS / 鸿蒙 两端共用真实实现
@@ -23,7 +28,8 @@ import okio.IOException
  * getVariable 等持久层调用在 iOS/鸿蒙端可用。
  *
  * # 设计
- * - 持久层 (get/put/delete): 每个 key 一个文件, 落在
+ * - 持久层 (get/put/delete): `v_` 自定义变量走 Room `cacheDao` (首次读在事务内按原键迁移旧文件
+ *   且不删旧文件, 删除写 `value = null` 标记防旧文件复活); 其余 key 每个一个文件, 落在
  *   `{AppFilesDirs.filesDir}/cache_manager/` 目录下
  * - 内存层 (getFromMemory/putMemory/deleteMemory): in-memory HashMap (对应
  *   app 端 CacheManager.putMemory 的 LruCache 内存缓存语义, 进程退出即丢失,
@@ -75,17 +81,35 @@ class NativeSourceCacheProvider : SourceCacheProvider {
      */
     private val memoryStore: HashMap<String, Any> = HashMap()
 
-    // ---- 持久层 (文件) ----
+    // ---- 持久层 (v_ 走 Room, 其余走文件) ----
 
     override fun get(key: String): String? {
-        val file = File(resolvePath(key))
-        if (!file.exists()) return null
-        val bytes = file.readBytes()
-        if (bytes.isEmpty()) return null
-        return bytes.decodeToString()
+        if (!key.startsWith("v_")) return readLegacyFile(key)
+        return runBlockingInScope(EmptyCoroutineContext) {
+            val db = AppDbProviders.get()
+            db.runInTransactionSuspending {
+                val existing = db.cacheDao.get(key)
+                if (existing != null) {
+                    val value = existing.value
+                    if (value != null && (existing.deadline == 0L || existing.deadline > systemCurrentTimeMillis())) {
+                        value
+                    } else {
+                        null
+                    }
+                } else {
+                    val legacy = readLegacyFile(key)
+                    if (legacy != null) db.cacheDao.insert(Cache(key, legacy, 0L))
+                    legacy
+                }
+            }
+        }
     }
 
     override fun put(key: String, value: String) {
+        if (key.startsWith("v_")) {
+            CacheManager.put(key, value)
+            return
+        }
         // 整份落盘 (同目录临时件 + 改名就位): 登录头/用户信息/书源变量按同一路径整读,
         // 直接覆盖写会在写完之前把条目截断, 读方会把半截内容当成已保存的值。
         // 落盘失败如实上抛: 调用方 (如 BaseSource.putLoginInfo) 靠它判定保存失败
@@ -96,10 +120,25 @@ class NativeSourceCacheProvider : SourceCacheProvider {
     }
 
     override fun delete(key: String) {
+        if (key.startsWith("v_")) {
+            CacheManager.deleteMemory(key)
+            runBlockingInScope(EmptyCoroutineContext) {
+                AppDbProviders.get().cacheDao.insert(Cache(key, null, 0L))
+            }
+            return
+        }
         val file = File(resolvePath(key))
         if (file.exists()) {
             file.delete()
         }
+    }
+
+    private fun readLegacyFile(key: String): String? {
+        val file = File(resolvePath(key))
+        if (!file.exists()) return null
+        val bytes = file.readBytes()
+        if (bytes.isEmpty()) return null
+        return bytes.decodeToString()
     }
 
     // ---- 内存层 (in-memory Map) ----

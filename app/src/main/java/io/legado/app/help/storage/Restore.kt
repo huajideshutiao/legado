@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.core.net.toUri
 import io.legado.app.App
 import io.legado.app.BuildConfig
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.LauncherIconHelp
 import io.legado.app.help.config.ThemeConfig
@@ -14,7 +15,6 @@ import io.legado.app.utils.compress.ZipUtils
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.openInputStream
-import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.Main
@@ -34,9 +34,16 @@ import java.io.File
 object Restore {
 
     /** 从 zip 恢复 (content:// 与本地路径都支持), 与原实现同流程。 */
-    @Suppress("UNUSED_PARAMETER")
     suspend fun restore(context: Context, uri: Uri) {
-        RestoreShared.restoreFromZip(uri.toString())
+        try {
+            RestoreShared.restoreFromZip(uri.toString())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val message = androidAppString("restore_failed", e.message ?: e.toString())
+            AppLog.put(message, e)
+            context.toastOnUi(message)
+        }
     }
 
     suspend fun restoreLocked(path: String, mode: RestoreMode = RestoreMode.MERGE) {
@@ -89,10 +96,10 @@ object Restore {
         val xmlFile = File(dirPath, "config.xml")
         if (!xmlFile.exists()) return null
         val configMap = mutableMapOf<String, Any?>()
-        try {
+        xmlFile.inputStream().use { stream ->
             val factory = XmlPullParserFactory.newInstance()
             val parser = factory.newPullParser()
-            parser.setInput(xmlFile.inputStream(), "UTF-8")
+            parser.setInput(stream, "UTF-8")
             var eventType = parser.eventType
             while (eventType != XmlPullParser.END_DOCUMENT) {
                 if (eventType == XmlPullParser.START_TAG) {
@@ -130,10 +137,6 @@ object Restore {
                 }
                 eventType = parser.next()
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            e.printOnDebug()
         }
         return configMap
     }

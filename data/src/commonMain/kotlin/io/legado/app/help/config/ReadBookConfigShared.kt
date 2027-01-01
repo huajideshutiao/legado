@@ -267,26 +267,59 @@ class ReadBookConfigShared(private val prefs: PreferenceProvider) {
         }
         Coroutine.async {
             // JSON 编码放在 IO 协程，避免配置较多时阻塞点击线程；快照本身已脱离可变列表。
-            val configJson = KS_JSON.encodeToString(
-                ListSerializer(ReadStyleConfig.serializer()),
-                snapshot.configs,
-            )
-            val shareConfigJson = KS_JSON.encodeToString(
-                ReadStyleConfig.serializer(),
-                snapshot.shareConfig,
-            )
+            val configJson = encodeConfigListJson(snapshot.configs)
+            val shareConfigJson = encodeShareConfigJson(snapshot.shareConfig)
             // 写盘也受同一把锁保护：新保存若在旧任务写入期间到达，会在旧写完后
             // 获得锁并覆盖为更新快照；旧任务若排在后面，则因 generation 过期而跳过。
             synchronized(lock) {
                 if (snapshot.generation == saveGeneration) {
                     runCatching {
-                        BackupFileOps.writeText(snapshot.configPath, configJson)
-                        BackupFileOps.writeText(snapshot.shareConfigPath, shareConfigJson)
+                        writeConfigFiles(
+                            snapshot.configPath,
+                            configJson,
+                            snapshot.shareConfigPath,
+                            shareConfigJson,
+                        )
                     }.onFailure {
                         AppLog.put("保存排版配置文件出错", it)
                     }
                 }
             }
+        }
+    }
+
+    private fun encodeConfigListJson(configs: List<ReadStyleConfig>): String =
+        KS_JSON.encodeToString(ListSerializer(ReadStyleConfig.serializer()), configs)
+
+    private fun encodeShareConfigJson(shareConfig: ReadStyleConfig): String =
+        KS_JSON.encodeToString(ReadStyleConfig.serializer(), shareConfig)
+
+    private fun writeConfigFiles(
+        configPath: String,
+        configJson: String,
+        shareConfigPath: String,
+        shareConfigJson: String,
+    ) {
+        BackupFileOps.writeText(configPath, configJson)
+        BackupFileOps.writeText(shareConfigPath, shareConfigJson)
+    }
+
+    /**
+     * 同步替换样式列表与共享样式并落盘：接管调用方传入的独立副本 [configs] 与 [shareStyle]
+     * （调用方此后不再使用，内存发布不再二次复制），两个文件分别写入、不保证原子提交。
+     */
+    internal fun replaceStylesSync(configs: List<ReadStyleConfig>, shareStyle: ReadStyleConfig) {
+        ensureInit()
+        val configJson = encodeConfigListJson(configs)
+        val shareConfigJson = encodeShareConfigJson(shareStyle)
+        val configPath = configFilePath
+        val shareConfigPath = shareConfigFilePath
+        synchronized(lock) {
+            writeConfigFiles(configPath, configJson, shareConfigPath, shareConfigJson)
+            ++saveGeneration
+            internalConfigList.clear()
+            internalConfigList.addAll(configs)
+            internalShareConfig = shareStyle
         }
     }
 
@@ -556,49 +589,25 @@ class ReadBookConfigShared(private val prefs: PreferenceProvider) {
         return bgPath
     }
 
-    /** 收集所有图片背景资源字符串（bgType==2），供清理缓存用。 */
-    fun getAllPicBgStr(): List<String> {
-        val list = mutableListOf<String>()
-        configList.forEach {
-            if (it.bgType == 2) list.add(it.bgStr)
-            if (it.bgTypeNight == 2) list.add(it.bgStrNight)
-            if (it.bgTypeEInk == 2) list.add(it.bgStrEInk)
+    fun getAllPicBgStr(): List<String> = buildList {
+        for (style in configList + shareConfig) {
+            if (style.bgType == 2) add(style.bgStr)
+            if (style.bgTypeNight == 2) add(style.bgStrNight)
+            if (style.bgTypeEInk == 2) add(style.bgStrEInk)
         }
-        return list
     }
 
-    /**
-     * 清理阅读背景缓存图片 + readConfig 临时缓存 (对照 app 端 `ReadBookConfig.clearBgAndCache`)。
-     *
-     * # 行为
-     * 1. 收集 [configList] 中所有 bgType==2 的背景路径 (bgStr/bgStrNight/bgStrEInk),
-     *    含分隔符视为绝对路径, 否则拼接为 `{externalFilesDir ?: filesDir}/customImg/novelBg/{bgStr}`
-     *    (与 app 端 `Config.getBgPath` 逻辑一致)
-     * 2. 删除 `{externalFilesDir ?: filesDir}/customImg/novelBg` 目录下不在白名单中的文件
-     * 3. 删除 `{externalCacheDir ?: cacheDir}/readConfig` 目录 (导入配置临时解压目录)
-     * 4. 删除 `{externalCacheDir ?: cacheDir}/readConfig.zip` (导入配置 zip 临时文件)
-     *
-     * # 平台差异
-     * - app 端: `externalFilesDir` / `externalCacheDir` 由 Android Context 提供
-     * - 桌面端: 均为 null, 回退到 `filesDir` (~/.legado/files) / `cacheDir` (~/.legado/cache)
-     * - 旧数据为绝对路径的阅读背景图不进目录, 清理为 no-op (仅清 novelBg 目录内文件)
-     */
     fun clearBgAndCache() {
         val filesBase = AppFilesDirs.get().externalFilesDir ?: AppFilesDirs.get().filesDir
         val cacheBase = AppFilesDirs.get().externalCacheDir ?: AppFilesDirs.get().cacheDir
         val sep = BackupFileOps.separator
 
-        // 1. 收集白名单 (bgType==2 的背景路径, 含绝对路径和 novelBg 目录下文件名)
-        val bgs = hashSetOf<String>()
-        configList.forEach { config ->
-            repeat(3) {
-                config.getBgPath(it)?.let { path ->
-                    bgs.add(path)
-                }
+        val bgs = buildSet<String> {
+            for (style in configList + shareConfig) {
+                repeat(3) { style.getBgPath(it)?.let(::add) }
             }
         }
 
-        // 2. 删除 novelBg 目录中不在白名单的文件 (目录不存在 listFiles 返回 null, 跳过)
         val bgDir = filesBase + sep + "customImg" + sep + "novelBg"
         BackupFileOps.listFiles(bgDir)?.forEach { filePath ->
             if (filePath !in bgs) {
@@ -606,7 +615,6 @@ class ReadBookConfigShared(private val prefs: PreferenceProvider) {
             }
         }
 
-        // 3. 删除 readConfig 缓存目录 + zip 临时文件 (与 app 端 externalCache/readConfig 对齐)
         BackupFileOps.delete(cacheBase + sep + "readConfig")
         BackupFileOps.delete(cacheBase + sep + "readConfig.zip")
     }

@@ -6,8 +6,8 @@ import kotlin.concurrent.Volatile
 /**
  * [CoverStorageService] 注入容器 (shared commonMain), 模式同 [ChangeCoverPlatformProviders]。
  *
- * 默认实现即四端统一链路 ([CoverPersistenceShared]): 选中图复制进图集
- * `customImg/covers/<字节数>.<ext>` 并按封面比例烘焙产物, 返回图集内部相对引用;
+ * 默认实现即四端统一链路 ([CoverPersistenceShared]): 选中图按小写 SHA-256 摘要复制进图集
+ * `customImg/covers/<摘要>.<ext>` (无扩展名为裸摘要) 并按封面比例烘焙产物, 返回图集内部相对引用;
  * 复制成功后清掉平台物化的临时副本 (各端只删自己物化的副本, 见
  * [io.legado.app.ui.root.FilePickerService.discardPickedFile])。
  * 宿主可注册实现覆盖落点; 未注册不会退化成"把选图临时副本当封面存库"。

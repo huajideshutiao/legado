@@ -1075,78 +1075,6 @@ object OhosPlatformCapabilities : NativePlatformCapabilities {
     }
 
     /**
-     * 弹是-否确认框并返回是否确认 (对照 app 端 `activity.alert { okButton/noButton }`)。
-     *
-     * 点"否"与取消/关闭 (未选择) 在调用点语义相同 (都不继续), 故统一返回 false。
-     * 等待以调用方协程为父: 调用方被撤销时等待立即结束, 迟到的确认不再交给它。
-     */
-    private suspend fun confirm(
-        title: String,
-        message: String?,
-        confirmText: String,
-        cancelText: String,
-    ): Boolean {
-        val payload = KS_JSON.encodeToString(
-            OhosDialogConfirmPayload(
-                title = title,
-                message = message,
-                confirmText = confirmText,
-                cancelText = cancelText,
-            )
-        )
-        val resultJson = OhosNativeBridge.invokeDialogSync(
-            "confirm",
-            payload,
-            currentCoroutineContext()[Job],
-        ) ?: return false
-        val resp = runCatching {
-            KS_JSON.decodeFromString(OhosDialogResult.serializer(), resultJson)
-        }.getOrNull()
-        if (resp == null || !resp.ok) {
-            val message = "弹确认框失败: ${resp?.error ?: resultJson}"
-            AppLog.put(message)
-            Toasters.get().toast(message)
-            return false
-        }
-        return resp.confirmed == true
-    }
-
-    /**
-     * 云端有新备份时的确认框 (标题/正文与 app 端 `MainActivity.backupSync` 的
-     * `alert(R.string.restore, R.string.webdav_after_local_restore_confirm)` 逐字同源)。
-     *
-     * 判定不在本方法内: 调用方拿到
-     * [io.legado.app.help.StartupMaintenanceShared.NewBackupCheckResult.NewBackup] 后才调本方法。
-     * 整个动作 (弹框 + 恢复) 放在本对象 IO 作用域里跑 —— 鸿蒙对话框是同步阻塞桥
-     * ([confirm] → [OhosNativeBridge.invokeDialogSync]), 直接在主线程调会把界面线程堵在
-     * runBlocking 上; 恢复走共享恢复入口 [AppWebDavShared.restoreWebDav] (与 app 端
-     * `MainViewModel.restoreWebDav` 同一个入口), 失败与 app 端同一口径落日志 + toast。
-     *
-     * @param name 云端备份文件名 (判定结果携带的 `displayName`)
-     */
-    fun presentWebDavNewBackupConfirm(name: String) {
-        scope.launch {
-            val confirmed = confirm(
-                title = syncGetString("restore"),
-                message = syncGetString("webdav_after_local_restore_confirm"),
-                confirmText = syncGetString("ok"),
-                cancelText = syncGetString("cancel"),
-            )
-            if (!confirmed) return@launch
-            try {
-                AppWebDavShared.restoreWebDav(name)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // 对照 app 端 restoreWebDav 的 onError (AppLog + toastOnUi),
-                // 与共享 BackupConfigRoute 恢复分支同一文案
-                AppLog.put("WebDav恢复出错\n${e.message}", e)
-                Toasters.get().toast("WebDav恢复出错\n${e.message}")
-            }
-        }
-    }
-
-    /**
      * 单文件导出 (书源/书架/所选书源 JSON): 走共享导出分发对话框 —— 按钮表与原版导出
      * 一致 (上传 URL + 保存到文件), 与桌面端同一形制; 选"保存到文件"后由平台弹保存入口并写盘。
      *
@@ -1166,15 +1094,6 @@ object OhosPlatformCapabilities : NativePlatformCapabilities {
 private data class OhosDialogSelectPayload(
     val title: String,
     val items: List<String>,
-)
-
-/** confirm 请求 payload (Kotlin → ArkTS); 按钮文案由本侧按语言给 (syncGetString), ArkTS 不拼文案。 */
-@Serializable
-private data class OhosDialogConfirmPayload(
-    val title: String,
-    val message: String? = null,
-    val confirmText: String,
-    val cancelText: String,
 )
 
 /**

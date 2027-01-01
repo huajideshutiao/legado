@@ -1,98 +1,111 @@
 package io.legado.app.ui.route
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
 import androidx.compose.material.RadioButton
 import androidx.compose.material.RadioButtonDefaults
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.legado.app.constant.AppLog
-import io.legado.app.constant.DirUsage
 import io.legado.app.constant.PreferKey
-import io.legado.app.help.AppWebDavShared
-import io.legado.app.help.book.effectiveBookSaveDir
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.HelpVersion
 import io.legado.app.help.config.LocalConfigKeys
 import io.legado.app.help.config.LocalConfigProviders
 import io.legado.app.help.config.LocalConfigShared
 import io.legado.app.help.config.PreferenceProviders
-import io.legado.app.help.coroutine.IoDispatcher
-import io.legado.app.help.storage.BackupCategory
 import io.legado.app.help.storage.BackupConfigShared
-import io.legado.app.help.storage.BackupShared
 import io.legado.app.help.storage.RestoreMode
-import io.legado.app.help.storage.RestoreShared
-import io.legado.app.help.toast.Toasters
+import io.legado.app.help.sync.SyncAction
+import io.legado.app.help.sync.SyncCategory
+import io.legado.app.help.sync.SyncDataTarget
+import io.legado.app.help.sync.SyncDirection
+import io.legado.app.help.sync.SyncResult
+import io.legado.app.help.sync.syncDataTargets
 import io.legado.app.ui.compose.component.AlertButton
 import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.component.AppCheckbox
+import io.legado.app.ui.compose.component.AppDropdownField
 import io.legado.app.ui.compose.component.AppSelectorDialog
+import io.legado.app.ui.compose.component.AppTextButton
 import io.legado.app.ui.compose.component.AppTitleBar
+import io.legado.app.ui.compose.component.AppUnderlineTextField
+import io.legado.app.ui.compose.component.PasswordOutputTransformation
 import io.legado.app.ui.compose.preference.rememberPrefState
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.config.BackupConfigScreen
 import io.legado.app.ui.config.BackupConfigScreenModel
-import io.legado.app.ui.config.BackupConfigUiEvent
+import io.legado.app.ui.config.cloudSyncCategoryLabel
+import io.legado.app.ui.config.cloudSyncDirectionLabel
+import io.legado.app.ui.config.direction
+import io.legado.app.ui.config.syncDataTargetLabel
+import io.legado.app.ui.config.syncDataTargetSummary
 import io.legado.app.ui.dialog.NumberPickerDialog
 import io.legado.app.ui.root.AppNavigator
-import io.legado.app.ui.root.FileFilter
-import io.legado.app.ui.root.PlatformServiceProviders
+import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.RouteEntry
 import io.legado.app.ui.root.ScreenModelStore
 import io.legado.app.ui.root.reselectBookSaveDir
 import io.legado.app.ui.widget.dialog.HelpDialog
 import io.legado.app.ui.widget.dialog.WaitDialog
-import io.legado.app.utils.format
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import legado.ui.generated.resources.Res
-import legado.ui.generated.resources.auto_backup_no_book_save_dir
-import legado.ui.generated.resources.backup_dir_unwritable
-import legado.ui.generated.resources.backup_fail
-import legado.ui.generated.resources.backup_no_destination
-import legado.ui.generated.resources.backup_restore
-import legado.ui.generated.resources.backup_success
-import legado.ui.generated.resources.backup_category_book_source
-import legado.ui.generated.resources.backup_category_bookmark
-import legado.ui.generated.resources.backup_category_bookshelf
-import legado.ui.generated.resources.backup_category_images
-import legado.ui.generated.resources.backup_category_read_record
-import legado.ui.generated.resources.backup_category_rules
-import legado.ui.generated.resources.backup_category_search_history
-import legado.ui.generated.resources.backup_category_settings
 import legado.ui.generated.resources.backup_content
 import legado.ui.generated.resources.backup_content_all
 import legado.ui.generated.resources.backup_content_selected
+import legado.ui.generated.resources.backup_no_destination
+import legado.ui.generated.resources.backup_restore
 import legado.ui.generated.resources.cancel
+import legado.ui.generated.resources.cloud_history_empty
+import legado.ui.generated.resources.cloud_sync_action_history_restore
+import legado.ui.generated.resources.cloud_sync_action_sync
+import legado.ui.generated.resources.cloud_sync_collapse_success
+import legado.ui.generated.resources.cloud_sync_conflict_hint
+import legado.ui.generated.resources.cloud_sync_data_title
+import legado.ui.generated.resources.cloud_sync_dir_both
+import legado.ui.generated.resources.cloud_sync_expand_success
+import legado.ui.generated.resources.cloud_sync_manual_config
+import legado.ui.generated.resources.cloud_sync_manual_overwrite_cloud
+import legado.ui.generated.resources.cloud_sync_manual_overwrite_local
+import legado.ui.generated.resources.cloud_sync_overwrite_cloud_confirm
+import legado.ui.generated.resources.cloud_sync_overwrite_local_confirm
+import legado.ui.generated.resources.cloud_sync_prefer_local
+import legado.ui.generated.resources.cloud_sync_prefer_remote
+import legado.ui.generated.resources.cloud_sync_results_summary
+import legado.ui.generated.resources.cloud_sync_results_title
 import legado.ui.generated.resources.help
 import legado.ui.generated.resources.ic_help
-import legado.ui.generated.resources.loading
 import legado.ui.generated.resources.ok
-import legado.ui.generated.resources.restore
 import legado.ui.generated.resources.restore_ignore
 import legado.ui.generated.resources.restore_mode_merge
 import legado.ui.generated.resources.restore_mode_merge_summary
@@ -100,29 +113,21 @@ import legado.ui.generated.resources.restore_mode_overwrite
 import legado.ui.generated.resources.restore_mode_overwrite_summary
 import legado.ui.generated.resources.restore_mode_title
 import legado.ui.generated.resources.select_restore_file
+import legado.ui.generated.resources.set_local_password
+import legado.ui.generated.resources.set_local_password_summary
 import legado.ui.generated.resources.unlimited
 import legado.ui.generated.resources.web_dav_account_s
 import legado.ui.generated.resources.web_dav_pw_s
 import legado.ui.generated.resources.web_dav_url_s
 import legado.ui.generated.resources.webdav_max_backup_count_keep
+import legado.ui.generated.resources.webdav_max_backup_count_off
 import legado.ui.generated.resources.webdav_max_backup_count_t
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
-/**
- * BackupConfig 路由下沉函数: 装配 shared [BackupConfigScreenModel] + [BackupConfigScreen]。
- *
- * 点击型交互经构造函数 lambda 注入:
- * - 从本地 zip 恢复: 用 [PlatformServiceProviders] 文件选择器 + [RestoreShared] 实现
- *   (对照 app 端 restoreDoc.launch + viewModel.restore)
- * - 备份忽略项: 用 [AppAlertDialog] 多选列表 + [BackupConfigShared] 实现
- *   (对照 app 端 backupIgnore alert multiChoiceItems)
- * - 备份: [BackupShared.backupLocked] + [WaitDialog] (对照 app 端 BackupConfigHost.backup + WaitDialog)
- * - 恢复: [AppWebDavShared.checkAuthorization] (只校验, 不建目录) + [AppWebDavShared.getBackupNames]
- *   + [AppSelectorDialog] +
- *   [AppWebDavShared.restoreWebDav] + [WaitDialog]; WebDav 无备份时弹 [AppAlertDialog] 回退本地
- *   (对照 app 端 BackupConfigHost.restore + viewModel.loadBackupNames + selector + restoreWebDav)
- */
+private val bookSourceTarget = SyncDataTarget.Category(SyncCategory.BOOK_SOURCE)
+private val sourceLoginTarget = SyncDataTarget.Category(SyncCategory.SOURCE_LOGIN)
+
 @Composable
 fun BackupConfigRoute(
     entry: RouteEntry,
@@ -130,58 +135,42 @@ fun BackupConfigRoute(
     screenModelStore: ScreenModelStore,
 ) {
     val appConfig = remember { AppConfigProviders.get() }
+    val platform = remember { PlatformCapabilityProviders.get() }
 
-    // Summary 占位符 (对照 app 端 getString(R.string.xxx))
     val webDavUrlSStr = stringResource(Res.string.web_dav_url_s)
     val webDavAccountSStr = stringResource(Res.string.web_dav_account_s)
     val webDavPwSStr = stringResource(Res.string.web_dav_pw_s)
-    // 未设置书籍保存位置时靠 WebDav 兜底: 网盘也未配就不存在备份出口, 两种情形分别告知
-    val autoBackupNoDirWarning = stringResource(Res.string.auto_backup_no_book_save_dir)
     val noBackupDestinationWarning = stringResource(Res.string.backup_no_destination)
-    // 保存位置已设置但写不进去时不静默丢本地副本, 逐次告知
-    val backupDirUnwritableWarning = stringResource(Res.string.backup_dir_unwritable)
     val bookSaveDirPref by rememberPrefState(PreferKey.defaultBookTreeUri) {
         it.getStringOrNull(PreferKey.defaultBookTreeUri)
     }
-    val webDavUrlPref by rememberPrefState(PreferKey.webDavUrl) {
-        it.getStringOrNull(PreferKey.webDavUrl)
+    val webDavUrlSummary by rememberPrefState(PreferKey.webDavUrl) {
+        appConfig.webDavUrl.ifBlank { webDavUrlSStr }
     }
-    val webDavAccountPref by rememberPrefState(PreferKey.webDavAccount) {
-        it.getStringOrNull(PreferKey.webDavAccount)
+    val webDavAccountSummary by rememberPrefState(PreferKey.webDavAccount) {
+        appConfig.webDavAccount.ifBlank { webDavAccountSStr }
     }
-    val webDavDirPref by rememberPrefState(PreferKey.webDavDir) {
-        it.getStringOrNull(PreferKey.webDavDir)
+    val webDavPasswordSummary by rememberPrefState(PreferKey.webDavPassword) {
+        val pw = it.getString(PreferKey.webDavPassword)
+        if (pw.isEmpty()) webDavPwSStr else "*".repeat(pw.length)
     }
-    val webDavDeviceNamePref by rememberPrefState(PreferKey.webDavDeviceName) {
-        it.getStringOrNull(PreferKey.webDavDeviceName)
+    val webDavDirSummary by rememberPrefState(PreferKey.webDavDir) {
+        appConfig.webDavDir
     }
-    // 密码摘要跟随偏好: 认证失败时底层会清空已存密码, 摘要若只在进页时算一次,
-    // 会继续显示旧星号, 让用户误以为密码还在
-    val webDavPasswordPref by rememberPrefState(PreferKey.webDavPassword) {
-        it.getStringOrNull(PreferKey.webDavPassword)
-    }
-    // 顶栏标题 (对照 app 端 R.string.backup_restore)
+
     val titleStr = stringResource(Res.string.backup_restore)
-    // 动作/对话框文案 (对照 app 端 R.string.restore/select_restore_file/ok/cancel)
-    val restoreStr = stringResource(Res.string.restore)
-    val selectRestoreFileStr = stringResource(Res.string.select_restore_file)
     val okStr = stringResource(Res.string.ok)
     val cancelStr = stringResource(Res.string.cancel)
-    // 备份成功/失败 toast (对照 app 端 R.string.backup_success / backup_fail)
-    val backupSuccessStr = stringResource(Res.string.backup_success)
-    val backupFailStr = stringResource(Res.string.backup_fail)
-    // 恢复列表加载等待文案 (对照 app 端 R.string.loading)
-    val loadingStr = stringResource(Res.string.loading)
 
     val webDavMaxBackupCountPref by rememberPrefState(PreferKey.webDavMaxBackupCount) {
-        it.getInt(PreferKey.webDavMaxBackupCount, 0)
+        it.getInt(PreferKey.webDavMaxBackupCount, -1)
     }
     val unlimitedStr = stringResource(Res.string.unlimited)
-    val keepBackupCountStr = stringResource(
-        Res.string.webdav_max_backup_count_keep, webDavMaxBackupCountPref
-    )
-    val webDavMaxBackupCountSummary =
-        if (webDavMaxBackupCountPref > 0) keepBackupCountStr else unlimitedStr
+    val webDavMaxBackupCountSummary = when {
+        webDavMaxBackupCountPref < 0 -> unlimitedStr
+        webDavMaxBackupCountPref == 0 -> stringResource(Res.string.webdav_max_backup_count_off)
+        else -> stringResource(Res.string.webdav_max_backup_count_keep, webDavMaxBackupCountPref)
+    }
     val backupExcludePref by rememberPrefState(PreferKey.backupExclude) {
         it.getString(PreferKey.backupExclude)
     }
@@ -189,199 +178,41 @@ fun BackupConfigRoute(
         BackupConfigShared.excludedBackupCategories()
     }
     val selectedBackupCategoryCount =
-        BackupCategory.entries.count { it.key !in excludedBackupCategoryKeys }
+        syncDataTargets.count { it.key !in excludedBackupCategoryKeys }
     val backupContentTitleStr = stringResource(Res.string.backup_content)
     val backupContentAllStr = stringResource(Res.string.backup_content_all)
     val backupContentSelectedStr = stringResource(
         Res.string.backup_content_selected,
         selectedBackupCategoryCount,
-        BackupCategory.entries.size,
+        syncDataTargets.size,
     )
     val backupContentSummary =
-        if (selectedBackupCategoryCount == BackupCategory.entries.size) backupContentAllStr
+        if (selectedBackupCategoryCount == syncDataTargets.size) backupContentAllStr
         else backupContentSelectedStr
 
-    // 帮助对话框 (对照 app 端 menu_help + 首次进入 showHelp("webDavHelp"))
     var showHelpDialog by remember { mutableStateOf(false) }
     var showRestoreIgnore by remember { mutableStateOf(false) }
-    // WaitDialog 状态 + 后台任务 Job (取消用), 对照 app 端 WaitDialog.from(activity) + onCancelListener
-    var waitDialogMessage by remember { mutableStateOf<String?>(null) }
-    var backupRestoreJob by remember { mutableStateOf<Job?>(null) }
-    // WebDav 备份列表 selector 状态 (对照 app 端 activity.selector)
-    var showRestoreSelector by remember { mutableStateOf(false) }
-    var backupNames by remember { mutableStateOf<List<String>>(emptyList()) }
-    // WebDav 无备份时回退本地 alert (对照 app 端 activity.alert "WebDav无备份文件")
-    var showNoBackupAlert by remember { mutableStateOf(false) }
     var showMaxBackupCountDialog by remember { mutableStateOf(false) }
+    var showLocalPasswordDialog by remember { mutableStateOf(false) }
     var showBackupContentDialog by remember { mutableStateOf(false) }
-    var restoreTarget by remember { mutableStateOf<RestoreTarget?>(null) }
-    var restoreMode by remember { mutableStateOf(RestoreMode.MERGE) }
+    var pendingDangerAction by remember { mutableStateOf<SyncAction?>(null) }
 
-    // lateinit 让 onBackup lambda 内可引用 screenModel.dispatch
-    // (factory 内部 lambda 延迟执行, 实际调用时 screenModel 已赋值)
-    lateinit var screenModel: BackupConfigScreenModel
-
-    // 启动备份协程: WaitDialog 显示 backup 文案, 完成后自动隐藏, Job 暂存供 WaitDialog 取消
-    // (对照 app 端 WaitDialog.from(activity).setText("备份") + viewModel.backup)
-    // 协程跑在 screenModel.scope (生命周期与 ScreenModel 绑定, 而非组合), 修复组合销毁后
-    // 延迟回调 scope.launch 抛 ForgottenCoroutineScopeException
-    val startBackup: (String?, Boolean) -> Unit = { backupPath, uploadToWebDav ->
-        backupRestoreJob = screenModel.scope.launch {
-            // 对照 app 端 ConfigViewModel.backup: "备份中…" → backupLocked → 成功 toast 备份成功
-            waitDialogMessage = "备份中…"
-            try {
-                withContext(IoDispatcher) {
-                    // 对照 app 端 WebDav 配置变更即刷新 authorization (upWebDavConfig):
-                    // KMP 无 prefs 变更承接, 备份前显式 upConfig 刷新, 失败不阻断本地备份
-                    runCatching { AppWebDavShared.upConfig() }
-                        .onFailure {
-                            AppLog.put("BackupConfigRoute onBackup upConfig 失败\n${it.message}", it)
-                        }
-                }
-                withContext(IoDispatcher) {
-                    BackupShared.backupLocked(backupPath, uploadToWebDav)
-                }
-                // 对照 app 端 onSuccess { toastOnUi(R.string.backup_success) }
-                Toasters.get().toast(backupSuccessStr)
-            } catch (e: CancellationException) {
-                // 取消不当作失败上报 (对照 app 端 Coroutine dispatchCallback 的 isActive 守卫)
-                throw e
-            } catch (e: Exception) {
-                // 对照 app 端 onError { AppLog.put("备份出错\n...") + toastOnUi(R.string.backup_fail, ...) }
-                AppLog.put("备份出错\n${e.message}", e)
-                Toasters.get().toast(backupFailStr.format(e.message))
-            } finally {
-                waitDialogMessage = null
-            }
-        }
+    val screenModel = screenModelStore.getOrCreateTyped(entry) {
+        BackupConfigScreenModel()
     }
-
-    // 从本地 zip 恢复: 先 SAF 选文件, 选定后弹恢复模式选择框, 确认后再带 RestoreMode 执行恢复
-    val startRestoreFromLocal: () -> Unit = {
-        backupRestoreJob = screenModel.scope.launch {
-            val path = withContext(IoDispatcher) {
-                PlatformServiceProviders.get().files
-                    .pickFile(FileFilter(extensions = listOf("zip")))
-            } ?: return@launch
-            restoreMode = RestoreMode.MERGE
-            restoreTarget = RestoreTarget.LocalZip(path)
+    DisposableEffect(screenModel) {
+        onDispose {
+            screenModel.dismissManualSync()
+            screenModel.dismissSyncData()
+            screenModel.dismissHistoryEmptyPrompt()
+            screenModel.dismissHistorySelector()
+            screenModel.dismissRestoreMode()
+            screenModel.dismissResults()
         }
-    }
-
-    // 恢复模式确认后执行: WebDAV 名称与本地 zip 路径共用同一入口
-    val startRestore: (RestoreTarget, RestoreMode) -> Unit = { target, mode ->
-        restoreTarget = null
-        backupRestoreJob = screenModel.scope.launch {
-            waitDialogMessage = "恢复中…"
-            try {
-                when (target) {
-                    is RestoreTarget.WebDav ->
-                        try {
-                            withContext(IoDispatcher) { AppWebDavShared.restoreWebDav(target.name, mode) }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            // 对照 app 端 onError { AppLog.put("WebDav恢复出错\n...") + toastOnUi("WebDav恢复出错\n...") }
-                            AppLog.put("WebDav恢复出错\n${e.message}", e)
-                            Toasters.get().toast("WebDav恢复出错\n${e.message}")
-                        }
-                    is RestoreTarget.LocalZip ->
-                        withContext(IoDispatcher) { RestoreShared.restoreFromZip(target.path, mode) }
-                }
-            } finally {
-                waitDialogMessage = null
-            }
-        }
-    }
-
-    screenModel = screenModelStore.getOrCreateTyped(entry) {
-        BackupConfigScreenModel(
-            // 备份: 临时包先产出, 再按出口分发 —— 网盘配置了就上传, "书籍保存位置"可用就落本地,
-            // 两者各走各的, 缺一个不影响另一个 (未设置保存位置时不再拦住整次备份)
-            onBackup = { uploadToWebDav ->
-                val services = PlatformServiceProviders.get()
-                screenModel.scope.launch {
-                    val savedPath = effectiveBookSaveDir()
-                    val canWrite = savedPath != null && withContext(IoDispatcher) {
-                        services.files.checkWrite(savedPath, DirUsage.BookTree)
-                    }
-                    val backupPath = if (canWrite) {
-                        savedPath
-                    } else if (uploadToWebDav) {
-                        // 有网盘出口: 本地副本跳过, 备份照常上传
-                        if (savedPath != null) Toasters.get().toast(backupDirUnwritableWarning)
-                        null
-                    } else {
-                        // 仅本地备份 (长按) 时本地是唯一出口: 拉起目录选择器, 取消即中止
-                        if (!reselectBookSaveDir()) return@launch
-                        effectiveBookSaveDir()
-                    }
-                    startBackup(backupPath, uploadToWebDav)
-                }
-            },
-            // 恢复: upConfig + getBackupNames, 有则 AppSelectorDialog 选 → restoreWebDav; 无则 alert 回退本地
-            // (对照 app 端 BackupConfigHost.restore + viewModel.loadBackupNames + selector + restoreWebDav)
-            onRestore = {
-                backupRestoreJob = screenModel.scope.launch {
-                    // 对照 app 端 loadBackupNames: 列表加载显示 R.string.loading
-                    waitDialogMessage = loadingStr
-                    try {
-                        withContext(IoDispatcher) {
-                            // 恢复是只读入口: 只校验认证拿到可用凭据, 不建目录
-                            runCatching { AppWebDavShared.checkAuthorization() }
-                                .onFailure {
-                                    AppLog.put(
-                                        "BackupConfigRoute onRestore 认证校验失败\n${it.message}",
-                                        it
-                                    )
-                                }
-                        }
-                        // 对照 app 端 loadBackupNames onSuccess/onError:
-                        // 拉取失败 toast "WebDavError\n{msg}" 后仍按空列表走"无备份"回退本地;
-                        // 坚果云列表 >700 条时 toast 清理提示
-                        var names: List<String> = emptyList()
-                        var errorMsg: String? = null
-                        var tooManyHint: String? = null
-                        withContext(IoDispatcher) {
-                            try {
-                                names = AppWebDavShared.getBackupNames()
-                                if (AppWebDavShared.isJianGuoYun && names.size > 700) {
-                                    tooManyHint = "由于坚果云限制列出文件数量，部分备份可能未显示，请及时清理旧备份"
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                AppLog.put("获取WebDav备份列表出错\n${e.message}", e)
-                                errorMsg = "WebDavError\n${e.message}"
-                            }
-                        }
-                        waitDialogMessage = null
-                        errorMsg?.let { Toasters.get().toast(it) }
-                        tooManyHint?.let { Toasters.get().toast(it) }
-                        if (names.isNotEmpty()) {
-                            backupNames = names
-                            showRestoreSelector = true
-                        } else {
-                            showNoBackupAlert = true
-                        }
-                    } finally {
-                        // 正常完成/取消/异常均清 WaitDialog
-                        waitDialogMessage = null
-                    }
-                }
-            },
-            onRestoreFromLocal = {
-                // 对照 app 端 restoreDoc.launch (HandleFileContract.FILE + allowExtensions=zip)
-                startRestoreFromLocal()
-            },
-            onRestoreIgnore = { showRestoreIgnore = true },
-        )
     }
     val state by screenModel.state.collectAsState()
 
     LaunchedEffect(Unit) {
-        // 对照原版 onViewCreated: 首次进入弹 webDavHelp (LocalConfig.backupHelpVersionIsLast)
-        // 版本标记存 "local" prefs (LocalConfigStore), 与 app 端 LocalConfig 同存储, 老用户升级不重复弹
         val local = LocalConfigProviders.get()
         val isLastHelp = LocalConfigShared.isLastVersion(
             lastVersion = HelpVersion.backupHelp,
@@ -394,40 +225,8 @@ fun BackupConfigRoute(
         if (!isLastHelp) showHelpDialog = true
     }
 
-    // 地址/账号/子目录/设备名摘要随偏好刷新 (对照原版 onSharedPreferenceChanged 即时刷 summary):
-    // keyed effect 首跑即初始化, 此后偏好变更(含本页对话框确认)自动重算
-    LaunchedEffect(webDavUrlPref) {
-        screenModel.dispatch(
-            BackupConfigUiEvent.UpdateWebDavUrlSummary(
-                appConfig.webDavUrl.ifBlank { webDavUrlSStr }
-            )
-        )
-    }
-    LaunchedEffect(webDavAccountPref) {
-        screenModel.dispatch(
-            BackupConfigUiEvent.UpdateWebDavAccountSummary(
-                appConfig.webDavAccount.ifBlank { webDavAccountSStr }
-            )
-        )
-    }
-    LaunchedEffect(webDavDirPref) {
-        screenModel.dispatch(
-            BackupConfigUiEvent.UpdateWebDavDirSummary(appConfig.webDavDir)
-        )
-    }
-    LaunchedEffect(webDavDeviceNamePref) {
-        screenModel.dispatch(
-            BackupConfigUiEvent.UpdateWebDavDeviceNameSummary(appConfig.webDavDeviceName)
-        )
-    }
-    // 密码摘要随密码偏好刷新: 认证失败会把已存密码清掉, 不重算会继续显示旧星号
-    LaunchedEffect(webDavPasswordPref) {
-        val pw = webDavPasswordPref.orEmpty()
-        screenModel.dispatch(
-            BackupConfigUiEvent.UpdateWebDavPasswordSummary(
-                if (pw.isEmpty()) webDavPwSStr else "*".repeat(pw.length)
-            )
-        )
+    LaunchedEffect(webDavUrlSummary, webDavAccountSummary, webDavDirSummary) {
+        screenModel.refreshDirections()
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -435,7 +234,6 @@ fun BackupConfigRoute(
             title = titleStr,
             onBack = { navigator.pop() },
             actions = {
-                // 对照 app 端 menu_help → showHelp("webDavHelp")
                 IconButton(onClick = { showHelpDialog = true }) {
                     Icon(
                         painter = painterResource(Res.drawable.ic_help),
@@ -446,77 +244,72 @@ fun BackupConfigRoute(
             },
         )
         BackupConfigScreen(
-            webDavUrlSummary = state.webDavUrlSummary,
-            webDavAccountSummary = state.webDavAccountSummary,
-            webDavPasswordSummary = state.webDavPasswordSummary,
-            webDavDirSummary = state.webDavDirSummary,
-            webDavDeviceNameSummary = state.webDavDeviceNameSummary,
+            state = state,
+            webDavUrlSummary = webDavUrlSummary,
+            webDavAccountSummary = webDavAccountSummary,
+            webDavPasswordSummary = webDavPasswordSummary,
+            webDavDirSummary = webDavDirSummary,
             webDavMaxBackupCountSummary = webDavMaxBackupCountSummary,
             backupContentSummary = backupContentSummary,
-            bookSaveDirWarning = when {
-                !bookSaveDirPref.isNullOrBlank() -> null
-                webDavAccountPref.isNullOrBlank() -> noBackupDestinationWarning
-                else -> autoBackupNoDirWarning
+            bookSaveDirWarning = if (bookSaveDirPref.isNullOrBlank()) noBackupDestinationWarning else null,
+            onBookSaveDirPick = {
+                screenModel.scope.launch { reselectBookSaveDir(currentCoroutineContext()[Job]) }
             },
-            onBookSaveDirPick = { screenModel.scope.launch { reselectBookSaveDir() } },
-            onWebDavBackup = { screenModel.dispatch(BackupConfigUiEvent.Backup) },
-            onWebDavBackupLong = { screenModel.dispatch(BackupConfigUiEvent.BackupLocal) },
-            onWebDavRestore = { screenModel.dispatch(BackupConfigUiEvent.Restore) },
-            onWebDavRestoreLong = { screenModel.dispatch(BackupConfigUiEvent.RestoreFromLocal) },
-            onRestoreIgnore = { screenModel.dispatch(BackupConfigUiEvent.RestoreIgnore) },
-            onBackupContent = { showBackupContentDialog = true },
-            onWebDavConfigChanged = {
-                screenModel.dispatch(BackupConfigUiEvent.WebDavConfigChanged)
-            },
+            onWebDavConfigChanged = { screenModel.onWebDavConfigChanged() },
             onWebDavMaxBackupCount = { showMaxBackupCountDialog = true },
+            onRestoreIgnore = { showRestoreIgnore = true },
+            onBackupContent = { showBackupContentDialog = true },
+            onSetLocalPassword = { showLocalPasswordDialog = true },
+            onOpenSyncData = { screenModel.requestSyncData() },
+            onManualSync = { screenModel.requestManualSync() },
+            onBackupLocalZip = { screenModel.backupLocalZip() },
+            onRestoreLocalZip = { screenModel.pickLocalZipRestore() },
+            onOpenHistoryRestore = { screenModel.openHistoryRestore() },
         )
     }
 
-    // 备份忽略项多选对话框 (对照 app 端 backupIgnore: alert multiChoiceItems)
     if (showRestoreIgnore) {
         val titles = remember { BackupConfigShared.ignoreTitle.toList() }
         val keys = remember { BackupConfigShared.ignoreKeys.toList() }
-        // 对照 app 端 checkedItems = BooleanArray(ignoreKeys.size) { ignoreConfig[keys[it]] ?: false }
-        // 用 mutableStateListOf 让勾选状态变化能触发 Checkbox 重组
-        val checkedStates = remember {
-            mutableStateListOf<Boolean>().apply {
-                repeat(keys.size) { add(BackupConfigShared.ignoreConfig[keys[it]] ?: false) }
-            }
+        var draft by remember {
+            mutableStateOf(List(keys.size) { BackupConfigShared.ignoreConfig[keys[it]] ?: false })
         }
         AppAlertDialog(
-            onDismissRequest = {
-                // 对照 app 端 onDismiss { saveIgnoreConfig() }
-                BackupConfigShared.saveIgnoreConfig()
-                showRestoreIgnore = false
-            },
+            onDismissRequest = { showRestoreIgnore = false },
             title = stringResource(Res.string.restore_ignore),
-            okButton = AlertButton(text = stringResource(Res.string.ok)) {
+            okButton = AlertButton(text = okStr) {
+                keys.forEachIndexed { index, key ->
+                    BackupConfigShared.ignoreConfig[key] = draft[index]
+                }
                 BackupConfigShared.saveIgnoreConfig()
-                showRestoreIgnore = false
             },
+            cancelButton = AlertButton(text = cancelStr),
         ) {
-            // 多选列表 (对照 app 端 multiChoiceItems 交互; 样式为 Compose 近似: 左右不叠加额外边距(内容槽 8dp) + 上下 8 + 12 间距 + toggleable Checkbox)
-            Column {
+            Column(
+                Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 titles.forEachIndexed { index, title ->
+                    val checked = draft[index]
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .toggleable(
-                                value = checkedStates[index],
+                                value = checked,
                                 role = Role.Checkbox,
-                                onValueChange = {
-                                    checkedStates[index] = it
-                                    BackupConfigShared.ignoreConfig[keys[index]] = it
+                                onValueChange = { newValue ->
+                                    draft = draft.toMutableList().apply { this[index] = newValue }
                                 },
                             )
-                            .padding(vertical = DesignTokens.spacingDefault),
+                            .padding(
+                                horizontal = DesignTokens.spacingDefault,
+                                vertical = DesignTokens.spacingDefault,
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacingMd),
                     ) {
-                        AppCheckbox(
-                            checked = checkedStates[index],
-                            onCheckedChange = null,
-                        )
+                        AppCheckbox(checked = checked, onCheckedChange = null)
                         Text(
                             text = title,
                             color = AppTheme.colors.primaryText,
@@ -529,65 +322,294 @@ fun BackupConfigRoute(
         }
     }
 
-    // 备份/恢复进度对话框 (对照 app 端 WaitDialog.from(activity).setText + onCancelListener)
-    waitDialogMessage?.let { msg ->
+    state.busyMessage?.let { msg ->
         WaitDialog(
             visible = true,
             message = msg,
-            onDismissRequest = {
-                // 对照 app 端 onCancelListener = { viewModel.cancelBackupRestore() }
-                backupRestoreJob?.cancel()
-                waitDialogMessage = null
-            },
+            onDismissRequest = { screenModel.cancelTask() },
         )
     }
 
-    // WebDav 备份列表 selector (对照 app 端 activity.selector(title, items))
-    if (showRestoreSelector) {
+    state.historyNames?.let { names ->
         AppSelectorDialog(
-            onDismissRequest = { showRestoreSelector = false },
-            title = selectRestoreFileStr,
-            items = backupNames,
-            onItemSelected = { index ->
-                val name = backupNames.getOrNull(index)
-                if (name != null) {
-                    showRestoreSelector = false
-                    restoreMode = RestoreMode.MERGE
-                    restoreTarget = RestoreTarget.WebDav(name)
-                }
-            },
+            onDismissRequest = { screenModel.dismissHistorySelector() },
+            title = stringResource(Res.string.select_restore_file),
+            items = names,
+            onItemSelected = { index -> screenModel.selectHistoryName(index) },
         )
     }
 
-    // WebDav 无备份 alert (对照 app 端 activity.alert "WebDav无备份文件, 将从本地备份恢复")
-    if (showNoBackupAlert) {
+    if (state.historyEmptyPrompt) {
         AppAlertDialog(
-            onDismissRequest = { showNoBackupAlert = false },
-            title = restoreStr,
+            onDismissRequest = { screenModel.dismissHistoryEmptyPrompt() },
+            title = stringResource(Res.string.cloud_sync_action_history_restore),
             okButton = AlertButton(text = okStr) {
-                showNoBackupAlert = false
-                // 回退本地: 同 onRestoreFromLocal (对照 app 端 alert okButton { restoreFromLocal() })
-                startRestoreFromLocal()
+                screenModel.confirmHistoryEmptyLocal()
             },
             cancelButton = AlertButton(text = cancelStr),
         ) {
-            // 对照 app 端 setMessage("WebDav无备份文件\n将从本地备份恢复。")
             Text(
-                text = "WebDav无备份文件\n将从本地备份恢复。",
+                text = stringResource(Res.string.cloud_history_empty),
                 color = AppTheme.colors.primaryText,
             )
         }
     }
 
-    // 备份保留数量数值选择器: 1..30 = 保留份数, 中性按钮不限制写 0
+    if (state.manualSyncPicker) {
+        val options = listOf(
+            SyncAction.SYNC to stringResource(Res.string.cloud_sync_manual_config),
+            SyncAction.BOTH to stringResource(Res.string.cloud_sync_dir_both),
+            SyncAction.OVERWRITE to stringResource(Res.string.cloud_sync_manual_overwrite_cloud),
+            SyncAction.RESTORE to stringResource(Res.string.cloud_sync_manual_overwrite_local),
+        )
+        AppAlertDialog(
+            onDismissRequest = { screenModel.dismissManualSync() },
+            title = stringResource(Res.string.cloud_sync_action_sync),
+            cancelButton = AlertButton(text = cancelStr),
+        ) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                options.forEach { (action, label) ->
+                    val dangerous = action == SyncAction.OVERWRITE || action == SyncAction.RESTORE
+                    Text(
+                        text = label,
+                        color = if (dangerous) DesignTokens.arcoDanger else AppTheme.colors.primaryText,
+                        fontSize = 16.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (dangerous) {
+                                    screenModel.dismissManualSync()
+                                    pendingDangerAction = action
+                                } else {
+                                    screenModel.confirmManualSync(action)
+                                }
+                            }
+                            .padding(vertical = 14.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    pendingDangerAction?.let { action ->
+        val isOverwriteCloud = action == SyncAction.OVERWRITE
+        val categoryLabels = SyncCategory.entries
+            .filter { it in state.selectedCategories }
+            .map { cloudSyncCategoryLabel(it) }
+            .joinToString("、")
+        AppAlertDialog(
+            onDismissRequest = { pendingDangerAction = null },
+            title = stringResource(
+                if (isOverwriteCloud) Res.string.cloud_sync_manual_overwrite_cloud
+                else Res.string.cloud_sync_manual_overwrite_local
+            ),
+        ) {
+            Column {
+                Text(
+                    text = stringResource(
+                        if (isOverwriteCloud) Res.string.cloud_sync_overwrite_cloud_confirm
+                        else Res.string.cloud_sync_overwrite_local_confirm,
+                        categoryLabels,
+                    ),
+                    color = AppTheme.colors.primaryText,
+                    fontSize = 15.sp,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            horizontal = DesignTokens.spacingDefault,
+                            vertical = DesignTokens.spacingDefault,
+                        ),
+                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(AppTheme.colors.fillet),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    AppTextButton(
+                        text = cancelStr,
+                        color = AppTheme.colors.secondaryText,
+                        onClick = { pendingDangerAction = null },
+                    )
+                    AppTextButton(
+                        text = okStr,
+                        color = DesignTokens.arcoDanger,
+                        onClick = {
+                            pendingDangerAction = null
+                            screenModel.confirmManualSync(action)
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    state.draftSelection?.let { draftSelection ->
+        val bookSourceSelected = draftSelection[SyncCategory.BOOK_SOURCE]?.enabled == true
+        AppAlertDialog(
+            onDismissRequest = { screenModel.dismissSyncData() },
+            title = stringResource(Res.string.cloud_sync_data_title),
+            okButton = AlertButton(
+                text = okStr,
+                enabled = !state.isBusy,
+                onClick = { screenModel.confirmSyncData() },
+            ),
+            cancelButton = AlertButton(text = cancelStr, enabled = !state.isBusy),
+        ) {
+            Column(
+                Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                syncDataTargets.forEach { dataTarget ->
+                    val isLogin = dataTarget == sourceLoginTarget
+                    val item = draftSelection[dataTarget.categories.first()]
+                    SyncTargetRow(
+                        dataTarget = dataTarget,
+                        selected = item?.enabled == true,
+                        enabled = !state.isBusy && (!isLogin || bookSourceSelected),
+                        onCheckedChange = {
+                            screenModel.setDraftDataTargetEnabled(dataTarget, it)
+                        },
+                        direction = item?.direction ?: SyncDirection.BOTH,
+                        onDirectionSelect = {
+                            screenModel.setDraftDataTargetDirection(dataTarget, it)
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (state.results != null || state.globalError != null) {
+        val items = state.results.orEmpty()
+        val shelfConflict = items.any { it.category == SyncCategory.BOOKSHELF && it.conflict }
+        fun priorityOf(item: SyncResult): Int = when {
+            item.failed -> 0
+            item.conflict -> 1
+            shelfConflict && item.category == SyncCategory.PROGRESS && !item.failed && !item.conflict -> 2
+            else -> 3
+        }
+        val sortedItems = items.sortedBy { priorityOf(it) }
+        val attentionItems = sortedItems.filter { priorityOf(it) < 3 }
+        val successItems = sortedItems.filter { priorityOf(it) == 3 }
+        var successExpanded by remember { mutableStateOf(false) }
+
+        AppAlertDialog(
+            onDismissRequest = { screenModel.dismissResults() },
+            title = stringResource(Res.string.cloud_sync_results_title),
+            okButton = AlertButton(
+                text = okStr,
+                enabled = !state.isBusy,
+                onClick = { screenModel.dismissResults() },
+            ),
+        ) {
+            Column(
+                Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                state.globalError?.let { error ->
+                    Text(
+                        text = error,
+                        color = DesignTokens.arcoDanger,
+                        fontSize = 14.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(DesignTokens.spacingDefault),
+                    )
+                }
+                if (items.isNotEmpty()) {
+                    Text(
+                        text = stringResource(
+                            Res.string.cloud_sync_results_summary,
+                            items.size,
+                            successItems.size,
+                            attentionItems.size,
+                        ),
+                        color = AppTheme.colors.primaryText,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(horizontal = DesignTokens.spacingDefault),
+                    )
+                }
+                if (items.any { it.conflict }) {
+                    Text(
+                        text = stringResource(Res.string.cloud_sync_conflict_hint),
+                        color = AppTheme.colors.secondaryText,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(DesignTokens.spacingDefault),
+                    )
+                }
+                attentionItems.forEach { item ->
+                    SyncResultRow(
+                        item = item,
+                        direction = if (item.forceBoth) SyncDirection.BOTH
+                        else state.directions[item.category] ?: SyncDirection.OFF,
+                        enabled = !state.isBusy,
+                        onResolve = { preferLocal ->
+                            screenModel.resolveConflict(item.category, preferLocal, item.forceBoth)
+                        },
+                    )
+                }
+                if (successItems.isNotEmpty()) {
+                    Text(
+                        text = stringResource(
+                            if (successExpanded) Res.string.cloud_sync_collapse_success
+                            else Res.string.cloud_sync_expand_success,
+                            successItems.size,
+                        ),
+                        color = if (state.isBusy) AppTheme.colors.secondaryText else AppTheme.colors.accent,
+                        fontSize = 14.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !state.isBusy) { successExpanded = !successExpanded }
+                            .padding(DesignTokens.spacingDefault),
+                    )
+                    if (successExpanded) {
+                        successItems.forEach { item ->
+                            SyncResultRow(
+                                item = item,
+                                direction = SyncDirection.OFF,
+                                enabled = !state.isBusy,
+                                onResolve = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showLocalPasswordDialog) {
+        var password by remember { mutableStateOf("") }
+        AppAlertDialog(
+            onDismissRequest = { showLocalPasswordDialog = false },
+            title = stringResource(Res.string.set_local_password),
+            message = stringResource(Res.string.set_local_password_summary),
+            okButton = AlertButton(text = okStr) {
+                platform.setLocalPassword(password)
+            },
+            cancelButton = AlertButton(text = cancelStr),
+        ) {
+            AppUnderlineTextField(
+                value = password,
+                onValueChange = { password = it },
+                singleLine = true,
+                visualTransformation = PasswordOutputTransformation,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
     if (showMaxBackupCountDialog) {
         NumberPickerDialog(
             title = stringResource(Res.string.webdav_max_backup_count_t),
-            value = if (webDavMaxBackupCountPref == 0) 5 else webDavMaxBackupCountPref,
-            range = 1..30,
-            neutralButtonText = stringResource(Res.string.unlimited),
+            value = if (webDavMaxBackupCountPref < 0) 5 else webDavMaxBackupCountPref,
+            range = 0..30,
+            neutralButtonText = unlimitedStr,
             onNeutral = {
-                PreferenceProviders.get().putInt(PreferKey.webDavMaxBackupCount, 0)
+                PreferenceProviders.get().putInt(PreferKey.webDavMaxBackupCount, -1)
                 showMaxBackupCountDialog = false
             },
             onConfirm = { PreferenceProviders.get().putInt(PreferKey.webDavMaxBackupCount, it) },
@@ -595,87 +617,63 @@ fun BackupConfigRoute(
         )
     }
 
-    // 备份内容分类多选: 全不选时禁用确定, 确认后写入排除列表并由 rememberPrefState 刷新 Summary
     if (showBackupContentDialog) {
-        val backupCategoryTitles = listOf(
-            stringResource(Res.string.backup_category_bookshelf),
-            stringResource(Res.string.backup_category_bookmark),
-            stringResource(Res.string.backup_category_read_record),
-            stringResource(Res.string.backup_category_book_source),
-            stringResource(Res.string.backup_category_rules),
-            stringResource(Res.string.backup_category_search_history),
-            stringResource(Res.string.backup_category_settings),
-            stringResource(Res.string.backup_category_images),
-        )
-        val selectedBackupCategories = remember {
-            mutableStateListOf<BackupCategory>().apply {
-                addAll(
-                    BackupCategory.entries.filter {
-                        BackupConfigShared.isBackupCategoryEnabled(it)
-                    }
-                )
-            }
+        var selected by remember {
+            mutableStateOf(syncDataTargets.filter { BackupConfigShared.isBackupCategoryEnabled(it) }.toSet())
         }
+        val bookSourceSelected = bookSourceTarget in selected
         AppAlertDialog(
             onDismissRequest = { showBackupContentDialog = false },
             title = backupContentTitleStr,
             okButton = AlertButton(
                 text = okStr,
-                enabled = selectedBackupCategories.isNotEmpty(),
+                enabled = selected.isNotEmpty(),
                 onClick = {
-                    val excluded = BackupCategory.entries
-                        .filterNot { it in selectedBackupCategories }
+                    val excluded = syncDataTargets
+                        .filterNot { it in selected }
                         .map { it.key }
                         .toSet()
                     BackupConfigShared.setExcludedBackupCategories(excluded)
-                    showBackupContentDialog = false
                 },
             ),
             cancelButton = AlertButton(text = cancelStr),
         ) {
-            Column {
-                BackupCategory.entries.forEachIndexed { index, category ->
-                    val checked = category in selectedBackupCategories
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .toggleable(
-                                value = checked,
-                                role = Role.Checkbox,
-                                onValueChange = { enabled ->
-                                    if (enabled) selectedBackupCategories.add(category)
-                                    else selectedBackupCategories.remove(category)
-                                },
-                            )
-                            .padding(vertical = DesignTokens.spacingDefault),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacingMd),
-                    ) {
-                        AppCheckbox(checked = checked, onCheckedChange = null)
-                        Text(
-                            text = backupCategoryTitles[index],
-                            color = AppTheme.colors.primaryText,
-                            fontSize = 16.sp,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+            Column(
+                Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                syncDataTargets.forEach { dataTarget ->
+                    val isLogin = dataTarget == sourceLoginTarget
+                    SyncTargetRow(
+                        dataTarget = dataTarget,
+                        selected = dataTarget in selected,
+                        enabled = !isLogin || bookSourceSelected,
+                        onCheckedChange = { checked ->
+                            val next = selected.toMutableSet()
+                            if (checked) next.add(dataTarget) else next.remove(dataTarget)
+                            if (!checked && dataTarget == bookSourceTarget) {
+                                next.remove(sourceLoginTarget)
+                            }
+                            selected = next
+                        },
+                    )
                 }
             }
         }
     }
 
-    // 恢复模式选择框: WebDAV 选定备份名或本地选定 zip 后弹出, 确认后再执行恢复
-    restoreTarget?.let { target ->
+    state.pendingRestore?.let {
         val restoreModeTitle = stringResource(Res.string.restore_mode_title)
         val mergeTitle = stringResource(Res.string.restore_mode_merge)
         val mergeSummary = stringResource(Res.string.restore_mode_merge_summary)
         val overwriteTitle = stringResource(Res.string.restore_mode_overwrite)
         val overwriteSummary = stringResource(Res.string.restore_mode_overwrite_summary)
         AppAlertDialog(
-            onDismissRequest = { restoreTarget = null },
+            onDismissRequest = { screenModel.dismissRestoreMode() },
             title = restoreModeTitle,
             okButton = AlertButton(text = okStr) {
-                startRestore(target, restoreMode)
+                screenModel.confirmRestore()
             },
             cancelButton = AlertButton(text = cancelStr),
         ) {
@@ -683,28 +681,138 @@ fun BackupConfigRoute(
                 RestoreModeOptionRow(
                     title = mergeTitle,
                     summary = mergeSummary,
-                    selected = restoreMode == RestoreMode.MERGE,
-                    onClick = { restoreMode = RestoreMode.MERGE },
+                    selected = state.restoreMode == RestoreMode.MERGE,
+                    onClick = { screenModel.setRestoreMode(RestoreMode.MERGE) },
                 )
                 RestoreModeOptionRow(
                     title = overwriteTitle,
                     summary = overwriteSummary,
-                    selected = restoreMode == RestoreMode.OVERWRITE,
-                    onClick = { restoreMode = RestoreMode.OVERWRITE },
+                    selected = state.restoreMode == RestoreMode.OVERWRITE,
+                    onClick = { screenModel.setRestoreMode(RestoreMode.OVERWRITE) },
                 )
             }
         }
     }
 
-    // 帮助对话框 (对照 app 端 showHelp("webDavHelp"): menu_help + 首次进入)
     if (showHelpDialog) {
         HelpDialog(fileName = "webDavHelp", onDismiss = { showHelpDialog = false })
     }
 }
 
-private sealed interface RestoreTarget {
-    data class WebDav(val name: String) : RestoreTarget
-    data class LocalZip(val path: String) : RestoreTarget
+@Composable
+private fun SyncTargetRow(
+    dataTarget: SyncDataTarget,
+    selected: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    direction: SyncDirection? = null,
+    onDirectionSelect: ((SyncDirection) -> Unit)? = null,
+) {
+    val colors = AppTheme.colors
+    val isSubordinate = dataTarget == sourceLoginTarget
+    val label = syncDataTargetLabel(dataTarget)
+    val summary = syncDataTargetSummary(dataTarget)
+    val currentDirection = direction ?: SyncDirection.BOTH
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier
+                .weight(1f)
+                .toggleable(
+                    value = selected,
+                    enabled = enabled,
+                    role = Role.Checkbox,
+                    onValueChange = onCheckedChange,
+                )
+                .padding(
+                    start = if (isSubordinate) DesignTokens.spacingXl else DesignTokens.spacingDefault,
+                    end = DesignTokens.spacingXs,
+                    top = DesignTokens.spacingDefault,
+                    bottom = DesignTokens.spacingDefault,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AppCheckbox(checked = selected, onCheckedChange = null, enabled = enabled)
+            Column(
+                Modifier
+                    .weight(1f)
+                    .padding(start = DesignTokens.spacingMd, end = DesignTokens.spacingXs),
+            ) {
+                Text(
+                    text = label,
+                    color = if (enabled) colors.primaryText else colors.secondaryText,
+                    fontSize = 16.sp,
+                )
+                if (summary != null) {
+                    Text(text = summary, color = colors.secondaryText, fontSize = 13.sp)
+                }
+            }
+        }
+        if (onDirectionSelect != null) {
+            val directionOptions = listOf(SyncDirection.PUSH, SyncDirection.PULL, SyncDirection.BOTH)
+            val directionLabels = directionOptions.map { cloudSyncDirectionLabel(it) }
+            val directionDescription = "$label · ${cloudSyncDirectionLabel(currentDirection)}"
+            AppDropdownField(
+                options = directionLabels,
+                selectedIndex = directionOptions.indexOf(currentDirection),
+                onSelect = { index ->
+                    directionOptions.getOrNull(index)?.let { onDirectionSelect(it) }
+                },
+                enabled = enabled,
+                modifier = Modifier
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = directionDescription
+                    }
+                    .padding(end = DesignTokens.spacingDefault),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SyncResultRow(
+    item: SyncResult,
+    direction: SyncDirection,
+    enabled: Boolean,
+    onResolve: (Boolean) -> Unit,
+) {
+    val colors = AppTheme.colors
+    val canPreferLocal = direction == SyncDirection.PUSH || direction == SyncDirection.BOTH
+    val canPreferRemote = direction == SyncDirection.PULL || direction == SyncDirection.BOTH
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = DesignTokens.spacingDefault, vertical = DesignTokens.spacingXs),
+    ) {
+        Text(
+            text = cloudSyncCategoryLabel(item.category),
+            color = if (item.failed) DesignTokens.arcoDanger else colors.primaryText,
+            fontSize = 15.sp,
+        )
+        Text(
+            text = item.message,
+            color = if (item.failed) DesignTokens.arcoDanger else colors.secondaryText,
+            fontSize = 13.sp,
+        )
+        if (item.conflict && (canPreferLocal || canPreferRemote)) {
+            if (canPreferLocal) {
+                AppTextButton(
+                    text = stringResource(Res.string.cloud_sync_prefer_local),
+                    enabled = enabled,
+                    onClick = { onResolve(true) },
+                )
+            }
+            if (canPreferRemote) {
+                AppTextButton(
+                    text = stringResource(Res.string.cloud_sync_prefer_remote),
+                    enabled = enabled,
+                    onClick = { onResolve(false) },
+                )
+            }
+        }
+    }
 }
 
 @Composable

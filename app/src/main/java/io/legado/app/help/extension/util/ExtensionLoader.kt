@@ -89,15 +89,22 @@ internal object ExtensionLoader {
 
     /**
      * 将已通过 `checkExtensionInstallable` 校验的扩展 apk 落为私有扩展文件
-     * (Android 14+ 只读), 并按新增/覆盖通知重扫。
+     * (Android 14+ 只读), 并按新增/覆盖通知重扫 ([notify] 为 false 时不发广播, 备份恢复收尾统一重载)。
      *
      * 落盘用原子替换: 覆盖已装扩展时旧文件在新文件整份就位后才消失, 任一步失败旧扩展原样可用。
      */
-    fun installPrivateExtensionFile(context: Context, file: File, pkgName: String, replaced: Boolean) {
+    fun installPrivateExtensionFile(
+        context: Context,
+        file: File,
+        pkgName: String,
+        replaced: Boolean,
+        notify: Boolean,
+    ) {
         requireValidExtensionPackageName(pkgName)
         val target = File(getPrivateExtensionDir(context), "$pkgName.$PRIVATE_EXTENSION_EXTENSION")
         FileUtilsBase.replaceFileAtomically(file, target)
         target.setReadOnly()
+        if (!notify) return
         if (replaced) {
             ExtensionInstallReceiver.notifyReplaced(context, pkgName)
         } else {

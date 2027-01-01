@@ -1,25 +1,18 @@
 package io.legado.app.help.storage
 
 import io.legado.app.constant.PreferKey
+import io.legado.app.help.config.LocalConfigKeys
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
+import io.legado.app.help.sync.SyncCategory
+import io.legado.app.help.sync.SyncDataTarget
+import io.legado.app.help.sync.SyncGroup
+import io.legado.app.help.sync.syncDataTargets
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.toJson
-
-/** 选择性备份的内容分类; [key] 为排除列表中的持久化标识。 */
-enum class BackupCategory(val key: String) {
-    BOOKSHELF("bookshelf"),
-    BOOKMARK("bookmark"),
-    READ_RECORD("readRecord"),
-    BOOK_SOURCE("bookSource"),
-    RULES("rules"),
-    SEARCH_HISTORY("searchHistory"),
-    SETTINGS("settings"),
-    IMAGES("images"),
-}
 
 /**
  * 备份配置 (KMP 共享版, 替代 app 端 [io.legado.app.help.storage.BackupConfig])。
@@ -107,7 +100,39 @@ object BackupConfigShared {
         PreferKey.monetColorPalette,
         // 备份内容范围按设备独立保留, 不被恢复覆盖
         PreferKey.backupExclude,
+        // 本地备份密码按设备独立保留，不导出也不被恢复覆盖
+        LocalConfigKeys.password,
         "useZhLayout"
+    )
+
+    //留在本机的键 (桌面窗口状态 / 引导与资源版本标记 / 迁移标记), 不进 ZIP 也不进云同步
+    private val deviceOnlyPrefKeys = arrayOf(
+        PreferKey.windowX,
+        PreferKey.windowY,
+        PreferKey.windowWidth,
+        PreferKey.windowHeight,
+        PreferKey.windowMaximized,
+        LocalConfigKeys.lastBackup,
+        LocalConfigKeys.lastCacheCleanup,
+        LocalConfigKeys.readHelpVersion,
+        LocalConfigKeys.firstRead,
+        LocalConfigKeys.backupHelpVersion,
+        LocalConfigKeys.firstBackup,
+        LocalConfigKeys.readMenuHelpVersion,
+        LocalConfigKeys.firstReadMenu,
+        LocalConfigKeys.bookSourceHelpVersion,
+        LocalConfigKeys.firstOpenBookSources,
+        LocalConfigKeys.webDavBookHelpVersion,
+        LocalConfigKeys.firstOpenWebDavBook,
+        LocalConfigKeys.ruleHelpVersion,
+        LocalConfigKeys.httpTtsVersion,
+        LocalConfigKeys.txtTocRuleVersion,
+        LocalConfigKeys.needUpDictRule,
+        LocalConfigKeys.appVersionCode,
+        LocalConfigKeys.firstOpen,
+        LocalConfigKeys.deleteBookOriginal,
+        LocalConfigKeys.appCrash,
+        LocalConfigKeys.legacyConfigSpMigrated
     )
 
     //阅读配置
@@ -156,25 +181,12 @@ object BackupConfigShared {
         PreferKey.coverShowAuthorN
     )
 
-    /**
-     * 有效期: 半年 (至 2027-03-21)
-     * 加入日期: 2026-09-21
-     *
-     * 过滤历史配置与备份中遗留的视频播放进度条目。
-     * 视频进度由 ChapterProgressStore 持久化到 books 表, 不属于偏好配置;
-     * 桌面端 java.util.prefs 键名 ≤ 80 限制会抛异常, 且避免膨胀 config.json。
-     */
-    fun isIgnoredLegacyVideoProgressKey(key: String): Boolean {
-        return key.startsWith("video_progress")
-    }
-
     fun keyIsNotIgnore(key: String): Boolean {
         return when {
             ignorePrefKeys.contains(key) -> false
-            isIgnoredLegacyVideoProgressKey(key) -> false
+            deviceOnlyPrefKeys.contains(key) -> false
             // 动态 key 的历史遗留 (书源评分 origin/origin_name_author, 已迁 caches 表):
-            // 备份/恢复都不再经过 preference —— 桌面端 java.util.prefs key ≤ 80 会抛
-            // IllegalArgumentException, 且 SourceConfig 已不再读取 preference
+            // 备份/恢复都不再经过 preference, SourceConfig 已不再读取 preference
             key.startsWith("http://") || key.startsWith("https://") || key.startsWith("data:") -> false
             ignoreReadConfig && readPrefKeys.contains(key) -> false
             ignoreThemeConfig && themePrefKeys.contains(key) -> false
@@ -201,17 +213,48 @@ object BackupConfigShared {
     val ignoreLocalBook: Boolean
         get() = ignoreConfig[localBookKey] == true
 
-    fun excludedBackupCategories(): Set<String> =
-        PreferenceProviders.get().getString(PreferKey.backupExclude)
+    private val currentBackupTargetKeys: Set<String> = syncDataTargets.mapTo(HashSet()) { it.key }
+
+    private fun normalizeBackupExclusions(excluded: Set<String>): Set<String> {
+        val normalized = excluded.toMutableSet()
+        if (SyncCategory.BOOK_SOURCE.key in normalized) {
+            normalized.add(SyncCategory.SOURCE_LOGIN.key)
+        }
+        return normalized
+    }
+
+    fun excludedBackupCategories(): Set<String> {
+        val stored = PreferenceProviders.get().getString(PreferKey.backupExclude)
             .split(',')
             .filter { it.isNotEmpty() }
             .toSet()
+        if (stored.all { it in currentBackupTargetKeys }) {
+            return normalizeBackupExclusions(stored)
+        }
+        val migrated = mutableSetOf<String>()
+        if (stored.any { it == "bookshelf" || it == "bookmark" || it == "readRecord" }) {
+            migrated.add(SyncGroup.READING.key)
+        }
+        if (SyncCategory.BOOK_SOURCE.key in stored) {
+            migrated.add(SyncCategory.BOOK_SOURCE.key)
+        }
+        if (SyncGroup.RULES.key in stored) {
+            migrated.add(SyncGroup.RULES.key)
+        }
+        if ("searchHistory" in stored || "settings" in stored) {
+            migrated.add(SyncGroup.CONFIG.key)
+        }
+        val normalized = normalizeBackupExclusions(migrated)
+        PreferenceProviders.get().putString(PreferKey.backupExclude, normalized.joinToString(","))
+        return normalized
+    }
 
-    fun isBackupCategoryEnabled(category: BackupCategory): Boolean =
-        category.key !in excludedBackupCategories()
+    fun isBackupCategoryEnabled(target: SyncDataTarget): Boolean =
+        target.key !in excludedBackupCategories()
 
     fun setExcludedBackupCategories(excluded: Set<String>) {
-        PreferenceProviders.get().putString(PreferKey.backupExclude, excluded.joinToString(","))
+        val normalized = normalizeBackupExclusions(excluded)
+        PreferenceProviders.get().putString(PreferKey.backupExclude, normalized.joinToString(","))
     }
 
     fun saveIgnoreConfig() {

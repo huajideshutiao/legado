@@ -8,8 +8,10 @@ import io.legado.app.exception.RegexTimeoutException
 import io.legado.app.utils.RuleRegexes
 import io.legado.app.utils.splitNotBlank
 import kotlin.concurrent.Volatile
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * 搜索 / 发现共用的结果过滤器：
@@ -47,8 +49,12 @@ object SearchBookFilter {
     // 改 suspend 后, synchronized (非 suspend lambda) 无法容纳 suspend 调用, 改用 Mutex
     private val mutex = Mutex()
 
-    fun reload() {
-        snapshot = null
+    suspend fun reload() {
+        withContext(NonCancellable) {
+            mutex.withLock {
+                snapshot = null
+            }
+        }
     }
 
     /**

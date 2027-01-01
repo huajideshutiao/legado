@@ -23,14 +23,12 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.DirUsage
 import io.legado.app.constant.LOG_DIR_NAME
-import io.legado.app.constant.PreferKey
 import io.legado.app.help.crash.CRASH_LOG_FILE_PREFIX
 import io.legado.app.help.book.effectiveBookSaveDir
 import io.legado.app.help.config.resolveImagePath
 import io.legado.app.help.file.AndroidDirAuthorizations
 import io.legado.app.model.bakeCoverImageFile
 import io.legado.app.model.bakedImagePath
-import io.legado.app.model.deleteImageIfUnreferenced
 import io.legado.app.notificationManager
 import io.legado.app.ui.audio.AudioDirect
 import io.legado.app.ui.book.video.ExternalVideoHandle
@@ -241,19 +239,7 @@ private class AndroidFilePickerService(
         oldPath: String?,
         isNight: Boolean,
     ): String? = runCatching {
-        val ref = importAndBakeCoverImage(srcPath) ?: return@runCatching null
-        // 旧图清理 (对照原版 setCoverFromUri 开头的删除逻辑):
-        // 旧 pref 值可能是相对引用/旧绝对路径/旧机制的处理图, 统一经 resolveImagePath 解析后比较;
-        // 四键引用保护 (同图可能被启动封面另一模式/界面背景日/夜复用), 无引用才删
-        val resolvedOld = resolveImagePath(oldPath)
-        if (resolvedOld != null && resolvedOld != resolveImagePath(ref)) {
-            deleteImageIfUnreferenced(
-                resolvedOld,
-                withFile = true,
-                excludeKey = if (isNight) PreferKey.welcomeImageDark else PreferKey.welcomeImage,
-            )
-        }
-        ref
+        importAndBakeCoverImage(srcPath)
     }.onFailure {
         AppLog.put("欢迎图导入失败", it)
         activity.toastOnUi(it.localizedMessage ?: it.toString())

@@ -55,6 +55,12 @@ interface MangaExtensionHost {
     /** 取消进行中的安装/更新。 */
     fun cancelInstall(pkgName: String)
 
+    /** 生效 apk 的本地路径 (共享/私有取高版本); 本机未装时为私有形态的落盘路径。 */
+    fun apkPathOf(pkgName: String): String
+
+    /** 校验并落盘一份已下载的 apk (备份恢复用, 不逐包重扫); 覆盖校验不通过或无法解析的包记日志跳过返回 false。 */
+    suspend fun installApk(path: String): Boolean
+
     /**
      * 卸载扩展 (共享/私有形态由实现自行分派)。重扫由实现负责触发:
      * Android 私有扩展经既有广播链, 桌面删除文件后直接 [MangaExtensionManager.reloadExtensions]。
@@ -72,8 +78,7 @@ interface MangaExtensionHost {
 
     /**
      * 管理器首次初始化回调 (幂等语义由管理器保证, 只会触发一次)。
-     * Android 在此注册安装事件广播接收器 (维持"扩展 UI 首入口才装广播"的既有时序);
-     * 桌面无系统广播, no-op。
+     * Android 在此注册安装事件广播接收器 (随管理器 init 触发); 桌面无系统广播, no-op。
      */
     fun onInitialized() {}
 }
@@ -82,7 +87,7 @@ object MangaExtensionHostProviders {
     @Volatile
     private var impl: MangaExtensionHost? = null
 
-    /** 宿主启动早期注册一次 (app 端 MainActivity.initializePlatform / 桌面端 Main.kt)。 */
+    /** 宿主启动早期注册一次 (app 端 App.onCreate / 桌面端 Main.kt)。 */
     fun register(impl: MangaExtensionHost) {
         this.impl = impl
     }

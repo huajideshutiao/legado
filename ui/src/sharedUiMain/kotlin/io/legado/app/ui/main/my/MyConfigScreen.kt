@@ -42,6 +42,7 @@ import legado.ui.generated.resources.replace_purify
 import legado.ui.generated.resources.rule_subscription
 import legado.ui.generated.resources.source_filter_rule
 import legado.ui.generated.resources.source_toolbox
+import legado.ui.generated.resources.sync_backup_entry_summary
 import legado.ui.generated.resources.theme_mode
 import legado.ui.generated.resources.theme_mode_v
 import legado.ui.generated.resources.theme_setting
@@ -49,7 +50,6 @@ import legado.ui.generated.resources.theme_setting_s
 import legado.ui.generated.resources.tvbox
 import legado.ui.generated.resources.tvbox_desc
 import legado.ui.generated.resources.txt_toc_rule
-import legado.ui.generated.resources.web_dav_set_import_old
 import legado.ui.generated.resources.web_service
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringArrayResource
@@ -85,7 +85,7 @@ import org.jetbrains.compose.resources.stringResource
  * ### String key (string)
  * - `theme_mode`                主题模式（标题）
  * - `theme_setting` / `theme_setting_s`
- * - `backup_restore` / `web_dav_set_import_old`
+ * - `backup_restore` / `sync_backup_entry_summary`
  * - `web_service`
  * - `other_setting`
  * - `book_source`               分类标题
@@ -137,7 +137,7 @@ fun MyConfigScreen(
     val titleThemeSetting = stringResource(Res.string.theme_setting)
     val summaryThemeSetting = stringResource(Res.string.theme_setting_s)
     val titleBackupRestore = stringResource(Res.string.backup_restore)
-    val summaryWebDav = stringResource(Res.string.web_dav_set_import_old)
+    val summaryWebDav = stringResource(Res.string.sync_backup_entry_summary)
     val titleWebService = stringResource(Res.string.web_service)
     val titleOtherSetting = stringResource(Res.string.other_setting)
     val titleBookSource = stringResource(Res.string.book_source)

@@ -223,7 +223,7 @@ class DesktopMangaExtensionHost(
             return readApkInfo(target)
         }
 
-        override fun placeApk(file: File, info: ExtensionApkInfo, replaced: Boolean) {
+        override fun placeApk(file: File, info: ExtensionApkInfo, replaced: Boolean, notify: Boolean) {
             FileUtilsBase.replaceFileAtomically(file, File(extDir, "${info.pkgName}.$APK_EXTENSION"))
         }
 
@@ -239,6 +239,10 @@ class DesktopMangaExtensionHost(
     override fun cancelInstall(pkgName: String) {
         installer.cancelInstall(pkgName)
     }
+
+    override fun apkPathOf(pkgName: String): String = File(extDir, "$pkgName.$APK_EXTENSION").path
+
+    override suspend fun installApk(path: String): Boolean = installer.installForRestore(File(path))
 
     override fun uninstall(extension: MangaExtension.Installed) {
         // 桌面无共享扩展形态: 一律扩展目录内文件

@@ -77,6 +77,14 @@ object DesktopDirectLinkUpload : DirectLinkUploadStoreProvider, DirectLinkUpload
         prefs.put(ruleFileName, GSON.toJson(rule))
     }
 
+    override fun restoreConfig(rule: DirectLinkUploadRule?) {
+        if (rule != null) {
+            putConfig(rule)
+        } else {
+            prefs.remove(ruleFileName)
+        }
+    }
+
     override fun getDefaultRules(): List<DirectLinkUploadRule> = defaultRulesCache
 
 }

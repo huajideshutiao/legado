@@ -76,7 +76,11 @@ import io.legado.app.help.registerAndroidFileCacheProvider
 import io.legado.app.help.service.UpdateBookCallbacks
 import io.legado.app.help.service.registerAndroidServiceLauncher
 import io.legado.app.help.source.SourceHelp
+import io.legado.app.help.extension.AndroidMangaExtensionHost
+import io.legado.app.help.extension.MangaExtensionHostProviders
 import io.legado.app.help.storage.registerAndroidBackupRestoreHook
+import io.legado.app.help.sync.JvmPluginBackupProvider
+import io.legado.app.help.sync.PluginBackupProviders
 import io.legado.app.help.storage.registerAndroidPasswordProvider
 import io.legado.app.help.toast.registerAndroidToaster
 import io.legado.app.help.tts.registerAndroidHttpTtsPlayer
@@ -129,6 +133,7 @@ import io.legado.app.web.registerAndroidWebServerPlatform
 import io.legado.app.web.utils.registerAndroidWebStrings
 import io.legado.app.web.utils.registerComposeWebAssetSource
 import kotlinx.coroutines.launch
+import java.io.File
 import java.net.URL
 import java.util.concurrent.TimeUnit
 
@@ -324,6 +329,11 @@ class App : Application() {
         })
         // 注册 help 引导版本标记存储 (委托 "local" prefs, 与原版 LocalConfig 同存储)
         registerAndroidLocalConfigStore()
+        // 注册扩展宿主与备份/云同步的扩展 apk、插件自身设置、TVBox 文件读写面:
+        // 启动期自动同步可能先于 Activity 跑起来, 两者的注册必须早于任何同步 (宿主进程级单例,
+        // 装载仍由 MainActivity 首入口触发)
+        MangaExtensionHostProviders.register(AndroidMangaExtensionHost.get(this))
+        PluginBackupProviders.register(JvmPluginBackupProvider(this, File(getDataDir(), "shared_prefs")))
         // 注册备份/恢复的 Android 钩子 (SAF 复制解压 / config.xml 旧格式 / 主题与图标刷新)
         registerAndroidBackupRestoreHook()
         // 注册 ReadBookConfigProviders: app 端 ReadBookConfig 已收敛为薄壳, 全部转发到这里

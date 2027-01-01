@@ -55,6 +55,17 @@ object NativeZipCodec {
     // 公共 API
     // ============================================================
 
+    /** 标准 gzip 字节流 (RFC 1952): 10 字节头 + raw DEFLATE + CRC32 + ISIZE, 不用 STORED 回落。 */
+    fun gzipCompress(data: ByteArray): ByteArray {
+        val deflated = deflateFixed(data)
+        val out = ByteBuilder(deflated.size + 18)
+        out.add(byteArrayOf(0x1F, 0x8B.toByte(), 8, 0, 0, 0, 0, 0, 0, 0xFF.toByte()))
+        out.add(deflated)
+        writeU32LE(out, crc32(data))
+        writeU32LE(out, data.size)
+        return out.toArray()
+    }
+
     /**
      * 把多个文件/目录压成 zip (DEFLATE 固定 Huffman, 不划算时回落 STORED)。
      *

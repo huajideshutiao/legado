@@ -373,14 +373,20 @@ actual open class WebDav actual constructor(
      * 下载文件,返回ByteArray
      */
     @Throws(WebDavException::class, CancellationException::class)
-    actual suspend fun download(): ByteArray {
+    actual suspend fun download(): ByteArray = getResponse { it.readBytesChecked() }
+
+    internal actual suspend fun downloadIfExists(): ByteArray? = getResponse {
+        if (it.code == 404) null else it.readBytesChecked()
+    }
+
+    private suspend fun <T> getResponse(consume: (Response) -> T): T {
         val url = httpUrl ?: throw WebDavException("WebDav下载出错\nurl为空")
-        return webDavClient.newCallConsume(0, { url(url) }) { response ->
-            response.use {
-                checkResult(it)
-                it.body.byteStream().readBytes()
-            }
-        }
+        return webDavClient.newCallConsume(0, { url(url) }) { it.use(consume) }
+    }
+
+    private fun Response.readBytesChecked(): ByteArray {
+        checkResult(this)
+        return body.byteStream().readBytes()
     }
 
     /**

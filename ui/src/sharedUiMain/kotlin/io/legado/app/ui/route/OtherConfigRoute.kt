@@ -45,8 +45,6 @@ import legado.ui.generated.resources.ok
 import legado.ui.generated.resources.other_setting
 import legado.ui.generated.resources.pre_download
 import legado.ui.generated.resources.pre_download_s
-import legado.ui.generated.resources.set_local_password
-import legado.ui.generated.resources.set_local_password_summary
 import legado.ui.generated.resources.shrink_database
 import legado.ui.generated.resources.success
 import legado.ui.generated.resources.sure
@@ -64,8 +62,8 @@ import org.jetbrains.compose.resources.stringResource
  * 点击型交互由 Route 直接执行：
  * - UA 编辑/图片缓存/预下载/Web 端口/线程数/自定义翻页按键: 用 shared 端 Compose 弹窗实现
  *   (对照 app 端 alert DSL / showNumberPicker / PageKeyDialog)
- * - 本地密码/SAF 选目录/DirectLinkUploadConfig: 通过 [PlatformCapabilityProviders] 注入
- *   (对照 app 端 LocalConfig.password / HandleFileContract / showDialogFragment)
+ * - SAF 选目录/DirectLinkUploadConfig: 通过 [PlatformCapabilityProviders] 注入
+ *   (对照 app 端 HandleFileContract / showDialogFragment)
  * - 清缓存/收缩数据库: 下沉到 [ConfigActionsShared] (纯 Kotlin, 跨平台)
  * - 清 WebView 数据: 通过 [PlatformCapabilityProviders] 注入 (Android WebView 专属)
  */
@@ -103,7 +101,6 @@ fun OtherConfigRoute(
     var showThreadCountPicker by remember { mutableStateOf(false) }
     var showDefaultConcurrentRateDialog by remember { mutableStateOf(false) }
     var showCustomPageKey by remember { mutableStateOf(false) }
-    var showLocalPasswordDialog by remember { mutableStateOf(false) }
     // 文字操作菜单开启态: 读组件真实启用态 (对照原版 onCreatePreferences 里的回填),
     // 用户可能在系统设置里改过, 不能只信 pref
     var processTextEnabled by remember { mutableStateOf(platform.isProcessTextEnabled()) }
@@ -154,7 +151,6 @@ fun OtherConfigRoute(
             preDownloadSummary = state.preDownloadSummary,
             webPortSummary = state.webPortSummary,
             threadCountSummary = state.threadCountSummary,
-            onLocalPassword = { showLocalPasswordDialog = true },
             onUserAgent = { showUserAgentDialog = true },
             onBookTreeUri = {
                 platform.pickBookTreeUri { uri, err ->
@@ -291,20 +287,6 @@ fun OtherConfigRoute(
     // 自定义翻页按键对话框 (对照 app 端 onCustomPageKey: PageKeyDialog().show)
     if (showCustomPageKey) {
         CustomPageKeyDialogHost(onDismiss = { showCustomPageKey = false })
-    }
-
-    // 本地密码对话框 (对照 app 端 alertLocalPassword: alert + editTextView + LocalConfig.password =)
-    if (showLocalPasswordDialog) {
-        TextInputDialog(
-            title = stringResource(Res.string.set_local_password),
-            message = stringResource(Res.string.set_local_password_summary),
-            hint = "password",
-            onConfirm = { password ->
-                platform.setLocalPassword(password)
-                showLocalPasswordDialog = false
-            },
-            onDismiss = { showLocalPasswordDialog = false },
-        )
     }
 
     // 清缓存确认对话框 (对照 app 端 clearCache: alert 确认 → viewModel.clearCache)

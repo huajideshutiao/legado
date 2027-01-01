@@ -118,22 +118,6 @@ targets:
         # 沙盒 Documents 在"文件"App 与 Finder 可见 (导出/另存为落地点)
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: false
-        # iCloud Documents 容器元数据 (对照 core iosMain help/sync/IosICloud.kt 的"启用四步"第 3 步)。
-        # 容器标识必须与该文件的 CONTAINER_ID 及 entitlements 里的
-        # com.apple.developer.icloud-container-identifiers 逐字一致; 对不上
-        # URLForUbiquityContainerIdentifier 恒返回 null。
-        # ⚠️ 只加本键打不开 iCloud: 还缺三样 —— 付费账号给 App ID 勾 iCloud capability
-        # (Key-value storage + iCloud Documents)、给 iosApp.entitlements 加上
-        # com.apple.developer.icloud-container-identifiers 等 iCloud 键 (该文件已建,
-        # 现只含 Share Extension 那条 App Group 键, 而 CODE_SIGN_ENTITLEMENTS 已在
-        # settings.base 指向它)、以及 Kotlin 侧 IosICloud.enable() 那一行注册调用。
-        # 缺任一样时本键是死数据 (容器 URL 仍 null, 代码已按 null 兜底)。
-        # ⚠️ 本段与 Info.plist 双写 (xcodegen generate 用本段重写 Info.plist)
-        NSUbiquitousContainers:
-          iCloud.io.legado.app.ios:
-            NSUbiquitousContainerIsDocumentScopePublic: true
-            NSUbiquitousContainerSupportedFolderLevels: "Any"
-            NSUbiquitousContainerName: legado
         # 保存图片到相册权限说明 (图片长按菜单"保存到相册"; iOS 14+ 缺此 key 调用会直接崩)
         NSPhotoLibraryAddUsageDescription: 保存阅读页图片到系统相册需要访问你的照片库
         # 本地网络权限说明 (iOS 14+)。内置 Web 服务在 0.0.0.0 起 HTTP 监听
@@ -376,8 +360,7 @@ targets:
   #      并清掉容器里的原件 (下次启动不会再收一遍) 与接收目录里没被导入的副本。
   #      扩展侧写件见 ShareExtension/ShareViewController.swift 的 deliver。
   #
-  # ⚠️ 生效前提: App Group 靠 entitlement 落地 (与 iCloud 容器同样原因, 见上面
-  # NSUbiquitousContainers 段), 而本仓发布产物是**未签名 ipa** —— CI 用
+  # ⚠️ 生效前提: App Group 靠 entitlement 落地, 而本仓发布产物是**未签名 ipa** —— CI 用
   # CODE_SIGNING_ALLOWED=NO 归档, 拿不到任何 entitlement, 于是容器取不到:
   # 分享面板那一步由扩展当场给用户说明原因与替代导入路径, 宿主也在应用进入活动态后
   # 说明一次 (两端都不崩, 也不影响既有的 CFBundleDocumentTypes 打开通道)。

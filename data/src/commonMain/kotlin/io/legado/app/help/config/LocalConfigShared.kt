@@ -71,6 +71,9 @@ object LocalConfigKeys {
     const val firstOpen = "firstOpen"
     const val deleteBookOriginal = "deleteBookOriginal"
     const val appCrash = "appCrash"
+
+    // 仅 Android: 旧 legado_config 并入默认 SP 的一次性迁移完成标记
+    const val legacyConfigSpMigrated = "legadoConfigSpMigrated"
 }
 
 /**

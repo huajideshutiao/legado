@@ -55,7 +55,7 @@ object BookCover {
     /**
      * 解码缓存:同一张烘焙图被多个消费点复用时只解一次。
      * 取出的 Drawable 必须 .constantState.newDrawable() 后再用,避免 bounds 串扰。
-     * cacheKey 含路径 (md5 id), 增删封面只会产生新 key, 无昼夜/内容串扰。
+     * cacheKey 含展示路径 (摘要 ID), 换图走新路径; 原图同路径覆盖时经 evictDrawableCache 全清。
      *
      * 图集列表缓存已下沉 [BookCoverShared.listDefaultCovers] (按 prefs 原始串记忆化),
      * 昼夜切换读 [currentCovers] 惰性取、增删封面写入新串自动失效, 本对象不再持有列表状态。

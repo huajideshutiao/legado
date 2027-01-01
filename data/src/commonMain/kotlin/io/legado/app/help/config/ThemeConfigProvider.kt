@@ -1,5 +1,6 @@
 package io.legado.app.help.config
 
+import io.legado.app.help.FileUtilsCommon
 import io.legado.app.help.deleteOrphanAtomicWriteTempFiles
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.help.storage.BackupFileOps
@@ -244,42 +245,17 @@ interface ThemeConfigProvider {
     fun upConfig()
 
     /**
-     * 清理主题背景图与启动封面图缓存。
-     *
-     * # 目录约定 (2026 图集化): 主题背景图与启动封面图共用 `{文件根}/customImg` 图集目录,
-     * 均按内容特征值命名 `<字节数>.<ext>` (见 FilePickerService.importBackgroundImage,
-     * 启动图同规则); 清理只扫该目录下主干为纯数字的文件, 四个引用键 (启动封面 日/夜、
-     * 界面背景 日/夜) 都不再指向的删掉 (判定见 [deleteImageIfUnreferenced]), 仍被任一键引用的
-     * 保留 —— 同图在日/夜或封面/背景间复用是常态, 物理上只有一份文件。封面图集 (covers 子目录,
-     * 单层列举不进入) 与阅读背景等其他目录的文件不受影响; 烘焙产物在**缓存根**的同名 customImg 目录,
-     * 不在本方法扫描的目录里, 它们的回收跟着原图走 (见 [deleteImageIfUnreferenced])。
-     *
-     * # 平台差异
-     * - 各端同一实现: 经 [AppFilesDirs] + [BackupFileOps] 跨平台抽象;
-     *   桌面端 externalFilesDir 为 null, 回退到 filesDir (~/.legado/files);
-     *   无背景图导入 UI 时目录为空, 清理即空转 (Android 端注册的 provider 未 override 本方法)
-     * - 调用点: 启动期缓存清理 ([io.legado.app.help.StartupMaintenanceShared.clearInvalidCacheIfDue]),
-     *   四端共用
+     * 清理主题背景图与启动封面图缓存 (四端启动期共用): 扫描 `customImg` 根目录,
+     * 删除四个引用键都不再指向的原图与派生缓存; 同时回收孤儿原子写临时件。
      */
     fun clearBg() {
         val filesBase = AppFilesDirs.get().externalFilesDir ?: AppFilesDirs.get().filesDir
         val cacheBase = AppFilesDirs.get().externalCacheDir ?: AppFilesDirs.get().cacheDir
         val sep = BackupFileOps.separator
-
-        // 只处理内容特征值命名的背景图文件 (纯数字主干); 删除前经 deleteImageIfUnreferenced
-        // 四键检查 (启动封面/界面背景 日/夜), 任一键仍引用则保留 —— 同图复用场景不误删
         val coversDir = filesBase + sep + "customImg"
-        BackupFileOps.listFiles(coversDir)?.forEach { filePath ->
-            val name = filePath.substringAfterLast(sep)
-            val stem = name.substringBeforeLast('.', name)
-            if (stem.isNotEmpty() && stem.all(Char::isDigit)) {
-                deleteImageIfUnreferenced(filePath, withFile = true)
-            }
+        FileUtilsCommon.listFiles(coversDir).forEach { filePath ->
+            deleteImageIfUnreferenced(filePath, withFile = true)
         }
-
-        // 图集树与烘焙产物树都没有别的清点方 (图集只在用户选图时写入, 烘焙产物只在缺产物时写入):
-        // 整份写入被强杀留下的孤儿临时件在本次启动清点里一并回收 —— 只匹配临时件名
-        // ([io.legado.app.utils.ATOMIC_WRITE_TEMP_SUFFIX]), 图集原图与烘焙产物一律不动
         deleteOrphanAtomicWriteTempFiles(coversDir)
         deleteOrphanAtomicWriteTempFiles(cacheBase + sep + "customImg")
     }

@@ -67,6 +67,10 @@ class AndroidBookImageLoader(
         currentCoverReuseStore()?.clearCoverEntries()
     }
 
+    override fun clearMemoryCache() {
+        existingAndroidBookImageLoader()?.memoryCache?.clear()
+    }
+
     override fun loadImage(
         url: String,
         sourceOrigin: String?,
@@ -159,8 +163,10 @@ class AndroidBookImageLoader(
     private fun resolveCoverBakedForDisplay(url: String, widthPx: Int, heightPx: Int): String {
         val abs = resolveImagePath(url) ?: return url
         if (!abs.startsWith(coverOriginalDir())) return url
+        if (!FileUtilsCommon.exist(abs)) return abs
         val sep = if (abs.contains('\\')) '\\' else '/'
-        val stem = abs.substringAfterLast(sep).substringBeforeLast('.', "")
+        val name = abs.substringAfterLast(sep)
+        val stem = name.substringBeforeLast('.', name)
         val tag =
             if (widthPx > 0 && heightPx > 0 && widthPx * 9 > heightPx * 16) "video" else "novel"
         for (t in if (tag == "video") listOf("video", "novel") else listOf("novel", "video")) {

@@ -244,8 +244,6 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     var pauseReadAloudWhilePhoneCalls by boolPref(PreferKey.pauseReadAloudWhilePhoneCalls, false)
 
-    val onlyLatestBackup by boolPref(PreferKey.onlyLatestBackup, true)
-    val autoCheckNewBackup by boolPref(PreferKey.autoCheckNewBackup, true)
     val autoCheckUpdate by boolPref(PreferKey.autoCheckUpdate, true)
     val defaultHomePage by stringPref(PreferKey.defaultHomePage, "bookshelf")
     val updateToVariant by stringPref(PreferKey.updateToVariant, "official_version")

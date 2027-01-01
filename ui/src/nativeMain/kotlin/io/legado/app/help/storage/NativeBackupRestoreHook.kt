@@ -3,12 +3,11 @@
 package io.legado.app.help.storage
 
 import io.legado.app.constant.AppLog
-import io.legado.app.constant.EventBus
 import io.legado.app.help.book.bookSaveSubDir
 import io.legado.app.help.config.PreferenceProviders
+import io.legado.app.help.config.ThemeConfigProviders
 import io.legado.app.help.toast.Toasters
-import io.legado.app.utils.ignoreError
-import io.legado.app.utils.postEvent
+import io.legado.app.ui.compose.platform.syncGetString
 import kotlinx.coroutines.CancellationException
 import kotlin.time.Clock
 
@@ -18,8 +17,8 @@ import kotlin.time.Clock
  * 恢复侧无平台特例 (config.xml 旧格式 / 解压都走 [RestoreShared] 默认实现); 用户选定的
  * 书籍保存位置在沙盒之外: 备份写入与旧备份清理在同一次目录授权/租约内完成 ([copyBackupIntoUserDir])。
  *
- * 恢复完成: 提示 + 切换图标 ([applyRestoredLauncherIcon]) + 发 EventBus.RECREATE,
- * 让界面/主题按恢复后的配置重建 (与 app 端 ThemeConfig.applyDayNight 的收口一致)。
+ * 恢复完成: 提示 + 切换图标 ([applyRestoredLauncherIcon]) + 重算主题色并发 EventBus.RECREATE
+ * 重建界面 (FileThemeConfigProvider.applyThemeMode 内部已发 RECREATE, 与 app 端收口一致)。
  *
  * 未注册时 [BackupRestoreHooks.get] 返回空默认实现 (备份/恢复照常, 仅丢时间戳/提示副作用)。
  */
@@ -58,9 +57,13 @@ private object NativeBackupRestoreHook : BackupRestoreHook {
     override fun onRestoreFromZipFinished() = markBackupTime()
 
     override suspend fun onRestoreFinished() {
-        ignoreError { Toasters.get().toast("恢复完成") }
+        Toasters.get().toast(syncGetString("restore_success"))
         applyRestoredLauncherIcon()
-        postEvent(EventBus.RECREATE, "")
+        ThemeConfigProviders.get().applyThemeMode()
+    }
+
+    override suspend fun onImagesChanged(paths: Set<String>) {
+        invalidateNativeGalleryImages(paths)
     }
 }
 
@@ -82,7 +85,7 @@ internal expect fun copyBackupIntoUserDir(
     zipFilePath: String,
     destination: String,
     fileName: String,
-    maxBackupCount: Int = 0,
+    maxBackupCount: Int = -1,
 ): Boolean
 
 /**
@@ -91,3 +94,6 @@ internal expect fun copyBackupIntoUserDir(
  * iOS 读回 launcherIcon 偏好经 setAlternateIconName 切换; 鸿蒙无动态图标, 空实现。
  */
 internal expect fun applyRestoredLauncherIcon()
+
+/** 调用 sharedUiMain 的图集图片变更失效函数 (nativeMain 不直接依赖 sharedUiMain)。 */
+internal expect suspend fun invalidateNativeGalleryImages(paths: Set<String>)

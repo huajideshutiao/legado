@@ -1,37 +1,14 @@
 package io.legado.app.help.config
 
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.toKString
+import platform.Foundation.NSBundle
 import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSNumber
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.NSUserDefaultsDidChangeNotification
 
-/**
- * [PreferenceProvider] 的 iOS 真实实现 (基于 NSUserDefaults)。
- *
- * KP3: 用 iOS Foundation NSUserDefaults 替代 SharedPreferences / java.util.prefs:
- * - 标准用户默认 ([NSUserDefaults.standardUserDefaults]) 自动持久化到
- *   `~/Library/Preferences/{bundle-id}.plist` (iOS 沙盒内, 系统管理)
- * - 类型映射: String/Int/Boolean/Long 直接映射到 NSUserDefaults 原生类型
- *
- * # 行为对齐
- * - 安卓端 SharedPreferences: 同步持久化, 进程间共享 (MODE_PRIVATE)
- * - 桌面端 java.util.prefs.Preferences: 同步持久化到注册表/文件
- * - iOS 端 NSUserDefaults: 同步持久化到 plist 文件
- *
- * 三端行为等价: 写入即持久化 (原子), 读取即从持久化加载, 跨进程共享 (iOS 沙盒内单进程, 无并发问题)。
- *
- * # 类型映射 (与 [OhosPreferenceProvider] JSON 持久化策略对齐)
- * - String: 直接 setObject/stringForKey (NSString)
- * - Int: setObject(NSInteger) / integerForKey (NSInteger 在 64 位平台为 Long, 截断为 Int)
- * - Boolean: setBool/boolForKey
- * - Long: setObject(NSNumber) / integerForKey (NSInteger 64 位 = Long)
- *
- * 注: NSUserDefaults 不需要显式 synchronize (iOS 12+ 自动定时同步),
- * 但桌面端 java.util.prefs 需要显式 flush; 这里为对齐行为, 写入后显式 synchronize 确保立即落盘
- * (与 Android commit() 同步落盘行为对齐)。
- *
- * 模式参考 [io.legado.app.help.config.OhosPreferenceProvider] / `DesktopPreferenceProvider`。
- */
 class IosPreferenceProvider(
     private val defaults: NSUserDefaults = NSUserDefaults.standardUserDefaults
 ) : PreferenceProvider {
@@ -113,17 +90,22 @@ class IosPreferenceProvider(
         return defaults.objectHasKey(key)
     }
 
-    override fun getAll(): Map<String, *> {
-        // NSUserDefaults.dictionaryRepresentation 返回所有键值对 (含系统默认键, 如 AppleLanguages 等)
-        // 过滤出本应用持久化的键 (非系统键); 简化实现: 返回全部, 调用方自行过滤
-        // 与 jvmAndAndroidMain PreferenceProvider.getAll 行为基本一致
-        val dict = defaults.dictionaryRepresentation()
-        // NSDictionary 转 Kotlin Map: 用 keys 遍历, 跳过 nil 值
-        val result = mutableMapOf<String, Any?>()
-        for (key in dict.keys) {
-            result[key as String] = dict[key]
+    // 整域含系统写入的非原始对象 (如 NSData), 只保留本 provider 能写的类型
+    @OptIn(ExperimentalForeignApi::class)
+    override fun getAll(): Map<String, *> = buildMap<String, Any> {
+        val appId = requireNotNull(NSBundle.mainBundle.bundleIdentifier)
+        defaults.persistentDomainForName(appId).orEmpty().forEach { (key, value) ->
+            val raw = when (value) {
+                is NSNumber -> when (value.objCType?.toKString()) {
+                    "B", "c" -> value.boolValue
+                    "f", "d" -> value.floatValue
+                    else -> value.longLongValue
+                }
+                is String -> value
+                else -> return@forEach
+            }
+            put(key as String, raw)
         }
-        return result
     }
 
     /**

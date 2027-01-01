@@ -13,8 +13,6 @@
   且与 ShareExtension/ShareViewController.swift 的 legadoAppGroupId、
   ui/src/iosMain/.../IosShareInbox.kt 的 APP_GROUP_ID 逐字一致 (改一处要四处同改)。
 
-  iCloud 容器键 (com.apple.developer.icloud-*) 尚未加: iCloud 另有三样前提, 见 project.yml
-  的 NSUbiquitousContainers 段。
 -->
 <plist version="1.0">
 <dict>

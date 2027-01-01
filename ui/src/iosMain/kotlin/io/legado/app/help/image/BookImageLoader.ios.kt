@@ -53,6 +53,10 @@ class IosBookImageLoader : BookImageLoader {
         currentCoverReuseStore()?.clearCoverEntries()
     }
 
+    override fun clearMemoryCache() {
+        iosCoilImageLoader.memoryCache?.clear()
+    }
+
     override fun loadImage(
         url: String,
         sourceOrigin: String?,

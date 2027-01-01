@@ -6,6 +6,10 @@ import io.legado.app.help.file.OhosDirAuthorizations
 /** 鸿蒙无动态桌面图标 API, 空实现。 */
 internal actual fun applyRestoredLauncherIcon() = Unit
 
+internal actual suspend fun invalidateNativeGalleryImages(paths: Set<String>) {
+    io.legado.app.help.image.invalidateGalleryImages(paths)
+}
+
 /**
  * 备份 zip 写进用户选定的书籍保存位置下的 backup 子目录: 写入前先按书籍用途激活该目录的持久授权。
  *

@@ -14,7 +14,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.window.ComposeArkUIViewController
 import io.legado.app.constant.AppLog
-import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.config.LocalReadConfigProviders
 import io.legado.app.help.config.ReadConfigProviders
 import io.legado.app.help.config.registerOhosProviders
@@ -62,14 +61,9 @@ import io.legado.app.ui.root.PlatformServiceProviders
 import io.legado.app.ui.root.ScreenModelStore
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.initMainHandler
-import kotlinx.coroutines.withContext
 import platform.ArkTS.ArkTS_Napi_NativeModule.napi_env
 import platform.ArkTS.ArkTS_Napi_NativeModule.napi_value
 import kotlin.experimental.ExperimentalNativeApi
@@ -187,31 +181,6 @@ fun MainOhos() {
                         // cacheExtraMayHaveWork=false: 鸿蒙的 clearCacheExtra 是空实现
                         StartupMaintenanceShared.clearInvalidCacheIfDue(cacheExtraMayHaveWork = false)
                         StartupMaintenanceShared.syncBookProgressOnStartup()
-                        // 云端有新备份时弹本端确认框 (对照 app 端 MainActivity.backupSync):
-                        // 标题 restore / 正文 webdav_after_local_restore_confirm, 用户确认后走共享恢复
-                        // 入口 AppWebDavShared.restoreWebDav; 判定函数在"判定成立"时已回写"已提示过的
-                        // 时间戳"(用户这次拒绝也不会重复弹), 故这里只在拿到 NewBackup 时弹。
-                        // lastBackUp 会走网络, 下沉件自身不切线程, 故判定与认证都留在 IO。
-                        val newBackup = withContext(Dispatchers.IO) {
-                            // 认证先补一次: lastBackUp 首行是 authorization ?: return, app 端那份认证
-                            // 来自 AppWebDav 的初始化块, 本端只有 syncBookProgress 开启时上一行才认证过
-                            // (关闭时为 null → 判定恒 None, 提示永不出现), 故这里与
-                            // syncBookProgressOnStartup 同款补认证 (已认证则跳过, 不重复建目录)
-                            if (AppWebDavShared.authorization == null) {
-                                runCatching { AppWebDavShared.upConfig() }
-                                    .onFailure {
-                                        if (it is CancellationException) throw it
-                                        currentCoroutineContext().ensureActive()
-                                        AppLog.put("启动期 WebDav 认证失败\n${it.message}", it)
-                                    }
-                            }
-                            StartupMaintenanceShared.checkNewWebDavBackup()
-                        }
-                        if (newBackup is StartupMaintenanceShared.NewBackupCheckResult.NewBackup) {
-                            // 弹框本体在平台能力对象里 (鸿蒙对话框桥是同步阻塞的, 调用方不可在主线程调,
-                            // 该方法自带 IO 作用域)
-                            OhosPlatformCapabilities.presentWebDavNewBackupConfirm(newBackup.name)
-                        }
                         OhosPlatformCapabilities.getAppVersionName()?.let { versionName ->
                             upVersion(
                                 versionNameToVersionCode(versionName),

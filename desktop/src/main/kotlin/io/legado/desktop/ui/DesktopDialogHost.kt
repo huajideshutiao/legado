@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -17,27 +16,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import io.legado.app.constant.AppLog
 import io.legado.app.help.toast.Toasters
-import io.legado.app.help.AppWebDavShared
-import io.legado.app.help.StartupMaintenanceShared
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.ui.compose.component.AlertButton
 import io.legado.app.ui.compose.component.AppAlertDialog
 import io.legado.app.ui.compose.component.AppSelectorList
 import io.legado.app.ui.compose.component.AppTextButton
-import io.legado.app.ui.compose.platform.syncGetString
 import io.legado.app.ui.compose.theme.AppTheme
 import io.legado.app.ui.compose.theme.AppTheme.DesignTokens
 import io.legado.app.ui.dialog.TextInputDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -153,58 +147,10 @@ object DesktopDialogs {
 @Composable
 fun DesktopDialogHost() {
     val pending by DesktopDialogs.pending.collectAsState()
-    // 恢复动作的作用域: 确认框的 onOk 在点按回调里执行 (不在本组合的协程里),
-    // 而恢复是网络 + 解压 + 写库的阻塞 IO, 必须留在 IO 线程
-    val restoreScope = rememberCoroutineScope()
+    val commitScope = rememberCoroutineScope()
     // 宿主离开组合 (窗口销毁) 时撤销待显示请求: 可见框随组合消失, 等待结果的调用方同时结束等待
     DisposableEffect(Unit) {
         onDispose { DesktopDialogs.abandonAll() }
-    }
-    // 启动期“云端有新备份”提示 (对照 app 端 MainActivity.backupSync): 判定下沉在
-    // StartupMaintenanceShared, 提示/恢复用本端已有的 DesktopDialogRequest.Confirm。
-    // 挂在对话框宿主上 (而不是 DesktopCore.startupBackgroundTasks): 提示需要有人消费弹框,
-    // 而该启动任务也被纯命令行模式调用, 那里没有界面可弹。
-    LaunchedEffect(Unit) {
-        val result = withContext(Dispatchers.IO) {
-            // 判定前先补认证: checkNewWebDavBackup → lastBackUp 首行是 authorization ?: return,
-            // 而本端 Authorization 只有 syncBookProgressOnStartup / 备份页调过 upConfig 后才有
-            // (这里与启动任务并发, 不先补一次就可能拿到 null 而恒判无新备份)
-            if (AppWebDavShared.authorization == null) {
-                try {
-                    AppWebDavShared.upConfig()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    AppLog.put("启动期 WebDav 认证失败\n${e.message}", e)
-                }
-            }
-            StartupMaintenanceShared.checkNewWebDavBackup()
-        }
-        // 只在本函数内部回写过“已提示过的时间戳”且云端确实更新时才弹; 用户拒绝不会重复弹
-        val newBackup = result as? StartupMaintenanceShared.NewBackupCheckResult.NewBackup
-            ?: return@LaunchedEffect
-        DesktopDialogs.show(
-            DesktopDialogRequest.Confirm(
-                // 标题/正文文案键与 app 端同源 (restore / webdav_after_local_restore_confirm)
-                title = syncGetString("restore"),
-                message = syncGetString("webdav_after_local_restore_confirm"),
-                okText = syncGetString("ok"),
-                noText = syncGetString("cancel"),
-                onOk = {
-                    // 恢复走共享恢复入口 (与 app 端 MainViewModel.restoreWebDav → AppWebDav.restoreWebDav 同一个)
-                    restoreScope.launch {
-                        try {
-                            withContext(Dispatchers.IO) { AppWebDavShared.restoreWebDav(newBackup.name) }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            AppLog.put("WebDav恢复出错\n${e.message}", e)
-                        }
-                    }
-                },
-                onNo = {},
-            )
-        )
     }
     val current = pending.firstOrNull() ?: return
     // 每条请求独立组合子树: 队列逐条交付时, 相邻的同类请求不共用弹窗内部状态 (输入框文本 / 删除二次确认)
@@ -246,7 +192,7 @@ fun DesktopDialogHost() {
 
             is DesktopDialogRequest.OpenUrlConfirm -> OpenUrlConfirmDialog(
                 request = request,
-                commitScope = restoreScope,
+                commitScope = commitScope,
                 onConfirm = { DesktopDialogs.dismiss(current.id) { request.onConfirm() } },
                 onDismiss = { DesktopDialogs.dismiss(current.id) },
                 onFinished = { DesktopDialogs.dismiss(current.id) },

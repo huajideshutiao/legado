@@ -156,7 +156,8 @@ class MangaReaderScreenModel : ScreenModel {
                 hideMangaTitle = prefs.getBoolean(PreferKey.hideMangaTitle, false),
                 // 旧版可写入大于 30 的值, 读入时按运行时有效值收敛到 0..30; 0 表示不限制
                 preDownloadNum = prefs.getInt(PreferKey.mangaPreDownloadNum, 10).coerceIn(0, 30),
-                syncBookProgressPlus = prefs.getBoolean(PreferKey.syncBookProgressPlus, false),
+                syncBookProgressPlus = prefs.getBoolean(PreferKey.syncBookProgress, true) &&
+                    prefs.getBoolean(PreferKey.syncBookProgressPlus, false),
                 horizontal = true,
                 autoPageSpeed = prefs.getInt(PreferKey.mangaAutoPageSpeed, 3),
                 grayEnabled = prefs.getBoolean(PreferKey.enableMangaGray, false),

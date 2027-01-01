@@ -11,7 +11,6 @@ import io.legado.app.exception.DuplicateBookException
 import io.legado.app.exception.InvalidBooksDirException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDavShared.DEFAULT_WEB_DAV_URL
-import io.legado.app.help.AppWebDavShared.backUpWebDav
 import io.legado.app.help.AppWebDavShared.downloadAllBookProgress
 import io.legado.app.help.AppWebDavShared.exportWebDav
 import io.legado.app.help.AppWebDavShared.rootWebDavUrl
@@ -20,7 +19,6 @@ import io.legado.app.help.AppWebDavShared.uploadBookProgress
 import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.model.session.BookSessionStore
-import io.legado.app.model.session.sessionCopy
 import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.book.requireBookSaveDir
 import io.legado.app.model.fileBook.FileBookProviders
@@ -31,37 +29,29 @@ import io.legado.app.model.remote.RemoteBook
 import io.legado.app.model.remote.uploadLocalBook
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.PreferenceProviders
-import io.legado.app.help.config.ReadBookConfigProviders
 import io.legado.app.help.i18n.AppStringKey
 import io.legado.app.help.i18n.appString
-import io.legado.app.help.storage.BackupFileOps
-import io.legado.app.help.storage.BackupShared
-import io.legado.app.help.storage.backupDeviceSuffix
-import io.legado.app.help.storage.backupZipFileNameRegex
-import io.legado.app.help.storage.DataStorageProviders
-import io.legado.app.help.storage.RestoreMode
-import io.legado.app.help.storage.RestoreShared
+import io.legado.app.help.sync.CloudSync
+import io.legado.app.help.sync.SyncCategory
+import io.legado.app.help.sync.SyncDirection
 import io.legado.app.lib.webdav.Authorization
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavAuthProvider
 import io.legado.app.lib.webdav.WebDavException
-import io.legado.app.lib.webdav.WebDavFile
 import io.legado.app.lib.webdav.isRequestUrlInScope
 import io.legado.app.lib.webdav.serverAuthProvider
 import io.legado.app.model.analyzeRule.AnalyzeUrlCore
 import io.legado.app.model.fileBook.FileBookRemoteImportShared
-import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.GSON
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
-import io.legado.app.utils.fromJsonObject
-import io.legado.app.utils.isJson
 import io.legado.app.utils.ignoreError
 import io.legado.app.utils.isNetworkAvailable
 import io.legado.app.utils.normalizeFileName
 import io.legado.app.utils.replaceReservedChar
 import io.legado.app.utils.systemCurrentTimeMillis
 import io.legado.app.utils.toJson
+import io.legado.app.ui.compose.platform.syncGetString
 import io.legado.app.ui.root.screenModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -71,16 +61,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.abs
 
 /**
- * AppWebDav 业务流程的 KMP 共享版 (BackupShared/RestoreShared 配套)。
+ * AppWebDav 业务流程的 KMP 共享版。
  *
  * # 背景
  * app 端 `io.legado.app.help.AppWebDav` 单例依赖 Android-specific 类
  * (splitties.init.appCtx / appString / RemoteBookWebDav / Uri / isNetworkAvailable /
  * toastOnUi), 不能直接下沉 shared/commonMain。本 KMP 版抽掉 Android 专属依赖,
- * 仅保留 WebDav 业务编排 (checkUrl / upload / download / delete / exists / listFiles /
- * 书籍进度同步 / 备份恢复编排), 桌面端 / iOS 端可直接复用。
+ * 保留 WebDav 认证、导出、云端书籍探测与阅读进度同步, 桌面端 / iOS 端可直接复用。
  *
  * # 与 app 端 [io.legado.app.help.AppWebDav] 的差异
  * - **不依赖 appCtx / SharedPreferences**: 配置读走 [AppConfigProviders] /
@@ -92,7 +82,7 @@ import kotlin.coroutines.cancellation.CancellationException
  *   app 端 [io.legado.app.help.AppWebDav]; 其 `exportWebDav(Uri)` 在此以路径版
  *   [exportWebDav] 下沉 (Uri → 本地路径)。
  * - **复用 [isNetworkAvailable]**: 与 app 端原版一致, 未配置 / 断网时静默 return
- *   (见 [backUpWebDav] / [uploadBookProgress] / [downloadAllBookProgress])。
+ *   (见 [uploadBookProgress] / [downloadAllBookProgress])。
  *
  * # 命名后缀 Shared
  * 与 app 端 [io.legado.app.help.AppWebDav] 同包同名会与 app 模块类冲突
@@ -182,7 +172,7 @@ object AppWebDavShared {
         // 未传凭据: 配置绑定客户端, 每次真实发送按当前配置快照取凭据
         else -> WebDav(
             url,
-            authorization ?: throw NoStackTraceException("webDav没有配置"),
+            authorization ?: throw NoStackTraceException(syncGetString("webdav_not_configured")),
             dynamicAuth
         )
     }
@@ -290,48 +280,67 @@ object AppWebDavShared {
     private class AuthCheckFailure(val snapshot: ConfigSnapshot, val error: Throwable)
 
     /**
-     * 配置变更后重建凭据。
-     *
-     * 账号/密码/地址/子目录被修改后必须调: [authorization] 只在重建成功时赋值,
-     * 不重建就会继续用旧凭据发请求 (表现为改完密码后持续 401, 直到进程重启)。
-     *
-     * 只清不建会造出新问题: 有不少读远端书的路径是「取不到凭据就静默跳过」
-     * (Epub / 包工厂 / 导出), 它们不会自己补认证。所以这里直接重建,
-     * 让调用方不需要关心「现在是空窗口」。
-     *
-     * 配置编辑只校验凭据, 不建目录: 目录由正常取用路径 ([upConfig]) 确保。
-     * 校验失败不改动已保存的密码 (用户可能只是改了地址或断网), 只把原因交给调用方提示。
-     * 取消仍照常向上抛。
-     *
-     * @return 认证校验失败 (带本次读取的配置快照); 成功或未配置账号密码时为 null
+     * 配置变更后后台重建凭据 (负责换库失效): 开始即清旧凭据, 复用 [verifyCredential] 实际校验。
+     * 缺账号密码或过期快照不发布; 非取消失败返回 [AuthCheckFailure] 交后台入口回调, 取消原样向上抛。
      */
     private suspend fun reloadAuthorization(): AuthCheckFailure? {
         authorization = null
         val snapshot = configSnapshot()
         if (snapshot.account.isEmpty() || snapshot.password.isEmpty()) return null
-        val mAuthorization = Authorization(snapshot.account, snapshot.password)
-        val error = runCatching { checkCredentials(snapshot.rootUrl, mAuthorization) }
-            .exceptionOrNull()
-        // 取消必须照原样向上抛, 不能当成「重建失败」返回给调用方
-        currentCoroutineContext().ensureActive()
-        if (error is CancellationException) throw error
-        if (error != null) return AuthCheckFailure(snapshot, error)
-        // 迟到的结果: 配置已换, 不发布这份凭据 (下一次重建读最新配置)
-        if (!snapshot.isCurrent) return null
-        authorization = mAuthorization
-        return null
+        return try {
+            verifyCredential(snapshot)
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            AuthCheckFailure(snapshot, e)
+        }
     }
 
     /**
-     * 只校验认证、不创建目录 (备份恢复前用)。
-     *
-     * 恢复只需要一份可用凭据去列/下载备份; 建目录是配置变更后的副作用, 不该由只读入口触发。
-     * 复用 [reloadAuthorization] 的校验与发布条件: 失败时凭据保持为空, 校验成功且快照仍是
-     * 当前配置才发布, 取消原样抛出。
+     * 两入口共用的实际校验: 根目录 PROPFIND 为 207 或明确 404 即通过, 异常与取消向上抛且不发布;
+     * 成功且快照仍是当前配置时发布 [authorization] 返回 true, 快照已过期不发布返回 false。
+     */
+    private suspend fun verifyCredential(snapshot: ConfigSnapshot): Boolean {
+        val auth = Authorization(snapshot.account, snapshot.password)
+        checkCredentials(snapshot.rootUrl, auth)
+        currentCoroutineContext().ensureActive()
+        if (!snapshot.isCurrent) return false
+        authorization = auth
+        return true
+    }
+
+    /**
+     * 严格预检认证并确认本次实际取得凭据 (不预清、不读缓存判成功):
+     * 缺账号密码或当前快照被 401/403 拒绝时清空凭据并抛出; 断网/其它临时失败与取消保留既有凭据。
+     * [target] 非空时先用本次配置快照核对根地址与账号, 不一致在发请求与清凭据前抛错终止。
      */
     @Throws(WebDavException::class, CancellationException::class)
-    suspend fun checkAuthorization() {
-        reloadMutex.withLock { reloadAuthorization() }?.let { throw it.error }
+    suspend fun checkAuthorization(target: Pair<String, String>? = null) {
+        reloadMutex.withLock {
+            val snapshot = configSnapshot()
+            if (target != null) {
+                val targetRoot = if (target.first.endsWith("/")) target.first else "${target.first}/"
+                if (snapshot.rootUrl != targetRoot || snapshot.account != target.second) {
+                    throw WebDavException(syncGetString("cloud_sync_auth_target_mismatch"))
+                }
+            }
+            if (snapshot.account.isEmpty() || snapshot.password.isEmpty()) {
+                authorization = null
+                throw WebDavException(appString(AppStringKey.webdav_application_authorization_error))
+            }
+            try {
+                if (!verifyCredential(snapshot)) {
+                    throw WebDavException(syncGetString("cloud_sync_auth_config_changed"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                throw e
+            }
+        }
     }
 
     /**
@@ -355,9 +364,6 @@ object AppWebDavShared {
     /** 是否使用坚果云 (用于特殊兼容, 例如坚果云的 PROPFIND 限制)。 */
     val isJianGuoYun: Boolean get() = rootWebDavUrl.startsWith(DEFAULT_WEB_DAV_URL, true)
 
-    /** 书籍进度同步 URL (rootWebDavUrl + PROGRESS_SUB_DIR)。 */
-    private val bookProgressUrl: String get() = "${rootWebDavUrl}${PROGRESS_SUB_DIR}"
-
     /** 书籍导出 URL (rootWebDavUrl + EXPORTS_SUB_DIR)。 */
     val exportsWebDavUrl: String get() = "${rootWebDavUrl}${EXPORTS_SUB_DIR}"
 
@@ -367,7 +373,7 @@ object AppWebDavShared {
     /**
      * WebDav 根 URL (含子目录, 末尾带 /)。
      *
-     * 与 app 端 [io.legado.app.help.AppWebDav.rootWebDavUrl] 同语义:
+     * 根地址末尾带 `/`，含 webDavDir 子目录:
      * - 配置 URL 为空时默认 [DEFAULT_WEB_DAV_URL]
      * - URL 不以 "/" 结尾自动补
      * - webDavDir 非空时追加为子目录
@@ -444,165 +450,6 @@ object AppWebDavShared {
     private suspend fun checkCredentials(rootUrl: String, authorization: Authorization) {
         if (!WebDav(rootUrl, authorization).check()) {
             throw WebDavException(appString(AppStringKey.webdav_application_authorization_error))
-        }
-    }
-
-    /**
-     * 列出 WebDav 上的所有 backup* 备份文件名 (按名称倒序)。
-     *
-     * 用于"恢复"页面下拉选择。
-     */
-    @Throws(Exception::class)
-    suspend fun getBackupNames(): ArrayList<String> {
-        val names = arrayListOf<String>()
-        authorization?.let { auth ->
-            val files = WebDav(rootWebDavUrl, auth, dynamicAuth).listFiles()
-                .sortedWith { o1, o2 -> AlphanumComparator.compare(o1.displayName, o2.displayName) }
-                .reversed()
-            files.forEach { webDav ->
-                val name = webDav.displayName
-                if (name.startsWith("backup")) {
-                    names.add(name)
-                }
-            }
-        } ?: throw NoStackTraceException("webDav没有配置")
-        return names
-    }
-
-    /**
-     * 从 WebDav 下载指定备份 zip 并解压恢复 (走 [RestoreShared.restoreLocked])。
-     *
-     * @param name 备份文件名 (相对 [rootWebDavUrl])
-     */
-    @Throws(WebDavException::class, CancellationException::class)
-    suspend fun restoreWebDav(name: String, mode: RestoreMode = RestoreMode.MERGE) {
-        val auth = authorization ?: return
-        val webDav = WebDav(rootWebDavUrl + name, auth, dynamicAuth)
-        webDav.downloadTo(BackupShared.zipFilePath, true)
-        BackupFileOps.delete(BackupShared.backupPath)
-        BackupFileOps.unZipToPath(BackupShared.zipFilePath, BackupShared.backupPath)
-        RestoreShared.restoreLocked(BackupShared.backupPath, mode)
-    }
-
-    /** 指定备份文件是否已存在云端 (用于增量备份判断)。 */
-    suspend fun hasBackUp(backUpName: String): Boolean {
-        val auth = authorization ?: return false
-        val url = "$rootWebDavUrl$backUpName"
-        return WebDav(url, auth, dynamicAuth).exists()
-    }
-
-    /**
-     * 取最近一次 backup* 备份的 [WebDavFile] 元数据 (按 lastModify 倒序)。
-     *
-     * 用于"自动检查新备份"。
-     */
-    suspend fun lastBackUp(): Result<WebDavFile?> = kotlin.runCatching {
-        val auth = authorization ?: return@runCatching null
-        var lastBackupFile: WebDavFile? = null
-        WebDav(rootWebDavUrl, auth, dynamicAuth).listFiles().reversed().forEach { webDavFile ->
-            if (webDavFile.displayName.startsWith("backup")) {
-                if (lastBackupFile == null || webDavFile.lastModify > lastBackupFile.lastModify) {
-                    lastBackupFile = webDavFile
-                }
-            }
-        }
-        lastBackupFile
-    }
-
-    /**
-     * 上传统一备份 zip 到 WebDav。
-     *
-     * @param fileName 备份文件名 (相对 [rootWebDavUrl])
-     */
-    @Throws(Exception::class)
-    suspend fun backUpWebDav(fileName: String) {
-        // 未配置 / 断网静默 return (对照 app 端原版 AppWebDav.backUpWebDav)
-        if (!isNetworkAvailable()) return
-        authorization?.let { auth ->
-            val putUrl = "$rootWebDavUrl$fileName"
-            WebDav(putUrl, auth, dynamicAuth).upload(BackupShared.zipFilePath)
-            pruneOldBackups(auth, fileName)
-        }
-    }
-
-    /**
-     * 上传成功后按 [PreferKey.webDavMaxBackupCount] 清理云端旧备份。
-     *
-     * 只在本次上传的 [fileName] 同设备后缀组内保留本次上传的 [fileName] 并补足排序最靠前的
-     * 其余份数 (其他设备备份不参与也不被删); 清理失败只记日志, 不让已成功的备份变成失败
-     * (取消仍原样传播)。
-     */
-    private suspend fun pruneOldBackups(auth: Authorization, fileName: String) {
-        try {
-            val maxCount = PreferenceProviders.get().getInt(PreferKey.webDavMaxBackupCount, 0)
-            if (maxCount <= 0) return
-            val suffix = backupDeviceSuffix(fileName)
-            val files = WebDav(rootWebDavUrl, auth, dynamicAuth).listFiles()
-                .filter {
-                    !it.isDir && backupZipFileNameRegex.matches(it.displayName) &&
-                        backupDeviceSuffix(it.displayName) == suffix
-                }
-                .sortedWith { a, b ->
-                    if (a.lastModify > 0 && b.lastModify > 0 && a.lastModify != b.lastModify) {
-                        b.lastModify.compareTo(a.lastModify)
-                    } else {
-                        AlphanumComparator.compare(b.displayName, a.displayName)
-                    }
-                }
-            val keep = LinkedHashSet<String>()
-            keep.add(fileName)
-            for (file in files) {
-                if (keep.size >= maxCount) break
-                keep.add(file.displayName)
-            }
-            for (file in files) {
-                if (file.displayName in keep) continue
-                try {
-                    WebDav(file.path, auth, dynamicAuth).delete()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    AppLog.put("清理旧WebDav备份失败: ${file.displayName}\n${e.message}", e)
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            currentCoroutineContext().ensureActive()
-            AppLog.put("清理旧WebDav备份失败\n${e.message}", e)
-        }
-    }
-
-    /**
-     * 上传阅读背景图到 WebDav 的 `background/` 子目录 (对照 app 端 AppWebDav.upBgs)。
-     *
-     * 云端已存在同名文件或本地文件不存在则跳过。
-     *
-     * @param paths 本地背景图绝对路径; 不传则取 ReadBookConfig 的全部图片背景
-     *   (相对名按 DataStorage.backgroundsDir 补全)。
-     */
-    @Throws(Exception::class)
-    suspend fun upBgs(paths: List<String> = allPicBgPaths()) {
-        val auth = authorization ?: return
-        val remoteNames = WebDav(bgWebDavUrl, auth, dynamicAuth).listFiles()
-            .map { it.displayName }
-            .toSet()
-        paths.forEach { path ->
-            val name = path.substringAfterLast('/').substringAfterLast('\\')
-            if (name !in remoteNames && BackupFileOps.exists(path)) {
-                WebDav("$bgWebDavUrl$name", auth, dynamicAuth).upload(path)
-            }
-        }
-    }
-
-    /** 图片背景资源字符串 → 本地绝对路径 (对照 app 端 Backup.onBackupFinished 的解析)。 */
-    private fun allPicBgPaths(): List<String> {
-        val readBookConfig = ReadBookConfigProviders.getOrNull() ?: return emptyList()
-        val bgDir = DataStorageProviders.get().backgroundsDir.trimEnd('/', '\\')
-        return readBookConfig.getAllPicBgStr().map {
-            if (it.contains('/') || it.contains('\\')) it
-            else "$bgDir${BackupFileOps.separator}$it"
         }
     }
 
@@ -716,7 +563,9 @@ object AppWebDavShared {
         auth: Authorization? = null,
         authProvider: WebDavAuthProvider? = null,
     ): RemoteBook? {
-        if (!isNetworkAvailable()) throw NoStackTraceException("网络不可用")
+        if (!isNetworkAvailable()) {
+            throw NoStackTraceException(syncGetString("network_connection_unavailable"))
+        }
         val webDav = configBoundWebDav(remoteBookUrl, auth, authProvider)
         val webDavFile = webDav.getWebDavFile() ?: return null
         return RemoteBook.create(webDavFile)
@@ -740,7 +589,9 @@ object AppWebDavShared {
         authProvider: WebDavAuthProvider? = null,
     ): String {
         checkBookSaveDir()
-        if (!isNetworkAvailable()) throw NoStackTraceException("网络不可用")
+        if (!isNetworkAvailable()) {
+            throw NoStackTraceException(syncGetString("network_connection_unavailable"))
+        }
         val webDav = configBoundWebDav(remoteBook.path, auth, authProvider)
         return FileBookProviders.get().saveBookFileFromWebDav(webDav, remoteBook.filename)
     }
@@ -775,11 +626,8 @@ object AppWebDavShared {
     }
 
     /**
-     * 上传单本书籍进度到 WebDav (JSON 格式)。
-     *
-     * @param book 书籍实体
-     * @param toast 是否在失败时 toast (false 时只 AppLog.put)
-     * @param onSuccess 上传成功回调 (供 UI 刷新等)
+     * 上传单本书籍进度到 WebDav `bookProgress/`: 方向为 PUSH/BOTH 且本机更靠前时直接写入。
+     * 仅实际写入成功时更新 [Book.syncTime] 并回调 [onSuccess]。
      */
     suspend fun uploadBookProgress(
         book: Book,
@@ -787,15 +635,26 @@ object AppWebDavShared {
         onSuccess: (() -> Unit)? = null
     ) {
         val auth = authorization ?: return
-        if (!AppConfigProviders.get().syncBookProgress) return
+        if (!PreferenceProviders.get().getBoolean(PreferKey.syncBookProgress, true)) return
         if (!isNetworkAvailable()) return
+        val dir = CloudSync.direction(SyncCategory.PROGRESS)
+        if (dir != SyncDirection.PUSH && dir != SyncDirection.BOTH) return
         try {
-            val bookProgress = BookProgress(book)
-            val json = GSON.toJson(bookProgress)
-            val url = getProgressUrl(book.name, book.author)
-            WebDav(url, auth, dynamicAuth).upload(json.encodeToByteArray(), "application/json")
-            book.syncTime = systemCurrentTimeMillis()
-            onSuccess?.invoke()
+            val local = AppDbProviders.get().bookDao.getBook(book.bookUrl) ?: return
+            if (local.isNotShelf || local.origin != book.origin ||
+                local.name != book.name || local.author != book.author
+            ) return
+            val payload = BookProgress(local)
+            if (uploadProgressIfNewer(auth, payload)) {
+                val now = systemCurrentTimeMillis()
+                AppDbProviders.get().bookDao.upSyncTime(
+                    local.bookUrl, local.origin, local.name, local.author, now,
+                )
+                book.syncTime = now
+                onSuccess?.invoke()
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             AppLog.put("上传进度失败\n${e.message}", e, toast)
@@ -803,63 +662,158 @@ object AppWebDavShared {
     }
 
     /**
-     * 上传预制 [BookProgress] 实体到 WebDav。
+     * 上传预制 [BookProgress] 实体到 WebDav `bookProgress/` (按阅读位置防回退)。
      */
     suspend fun uploadBookProgress(bookProgress: BookProgress, onSuccess: (() -> Unit)? = null) {
+        val auth = authorization ?: return
+        if (!PreferenceProviders.get().getBoolean(PreferKey.syncBookProgress, true)) return
+        if (!isNetworkAvailable()) return
+        val dir = CloudSync.direction(SyncCategory.PROGRESS)
+        if (dir != SyncDirection.PUSH && dir != SyncDirection.BOTH) return
         try {
-            val auth = authorization ?: return
-            if (!AppConfigProviders.get().syncBookProgress) return
-            if (!isNetworkAvailable()) return
-            val json = GSON.toJson(bookProgress)
-            val url = getProgressUrl(bookProgress.name, bookProgress.author)
-            WebDav(url, auth, dynamicAuth).upload(json.encodeToByteArray(), "application/json")
-            onSuccess?.invoke()
+            if (uploadProgressIfNewer(auth, bookProgress)) {
+                val local = AppDbProviders.get().bookDao.all().firstOrNull {
+                    it.name == bookProgress.name && it.author == bookProgress.author &&
+                        (bookProgress.origin == null || it.origin == bookProgress.origin)
+                }
+                if (local != null) {
+                    val now = systemCurrentTimeMillis()
+                    AppDbProviders.get().bookDao.upSyncTime(
+                        local.bookUrl, local.origin, local.name, local.author, now,
+                    )
+                }
+                onSuccess?.invoke()
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             AppLog.put("上传进度失败\n${e.message}", e)
         }
     }
 
-    /** 拼接书籍进度的 WebDav URL。 */
-    private fun getProgressUrl(name: String, author: String): String {
-        return "$bookProgressUrl${getProgressFileName(name, author)}"
-    }
-
-    /** 书籍进度文件名: `${name}_${author}.json`, 保留字符转义 (与 app 端原版一致)。 */
-    private fun getProgressFileName(name: String, author: String): String {
-        return replaceReservedChar("${name}_${author}".normalizeFileName()) + ".json"
-    }
-
-    /**
-     * 拉取单本书籍的云端进度。
-     *
-     * - JSON 解析失败 / 网络异常均返回 null (走 AppLog 记录, 不抛)
-     */
-    suspend fun getBookProgress(book: Book): BookProgress? {
-        val url = getProgressUrl(book.name, book.author)
-        kotlin.runCatching {
-            val auth = authorization ?: return null
-            WebDav(url, auth, dynamicAuth).download().let { byteArray ->
-                val json = byteArray.decodeToString()
-                if (json.isJson()) {
-                    return GSON.fromJsonObject<BookProgress>(json).getOrNull()
-                }
-            }
-        }.onFailure {
-            currentCoroutineContext().ensureActive()
-            AppLog.put("获取书籍进度失败\n${it.message}", it)
+    private suspend fun uploadProgressIfNewer(auth: Authorization, payload: BookProgress): Boolean {
+        val url = progressUrlIn(rootWebDavUrl, payload.name, payload.author)
+        val dav = WebDav(url, auth, dynamicAuth)
+        val cloud = readCloudProgress(dav)
+        if (cloud != null) {
+            requireProgressIdentity(cloud, payload.name, payload.author)
+            if (compareProgressPosition(
+                    payload.durChapterIndex, payload.durChapterPos,
+                    cloud.durChapterIndex, cloud.durChapterPos,
+                ) <= 0
+            ) return false
         }
-        return null
+        dav.upload(GSON.toJson(payload).encodeToByteArray(), "application/json")
+        return true
+    }
+
+    private suspend fun readCloudProgress(dav: WebDav): BookProgress? =
+        if (dav.exists()) decodeProgress(dav.download()) else null
+
+    /** 进度目录 URL (相对传入根地址)。 */
+    internal fun progressDirUrl(root: String): String =
+        root.trimEnd('/') + "/" + PROGRESS_SUB_DIR
+
+    /** 单文件 URL: 仅在拼 URL 时对未转义规范化文件名做保留字符转义。 */
+    internal fun progressFileUrl(root: String, fileName: String): String =
+        progressDirUrl(root) + replaceReservedChar(fileName)
+
+    /** 按书名与作者拼接进度文档 URL。 */
+    internal fun progressUrlIn(root: String, name: String, author: String): String =
+        progressFileUrl(root, getProgressFileName(name, author))
+
+    /** 进度文件名: 未转义的 normalizeFileName + .json (与解码后的 displayName 一致)。 */
+    internal fun getProgressFileName(name: String, author: String): String =
+        "${name}_${author}".normalizeFileName() + ".json"
+
+    /** 严格解析进度 JSON (格式错误抛异常)。 */
+    internal fun decodeProgress(bytes: ByteArray): BookProgress =
+        GSON.decodeFromString(BookProgress.serializer(), bytes.decodeToString())
+
+    /** 校验进度内容与目标书籍身份一致, 防止 normalizeFileName 同名转义冲突串书。 */
+    internal fun requireProgressIdentity(progress: BookProgress, name: String, author: String) {
+        if (progress.name != name || progress.author != author) {
+            throw WebDavException(
+                syncGetString("cloud_sync_progress_identity_mismatch", getProgressFileName(name, author))
+            )
+        }
+    }
+
+    /** 位置比较: 章号优先, 同章按章内位置绝对值 (负数表示末页标记)。 */
+    internal fun compareProgressPosition(aIndex: Int, aPos: Int, bIndex: Int, bPos: Int): Int =
+        if (aIndex != bIndex) aIndex.compareTo(bIndex) else abs(aPos).compareTo(abs(bPos))
+
+    /** 仅 PATCH 本机进度列; [onlyNewer] 为 true 时仅云端位置更靠前落库。 */
+    internal suspend fun applyCloudProgressToLocal(book: Book, progress: BookProgress, onlyNewer: Boolean) {
+        val appDb = AppDbProviders.get()
+        appDb.runInTransactionSuspending {
+            val latest = appDb.bookDao.getBook(book.bookUrl) ?: return@runInTransactionSuspending
+            if (latest.origin != book.origin || latest.isNotShelf ||
+                latest.name != book.name || latest.author != book.author
+            ) return@runInTransactionSuspending
+            val shouldWrite = if (onlyNewer) {
+                compareProgressPosition(
+                    progress.durChapterIndex, progress.durChapterPos,
+                    latest.durChapterIndex, latest.durChapterPos,
+                ) > 0
+            } else {
+                latest.durChapterIndex != progress.durChapterIndex ||
+                    latest.durChapterPos != progress.durChapterPos ||
+                    latest.durChapterTitle != progress.durChapterTitle
+            }
+            if (shouldWrite) {
+                appDb.bookDao.patchSyncedProgress(
+                    bookUrl = latest.bookUrl,
+                    origin = latest.origin,
+                    index = progress.durChapterIndex,
+                    pos = progress.durChapterPos,
+                    title = progress.durChapterTitle,
+                    time = progress.durChapterTime,
+                    syncTime = systemCurrentTimeMillis(),
+                )
+            }
+        }
+    }
+
+    /** 拉取单本书籍的云端进度 (方向为 PULL / BOTH 才读取)。 */
+    suspend fun getBookProgress(book: Book): BookProgress? {
+        if (authorization == null || !isNetworkAvailable()) return null
+        return try {
+            val direction = CloudSync.direction(SyncCategory.PROGRESS)
+            if (direction != SyncDirection.PULL && direction != SyncDirection.BOTH) return null
+            val url = progressUrlIn(rootWebDavUrl, book.name, book.author)
+            val progress = readCloudProgress(configBoundWebDav(url, null, null)) ?: return null
+            requireProgressIdentity(progress, book.name, book.author)
+            progress
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            AppLog.put("获取书籍进度失败\n${e.message}", e)
+            null
+        }
+    }
+
+    suspend fun syncHighFrequencyAuto(onStartup: Boolean = false) {
+        val autoSyncEnabled = PreferenceProviders.get().getBoolean(PreferKey.syncBookProgress, true)
+        if (authorization == null) {
+            val snapshot = configSnapshot()
+            if (snapshot.account.isEmpty() || snapshot.password.isEmpty()) return
+        }
+        if (!isNetworkAvailable()) return
+        try {
+            CloudSync.runAuto(onStartup = onStartup, dailyOnly = !autoSyncEnabled)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            AppLog.put("自动同步失败\n${e.message}", e)
+        }
     }
 
     /**
-     * 三路云端进度比对同步 (对应 archive 端 BaseReadViewModel.syncProgress)。
-     *
-     * @param book 本地书籍实体
-     * @param manual 是否手动触发 (手动时绕过 syncBookProgress 开关并在上传时弹 toast)
-     * @param onNewProgress 云端进度较新时的回调 (通常用于弹窗让用户确认)
-     * @param onUploadSuccess 本地较新时上传成功的回调
-     * @param onSyncEqual 云端与本地进度一致时的回调
+     * 双向进度比对: 按进度方向门控, 以章序与章内位置比较本地与云端进度。
      */
     suspend fun syncProgress(
         book: Book,
@@ -868,29 +822,57 @@ object AppWebDavShared {
         onUploadSuccess: (() -> Unit)? = null,
         onSyncEqual: (() -> Unit)? = null,
     ) {
-        if (!manual && !AppConfigProviders.get().syncBookProgress) return
-        val progress = getBookProgress(book)
-        if (progress == null || progress.durChapterIndex < book.durChapterIndex ||
-            (progress.durChapterIndex == book.durChapterIndex && progress.durChapterPos < book.durChapterPos)
-        ) {
-            val fresh = AppDbProviders.get().bookDao.getBook(book.bookUrl) ?: book.sessionCopy()
-            if (fresh.origin != book.origin || fresh.name != book.name || fresh.author != book.author) return
-            val syncTimeBefore = fresh.syncTime
-            uploadBookProgress(fresh, toast = manual, onSuccess = onUploadSuccess)
-            if (fresh.syncTime != syncTimeBefore) {
-                if (book.origin == fresh.origin && book.name == fresh.name && book.author == fresh.author) {
-                    book.syncTime = fresh.syncTime
-                }
-                AppDbProviders.get().bookDao.upSyncTime(
-                    fresh.bookUrl, fresh.origin, fresh.name, fresh.author, fresh.syncTime,
-                )
+        if (!manual) {
+            val prefs = PreferenceProviders.get()
+            if (!prefs.getBoolean(PreferKey.syncBookProgress, true) ||
+                !prefs.getBoolean(PreferKey.syncBookProgressPlus, false)
+            ) return
+        }
+        if (!isNetworkAvailable()) return
+        try {
+            val direction = CloudSync.direction(SyncCategory.PROGRESS)
+            if (direction == SyncDirection.OFF && !manual) {
+                syncHighFrequencyAuto()
+                return
             }
-        } else if (progress.durChapterIndex > book.durChapterIndex ||
-            progress.durChapterPos > book.durChapterPos
-        ) {
-            onNewProgress?.invoke(progress)
-        } else {
-            onSyncEqual?.invoke()
+            val auth = authorization ?: return
+            val canPull = manual || direction == SyncDirection.PULL || direction == SyncDirection.BOTH
+            val canPush = manual || direction == SyncDirection.PUSH || direction == SyncDirection.BOTH
+            val localRow = AppDbProviders.get().bookDao.getBook(book.bookUrl)
+            if (localRow == null || localRow.isNotShelf || localRow.origin != book.origin ||
+                localRow.name != book.name || localRow.author != book.author
+            ) return
+            val payload = BookProgress(localRow)
+            val cloud = readCloudProgress(WebDav(progressFileUrl(rootWebDavUrl, getProgressFileName(payload.name, payload.author)), auth, dynamicAuth))
+            if (cloud != null) requireProgressIdentity(cloud, payload.name, payload.author)
+            val cmp = if (cloud == null) 1 else compareProgressPosition(
+                payload.durChapterIndex, payload.durChapterPos,
+                cloud.durChapterIndex, cloud.durChapterPos,
+            )
+            when {
+                cmp > 0 && canPush -> {
+                    if (uploadProgressIfNewer(auth, payload)) {
+                        val now = systemCurrentTimeMillis()
+                        AppDbProviders.get().bookDao.upSyncTime(
+                            localRow.bookUrl, localRow.origin, localRow.name, localRow.author, now,
+                        )
+                        localRow.syncTime = now
+                        book.syncTime = now
+                        onUploadSuccess?.invoke()
+                    }
+                }
+                cmp < 0 && canPull && cloud != null -> {
+                    onNewProgress?.invoke(cloud)
+                }
+                cmp == 0 -> onSyncEqual?.invoke()
+                else -> Unit
+            }
+            if (!manual) syncHighFrequencyAuto()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            AppLog.put(syncGetString("sync_progress_failed", e.message.orEmpty()), e, manual)
         }
     }
 
@@ -962,50 +944,52 @@ object AppWebDavShared {
     }
 
     /**
-     * 拉取所有书籍进度并写回本地数据库 (仅当云端进度比本地新时更新)。
-     *
-     * 与 app 端 [io.legado.app.help.AppWebDav.downloadAllBookProgress] 同语义。
-     * 下载/解析在事务外; 写回前在同一事务内重读该书最新行, 用最新行判断同步时间与进度,
-     * 只 PATCH 同步进度五列, 不带旧快照整行覆盖 (不碰 pinned/分组/元数据)。
+     * 启动增量拉取云端进度写回本机 (方向为 PULL / BOTH 才访问 `bookProgress/`):
+     * 以远端文件修改时间做增量筛选, 云端位置更靠前时仅 PATCH 本机进度列。
      */
     suspend fun downloadAllBookProgress() {
         val auth = authorization ?: return
-        // 断网静默 return (对照 app 端原版 AppWebDav.downloadAllBookProgress)
         if (!isNetworkAvailable()) return
-        val bookProgressFiles = WebDav(bookProgressUrl, auth, dynamicAuth).listFiles()
-        val map = hashMapOf<String, WebDavFile>()
-        bookProgressFiles.forEach { map[it.displayName] = it }
+        val direction = CloudSync.direction(SyncCategory.PROGRESS)
+        if (direction != SyncDirection.PULL && direction != SyncDirection.BOTH) return
+        val dirDav = WebDav(progressDirUrl(rootWebDavUrl), auth, dynamicAuth)
+        if (!dirDav.exists()) return
+        val files = dirDav.listFiles()
+            .filter { !it.isDir }
+            .associate { it.displayName to it.lastModify }
         val appDb = AppDbProviders.get()
         appDb.bookDao.all().forEach { book ->
+            currentCoroutineContext().ensureActive()
+            if (book.isNotShelf) return@forEach
             val progressFileName = getProgressFileName(book.name, book.author)
-            val webDavFile = map[progressFileName] ?: return@forEach
-            if (webDavFile.lastModify <= book.syncTime) {
-                // 本地同步时间大于上传时间不用同步
-                return@forEach
-            }
-            getBookProgress(book)?.let { bookProgress ->
-                appDb.runInTransactionSuspending {
-                    // 下载期间进度/来源可能又变了: 判断与写入以事务内最新行为准
-                    val latest = appDb.bookDao.getBook(book.bookUrl)
-                    if (latest != null && latest.origin == book.origin && !latest.isNotShelf &&
-                        latest.name == book.name && latest.author == book.author &&
-                        webDavFile.lastModify > latest.syncTime &&
-                        (bookProgress.durChapterIndex > latest.durChapterIndex
-                            || (bookProgress.durChapterIndex == latest.durChapterIndex
-                                && bookProgress.durChapterPos > latest.durChapterPos))
-                    ) {
-                        appDb.bookDao.patchSyncedProgress(
-                            bookUrl = latest.bookUrl,
-                            origin = latest.origin,
-                            index = bookProgress.durChapterIndex,
-                            pos = bookProgress.durChapterPos,
-                            title = bookProgress.durChapterTitle,
-                            time = bookProgress.durChapterTime,
-                            syncTime = systemCurrentTimeMillis(),
-                        )
-                    }
+            val lastModify = files[progressFileName] ?: return@forEach
+            if (lastModify <= book.syncTime) return@forEach
+            val progressDav = WebDav(progressFileUrl(rootWebDavUrl, progressFileName), auth, dynamicAuth)
+            if (!progressDav.exists()) return@forEach
+            val bookProgress = decodeProgress(progressDav.download())
+            requireProgressIdentity(bookProgress, book.name, book.author)
+            appDb.runInTransactionSuspending {
+                val latest = appDb.bookDao.getBook(book.bookUrl)
+                if (latest != null && latest.origin == book.origin && !latest.isNotShelf &&
+                    latest.name == book.name && latest.author == book.author &&
+                    lastModify > latest.syncTime &&
+                    compareProgressPosition(
+                        bookProgress.durChapterIndex, bookProgress.durChapterPos,
+                        latest.durChapterIndex, latest.durChapterPos,
+                    ) > 0
+                ) {
+                    appDb.bookDao.patchSyncedProgress(
+                        bookUrl = latest.bookUrl,
+                        origin = latest.origin,
+                        index = bookProgress.durChapterIndex,
+                        pos = bookProgress.durChapterPos,
+                        title = bookProgress.durChapterTitle,
+                        time = bookProgress.durChapterTime,
+                        syncTime = systemCurrentTimeMillis(),
+                    )
                 }
             }
         }
     }
+
 }

@@ -6,42 +6,44 @@ import androidx.core.net.toUri
 import io.legado.app.App
 import io.legado.app.constant.AppLog
 import io.legado.app.exception.NoStackTraceException
-import io.legado.app.help.AppWebDav
 import io.legado.app.help.config.LocalConfig
-import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.extension.MangaExtensionManager
+import io.legado.app.help.image.invalidateGalleryImages
+import io.legado.app.help.storage.BackupRestoreHook
+import io.legado.app.help.storage.BackupRestoreHooks
 import io.legado.app.lib.theme.MonetColorExtract
+import io.legado.app.model.BookCover
+import io.legado.app.model.tvbox.TvBoxManager
+import io.legado.app.ui.book.tvbox.TvBoxServiceProviders
+import io.legado.app.ui.compose.platform.syncGetString
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.copyToDocumentAtomically
 import io.legado.app.utils.createFolderIfNotExist
 import io.legado.app.utils.delete
-import io.legado.app.utils.externalFiles
-import io.legado.app.utils.getFile
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.list
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.io.FileInputStream
 
 /**
  * 备份 (app 端薄壳)。
  *
- * 条目收集 / 序列化 / zip / 上传全部在 [BackupShared], 本 object 只留 Android 专属段:
- * autoBack 调度 + SAF(content://) 复制 + LocalConfig.lastBackup + 背景图上传,
+ * 条目收集 / 序列化 / zip 打包全部在 [BackupShared], 本 object 只留 Android 专属段:
+ * autoBack 调度 + SAF(content://) 复制 + LocalConfig.lastBackup,
  * 经 [AndroidBackupRestoreHook] 注入 shared, 保证与桌面/iOS 走同一条核心路径。
  */
 object Backup {
 
-    /** 备份工作目录 (filesDir/backup), 与 [BackupShared.backupPath] 同一路径。 */
+    /** 兼容保留路径标识 (filesDir/backup), 与 [BackupShared.backupPath] 同值；新备份不再使用此工作目录。 */
     val backupPath: String get() = BackupShared.backupPath
 
-    /** 备份 zip 临时文件, 与 [BackupShared.zipFilePath] 同一路径。 */
+    /** 兼容保留临时路径标识, 与 [BackupShared.zipFilePath] 同值；备份临时 zip 已不再写入此处。 */
     val zipFilePath: String get() = BackupShared.zipFilePath
 
     /**
-     * 自动备份 (距上次备份超过一天时触发, 云端已有当日备份则只更新时间戳)。
+     * 本地自动备份 (有本地保存位置且距上次备份超过一天时触发)。
      */
     @Suppress("UNUSED_PARAMETER")
     fun autoBack(context: Context) {
@@ -66,24 +68,29 @@ object Backup {
         uri: Uri,
         fileName: String,
         subDir: String,
-        maxBackupCount: Int = 0,
+        maxBackupCount: Int = -1,
     ) {
         val treeDoc = FileDoc.fromDir(uri)
         // SAF 树引用不能拼路径: 子目录在树内建出 (提供方拒绝建目录时如实报失败)
-        val targetDir = runCatching { treeDoc.createFolderIfNotExist(subDir) }
-            .getOrElse { throw NoStackTraceException("创建备份目录失败: $subDir") }
+        val targetDir = try {
+            treeDoc.createFolderIfNotExist(subDir)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw NoStackTraceException(syncGetString("backup_create_dir_failed", subDir))
+        }
         FileInputStream(srcZipPath).use { inputS ->
             if (!copyToDocumentAtomically(App.instance, targetDir.uri, fileName, inputS)) {
-                throw NoStackTraceException("写入书籍保存位置失败: $fileName")
+                throw NoStackTraceException(syncGetString("backup_write_failed", fileName))
             }
         }
         if (maxBackupCount > 0) {
             try {
                 val docs = targetDir.list()?.filter { !it.isDir } ?: return
                 val expired = backupExpiredNames(
-                    docs.map { it.name to false },
-                    fileName,
+                    docs.map { it.name to it.lastModified },
                     maxBackupCount,
+                    fileName,
                 )
                 docs.forEach { doc ->
                     if (doc.name in expired) doc.delete()
@@ -125,20 +132,6 @@ object AndroidBackupRestoreHook : BackupRestoreHook {
         return true
     }
 
-    /** 上传阅读背景图到 WebDav (依赖 Array<File> + 网络判断, 未下沉)。 */
-    override suspend fun onBackupFinished(uploadToWebDav: Boolean) {
-        if (!uploadToWebDav) return
-        ReadBookConfig.getAllPicBgStr().map {
-            if (it.contains(File.separator)) {
-                File(it)
-            } else {
-                App.instance.externalFiles.getFile("bg", it)
-            }
-        }.let {
-            AppWebDav.upBgs(it.toTypedArray())
-        }
-    }
-
     override fun unZipBackup(zipPath: String, destDir: String): Boolean =
         Restore.unZipBackup(zipPath, destDir)
 
@@ -153,14 +146,28 @@ object AndroidBackupRestoreHook : BackupRestoreHook {
         Restore.upThemeConfig()
     }
 
-    override suspend fun onRestoreFinished() {
-        // 偏好已被恢复覆盖, 漫画扩展的仓库/信任/启用表需同步重载内存态
-        MangaExtensionManager.onRestoreFinished()
-        // 莫奈跟随开关也已被覆盖: 同轮把进程内监听注册态与派生色层对齐到新 pref
-        // (派生色层不随备份, 恢复后按本机壁纸重建)
+    override suspend fun onMonetFollowChanged() {
         withContext(Dispatchers.Main) {
             MonetColorExtract.syncFollowAfterRestore(App.instance)
         }
+    }
+
+    override suspend fun onImagesChanged(paths: Set<String>) {
+        invalidateGalleryImages(paths) { BookCover.evictDrawableCache() }
+    }
+
+    /** 扩展 apk / TVBox 配置已落盘: 偏好与文件都是新值, 重载扩展注册表与 TVBox 配置。 */
+    override suspend fun onPluginsChanged() {
+        MangaExtensionManager.onRestoreFinished()
+        TvBoxManager.reloadPersisted()
+        TvBoxServiceProviders.getOrNull()?.reloadSources()
+    }
+
+    override suspend fun onRestoreFinished() {
+        // 偏好已被恢复覆盖, 扩展仓库/信任/启用表等内存态随之重载; 莫奈跟随开关也已被覆盖:
+        // 同轮把进程内监听注册态与派生色层对齐到新 pref (派生色层不随备份, 恢复后按本机壁纸重建)
+        onPluginsChanged()
+        onMonetFollowChanged()
         Restore.onRestoreFinished()
     }
 }

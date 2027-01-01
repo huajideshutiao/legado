@@ -143,6 +143,9 @@ interface BookDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(vararg book: Book)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertNew(book: Book)
+
     @Update
     suspend fun update(vararg book: Book)
 

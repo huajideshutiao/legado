@@ -23,6 +23,7 @@ import io.legado.app.data.entities.SourceFilterRule
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.data.entities.toBookSource
 import io.legado.app.help.AppWebDavShared
+import io.legado.app.help.DirectLinkUploadRule
 import io.legado.app.help.DirectLinkUploadStoreProviders
 import io.legado.app.help.HomeTabHelpShared
 import io.legado.app.help.PinnedExploreHelp
@@ -34,26 +35,37 @@ import io.legado.app.help.book.upType
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.config.ReadBookConfigProviders
 import io.legado.app.help.config.ReadBookConfigShared
+import io.legado.app.help.config.ReadStyleConfig
+import io.legado.app.help.config.ThemeConfigData
+import io.legado.app.help.config.decodePreferenceMap
+import io.legado.app.help.config.putPrefByType
 import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.help.ruleFileName
 import io.legado.app.help.source.SearchBookFilter
 import io.legado.app.help.storage.RestoreShared.restoreLocked
+import io.legado.app.help.sync.CloudSources
+import io.legado.app.help.sync.PluginBackupProviders
+import io.legado.app.help.sync.TVBOX_BACKUP_FILES
+import io.legado.app.help.sync.syncJson
 import io.legado.app.help.storage.RestoreShared.restoreOldRecord
 import io.legado.app.model.fileBook.FileBook
+import io.legado.app.ui.compose.platform.syncGetString
 import io.legado.app.utils.GSON
-import io.legado.app.utils.decodeAnyMapOrNull
 import io.legado.app.utils.fromJsonArray
+import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.midnightSecFromDayKey
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.prevDayKey
 import io.legado.app.utils.systemCurrentTimeMillis
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.JsonObject
 
 /** 恢复模式: 合并保留本机多余项 / 覆盖删除本机多余的网络书与规则。 */
 enum class RestoreMode {
@@ -61,19 +73,6 @@ enum class RestoreMode {
     OVERWRITE,
 }
 
-/**
- * 恢复流程 (KMP 共享版, 全平台唯一实现)。
- *
- * # 职责
- * 解压后的 JSON 读取 / 批量写库 / 配置文件回写 / prefs 写回全部在这里,
- * app 端 [io.legado.app.help.storage.Restore] 只剩 Android 钩子 (SAF content://
- * 解压、config.xml 旧格式解析、主题重载、恢复后 toast/图标/日夜间刷新),
- * 经 [BackupRestoreHooks] 注入, 保证 WebDav 与本地恢复走同一条核心路径。
- *
- * # 与原 app 端实现的对应
- * - 恢复顺序、忽略项判断、servers.json 解密、prefs 类型映射均与原版逐项一致
- * - java.util.Calendar 的旧格式阅读记录迁移算法改用 [prevDayKey] / [midnightSecFromDayKey]
- */
 object RestoreShared {
 
     private const val TAG = "Restore"
@@ -89,85 +88,80 @@ object RestoreShared {
     /** 互斥锁, 防止并发恢复 (与原版 mutex 同语义)。 */
     private val mutex = Mutex()
 
-    /** 文件缺失返回 null; 文件存在但读取/解析失败记日志并返回 null 跳过该表。 */
-    private inline fun <reified T> parseListFile(path: String, fileName: String): List<T>? {
+    private inline fun <T> parseRestoreFile(fileName: String, block: () -> T): T =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalArgumentException("$fileName: ${e.message ?: e.toString()}", e)
+        }
+
+    private inline fun <T> readSelectedFile(
+        path: String,
+        fileName: String,
+        parse: (String) -> T,
+    ): T? {
         val file = path + BackupFileOps.separator + fileName
         if (!BackupFileOps.exists(file)) return null
-        return try {
-            GSON.fromJsonArray<T>(BackupFileOps.readText(file)).getOrThrow()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            AppLog.put("$fileName 解析出错, 已跳过该表\n${t.message}", t, tag = TAG)
-            null
-        }
+        return parseRestoreFile(fileName) { parse(BackupFileOps.readText(file)) }
     }
 
-    private fun parseServersFile(path: String, aes: BackupAES): List<Server>? {
-        val file = path + BackupFileOps.separator + "servers.json"
-        if (!BackupFileOps.exists(file)) return null
-        return try {
-            var json = BackupFileOps.readText(file)
-            if (!json.isJsonArray()) {
-                json = aes.decryptStr(json)
-            }
+    private fun parseJsonObjectRoot(text: String): JsonObject =
+        syncJson.parseToJsonElement(text) as? JsonObject
+            ?: throw IllegalArgumentException(syncGetString("cloud_sync_doc_root_invalid"))
+
+    private inline fun <reified T> parseListFile(path: String, fileName: String): List<T>? =
+        readSelectedFile(path, fileName) { text -> GSON.fromJsonArray<T>(text).getOrThrow() }
+
+    private fun parseServersFile(path: String, aes: BackupAES): List<Server>? =
+        readSelectedFile(path, "servers.json") { text ->
+            val json = if (text.isJsonArray()) text else aes.decryptStr(text)
             GSON.fromJsonArray<Server>(json).getOrThrow()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            AppLog.put("servers.json 解析出错, 已跳过该表\n${t.message}", t, tag = TAG)
-            null
         }
-    }
 
-    /**
-     * 预解析 readRecord.json, 兼容紧凑 Map、数组新格式与旧 readTime/lastRead 迁移格式。
-     *
-     * 文件缺失返回 null; 读取/解析失败记日志并返回 null 跳过该表; 空文件按空记录处理。
-     */
+    /** 兼容紧凑 Map、数组 startSec/endSec 与旧 readTime/lastRead 格式; 空文件按空记录处理。 */
     private fun parseReadRecordFile(path: String): List<ReadRecord>? {
         val file = path + BackupFileOps.separator + "readRecord.json"
         if (!BackupFileOps.exists(file)) return null
-        return try {
+        return parseRestoreFile("readRecord.json") {
             val json = BackupFileOps.readText(file).trim()
-            if (json.isEmpty()) return emptyList()
-            val nowSec = systemCurrentTimeMillis() / 1000
-            val rawRecords = arrayListOf<ReadRecord>()
-            if (json.startsWith("{")) {
-                val map = GSON.decodeFromString<Map<String, List<List<Long>>>>(json)
-                map.forEach { (bookName, intervals) ->
-                    if (bookName.isNotEmpty()) {
-                        intervals.forEach { interval ->
-                            if (interval.size >= 2) {
-                                val s = interval[0]
-                                val e = interval[1]
-                                if (e > s) {
-                                    rawRecords.add(ReadRecord(bookName, ReadRecord.dayKey(s), s, e))
+            if (json.isEmpty()) {
+                emptyList()
+            } else {
+                val nowSec = systemCurrentTimeMillis() / 1000
+                val rawRecords = arrayListOf<ReadRecord>()
+                if (json.startsWith("{")) {
+                    val map = GSON.decodeFromString<Map<String, List<List<Long>>>>(json)
+                    map.forEach { (bookName, intervals) ->
+                        if (bookName.isNotEmpty()) {
+                            intervals.forEach { interval ->
+                                if (interval.size >= 2) {
+                                    val s = interval[0]
+                                    val e = interval[1]
+                                    if (e > s) {
+                                        rawRecords.add(ReadRecord(bookName, ReadRecord.dayKey(s), s, e))
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            } else {
-                val backups = GSON.fromJsonArray<ReadRecordBackup>(json).getOrThrow()
-                backups.forEach { b ->
-                    if (b.bookName.isEmpty()) return@forEach
-                    if (b.startSec > 0 && b.endSec > b.startSec) {
-                        val day = if (b.day != 0) b.day else ReadRecord.dayKey(b.startSec)
-                        rawRecords.add(ReadRecord(b.bookName, day, b.startSec, b.endSec))
-                    } else if (b.readTime > 0) {
-                        val endSec0 = if (b.lastRead > 0) b.lastRead / 1000 else nowSec
-                        val day0 = if (b.day != 0) b.day else ReadRecord.dayKey(endSec0)
-                        restoreOldRecord(rawRecords, b.bookName, day0, b.readTime / 1000, endSec0)
+                } else {
+                    val backups = GSON.fromJsonArray<ReadRecordBackup>(json).getOrThrow()
+                    backups.forEach { b ->
+                        if (b.bookName.isEmpty()) return@forEach
+                        if (b.startSec > 0 && b.endSec > b.startSec) {
+                            val day = if (b.day != 0) b.day else ReadRecord.dayKey(b.startSec)
+                            rawRecords.add(ReadRecord(b.bookName, day, b.startSec, b.endSec))
+                        } else if (b.readTime > 0) {
+                            val endSec0 = if (b.lastRead > 0) b.lastRead / 1000 else nowSec
+                            val day0 = if (b.day != 0) b.day else ReadRecord.dayKey(endSec0)
+                            restoreOldRecord(rawRecords, b.bookName, day0, b.readTime / 1000, endSec0)
+                        }
                     }
                 }
+                rawRecords
             }
-            rawRecords
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            AppLog.put("readRecord.json 解析出错, 已跳过该表\n${t.message}", t, tag = TAG)
-            null
         }
     }
 
@@ -196,37 +190,27 @@ object RestoreShared {
     suspend fun restoreFromZip(
         zipPath: String,
         mode: RestoreMode = RestoreMode.MERGE,
-    ): Boolean {
+    ) {
         val hooks = BackupRestoreHooks.get()
         val destPath = BackupShared.backupPath
-        runCatching {
-            BackupFileOps.delete(destPath)
-            if (!hooks.unZipBackup(zipPath, destPath)) {
-                BackupFileOps.unZipToPath(zipPath, destPath)
-            }
-        }.onFailure {
-            AppLog.put("复制解压文件出错\n${it.message}", it, tag = TAG)
-            return false
+        BackupFileOps.delete(destPath)
+        check(!BackupFileOps.exists(destPath)) { syncGetString("backup_cleanup_failed", destPath) }
+        if (!hooks.unZipBackup(zipPath, destPath)) {
+            BackupFileOps.unZipToPath(zipPath, destPath)
         }
-        return runCatching {
-            restoreLocked(destPath, mode)
-            hooks.onRestoreFromZipFinished()
-            true
-        }.onFailure {
-            currentCoroutineContext().ensureActive()
-            AppLog.put("恢复备份出错\n${it.message}", it, toast = true, tag = TAG)
-        }.getOrDefault(false)
+        currentCoroutineContext().ensureActive()
+        check(!BackupFileOps.listFiles(destPath).isNullOrEmpty()) { syncGetString("restore_zip_empty") }
+        restoreLocked(destPath, mode)
+        hooks.onRestoreFromZipFinished()
     }
 
     /**
      * 实际恢复逻辑 (不加锁, 由 [restoreLocked] 包装)。
      *
-     * 步骤与原版逐项对应:
-     * 1. 逐个 JSON 文件 → DAO 批量 insert (含阅读记录新旧格式)
-     * 2. servers.json 解密 → serverDao
-     * 3. 直链上传规则 / 主题配置 / 阅读界面配置 (忽略项生效)
-     * 4. config.json (无则 config.xml) → prefs 写回
-     * 5. 阅读配置项从 prefs 刷新 + 宿主 UI 钩子
+     * 1. 事务前集中解析并解密实际选择恢复且存在的文件 (缺失或忽略项跳过, 失败直接抛出)
+     * 2. 单一原子 DAO 事务写库 (失败回滚并抛出)
+     * 3. 事务外落地变量/登录/规则/主题/阅读界面/配置/图集 (失败如实说明可能部分写入)
+     * 4. 全部成功后执行缓存刷新与宿主成功钩子
      */
     private suspend fun restore(path: String, mode: RestoreMode) {
         val hooks = BackupRestoreHooks.get()
@@ -234,7 +218,6 @@ object RestoreShared {
         val appDb = AppDbProviders.get()
         val sep = BackupFileOps.separator
 
-        // 0. 事务前预解析全部 JSON 列表/服务器/阅读记录: 文件缺失为 null, 存在但解析失败记日志并跳过该表
         val parsedBooks = parseListFile<Book>(path, "bookshelf.json")
         val parsedBookmarks = parseListFile<Bookmark>(path, "bookmark.json")
         val parsedKeywordHighlights = parseListFile<KeywordHighlight>(path, "keywordHighlight.json")
@@ -251,9 +234,48 @@ object RestoreShared {
         val parsedSourceFilterRules = parseListFile<SourceFilterRule>(path, "sourceFilterRule.json")
         val parsedServers = parseServersFile(path, aes)
         val parsedReadRecords = parseReadRecordFile(path)
+        val parsedVariables = readSelectedFile(path, "bookSourceVariables.json") { text ->
+            CloudSources.decodeVariables(parseJsonObjectRoot(text), aes)
+        }
+        val parsedLogin = readSelectedFile(path, "sourceLogin.json") { text ->
+            CloudSources.decodeLogin(parseJsonObjectRoot(text), aes)
+        }
+        val parsedUploadRule = readSelectedFile(path, ruleFileName) { text ->
+            GSON.fromJsonObject<DirectLinkUploadRule>(text).getOrThrow()
+        }
+        val themeConfigText = readSelectedFile(path, BackupShared.THEME_CONFIG_FILE_NAME) { text ->
+            GSON.fromJsonArray<ThemeConfigData>(text).getOrThrow().let { text }
+        }
+        val ignoreReadConfig = BackupConfigShared.ignoreReadConfig
+        val readConfigText = if (ignoreReadConfig) null else {
+            readSelectedFile(path, ReadBookConfigShared.configFileName) { text ->
+                GSON.fromJsonArray<ReadStyleConfig>(text).getOrThrow().let { text }
+            }
+        }
+        val shareConfigText = if (ignoreReadConfig) null else {
+            readSelectedFile(path, ReadBookConfigShared.shareConfigFileName) { text ->
+                GSON.fromJsonObject<ReadStyleConfig>(text).getOrThrow().let { text }
+            }
+        }
+        val configFile = path + sep + "config.json"
+        val rawConfigMap = if (BackupFileOps.exists(configFile)) {
+            parseRestoreFile("config.json") { decodePreferenceMap(BackupFileOps.readText(configFile)) }
+        } else {
+            parseRestoreFile("config.xml") { hooks.readLegacyConfig(path).orEmpty() }
+        }
+        val configMap = LinkedHashMap<String, Any?>()
+        for ((key, value) in rawConfigMap) {
+            if (!BackupConfigShared.keyIsNotIgnore(key)) continue
+            configMap[key] = if (key == PreferKey.webDavPassword) {
+                parseRestoreFile(PreferKey.webDavPassword) { aes.decryptStr(value.toString()) }
+            } else {
+                value
+            }
+        }
+        val clearMissingSourceData = mode == RestoreMode.OVERWRITE && parsedBookSources != null
 
         currentCoroutineContext().ensureActive()
-        // 1. DAO 数据恢复收敛至单一原子事务 (事务保护 + 消除高频失效分发开销)
+        var removedBookSources: List<BookSource> = emptyList()
         appDb.runInTransactionSuspending {
             restoreBooks(appDb, mode, parsedBooks)
             restoreListTable(parsedBookmarks, mode, { appDb.bookmarkDao.clear() }) { list ->
@@ -263,7 +285,7 @@ object RestoreShared {
                 appDb.keywordHighlightDao.insert(*list.toTypedArray())
             }
             restoreBookGroups(appDb, mode, parsedBookGroups)
-            restoreBookSources(appDb, mode, parsedBookSources, parsedRssSources)
+            removedBookSources = restoreBookSources(appDb, mode, parsedBookSources, parsedRssSources)
             restoreListTable(parsedReplaceRules, mode, { appDb.replaceRuleDao.clear() }) { list ->
                 appDb.replaceRuleDao.insert(*list.toTypedArray())
             }
@@ -298,127 +320,69 @@ object RestoreShared {
 
         currentCoroutineContext().ensureActive()
 
-        // 3.1 直链上传规则 (原版: ACache.put(ruleFileName, json) 原样写回)
-        runCatching {
-            val ruleFile = path + sep + ruleFileName
-            if (BackupFileOps.exists(ruleFile)) {
-                DirectLinkUploadStoreProviders.get()
-                    ?.putConfigJson(BackupFileOps.readText(ruleFile))
+        try {
+            for (source in removedBookSources) source.setVariable(null)
+            parsedVariables?.let {
+                CloudSources.applyVariables(variables = it, clearMissing = clearMissingSourceData)
             }
-        }.onFailure {
-            AppLog.put("恢复直链上传出错\n${it.message}", it, tag = TAG)
-        }
-
-        // 3.2 主题配置: 覆盖 themeConfig.json 后重载 (原版 delete + copyTo + ThemeConfig.upConfig())
-        runCatching {
-            val themeConfigFile = path + sep + BackupShared.THEME_CONFIG_FILE_NAME
-            if (BackupFileOps.exists(themeConfigFile)) {
-                BackupFileOps.delete(BackupShared.themeConfigFilePath)
-                BackupFileOps.copyFile(themeConfigFile, BackupShared.themeConfigFilePath)
+            parsedLogin?.let {
+                CloudSources.applyLogin(
+                    data = it,
+                    clearMissing = clearMissingSourceData,
+                )
+            }
+            parsedUploadRule?.let { rule ->
+                val store = DirectLinkUploadStoreProviders.get() ?: throw IllegalStateException(
+                    syncGetString("cloud_settings_upload_store_not_registered")
+                )
+                store.restoreConfig(rule)
+            }
+            if (themeConfigText != null) {
+                BackupFileOps.writeText(BackupShared.themeConfigFilePath, themeConfigText)
                 hooks.onThemeConfigRestored()
             }
-        }.onFailure {
-            AppLog.put("恢复主题出错\n${it.message}", it, tag = TAG)
-        }
-
-        // 3.3 阅读界面配置 (备份忽略项勾选「阅读界面」时跳过, 与原版一致)
-        if (!BackupConfigShared.ignoreReadConfig) {
-            runCatching {
-                val readConfigFile = path + sep + ReadBookConfigShared.configFileName
-                if (BackupFileOps.exists(readConfigFile)) {
-                    val readBookConfig = ReadBookConfigProviders.get()
-                    BackupFileOps.delete(readBookConfig.configFilePath)
-                    BackupFileOps.copyFile(readConfigFile, readBookConfig.configFilePath)
-                    readBookConfig.initConfigs()
+            if (readConfigText != null || shareConfigText != null) {
+                val cfg = ReadBookConfigProviders.get()
+                if (readConfigText != null) {
+                    BackupFileOps.writeText(cfg.configFilePath, readConfigText)
+                    cfg.initConfigs()
                 }
-            }.onFailure {
-                AppLog.put("恢复阅读界面出错\n${it.message}", it, tag = TAG)
-            }
-            runCatching {
-                val shareConfigFile = path + sep + ReadBookConfigShared.shareConfigFileName
-                if (BackupFileOps.exists(shareConfigFile)) {
-                    val readBookConfig = ReadBookConfigProviders.get()
-                    BackupFileOps.delete(readBookConfig.shareConfigFilePath)
-                    BackupFileOps.copyFile(shareConfigFile, readBookConfig.shareConfigFilePath)
-                    readBookConfig.initShareConfig()
+                if (shareConfigText != null) {
+                    BackupFileOps.writeText(cfg.shareConfigFilePath, shareConfigText)
+                    cfg.initShareConfig()
                 }
-            }.onFailure {
-                AppLog.put("恢复阅读界面出错\n${it.message}", it, tag = TAG)
             }
-        }
 
-        currentCoroutineContext().ensureActive()
-
-        // 4. config.json → prefs 写回; 无 config.json 时读旧版 config.xml (宿主钩子)
-        runCatching {
-            val configMap = mutableMapOf<String, Any?>()
-            val configFile = path + sep + "config.json"
-            if (BackupFileOps.exists(configFile)) {
-                decodeAnyMapOrNull(BackupFileOps.readText(configFile))?.let { configMap.putAll(it) }
-            } else {
-                hooks.readLegacyConfig(path)?.let { configMap.putAll(it) }
-            }
+            currentCoroutineContext().ensureActive()
             val prefs = PreferenceProviders.get()
-            // WebDav 四项作为一批提交: 与配置快照读取共用同一把窄锁, 避免快照读到半批配置
             val webDavValues = configMap.filterKeys { it in WEB_DAV_CONFIG_KEYS }
             configMap.forEach { (key, value) ->
                 if (key in WEB_DAV_CONFIG_KEYS) return@forEach
-                if (key != "useZhLayout" && BackupConfigShared.keyIsNotIgnore(key)) {
-                    when (key) {
-                        // 真身在 filesDir JSON 文件: 恢复直接写回文件 (writeText 自带失败兜底)
-                        HomeTabHelpShared.PREF_KEY ->
-                            FilesJsonStore.writeText(HomeTabHelpShared.FILE_NAME, value.toString())
+                when (key) {
+                    HomeTabHelpShared.PREF_KEY ->
+                        BackupFileOps.writeText(
+                            FilesJsonStore.path(HomeTabHelpShared.FILE_NAME),
+                            value.toString()
+                        )
 
-                        PinnedExploreHelp.PREF_KEY ->
-                            FilesJsonStore.writeText(PinnedExploreHelp.FILE_NAME, value.toString())
+                    PinnedExploreHelp.PREF_KEY ->
+                        BackupFileOps.writeText(
+                            FilesJsonStore.path(PinnedExploreHelp.FILE_NAME),
+                            value.toString()
+                        )
 
-                        else -> runCatching { putPrefByType(prefs, key, value) }
-                            .onFailure {
-                                // 单 key 失败只跳过该 key, 不中断整批: 桌面端 java.util.prefs
-                                // key ≤ 80 / value ≤ 8192, 历史备份中的动态超长 key
-                                // (如 video_progress_<超长url>) 会在此抛 IllegalArgumentException
-                                AppLog.put(
-                                    "恢复配置项失败, 已跳过: $key\n${it.message}",
-                                    it,
-                                    tag = TAG
-                                )
-                            }
-                    }
+                    else -> prefs.putPrefByType(key, value)
                 }
             }
             if (webDavValues.isNotEmpty()) {
                 AppWebDavShared.withConfigBatch {
                     webDavValues.forEach { (key, value) ->
-                        if (!BackupConfigShared.keyIsNotIgnore(key)) return@forEach
-                        if (key == PreferKey.webDavPassword) {
-                            runCatching { aes.decryptStr(value.toString()) }
-                                .getOrNull()?.let { prefs.putString(key, it) }
-                                ?: run {
-                                    // 解密失败: 若当前 webDavPassword 也为空, 用密文兜底
-                                    if (prefs.getString(PreferKey.webDavPassword, "").isBlank()) {
-                                        prefs.putString(key, value.toString())
-                                    }
-                                }
-                        } else {
-                            runCatching { putPrefByType(prefs, key, value) }
-                                .onFailure {
-                                    AppLog.put(
-                                        "恢复配置项失败, 已跳过: $key\n${it.message}",
-                                        it,
-                                        tag = TAG
-                                    )
-                                }
-                        }
+                        if (key == PreferKey.webDavPassword) prefs.putString(key, value.toString())
+                        else prefs.putPrefByType(key, value)
                     }
                 }
             }
-        }.onFailure {
-            AppLog.put("恢复配置出错\n${it.message}", it, tag = TAG)
-        }
 
-        // 5. 阅读配置项从 prefs 刷新 (与原版 ReadBookConfig.apply { ... } 一致)
-        runCatching {
-            val prefs = PreferenceProviders.get()
             ReadBookConfigProviders.get().apply {
                 comicStyleSelect = prefs.getInt(PreferKey.comicStyleSelect, 0)
                 readStyleSelect = prefs.getInt(PreferKey.readStyleSelect, 0)
@@ -427,14 +391,8 @@ object RestoreShared {
                 hideNavigationBar = prefs.getBoolean(PreferKey.hideNavigationBar, false)
                 autoReadSpeed = prefs.getInt(PreferKey.autoReadSpeed, 46)
             }
-        }.onFailure {
-            AppLog.put("刷新阅读配置出错\n${it.message}", it, tag = TAG)
-        }
 
-        currentCoroutineContext().ensureActive()
-        // 5.5 图集落位: customImg/、bg/ 恢复到文件根; oldCovers/ 是独立命名空间,
-        // 恢复到平台 coversDir, 避免与 customImg/covers 混用。
-        runCatching {
+            currentCoroutineContext().ensureActive()
             val filesBase = AppFilesDirs.get().externalFilesDir ?: AppFilesDirs.get().filesDir
             listOf("customImg", "bg").forEach { dirName ->
                 val srcDir = path + sep + dirName
@@ -442,33 +400,46 @@ object RestoreShared {
                     copyImageDirToRoot(srcDir, filesBase + sep + dirName)
                 }
             }
-        }.onFailure {
-            AppLog.put("恢复图集出错\n${it.message}", it, tag = TAG)
-        }
-        val coversDir = AppFilesDirs.get().coversDir
-        if (coversDir != null) {
-            val oldCoversSrc = listOf(
-                path + sep + "oldCovers",
-                path + sep + "coverCache"
-            ).firstOrNull { BackupFileOps.exists(it) }
-            if (oldCoversSrc != null) {
-                try {
+            val coversDir = AppFilesDirs.get().coversDir
+            if (coversDir != null) {
+                val oldCoversSrc = listOf(
+                    path + sep + "oldCovers",
+                    path + sep + "coverCache"
+                ).firstOrNull { BackupFileOps.exists(it) }
+                if (oldCoversSrc != null) {
                     copyImageDirToRoot(oldCoversSrc, coversDir)
-                } catch (e: Exception) {
-                    AppLog.put("恢复本地与遗留封面出错\n${e.message}", e, tag = TAG)
-                    throw e
                 }
             }
+            // 扩展 apk 须在 config.json (含信任记录) 之后、收尾重载之前落盘; TVBox 配置同批覆盖
+            PluginBackupProviders.get()?.let { provider ->
+                BackupFileOps.listFiles(path + sep + "extensions")?.forEach { apk ->
+                    currentCoroutineContext().ensureActive()
+                    provider.installApk(apk)
+                }
+                val job = currentCoroutineContext()[Job]
+                for (name in TVBOX_BACKUP_FILES) {
+                    val src = path + sep + "tvbox" + sep + name
+                    if (BackupFileOps.exists(src)) BackupFileOps.copyFile(src, provider.tvBoxFile(name), job)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            AppLog.put("恢复事务外落地失败，数据可能已部分写入\n${e.message}", e, tag = TAG)
+            throw IllegalStateException(
+                syncGetString("restore_partial_write_failed", e.message ?: e.toString()),
+                e,
+            )
         }
 
-        // 6. 宿主 UI 钩子 (app 端: toast 成功 + 图标切换 + 日夜间应用)
+        currentCoroutineContext().ensureActive()
         // 配置 (含 WebDav 账号密码/地址) 刚被整批覆盖: 旧凭据必须重建,
         // 否则恢复后仍用旧凭据请求。恢复已成功, 认证失败只记日志不打断;
         // 重建放后台入口: 挂在本流程的页面作用域上会在用户退页时被抢断
         AppWebDavShared.reloadAuthorizationInBackground {
             AppLog.put("恢复后 WebDav 凭据重建失败\n${it.message}", it, tag = TAG)
         }
-        // 恢复完成统一收口: 过滤/替换规则缓存、主页/发现缓存与主界面、书架刷新
         SearchBookFilter.reload()
         ContentProcessorProviders.get().upReplaceRules()
         HomeTabHelpShared.invalidate()
@@ -537,15 +508,22 @@ object RestoreShared {
         mode: RestoreMode,
         parsedSources: List<BookSource>?,
         parsedRssSources: List<OldRssSource>?,
-    ) {
-        if (parsedSources == null && parsedRssSources == null) return
+    ): List<BookSource> {
+        if (parsedSources == null && parsedRssSources == null) return emptyList()
         val sources = ArrayList<BookSource>()
         parsedSources?.let { sources.addAll(it) }
         parsedRssSources?.let { list ->
             list.forEach { sources.add(it.toBookSource()) }
         }
+        val removed = if (mode == RestoreMode.OVERWRITE) {
+            val keepUrls = sources.mapTo(HashSet()) { it.bookSourceUrl }
+            appDb.bookSourceDao.all().filter { it.bookSourceUrl !in keepUrls }
+        } else {
+            emptyList()
+        }
         if (mode == RestoreMode.OVERWRITE) appDb.bookSourceDao.clear()
         if (sources.isNotEmpty()) appDb.bookSourceDao.insert(*sources.toTypedArray())
+        return removed
     }
 
     private suspend fun restoreBookGroups(
@@ -679,43 +657,4 @@ object RestoreShared {
         val readTime: Long = 0,
         val lastRead: Long = 0
     )
-
-    /**
-     * 把 Any? 配置值按类型写入 [PreferenceProviders]。
-     *
-     * 与 app 端 [io.legado.app.help.storage.Restore] 中 `defaultSharedPreferences.edit`
-     * 分支同语义: 支持 Int/Boolean/Long/Float/Double/String 五种类型, Long/Double 超出
-     * Int 范围走 putLong, 否则走 putInt (与 app 端完全一致)。
-     */
-    private fun putPrefByType(
-        prefs: io.legado.app.help.config.PreferenceProvider,
-        key: String,
-        value: Any?
-    ) {
-        when (value) {
-            is Int -> prefs.putInt(key, value)
-            is Boolean -> prefs.putBoolean(key, value)
-            is Long -> {
-                if (value >= Int.MIN_VALUE && value <= Int.MAX_VALUE) {
-                    prefs.putInt(key, value.toInt())
-                } else {
-                    prefs.putLong(key, value)
-                }
-            }
-            is Float -> prefs.putFloat(key, value)
-            is Double -> {
-                if (value == value.toLong().toDouble()) {
-                    val longValue = value.toLong()
-                    if (longValue >= Int.MIN_VALUE && longValue <= Int.MAX_VALUE) {
-                        prefs.putInt(key, longValue.toInt())
-                    } else {
-                        prefs.putLong(key, longValue)
-                    }
-                } else {
-                    prefs.putFloat(key, value.toFloat())
-                }
-            }
-            is String -> prefs.putString(key, value)
-        }
-    }
 }

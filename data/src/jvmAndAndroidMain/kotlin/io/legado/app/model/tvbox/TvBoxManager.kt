@@ -104,6 +104,12 @@ object TvBoxManager {
         loadJob?.join()
     }
 
+    /** 重载磁盘配置 (备份恢复/云同步落盘后): 与启动装载同一条路径, 可等待。 */
+    suspend fun reloadPersisted() = withContext(IoDispatcher) {
+        awaitLoaded()
+        configLock.withLock { loadPersistedConfig() }
+    }
+
     private suspend fun loadPersistedConfig() {
         disabledSitesCache = readDisabledSites()
         val dir = tvBoxDir()
@@ -394,7 +400,7 @@ object TvBoxManager {
 
     // ===== 站点"未添加"集合 (filesDir/tvbox/sites.json; 脏 JSON 退化为空集) =====
 
-    private fun tvBoxDir(): File = File(AppFilesDirs.get().filesDir, "tvbox")
+    internal fun tvBoxDir(): File = File(AppFilesDirs.get().filesDir, "tvbox")
 
     private fun readDisabledSites(): Set<String> {
         val file = File(tvBoxDir(), "sites.json")

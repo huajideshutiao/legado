@@ -1,73 +1,47 @@
 package io.legado.app.help.storage
 
 import io.legado.app.constant.AppLog
+import io.legado.app.help.FileUtilsCommon
 import io.legado.app.help.config.LocalConfigKeys
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.config.ThemeConfigProviders
 import kotlinx.coroutines.CancellationException
 import kotlin.concurrent.Volatile
 
-/** 备份 zip 文件名 (含可选设备名后缀), 本地与云端清理都只认这一族。 */
-val backupZipFileNameRegex =
-    Regex("""^backup\d{4}-\d{2}-\d{2}(?:-.+)?\.zip$""", RegexOption.IGNORE_CASE)
-
-private val backupZipSuffixRegex =
-    Regex("""^backup\d{4}-\d{2}-\d{2}(?:-(.+))?\.zip$""", RegexOption.IGNORE_CASE)
-
-/** 备份文件名的设备后缀 (`backup{日期}-{后缀}.zip`); 无后缀返回 null。 */
-fun backupDeviceSuffix(name: String): String? =
-    backupZipSuffixRegex.matchEntire(name)?.groupValues?.get(1)?.takeIf { it.isNotEmpty() }
+internal fun isBackupZipName(name: String): Boolean =
+    name.startsWith("backup", ignoreCase = true) && name.endsWith(".zip", ignoreCase = true)
 
 /**
- * 从备份文件名集合中挑出 [keepFileName] 同设备后缀组的保留项: 本次刚写入的 [keepFileName] 必留,
- * 同组其余按文件名倒序补足 [maxCount] 份。其他设备后缀的备份不参与也不因此被淘汰。
+ * 挑出应淘汰的备份 zip 文件名: 只统计 `backup*.zip` 文件, 不按后缀或日期分组,
+ * 保留本次写入的 [keepFileName] 并按修改时间从新到旧补足到 [maxCount] 份, 其余返回为淘汰项。
  */
-fun backupKeepNames(
-    names: List<String>,
-    keepFileName: String,
+fun backupExpiredNames(
+    files: List<Pair<String, Long>>,
     maxCount: Int,
+    keepFileName: String,
 ): Set<String> {
-    val suffix = backupDeviceSuffix(keepFileName)
+    if (maxCount <= 0) return emptySet()
+    val backups = files.filter { isBackupZipName(it.first) }
+        .sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenByDescending { it.first })
     val keep = LinkedHashSet<String>()
-    keep.add(keepFileName)
-    for (name in (names + keepFileName).distinct().filter {
-        backupZipFileNameRegex.matches(it) && backupDeviceSuffix(it) == suffix
-    }.sortedDescending()) {
+    if (backups.any { it.first == keepFileName }) keep.add(keepFileName)
+    for ((name) in backups) {
         if (keep.size >= maxCount) break
         keep.add(name)
     }
-    return keep
+    return backups.mapNotNullTo(LinkedHashSet()) { (name) -> name.takeIf { it !in keep } }
 }
 
-/**
- * 同设备后缀组内应被淘汰的旧备份文件名: 仅非目录、符合备份命名且与 [keepFileName] 同后缀组,
- * 保留 [keepFileName] 及同组按名称倒序前 [maxCount] 份; 其他设备后缀的文件不会出现在结果中。
- */
-fun backupExpiredNames(
-    entries: List<Pair<String, Boolean>>,
-    keepFileName: String,
-    maxCount: Int,
-): Set<String> {
-    if (maxCount <= 0) return emptySet()
-    val suffix = backupDeviceSuffix(keepFileName)
-    val names = entries.filter { (name, isDir) ->
-        !isDir && backupZipFileNameRegex.matches(name)
-    }.map { it.first }
-    val keep = backupKeepNames(names, keepFileName, maxCount)
-    return names.filterTo(LinkedHashSet()) { it !in keep && backupDeviceSuffix(it) == suffix }
-}
-
-/** 普通路径目录旧备份清理: 过滤子目录后按设备后缀分组淘汰同组过期备份; 失败仅记日志不阻断备份。 */
 fun pruneLocalBackupsInDir(backupDir: String, maxCount: Int, keepFileName: String) {
     if (maxCount <= 0) return
     try {
         val paths = BackupFileOps.listFiles(backupDir) ?: return
         val byName = paths.associateBy { it.substringAfterLast(BackupFileOps.separator) }
-        val expired = backupExpiredNames(
-            byName.map { (name, path) -> name to (BackupFileOps.listFiles(path) != null) },
-            keepFileName,
-            maxCount,
-        )
+        val files = byName.entries.mapNotNull { (name, path) ->
+            if (BackupFileOps.listFiles(path) != null) null
+            else name to FileUtilsCommon.lastModified(path)
+        }
+        val expired = backupExpiredNames(files, maxCount, keepFileName)
         expired.forEach { name -> byName[name]?.let { BackupFileOps.delete(it) } }
     } catch (e: CancellationException) {
         throw e
@@ -81,7 +55,7 @@ fun pruneLocalBackupsInDir(backupDir: String, maxCount: Int, keepFileName: Strin
  *
  * [BackupShared] / [RestoreShared] 承载全部纯逻辑, 只有 Android 独占的段
  * (SAF content:// 读写、config.xml 旧格式解析、恢复后图标/日夜间刷新、
- * LocalConfig.lastBackup、背景图上传 WebDav) 通过本接口回调宿主。
+ * LocalConfig.lastBackup) 通过本接口回调宿主。
  * 所有方法都有默认实现, 桌面/iOS/鸿蒙不注册即可跑通。
  */
 interface BackupRestoreHook {
@@ -100,12 +74,12 @@ interface BackupRestoreHook {
 
     /**
      * 把备份 zip 复制到用户指定目录下的产物子目录; [maxBackupCount] > 0 时在写入成功后的
-     * 同一次目录句柄/授权租约内按设备后缀清理旧备份 (清理失败记日志不使备份失败)。
+     * 同一次目录句柄/授权租约内按保留份数清理旧备份 (清理失败记日志不使备份失败)。
      *
      * @param destination 用户选定的书籍保存位置
      * @param subDir 保存位置下承载备份的子目录名 ([io.legado.app.constant.BOOK_BACKUP_DIR_NAME]);
      *   SAF 树引用端在树内建出同名子目录, 普通路径端由 [BackupFileOps.copyFile] 建父目录
-     * @param maxBackupCount 同设备后缀组保留份数, <= 0 表示不清理
+     * @param maxBackupCount 最多保留份数, <= 0 表示不清理 (为 0 时上游不会发起备份)
      * @return true 表示宿主已处理 (app 端 content:// 走 SAF, native 端走目录授权), false 走默认文件复制与清理
      */
     fun copyBackupTo(
@@ -113,11 +87,8 @@ interface BackupRestoreHook {
         destination: String,
         fileName: String,
         subDir: String,
-        maxBackupCount: Int = 0,
+        maxBackupCount: Int = -1,
     ): Boolean = false
-
-    /** 备份收尾 (app 端: 上传阅读背景图到 WebDav)。 */
-    suspend fun onBackupFinished(uploadToWebDav: Boolean) {}
 
     /**
      * 解压备份 zip 到目录。
@@ -136,6 +107,15 @@ interface BackupRestoreHook {
     fun onThemeConfigRestored() {
         ThemeConfigProviders.get().upConfig()
     }
+
+    /** 按当前莫奈跟随开关同步壁纸监听与派生色层（不触发完整 ZIP 恢复收尾或主题重算）。 */
+    suspend fun onMonetFollowChanged() {}
+
+    /** 图片原图实际变更后回调 ([paths] 为成功变更的绝对路径集合; 默认空实现)。 */
+    suspend fun onImagesChanged(paths: Set<String>) {}
+
+    /** 扩展 apk / TVBox 配置落盘后回调 (app/desktop: 重载扩展注册表与 TVBox 配置; 默认空实现)。 */
+    suspend fun onPluginsChanged() {}
 
     /** 恢复完成后的 UI 钩子 (app 端: toast + LauncherIconHelp.changeIcon + ThemeConfig.applyDayNight)。 */
     suspend fun onRestoreFinished() {}

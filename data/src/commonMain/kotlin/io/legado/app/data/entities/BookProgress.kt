@@ -9,7 +9,8 @@ data class BookProgress(
     val durChapterIndex: Int,
     val durChapterPos: Int,
     val durChapterTime: Long,
-    val durChapterTitle: String?
+    val durChapterTitle: String? = null,
+    val origin: String? = null,
 ) {
 
     constructor(book: Book) : this(
@@ -18,7 +19,8 @@ data class BookProgress(
         durChapterIndex = book.durChapterIndex,
         durChapterPos = book.durChapterPos,
         durChapterTime = book.durChapterTime,
-        durChapterTitle = book.durChapterTitle
+        durChapterTitle = book.durChapterTitle,
+        origin = book.origin
     )
 
 }

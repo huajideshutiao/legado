@@ -475,19 +475,14 @@ object ChapterProgressStore {
      */
     suspend fun uploadAwait(bookUrl: String) {
         runCatching {
-            val bookDao = AppDbProviders.get().bookDao
-            val fresh = bookDao.getBook(bookUrl) ?: return
-            val syncTimeBefore = fresh.syncTime
-            // 内部已守卫 syncBookProgress / authorization, 成功时写 fresh.syncTime
+            val fresh = AppDbProviders.get().bookDao.getBook(bookUrl) ?: return
             AppWebDavShared.uploadBookProgress(fresh)
             currentCoroutineContext().ensureActive()
-            if (fresh.syncTime != syncTimeBefore) {
-                bookDao.upSyncTime(fresh.bookUrl, fresh.origin, fresh.name, fresh.author, fresh.syncTime)
-            }
         }.onFailure {
             currentCoroutineContext().ensureActive()
             AppLog.put("上传阅读进度失败\n${it.message}", it)
         }
+        AppWebDavShared.syncHighFrequencyAuto()
     }
 
     /**

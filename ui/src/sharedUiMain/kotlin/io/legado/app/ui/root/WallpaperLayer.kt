@@ -23,14 +23,9 @@ import kotlinx.coroutines.withContext
 private const val WALLPAPER_SIZE_STEP = 256
 
 /**
- * 壁纸位图: 全应用只解码一份, 在 [LegadoApp] 顶层 remember 后传给每个路由页面底部的
- * [WallpaperLayer] 共用 —— 栈内页面全部处于组合中 (隐藏页只是 alpha=0 平移出屏),
- * 逐页各解一份会按栈深度堆满屏尺寸位图。
- *
- * 背景图按内容特征值命名 (<字节数>.<ext>, 同字节数覆盖同名), path 因此不足以标识内容, 用**源图 mtime**
- * 当内容指纹: 提交背景图设置必然重写源文件, 恢复备份换掉源文件也算。
- * [themeTick] 只是重新 stat 的时机 (recreateEvent 计数) —— 主题色/底栏这类无关的 recreate
- * 拿到同一个指纹, 不会白重解码一遍。
+ * 壁纸位图: 在 [LegadoApp] 顶层 remember 后供各路由页底部 [WallpaperLayer] 共用,
+ * 避免栈内隐藏页各解一份满屏位图。[path]、`blurPx`、尺寸台阶变化时重读; [themeTick] 只触发
+ * mtime 重查。
  */
 @Composable
 fun rememberWallpaperBitmap(path: String, blurPx: Int, themeTick: Int): ImageBitmap? {
@@ -67,10 +62,10 @@ fun WallpaperLayer(bitmap: ImageBitmap, modifier: Modifier = Modifier) {
 }
 
 /**
- * 壁纸解码: 产物优先 (清晰 [io.legado.app.model.ensureBakedImage] / 模糊
- * [io.legado.app.model.ensureBakedBlurredImage]): 产物在直接读零处理; 清缓存/备份恢复首启
- * 缺失时按**本端真实全屏像素** (与选图导入同基准, 全端对齐) 现场重烘焙落盘再读;
- * 重烘焙失败才回落按窗口尺寸解码原图 (无模糊) / 运行期兜底模糊 (有模糊)。
+ * 壁纸解码: 产物优先 (缓存根 `customImg/<源路径摘要>/` 下清晰 clear.webp / 模糊 blur_<radiusPx>.webp,
+ * 见 [io.legado.app.model.ensureBakedImage] / [io.legado.app.model.ensureBakedBlurredImage]):
+ * 产物在直接读; 缺失按本端真实全屏像素现场重烘焙落盘再读; 重烘焙失败才回落按窗口尺寸解码原图
+ * (blurPx<=0 直解, >0 运行期模糊)。
  *
  * 不走 [io.legado.app.help.image.ImageBitmapLoader]: 壁纸是本地文件, 不需要网络/书源/cbz
  * 那一层, 而它按"长边上限"采样的尺寸契约与 [ContentScale.Crop] 的覆盖语义不是一回事。

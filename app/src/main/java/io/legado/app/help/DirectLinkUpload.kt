@@ -67,6 +67,15 @@ object DirectLinkUpload : DirectLinkUploadStoreProvider, DirectLinkUploadDefault
         ACache.get(cacheDir = false).put(ruleFileName, GSON.toJson(rule))
     }
 
+    override fun restoreConfig(rule: DirectLinkUploadRule?) {
+        if (rule == null) {
+            ACache.get(cacheDir = false).remove(ruleFileName)
+            check(getConfig() == null) { "清除直链上传规则失败" }
+        } else {
+            ACache.get(cacheDir = false).put(ruleFileName, GSON.toJson(rule).encodeToByteArray())
+        }
+    }
+
     /** 恢复备份时原样写回 JSON, 与原 Restore 的 ACache.put(ruleFileName, json) 一致。 */
     override fun putConfigJson(json: String) {
         ACache.get(cacheDir = false).put(ruleFileName, json)

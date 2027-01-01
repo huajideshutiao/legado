@@ -42,7 +42,8 @@ import kotlinx.coroutines.launch
  * 行为等价:
  * - 原 `execute` 默认 `context = Dispatchers.IO` 执行 DAO 写;
  * - 原 `onSuccess` 默认 `executeContext = mainDispatcher` (Main) 调 `SearchBookFilter.reload()`;
- *   `reload()` 内部仅 `snapshot = null` (无 suspend / 无线程要求), 在 IO 调用等价;
+ *   现 `reload()` 为 suspend，在 NonCancellable 段内持同一 Mutex 置空 `snapshot`，
+ *   调用处已在 IO 协程内直接 suspend 调用，缓存置空语义一致;
  * - 原 catch 块无 `onError`, [Coroutine] 默认 `e.printStackTraceOnDebug()` (DEBUG 才打栈),
  *   shared 端直接调 [printStackTraceOnDebug] expect fun, 行为完全一致;
  * - 原返回 `Coroutine<Unit>` 仅供链式 `onSuccess/onError` 用, 所有调用方

@@ -161,7 +161,7 @@ data class Book(
     /**
      * 展示用封面: 自定义封面优先, 否则书源封面。
      *
-     * 手动选图的封面存**图集内部相对引用** (`covers/<字节数>.<ext>`, 见
+     * 手动选图的封面存**图集内部相对引用** (`covers/<SHA-256 摘要>.<ext>` 或裸摘要, 见
      * [io.legado.app.ui.book.changecover.CoverStorageService]), 这里统一解析为绝对路径供加载端使用;
      * 网络地址与旧数据绝对路径由 [resolveImagePath] 原样透传。
      * 需要存储原值 (编辑框回显/导出) 的地方用 [getDisplayCoverRef]。

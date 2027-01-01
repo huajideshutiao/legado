@@ -31,7 +31,7 @@
 
 ## 备份/恢复
 
-扩展数据以 JSON 字符串偏好持久化（`ExtensionPrefs` 自持键：仓库列表、已信任签名、启用源状态、展示语言），经 PreferenceProviders 落平台偏好（Android = defaultSharedPreferences 同文件无缝延续；桌面 = java.util.prefs），Android 端随 config.json 自动进出备份；恢复收尾钩子在 app `help/storage/Backup.kt`（onRestoreFinished → MangaExtensionManager.onRestoreFinished）。扩展 APK 本体不进备份。
+扩展数据以 JSON 字符串偏好持久化（`ExtensionPrefs` 自持键：仓库列表、已信任签名、启用源状态），经 PreferenceProviders 落平台偏好（Android = defaultSharedPreferences 同文件无缝延续；桌面 = DesktopPreferenceProvider 的 pref_config.json 键值文件），Android/桌面均随 config.json 自动进出备份；恢复收尾钩子在 app `help/storage/Backup.kt` 与桌面 `help/storage/DesktopBackupRestoreHook.kt`（onRestoreFinished → MangaExtensionManager.onRestoreFinished）。扩展 APK 本体不进备份。
 
 ## 已接入的生态与测试状态
 

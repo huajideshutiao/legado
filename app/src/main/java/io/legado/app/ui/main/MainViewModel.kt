@@ -5,7 +5,6 @@ import androidx.lifecycle.viewModelScope
 import io.legado.app.base.BaseViewModel
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
-import io.legado.app.help.AppWebDav
 import io.legado.app.help.DefaultData
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.service.UpdateBookShared
@@ -20,7 +19,7 @@ import io.legado.app.help.service.UpdateBookShared
  * cacheBook / startUpTocJob / onUpTocJobCompleted / addToWaitUp / pollWaitUpTocBook /
  * upPool 等), 与桌面端 `DesktopMainViewModel` 高度重复。本类已把这些**非平台特有**
  * 的编排逻辑下沉到 shared commonMain 的 [UpdateBookShared], 本类仅保留:
- * - **平台特有方法**: [postLoad] (依赖 assets DefaultData) / [restoreWebDav] (依赖 app 端 AppWebDav)
+ * - **平台特有方法**: [postLoad] (依赖 assets DefaultData)
  * - **平台特有状态**: [isActivityVisible] (callback 内判断是否显示通知)
  * - **Android 通知实现**: [AndroidUpdateBookCallback] object (由 [io.legado.app.App] 注册为
  *   [io.legado.app.help.service.UpdateBookCallbacks] 默认实现, 书架 VM 引擎共用), 桥接
@@ -127,12 +126,6 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
                     appDb.httpTTSDao.insert(*it.toTypedArray())
                 }
             }
-        }
-    }
-
-    fun restoreWebDav(name: String) {
-        execute {
-            AppWebDav.restoreWebDav(name)
         }
     }
 

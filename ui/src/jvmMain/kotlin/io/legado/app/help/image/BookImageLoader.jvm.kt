@@ -98,6 +98,10 @@ class JvmBookImageLoader : BookImageLoader {
         currentCoverReuseStore()?.clearCoverEntries()
     }
 
+    override fun clearMemoryCache() {
+        jvmBookImageLoader.memoryCache?.clear()
+    }
+
     override fun loadImage(
         url: String,
         sourceOrigin: String?,

@@ -120,28 +120,6 @@
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <false/>
 
-    <!-- iCloud Documents 容器元数据 (对照 core iosMain help/sync/IosICloud.kt 的"启用四步"第 3 步)。
-         容器标识必须与该文件的 CONTAINER_ID 及 entitlements 里的
-         com.apple.developer.icloud-container-identifiers 逐字一致; 对不上
-         URLForUbiquityContainerIdentifier 恒返回 null。
-         ⚠️ 只加本键打不开 iCloud: 还缺三样 —— 付费账号给 App ID 勾 iCloud capability
-         (Key-value storage + iCloud Documents)、iosApp.entitlements 并设
-         CODE_SIGN_ENTITLEMENTS、以及 Kotlin 侧 IosICloud.enable() 那一行注册调用。
-         缺任一样时本键是死数据 (容器 URL 仍 null, 代码已按 null 兜底)。
-         ⚠️ 本文件与 project.yml 双写: xcodegen generate 会用 project.yml 重写本文件 -->
-    <key>NSUbiquitousContainers</key>
-    <dict>
-        <key>iCloud.io.legado.app.ios</key>
-        <dict>
-            <key>NSUbiquitousContainerIsDocumentScopePublic</key>
-            <true/>
-            <key>NSUbiquitousContainerSupportedFolderLevels</key>
-            <string>Any</string>
-            <key>NSUbiquitousContainerName</key>
-            <string>legado</string>
-        </dict>
-    </dict>
-
     <!-- 保存图片到相册权限说明 (阅读页图片长按菜单"保存到相册"; iOS 14+ 缺此 key 调用会直接崩) -->
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>保存阅读页图片到系统相册需要访问你的照片库</string>

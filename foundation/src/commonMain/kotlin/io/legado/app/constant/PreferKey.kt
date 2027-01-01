@@ -180,7 +180,6 @@ object PreferKey {
      */
     const val showSourceIcon = "showSourceIcon"
     const val clearWebViewData = "clearWebViewData"
-    const val onlyLatestBackup = "onlyLatestBackup"
     const val backupExclude = "backupExclude"
     const val shrinkDatabase = "shrinkDatabase"
     const val batchChangeSourceDelay = "batchChangeSourceDelay"
@@ -205,7 +204,6 @@ object PreferKey {
     const val devFeat = "devFeat"
     const val bookInfoHorizontalLayout = "bookInfoHorizontalLayout"
     const val disableMangaPageAnim = "disableMangaPageAnim"
-    const val autoCheckNewBackup = "autoCheckNewBackup"
 
     const val cPrimary = "colorPrimary"
     const val cAccent = "colorAccent"

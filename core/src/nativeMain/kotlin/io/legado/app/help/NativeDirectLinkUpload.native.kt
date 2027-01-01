@@ -34,6 +34,16 @@ object NativeDirectLinkUpload : DirectLinkUploadStoreProvider, DirectLinkUploadD
         writeTextAtomically(configPath, GSON.toJson(rule))
     }
 
+    override fun restoreConfig(rule: DirectLinkUploadRule?) {
+        if (rule == null) {
+            if (!File(configPath).delete()) {
+                throw IllegalStateException("清除直链上传规则失败")
+            }
+        } else {
+            check(writeTextAtomically(configPath, GSON.toJson(rule))) { "保存直链上传规则失败" }
+        }
+    }
+
     override fun getDefaultRules(): List<DirectLinkUploadRule> = defaultRulesCache
 }
 

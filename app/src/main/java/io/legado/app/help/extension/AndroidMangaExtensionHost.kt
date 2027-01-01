@@ -7,6 +7,7 @@ import io.legado.app.help.extension.model.MangaExtension
 import io.legado.app.help.extension.util.ExtensionInstallReceiver
 import io.legado.app.help.extension.util.ExtensionLoader
 import kotlinx.coroutines.flow.Flow
+import java.io.File
 
 /**
  * [MangaExtensionHost] 安卓实现: 枚举装载/安装/卸载全部委托 app 端既有
@@ -44,6 +45,12 @@ class AndroidMangaExtensionHost(context: Context) : MangaExtensionHost {
     override fun cancelInstall(pkgName: String) {
         installer.cancelInstall(pkgName)
     }
+
+    override fun apkPathOf(pkgName: String): String =
+        ExtensionLoader.getExtensionPackageInfoFromPkgName(appContext, pkgName)?.applicationInfo?.sourceDir
+            ?: File(ExtensionLoader.getPrivateExtensionDir(appContext), "$pkgName.ext").path
+
+    override suspend fun installApk(path: String): Boolean = installer.installForRestore(File(path))
 
     override fun uninstall(extension: MangaExtension.Installed) {
         if (extension.isShared) {

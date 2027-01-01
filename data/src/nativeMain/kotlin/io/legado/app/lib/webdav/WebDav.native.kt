@@ -411,6 +411,14 @@ actual open class WebDav actual constructor(
         }.getOrThrow()
     }
 
+    internal actual suspend fun downloadIfExists(): ByteArray? = withContext(Dispatchers.Default) {
+        val url = httpUrl ?: throw WebDavException("WebDav下载出错\nurl为空")
+        val response = webDavClient.get(url) { header(authorization.name, authorization.data) }
+        if (response.status.value == 404) return@withContext null
+        checkResult(response)
+        response.bodyAsBytes()
+    }
+
     /**
      * 上传文件(本地路径)
      *

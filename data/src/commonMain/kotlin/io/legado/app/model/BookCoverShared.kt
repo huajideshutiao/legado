@@ -43,6 +43,7 @@ object BookCoverShared {
 
     /**
      * 默认封面图集中的一项。
+     * [id] 为新导入原图字节的小写 SHA-256 摘要 (历史条目保留原数字 id)。
      * - 普通图: 展示路径为缓存烘焙产物 `customImg/covers/<id>_<ratio>.webp`, 原图保留在图集;
      * - .9.png: 不烘焙, 展示路径为图集原图 `customImg/covers/<id>.9.png` (NinePatchDrawable 会按容器自适应)。
      *

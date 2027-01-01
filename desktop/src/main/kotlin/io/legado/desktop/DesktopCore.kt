@@ -19,6 +19,7 @@ import io.legado.app.help.book.JvmLocalBookLocator
 import io.legado.app.help.book.LocalBookLocators
 import io.legado.app.help.config.OLD_COVERS_REF_SEGMENT
 import io.legado.app.help.config.ReadBookConfigShared
+import io.legado.app.help.file.AppFilesDirs
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.file.desktopAppRootDir
 import io.legado.app.help.file.desktopResolveStoredRef
@@ -34,6 +35,8 @@ import io.legado.app.help.service.UpdateBookCallbacks
 import io.legado.app.help.service.registerDesktopServiceLauncher
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.storage.registerJvmDataStorage
+import io.legado.app.help.sync.JvmPluginBackupProvider
+import io.legado.app.help.sync.PluginBackupProviders
 import io.legado.app.help.toast.registerDesktopToaster
 import io.legado.app.help.tts.TtsEngineProvider
 import io.legado.app.model.anime.VideoSourceDelegateImpl
@@ -406,6 +409,9 @@ object DesktopCore {
             // - BackupRestoreHooks: 备份/恢复的平台收尾 (lastBackup 时间戳 + 恢复完成提示);
             //   zip 复制/解压走 shared 默认文件分支, 桌面端无 SAF
             registerDesktopBackupRestoreHook()
+            // - PluginBackupProviders: 备份/云同步的扩展 apk、插件自身设置 (source_<id> 偏好 stub)
+            //   与 TVBox 文件读写面 (jvmAndAndroidMain 共享实现; 宿主已由 Main.kt 注册)
+            PluginBackupProviders.register(JvmPluginBackupProvider(Context(), File(AppFilesDirs.get().filesDir)))
             // 2. HTTP 层已提前到阶段1同步注册 (OkHttp + CookieJarBridge, 独立)
             // 注: jsoup clientFactory 亦随 HTTP 层提前, 书源 JS 首次 eval 前网络栈必就绪
             // 3. BackstageWebView (内嵌浏览器引擎: Windows 走系统自带 WebView2 Runtime) —
@@ -485,7 +491,7 @@ object DesktopCore {
             // (对照 app 端 App.onCreate 的两个 Coroutine.async 块:
             //  - 缓存清理: 距上次清理超过 1 天才执行, 清 cacheDao 过期条目 + 无效书籍缓存 +
             //    备份/阅读背景/主题背景缓存; 节流 key 是专用的 lastCacheCleanup, 见下沉件说明;
-            //  - 进度同步: syncBookProgress 开启时确保 WebDav 认证后拉取所有书籍进度写回本地)
+            //  - 云同步: 开启自动同步时拉全部进度; 关闭时仍按每日保底同步书架、进度等)
             // cacheExtraMayHaveWork=false: 桌面端注册的 BookHelpAccessor.clearCacheExtra
             // 是空实现, 故"书架空 + 缓存目录空"可安全早退 (与下沉前 hasInvalidCacheWork 的判据等价)
             Coroutine.async {

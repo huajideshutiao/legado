@@ -24,7 +24,7 @@ import io.legado.app.utils.File
  * 写入必须是整份的: 直接覆盖写会在写完之前把文件截断, 而本类启动时按同一路径整读该文件,
  * 半截 JSON 解析失败会让 [cache] 退回空表 —— 用户看到的是全部配置被重置。
  *
- * 模式参考桌面端 `DesktopPreferenceProvider` (java.util.prefs 持久化):
+ * 模式参考桌面端 `DesktopPreferenceProvider` (pref_config.json 键值文件持久化):
  * 鸿蒙端额外做文件持久化, 适合最小可运行骨架; 后续接入鸿蒙原生
  * `@ohos.data.preferences` 时, 通过 napi 桥接替换本 stub。
  *

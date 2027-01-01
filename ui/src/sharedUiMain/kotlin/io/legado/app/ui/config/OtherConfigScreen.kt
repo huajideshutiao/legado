@@ -54,8 +54,6 @@ import legado.ui.generated.resources.record_heap_dump_t
 import legado.ui.generated.resources.record_log
 import legado.ui.generated.resources.replace_enable_default_s
 import legado.ui.generated.resources.replace_enable_default_t
-import legado.ui.generated.resources.set_local_password
-import legado.ui.generated.resources.set_local_password_summary
 import legado.ui.generated.resources.show_add_to_shelf_alert_summary
 import legado.ui.generated.resources.show_add_to_shelf_alert_title
 import legado.ui.generated.resources.shrink_database
@@ -87,7 +85,6 @@ fun OtherConfigScreen(
     preDownloadSummary: String,
     webPortSummary: String,
     threadCountSummary: String,
-    onLocalPassword: () -> Unit,
     onUserAgent: () -> Unit,
     onBookTreeUri: () -> Unit,
     onUploadRule: () -> Unit,
@@ -143,8 +140,6 @@ fun OtherConfigScreen(
     val summaryPredictiveBack = stringResource(Res.string.predictive_back_summary)
     val titleDevFeat = stringResource(Res.string.click_book_open_read)
     val summaryDevFeat = stringResource(Res.string.click_book_open_read_summary)
-    val titleLocalPassword = stringResource(Res.string.set_local_password)
-    val summaryLocalPassword = stringResource(Res.string.set_local_password_summary)
     val titleUserAgent = stringResource(Res.string.user_agent)
     val titleWebWakeLock = stringResource(Res.string.web_service_wake_lock)
     val summaryWebWakeLock = stringResource(Res.string.web_service_wake_lock_summary)
@@ -243,11 +238,6 @@ fun OtherConfigScreen(
                 title = titleDevFeat,
                 summary = summaryDevFeat,
                 defaultValue = false,
-            )
-            preference(
-                title = titleLocalPassword,
-                summary = summaryLocalPassword,
-                onClick = onLocalPassword,
             )
             preference(
                 title = titleUserAgent,

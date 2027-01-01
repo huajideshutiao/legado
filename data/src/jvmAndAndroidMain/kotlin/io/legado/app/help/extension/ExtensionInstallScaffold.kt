@@ -14,6 +14,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -30,24 +31,22 @@ data class ExtensionApkInfo(
     val signatures: List<String>,
 )
 
+/** 覆盖校验不通过或安装包无法解析 (恢复路径据此跳过, 其它异常照常抛出)。 */
+class ExtensionInstallRejected(msg: String) : NoStackTraceException(msg)
+
 /**
  * 覆盖安装校验 (两端单一事实来源): 必须是扩展包 / 不允许降级 / 新包必须已签名 /
  * 已装包签名必须可读且被新包完全覆盖 —— 已装包签名读取失败即拒绝, 不做空集放行。
  */
 fun checkExtensionInstallable(incoming: ExtensionApkInfo, current: ExtensionApkInfo?) {
-    check(incoming.isExtension) { "${incoming.pkgName} 不是扩展" }
+    if (!incoming.isExtension) throw ExtensionInstallRejected("${incoming.pkgName} 不是扩展")
     if (current == null) return
-    check(incoming.versionCode >= current.versionCode) { "不允许降级安装" }
-    check(incoming.signatures.isNotEmpty()) { "扩展未签名" }
-    check(current.signatures.isNotEmpty() && incoming.signatures.containsAll(current.signatures)) {
-        "与已安装扩展签名不一致"
+    if (incoming.versionCode < current.versionCode) throw ExtensionInstallRejected("不允许降级安装")
+    if (incoming.signatures.isEmpty()) throw ExtensionInstallRejected("扩展未签名")
+    if (current.signatures.isEmpty() || !incoming.signatures.containsAll(current.signatures)) {
+        throw ExtensionInstallRejected("与已安装扩展签名不一致")
     }
 }
-
-/** Android 包名契约: 至少两段, 每段字母开头, 仅字母/数字/下划线。 */
-private val EXTENSION_PACKAGE_NAME = Regex("""[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+""")
-
-fun isValidExtensionPackageName(pkgName: String): Boolean = EXTENSION_PACKAGE_NAME.matches(pkgName)
 
 /**
  * 校验扩展包名。包名来自 apk manifest 或仓库索引, 直接参与扩展文件与 dex2jar 产物路径拼接,
@@ -124,13 +123,14 @@ abstract class ExtensionInstallScaffold {
     protected abstract fun readInstalledInfo(pkgName: String): ExtensionApkInfo?
 
     /**
-     * 校验通过后落盘; [replaced] 为 true 表示覆盖已有同包扩展。
+     * 校验通过后落盘; [replaced] 为 true 表示覆盖已有同包扩展; [notify] 为 false 时不触发重扫
+     * (备份恢复逐包落盘, 交错重扫会把尚未落盘包的虚拟行当失效删掉, 由调用方收尾一次重载)。
      *
      * 覆盖必须原子替换 ([io.legado.app.utils.FileUtilsBase.replaceFileAtomically] 是这条机制的
      * 共享实现): 旧文件在新文件整份就位后才消失, 任一步失败旧扩展原样可用, 异常由 [install]
      * 收敛成 [InstallStep.Error]。
      */
-    protected abstract fun placeApk(file: File, info: ExtensionApkInfo, replaced: Boolean)
+    protected abstract fun placeApk(file: File, info: ExtensionApkInfo, replaced: Boolean, notify: Boolean)
 
     /** 落盘后触发重扫; 走安装广播的端无需覆写。 */
     protected open fun onInstalled(pkgName: String) {}
@@ -153,13 +153,8 @@ abstract class ExtensionInstallScaffold {
                 currentCoroutineContext().ensureActive()
 
                 emit(InstallStep.Installing)
-                val info = readApkInfo(target)
-                    ?: throw NoStackTraceException("安装包无法解析: ${extension.pkgName}")
-                val current = readInstalledInfo(info.pkgName)
-                checkExtensionInstallable(info, current)
-                placeApk(target, info, replaced = current != null)
+                installFile(target, extension.pkgName, notify = true)
                 emit(InstallStep.Installed)
-                onInstalled(info.pkgName)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -177,6 +172,27 @@ abstract class ExtensionInstallScaffold {
 
     fun cancelInstall(pkgName: String) {
         installJobs[pkgName]?.cancel()
+    }
+
+    /** 校验 → 落盘 → (notify) 重扫; 无法解析或覆盖校验不通过抛 [ExtensionInstallRejected]。 */
+    private fun installFile(file: File, pkgName: String, notify: Boolean) {
+        val info = readApkInfo(file)
+            ?: throw ExtensionInstallRejected("安装包无法解析: $pkgName")
+        val current = readInstalledInfo(info.pkgName)
+        checkExtensionInstallable(info, current)
+        placeApk(file, info, replaced = current != null, notify = notify)
+        if (notify) onInstalled(info.pkgName)
+    }
+
+    /** 备份恢复落盘 (不重扫): 校验不通过或无法解析的包记日志跳过返回 false, 不抛出。 */
+    suspend fun installForRestore(file: File): Boolean = withContext(IoDispatcher) {
+        try {
+            installFile(file, file.nameWithoutExtension, notify = false)
+            true
+        } catch (e: ExtensionInstallRejected) {
+            AppLog.put("扩展安装跳过: ${file.name} (${e.message})")
+            false
+        }
     }
 
     /**

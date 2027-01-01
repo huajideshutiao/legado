@@ -51,4 +51,21 @@ object SourceConfig {
     }
 
     fun removeSources(origins: Collection<String>) = origins.forEach { removeSource(it) }
+
+    internal fun normalizeScoresJson(json: String?): String? {
+        if (json == null) return null
+        val scores = GSON.fromJsonObject<Scores>(json).getOrThrow()
+        if (scores.total == 0 && scores.books.isEmpty()) return null
+        val sortedBooks = scores.books.entries.sortedBy { it.key }
+            .associateTo(linkedMapOf()) { it.key to it.value }
+        return GSON.toJson(Scores(scores.total, sortedBooks))
+    }
+
+    internal fun updateCachedScore(origin: String, normalizedJson: String?) {
+        if (normalizedJson == null) {
+            memoryScores.remove(origin)
+        } else {
+            memoryScores[origin] = GSON.fromJsonObject<Scores>(normalizedJson).getOrThrow()
+        }
+    }
 }

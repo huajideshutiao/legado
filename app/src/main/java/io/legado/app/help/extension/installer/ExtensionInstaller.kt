@@ -23,8 +23,8 @@ internal class ExtensionInstaller(private val context: Context) : ExtensionInsta
     override fun readInstalledInfo(pkgName: String): ExtensionApkInfo? =
         ExtensionLoader.installedApkInfo(context, pkgName)
 
-    override fun placeApk(file: File, info: ExtensionApkInfo, replaced: Boolean) {
-        ExtensionLoader.installPrivateExtensionFile(context, file, info.pkgName, replaced)
+    override fun placeApk(file: File, info: ExtensionApkInfo, replaced: Boolean, notify: Boolean) {
+        ExtensionLoader.installPrivateExtensionFile(context, file, info.pkgName, replaced, notify)
     }
 
     fun uninstallSharedApk(pkgName: String) {

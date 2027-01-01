@@ -1096,61 +1096,6 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
 
     // ===== 私有辅助 =====
 
-    /** 在顶层 vc 上弹 UIAlertController (拿不到宿主时静默放弃, 与 [presentTextInput] 同语义)。 */
-    private fun presentAlert(alert: UIAlertController) {
-        dispatch_async(dispatch_get_main_queue()) {
-            val vc = topMostViewController() ?: return@dispatch_async
-            vc.presentViewController(alert, animated = true, completion = null)
-        }
-    }
-
-    /**
-     * 云端有新备份时的确认框 (标题/正文与 app 端 `MainActivity.backupSync` 的
-     * `alert(R.string.restore, R.string.webdav_after_local_restore_confirm)` 逐字同源)。
-     *
-     * 判定不在本方法内: 调用方拿到
-     * [io.legado.app.help.StartupMaintenanceShared.NewBackupCheckResult.NewBackup] 后才调本方法,
-     * 点确定在 IO 作用域内走共享恢复入口 [AppWebDavShared.restoreWebDav] (与 app 端
-     * `MainViewModel.restoreWebDav` 同一个入口), 失败与 app 端同一口径落日志 + toast。
-     *
-     * @param name 云端备份文件名 (判定结果携带的 `displayName`)
-     */
-    fun presentWebDavNewBackupConfirm(name: String) {
-        val alert = UIAlertController.alertControllerWithTitle(
-            title = syncGetString("restore"),
-            message = syncGetString("webdav_after_local_restore_confirm"),
-            preferredStyle = UIAlertControllerStyleAlert,
-        )
-        alert.addAction(
-            UIAlertAction.actionWithTitle(
-                title = syncGetString("ok"),
-                style = UIAlertActionStyleDefault,
-                handler = { _ ->
-                    scope.launch {
-                        try {
-                            AppWebDavShared.restoreWebDav(name)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            // 对照 app 端 restoreWebDav 的 onError (AppLog + toastOnUi),
-                            // 与共享 BackupConfigRoute 恢复分支同一文案
-                            AppLog.put("WebDav恢复出错\n${e.message}", e)
-                            Toasters.get().toast("WebDav恢复出错\n${e.message}")
-                        }
-                    }
-                },
-            )
-        )
-        alert.addAction(
-            UIAlertAction.actionWithTitle(
-                title = syncGetString("cancel"),
-                style = UIAlertActionStyleCancel,
-                handler = { _ -> },
-            )
-        )
-        presentAlert(alert)
-    }
-
     /**
      * 单行文本输入弹窗 (对照 desktop DesktopDialogRequest.TextInput), 默认空输入不回调。
      *

@@ -15,8 +15,8 @@ import kotlinx.serialization.builtins.serializer
  * 重载内存态。
  *
  * 存储经 [PreferenceProviders] 平台抽象: Android 端委托 defaultSharedPreferences
- * (与下沉前 App.instance.getPrefString 同一文件, 存量数据无缝延续), 桌面端委托
- * java.util.prefs。
+ * (与下沉前 App.instance.getPrefString 同一文件, 存量数据无缝延续), 桌面端经
+ * DesktopPreferenceProvider 落 pref_config.json 键值文件。
  */
 object ExtensionPrefs {
 

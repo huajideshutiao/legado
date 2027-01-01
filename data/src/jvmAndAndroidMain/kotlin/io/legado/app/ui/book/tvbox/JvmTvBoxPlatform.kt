@@ -207,6 +207,15 @@ class JvmTvBoxPlatform : TvBoxService {
         emitState()
     }
 
+    override suspend fun reloadSources() = withContext(IoDispatcher) {
+        importLock.withLock {
+            sourcesLoaded = false
+            ensureSourcesLoaded()
+            activeSource = readActiveSource()
+            emitState()
+        }
+    }
+
     // ===== 状态组装 =====
 
     /** 仅支持的类型 (有虚拟行) 才允许开关; 其余站点列出但不给开关。 */

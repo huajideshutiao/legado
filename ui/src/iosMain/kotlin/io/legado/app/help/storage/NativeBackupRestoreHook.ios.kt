@@ -15,6 +15,10 @@ internal actual fun applyRestoredLauncherIcon() {
     }
 }
 
+internal actual suspend fun invalidateNativeGalleryImages(paths: Set<String>) {
+    io.legado.app.help.image.invalidateGalleryImages(paths)
+}
+
 /**
  * 备份 zip 写进用户选定的书籍保存位置下的 backup 子目录: 写入期间持该目录的 security-scoped 租约。
  *

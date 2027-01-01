@@ -53,7 +53,7 @@ internal expect fun decodeWallpaper(
 ): ImageBitmap?
 
 /**
- * 把源图离线烘焙成模糊图并写盘: 解码 → 模糊 → WEBP q80。设置保存时一次性产出 `_blur` 文件,
+ * 把源图离线烘焙成模糊图并写盘: 解码 → 模糊 → WEBP q80。设置保存时一次性产出 `blur_<radiusPx>.webp`,
  * 运行期直接加载现成文件零处理。
  *
  * 移动端 ([blurWorkMaxShortSide] > 0) 先按**屏幕宽高比**居中裁剪再把裁剪区短边压到该上限:
@@ -106,7 +106,7 @@ fun ensureBakedImage(srcAbs: String, maxW: Int, maxH: Int): String? {
  * 失败返回 null, 调用方回落直解原图/运行期兜底模糊。阻塞 IO。
  */
 fun ensureBakedBlurredImage(srcAbs: String, radiusPx: Int): String? {
-    val blurred = blurredImageVariantPath(srcAbs)
+    val blurred = blurredImageVariantPath(srcAbs, radiusPx)
     if (FileUtilsCommon.exist(blurred)) return blurred
     return if (bakeBlurredImageFile(srcAbs, blurred, radiusPx)) blurred else null
 }
@@ -159,12 +159,10 @@ fun centerCropRect(srcW: Int, srcH: Int, aspect: Float): IntRect {
  * 提交主题背景图设置 (选图即生效与点保存共用): 删旧产物 → 写 bgImage(N)/模糊键 →
  * 按新半径重烘焙模糊产物。[ref] 为 null/空表示清除背景图。
  *
- * 单一提交点保证"pref / 图集文件 / 产物"三者永不错位 —— 选图当场就以内容特征值落图集,
+ * 单一提交点保证"pref / 图集文件 / 产物"三者永不错位 —— 选图当场就以内容摘要落图集,
  * 若只在保存时写 pref, 取消对话框会留下"文件已换、设置未换"的错位态。
  * 目标态与现状一致时直接返回 (选图已提交过、紧接着点保存不该再烘焙一遍)。
- * 旧图集原图不在此删 (原版语义: 文件按内容特征值命名, 换图旧文件留给启动期的
- * [io.legado.app.help.config.ThemeConfigProvider.clearBg] 白名单清;
- * 特征值下日/夜可能引用同一文件, 提交侧删会误伤另一模式)。
+ * 旧图集原图不在此删 (文件按内容摘要命名, 日/夜或主题间可能仍引用同一原图, 原图保留)。
  *
  * 阻塞 IO, 必须在 IO 线程调用; 烘焙失败抛出由调用方记录 (不静默留旧产物)。
  */
@@ -181,17 +179,14 @@ fun commitBackgroundImage(
     val newAbs = resolveImagePath(newRef)
     // 幂等短路: 键值与模糊产物都已是目标态, 不重复删+烘焙 (烘焙是整张图解码+模糊+编码)
     if (oldRef == newRef.orEmpty() && prefs.getInt(blurKey, 0) == radiusPx &&
-        (newAbs == null || radiusPx <= 0 || FileUtilsCommon.exist(blurredImageVariantPath(newAbs)))
+        (newAbs == null || radiusPx <= 0 || FileUtilsCommon.exist(blurredImageVariantPath(newAbs, radiusPx)))
     ) {
         return
     }
-    // 旧产物按旧引用删除 (换图/换半径/清除都要清, 否则渲染端会读到上一张图的模糊图;
-    // 旧 pref 可能是旧机制的绝对路径/处理图, 其产物名不与当前引用派生名相同, 一并清)。
-    // 四键引用保护: 当前键即将写新值 (排除), 其余键 (另一模式/启动封面日/夜) 仍引用同文件
-    // 时保留其产物, 避免误删其它引用的缓存
+    // 仅清无其他键引用的旧原图派生目录 (排除即将写新值的当前键), 原图保留
     val oldAbs = resolveImagePath(oldRef)
     if (oldAbs != null) {
-        deleteImageIfUnreferenced(oldAbs, withFile = false, excludeKey = imageKey)
+        deleteImageIfUnreferenced(oldAbs, excludeKey = imageKey)
     }
     if (newRef == null) {
         prefs.remove(imageKey)
@@ -201,8 +196,7 @@ fun commitBackgroundImage(
     prefs.putString(imageKey, newRef)
     prefs.putInt(blurKey, radiusPx)
     if (radiusPx <= 0 || newAbs == null) return
-    if (!bakeBlurredImageFile(newAbs, blurredImageVariantPath(newAbs), radiusPx)) {
-        // 留着上一张图的模糊产物比没有更糟 (会显示旧图), 上面已删, 这里只需让调用方知道
+    if (!bakeBlurredImageFile(newAbs, blurredImageVariantPath(newAbs, radiusPx), radiusPx)) {
         throw IllegalStateException("烘焙背景模糊图失败: $newAbs")
     }
 }

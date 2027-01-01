@@ -6,15 +6,15 @@ import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.BookGroup
 import io.legado.app.help.book.BookHelpShared
 import io.legado.app.help.book.BookStorageProviders
-import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.HelpVersion
 import io.legado.app.help.config.LocalConfigKeys
 import io.legado.app.help.config.LocalConfigShared
 import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.config.ReadBookConfigProviders
 import io.legado.app.help.config.ThemeConfigProviders
-import io.legado.app.help.storage.BackupRestoreHooks
-import io.legado.app.help.storage.BackupShared
+import io.legado.app.help.sync.CloudSync
+import io.legado.app.help.sync.SyncCategory
+import io.legado.app.help.sync.SyncDirection
 import io.legado.app.utils.systemCurrentTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -30,7 +30,6 @@ import kotlinx.coroutines.ensureActive
  * 完全没有入口:
  * - 默认数据补齐 (对照 app 端 `DefaultData.upVersion()` + 建库回调预置数据)
  * - 启动期缓存清理 (对照 app 端 `App.onCreate` 的清理块)
- * - 自动检查云端新备份并提示恢复 (对照 app 端 `MainActivity.backupSync`)
  * - 启动确保 WebDav 认证 + 拉全部阅读进度 (对照 app 端 `App.onCreate` 的进度同步块)
  *
  * 书源排序号调整 (`SourceHelp.adjustSortNumber`) 与"后台自动更新书架书籍"不在本文件:
@@ -213,12 +212,11 @@ object StartupMaintenanceShared {
      * `LocalConfig.lastBackup` (原版 `app/.../App.kt` 里逐字是
      * `if (LocalConfig.lastBackup + TimeUnit.DAYS.toMillis(1) < System.currentTimeMillis())`;
      * 原版全仓无 `lastCacheCleanup` 这个键)。之所以不复用 `lastBackup`:
-     * 1. 它不是"上次清理时间"——写入方是"用户真的备份/恢复"与"启动时判定到云端有更新的备份"
-     *    (`MainActivity.backupSync`)。从不备份的用户它恒为 0 → 节流恒不成立, 清理族每次启动全跑;
+     * 1. 它不是"上次清理时间"——写入方是"用户真的备份/恢复"。从不备份的用户它恒为 0 → 节流恒不成立, 清理族每次启动全跑;
      * 2. 反过来说, 备份过一次之后的一整天里清理会被这条与清理无关的时间戳静默挡住。
      * 属原版明显缺陷, 不复刻 (但键名与本仓自造事实如实写在 [LocalConfigKeys.lastCacheCleanup])。
      *
-     * 五连调全部跑完才记账: 中途抛错不写时间戳, 下次启动重试, 否则一次失败会被当成"今天已经清过"。
+     * 各缓存清理步骤全部跑完才记账: 中途抛错不写时间戳, 下次启动重试, 否则一次失败会被当成"今天已经清过"。
      *
      * @param cacheExtraMayHaveWork 本平台 `clearCacheExtra` 是否可能真有活 (见 [hasInvalidCacheWork]);
      *   app 端传 true, 其余端可传 false。
@@ -235,7 +233,6 @@ object StartupMaintenanceShared {
             if (hasInvalidCacheWork(cacheExtraMayHaveWork)) {
                 BookHelpShared.clearInvalidCache()
             }
-            BackupShared.clearCache()
             ReadBookConfigProviders.get().clearBgAndCache()
             ThemeConfigProviders.get().clearBg()
         }.onSuccess {
@@ -281,58 +278,10 @@ object StartupMaintenanceShared {
     private fun dirHasChildren(dirPath: String): Boolean =
         !FileUtilsCommon.isDirAbsentOrEmpty(dirPath)
 
-    // =================== 3. 自动检查云端新备份 ===================
-
-    /** [checkNewWebDavBackup] 的判定结果。 */
-    sealed interface NewBackupCheckResult {
-        /** 云端无备份 / 未配置 / 断网 / 读不到 —— 一律无事可做。 */
-        data object None : NewBackupCheckResult
-
-        /** 云端备份比本地记录更新, 需要提示用户恢复。 */
-        data class NewBackup(val name: String) : NewBackupCheckResult
-    }
+    // =================== 3. 启动确保 WebDav 认证 + 拉进度 ===================
 
     /**
-     * 自动检查云端新备份 (对照 app 端 `MainActivity.backupSync` 的判定段)。
-     *
-     * 开关 [PreferKey.autoCheckNewBackup] 默认 **true** (与 app 端 `AppConfig` 同款取值, 故显式传 true)。
-     * 判定: 云端最新 `backup*` 的 `lastModify` 比本地 `lastBackup` 记录晚 1 分钟以上才算"有新备份"
-     * (1 分钟是为容忍同一份备份在两端时钟/写入顺序上的抖动)。
-     *
-     * **判定成立时立即写回 `lastBackup`**, 与 app 端原实现一致: 该时间戳的语义是"已经提示过用户的最新
-     * 云端备份时间", 用户这次拒绝恢复也不该每次启动重复弹同一个提示。
-     *
-     * 读写该时间戳一律走 [io.legado.app.help.storage.BackupRestoreHooks] (而不是直接读
-     * [PreferenceProviders]) —— app 端它落在独立的 `local` 配置里, 由 Android 实现经
-     * `LocalConfig.lastBackup` 读写; 直接走偏好 provider 会读串到默认配置, 既看不到 app 端已记录的
-     * 时间 (每次启动都误判"有新备份"), 也会把用户真实的备份时间戳覆盖掉。
-     *
-     * 调用方在拿到 [NewBackupCheckResult.NewBackup] 后自行决定提示方式 —— 本函数不含任何 UI。
-     */
-    suspend fun checkNewWebDavBackup(): NewBackupCheckResult {
-        if (!PreferenceProviders.get().getBoolean(PreferKey.autoCheckNewBackup, true)) {
-            return NewBackupCheckResult.None
-        }
-        // lastBackUp() 首行是 authorization ?: return, 未认证时返回 null, 与"云端无备份"同路
-        val backupFile = AppWebDavShared.lastBackUp().getOrNull() ?: return NewBackupCheckResult.None
-        val hooks = BackupRestoreHooks.get()
-        // 1 分钟 (对照 app 端 DateUtils.MINUTE_IN_MILLIS)
-        if (backupFile.lastModify - hooks.getLastBackup() <= 60_000L) {
-            return NewBackupCheckResult.None
-        }
-        hooks.setLastBackup(backupFile.lastModify)
-        return NewBackupCheckResult.NewBackup(backupFile.displayName)
-    }
-
-    // =================== 4. 启动确保 WebDav 认证 + 拉进度 ===================
-
-    /**
-     * 启动期同步云端书籍 (开关 [PreferKey.syncWebDavBooks]) 与全部书籍阅读进度 (开关
-     * `syncBookProgress`) (对照 app 端 `App.onCreate` 的进度同步块, 及云端书籍自动入架)。
-     *
-     * 两者均关闭时直接返回。**必须先显式认证**: 其余端没有 app 端 `AppWebDav` object
-     * 初始化时那次 `upConfig()`; 未取得凭据时直接返回。顺序执行: 先拉阅读进度, 再同步云端书籍入架,
-     * 各自捕获非取消异常记日志, 互不阻断; 取消继续向上传播。
+     * 先同步到期的书架等分类，再按本机书架拉取进度，最后按独立开关导入云端书籍。
      *
      * @param ensureAuthorization 认证入口。默认是共享层的 [AppWebDavShared.upConfig];
      *   app 端传入自己的 `AppWebDav.upConfig` —— 它在共享认证之外还要初始化 Android 专属的
@@ -342,9 +291,12 @@ object StartupMaintenanceShared {
     suspend fun syncBookProgressOnStartup(
         ensureAuthorization: suspend () -> Unit = { AppWebDavShared.upConfig() },
     ) {
-        val syncProgress = AppConfigProviders.get().syncBookProgress
+        val autoSyncEnabled = PreferenceProviders.get().getBoolean(PreferKey.syncBookProgress, true)
+        val progressDir = CloudSync.direction(SyncCategory.PROGRESS)
+        val syncProgress = autoSyncEnabled && progressDir != SyncDirection.OFF
         val syncBooks = PreferenceProviders.get().getBoolean(PreferKey.syncWebDavBooks, false)
-        if (!syncProgress && !syncBooks) return
+        val pendingAuto = CloudSync.pendingAutoCategories(dailyOnly = !autoSyncEnabled)
+        if (!syncProgress && !syncBooks && pendingAuto.isEmpty()) return
         try {
             ensureAuthorization()
         } catch (e: CancellationException) {
@@ -355,7 +307,10 @@ object StartupMaintenanceShared {
             return
         }
         if (AppWebDavShared.authorization == null) return
-        if (syncProgress) {
+        if (pendingAuto.isNotEmpty()) {
+            AppWebDavShared.syncHighFrequencyAuto(onStartup = true)
+        }
+        if (syncProgress && (progressDir == SyncDirection.PULL || progressDir == SyncDirection.BOTH)) {
             try {
                 AppWebDavShared.downloadAllBookProgress()
             } catch (e: CancellationException) {

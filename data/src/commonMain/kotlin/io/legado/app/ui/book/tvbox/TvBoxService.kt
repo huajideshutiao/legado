@@ -55,6 +55,9 @@ interface TvBoxService {
 
     /** 清错 (state.error 一次展示完后由 UI 调用)。 */
     fun clearError()
+
+    /** 重载磁盘上的配置来源列表与当前来源 (备份恢复/云同步落盘后)。 */
+    suspend fun reloadSources() {}
 }
 
 /**

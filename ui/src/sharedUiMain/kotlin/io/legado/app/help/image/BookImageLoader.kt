@@ -134,6 +134,9 @@ interface BookImageLoader {
     fun clearRegisteredCovers() {
         error("本端未提供封面复用 owner: ${this::class}")
     }
+
+    /** 清空加载器内存缓存 (不动磁盘内容); 无独立内存缓存的平台默认空实现。 */
+    fun clearMemoryCache() {}
 }
 
 /**
@@ -176,32 +179,22 @@ object BookImageLoadDedup {
      * 不把执行者的 CancellationException 传染给其他调用方。 */
     suspend fun <T> singleFlight(key: String, block: suspend () -> T): T {
         while (true) {
-            val existing = synchronized(lock) { inFlight[key] }
-            if (existing != null) {
+            val fresh = CompletableDeferred<Any?>()
+            val target = synchronized(lock) { inFlight.getOrPut(key) { fresh } }
+            if (target !== fresh) {
                 try {
                     @Suppress("UNCHECKED_CAST")
-                    return (existing as Deferred<T>).await()
+                    return (target as Deferred<T>).await()
                 } catch (e: CancellationException) {
                     // 执行者被取消: 本协程仍活跃则回环顶上重试, 自身被取消则正常传播
                     coroutineContext.ensureActive()
+                    continue
                 }
             }
-            val deferred = CompletableDeferred<Any?>()
-            val winner = synchronized(lock) { inFlight[key] ?: deferred.also { inFlight[key] = it } }
-            if (winner === deferred) {
-                try {
-                    val result = block()
-                    deferred.complete(result)
-                    @Suppress("UNCHECKED_CAST")
-                    return result
-                } catch (t: Throwable) {
-                    deferred.completeExceptionally(t)
-                    throw t
-                } finally {
-                    synchronized(lock) { inFlight.remove(key) }
-                }
-            }
-            // 竞态落败: 回到循环首部 await 胜者的 Deferred
+            val outcome = runCatching { block() }
+            synchronized(lock) { inFlight.remove(key) }
+            outcome.onSuccess { fresh.complete(it) }.onFailure { fresh.completeExceptionally(it) }
+            return outcome.getOrThrow()
         }
     }
 }

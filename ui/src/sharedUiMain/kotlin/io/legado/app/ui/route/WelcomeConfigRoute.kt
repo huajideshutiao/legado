@@ -84,35 +84,29 @@ fun WelcomeConfigRoute(
                         PlatformServiceProviders.get().files.pickFile(FileFilter.Images)
                     }
                     if (path != null) {
-                        // 选图导入原图进图集 (备份链路) + 按本端启动界面尺寸烘焙产物写缓存
-                        // (使用链路, 平台层实现, 见 FilePickerService.processWelcomeImage)；
-                        // 返回**原图相对引用**作 pref 值; 导入失败回落原路径
-                        val processed = withContext(IoDispatcher) {
-                            val files = PlatformServiceProviders.get().files
-                            val ref = files.processWelcomeImage(
-                                path,
-                                pref.getStringOrNull(
-                                    if (isNight) PreferKey.welcomeImageDark
-                                    else PreferKey.welcomeImage
-                                ),
-                                isNight,
-                            )
-                            // 已复制进图集目录, 选图物化的临时副本不留在缓存里
-                            if (ref != null) files.discardPickedFile(path)
-                            ref
-                        }
-                        // 对照 app 端 putImagePref(key, path)
                         val key =
                             if (isNight) PreferKey.welcomeImageDark else PreferKey.welcomeImage
+                        val processed = withContext(IoDispatcher) {
+                            val files = PlatformServiceProviders.get().files
+                            val oldRef = pref.getStringOrNull(key)
+                            val ref = files.processWelcomeImage(path, oldRef, isNight)
+                            if (ref != null) {
+                                // 已复制进图集目录, 选图物化的临时副本不留在缓存里; 仅清旧引用无其他键引用的派生缓存
+                                files.discardPickedFile(path)
+                                val resolvedOld = resolveImagePath(oldRef)
+                                if (resolvedOld != null && resolvedOld != resolveImagePath(ref)) {
+                                    deleteImageIfUnreferenced(resolvedOld, excludeKey = key)
+                                }
+                            }
+                            ref
+                        }
                         val finalPath = processed ?: path
                         pref.putString(key, finalPath)
                         screenModel.dispatch(WelcomeConfigUiEvent.ImagePicked(isNight, finalPath))
                     }
                 }
             },
-            // 长按背景图条目直接清除（原版点击已有图弹 selector 选删除/选图，此处交互简化）:
-            // 对照原版删除分支 removePref(key) + file.delete(): 先清 pref 刷 UI, 再异步删落盘图;
-            // 无图时长按不动作 (与原版 selector 仅在有图时出现一致); delete 结果与原版一样不检查
+            // 长按背景图条目直接清除: 先清 pref 刷 UI, 再异步清无其他键引用的烘焙派生缓存, 原图文件保留
             onClearImage = { isNight ->
                 val key =
                     if (isNight) PreferKey.welcomeImageDark else PreferKey.welcomeImage
@@ -125,11 +119,10 @@ fun WelcomeConfigRoute(
                     scope.launch {
                         withContext(IoDispatcher) {
                             resolveImagePath(current)?.let { absPath ->
-                                // 四键引用保护: 同图可能同时是启动封面/界面背景的日/夜引用,
-                                // 其余键仍引用时不删 (本键已清 null, 排除仅为语义自洽)
+                                // 四键引用保护: 仅清无其他键引用的烘焙派生产物, 图集原图保留
+                                // (本键已清 null, 排除仅为语义自洽)
                                 deleteImageIfUnreferenced(
                                     absPath,
-                                    withFile = true,
                                     excludeKey = key
                                 )
                             }

@@ -12,7 +12,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Job
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.DirUsage
-import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.resolveImagePath
 import io.legado.app.help.crash.CRASH_LOG_FILE_PREFIX
 import io.legado.app.help.storage.BackupFileOps
@@ -21,7 +20,6 @@ import io.legado.app.help.toast.DesktopTrayNotifier
 import io.legado.app.help.writeBytesAtomically
 import io.legado.app.model.bakeCoverImageFile
 import io.legado.app.model.bakedImagePath
-import io.legado.app.model.deleteImageIfUnreferenced
 import io.legado.app.ui.root.BrowserService
 import io.legado.app.ui.root.CrashLogProvider
 import io.legado.app.ui.root.ExternalRequestService
@@ -198,18 +196,7 @@ private class DesktopFilePickerService : FilePickerService {
         oldPath: String?,
         isNight: Boolean,
     ): String? = runCatching {
-        val ref = importAndBakeCoverImage(srcPath) ?: return@runCatching null
-        // 旧原图+旧产物一并清 (旧 pref 可能指向旧机制处理图/绝对路径);
-        // 四键引用保护 (同图可能被启动封面另一模式/界面背景日/夜复用), 无引用才删
-        val resolvedOld = resolveImagePath(oldPath)
-        if (resolvedOld != null && resolvedOld != resolveImagePath(ref)) {
-            deleteImageIfUnreferenced(
-                resolvedOld,
-                withFile = true,
-                excludeKey = if (isNight) PreferKey.welcomeImageDark else PreferKey.welcomeImage,
-            )
-        }
-        ref
+        importAndBakeCoverImage(srcPath)
     }.onFailure { AppLog.put("欢迎图导入失败", it) }.getOrNull()
 
     // 图集导入 + 按屏幕尺寸烘焙清晰产物 (与 app 端 importAndBakeCoverImage 同构, 平台各自实现)。

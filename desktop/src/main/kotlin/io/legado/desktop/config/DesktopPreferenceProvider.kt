@@ -1,38 +1,17 @@
 package io.legado.desktop.config
 
 import io.legado.app.constant.AppLog
-import kotlinx.coroutines.CancellationException
 import io.legado.app.help.config.PreferenceChangeNotifier
 import io.legado.app.help.config.PreferenceProvider
+import io.legado.app.help.config.decodePreferenceMap
 import io.legado.app.help.storage.FilesJsonStore
-import io.legado.app.utils.decodeAnyMapOrNull
 import io.legado.app.utils.encodeAnyMap
+import kotlinx.coroutines.CancellationException
 
-/**
- * [PreferenceProvider] 桌面端实现。
- *
- * 存储是 filesDir 下的单份键值 JSON ([PREF_CONFIG_FILE_NAME], [FilesJsonStore] 原子落盘)
- * 加全量内存缓存: 读全部命中内存, 写先改内存再整份回写。Boolean / Int / Long / Float /
- * Double / String 的值类型由此完整保留 —— 这也是跨端备份恢复的类型基线: 备份导出
- * ([BackupShared] 经 [PreferenceProvider.getAll]) 拿到的就是真实类型, 其他端按类型写回
- * 自己的强类型存储, 不会再把配置位污染成字符串。
- *
- * 取值语义（宽容段）：值类型与写入类型同形；仅当值以字符串形态写入（putString）而读位
- * 是数字/布尔时按"宽容解析"收录：收得上就收，getBoolean 只认 true/false 两字面量，
- * 收不上回落调用方默认值。
- *
- * 同步落盘节奏: 每次 put / remove 后整份回写一次 (临时件 + 原子改名, 见
- * [FilesJsonStore.writeText]); 失败只记日志 (内存值继续生效, 进程存续期内配置不丢,
- * 下一次写入会再落一次盘)。
- *
- * 变更通知: 进程内写入走 [PreferenceChangeNotifier] 同步自通知; 跨进程直写无监听
- * (桌面应用单实例运行, JSON 文件没有跨进程通知通道)。
- */
 class DesktopPreferenceProvider : PreferenceProvider {
 
     private val lock = Any()
 
-    /** 全量配置的内存缓存: 首次访问时整读文件 (按 [decodeAnyMapOrNull] 还原真实类型)。 */
     private val cachedValues: MutableMap<String, Any?> by lazy { loadValues() }
 
     override fun getString(key: String, default: String): String =
@@ -155,14 +134,12 @@ class DesktopPreferenceProvider : PreferenceProvider {
     /** 键值文件不存在/读不出即空表启动 (首次运行本就无内容, 非异常状态)。 */
     private fun loadValues(): MutableMap<String, Any?> {
         val json = FilesJsonStore.readText(PREF_CONFIG_FILE_NAME) ?: return linkedMapOf()
-        val loaded = decodeAnyMapOrNull(json)
-        if (loaded == null) {
-            // 解析失败说明文件内容已损 (原子写不会留半截, 恶意改动除外): 记日志后按空表走,
-            // 下一次写入会以内存值整份覆盖回去
-            AppLog.put("配置文件解析失败, 按空配置启动: $PREF_CONFIG_FILE_NAME")
-            return linkedMapOf()
+        return try {
+            decodePreferenceMap(json)
+        } catch (e: IllegalArgumentException) {
+            AppLog.put("配置文件解析失败, 按空配置启动: $PREF_CONFIG_FILE_NAME", e)
+            linkedMapOf()
         }
-        return loaded.filterValues { it != null }.toMutableMap()
     }
 
     /** 整份回写键值 JSON (调用方已持 [lock]; 失败由 FilesJsonStore 记日志, 此处不再抛)。 */

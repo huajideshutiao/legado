@@ -96,6 +96,14 @@ interface DirectLinkUploadStoreProvider {
     fun putConfig(rule: DirectLinkUploadRule)
 
     /**
+     * 恢复加密备份/同步的直链规则（写失败向调用方抛出）。
+     *
+     * [rule] 为 null 时按各端原语义清除已保存规则并回落默认规则；非 null 时持久化写入，
+     * 失败必须抛异常而不能静默忽略。
+     */
+    fun restoreConfig(rule: DirectLinkUploadRule?)
+
+    /**
      * 保存规则的原始 JSON (恢复备份用)。
      *
      * 默认先解析再 [putConfig]; app 端覆写为原样写入, 与原 `ACache.put(ruleFileName, json)` 逐字一致。

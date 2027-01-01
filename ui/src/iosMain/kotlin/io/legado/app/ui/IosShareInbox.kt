@@ -72,7 +72,7 @@ import platform.UIKit.UIApplicationDidBecomeActiveNotification
  * # 生效前提 (未签名产物上不会生效, 且不会崩)
  * App Group 靠 entitlement 落地 (`iosApp/iosApp.entitlements` 与
  * `ShareExtension/ShareExtension.entitlements`), 而本仓 CI 产物是**未签名 ipa**
- * (`CODE_SIGNING_ALLOWED=NO`, 与 iCloud 容器同样原因) → [NSFileManager]
+ * (`CODE_SIGNING_ALLOWED=NO`) → [NSFileManager]
  * `containerURLForSecurityApplicationGroupIdentifier` 恒返回 null。此时两端都给用户
  * 明确说明: 分享面板那一步由扩展当场说明 (见 ShareViewController),
  * 宿主这里在应用进入活动态后说明一次 (见 notifyEntryUnavailable)。

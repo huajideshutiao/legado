@@ -106,9 +106,6 @@ class AndroidPreferenceProvider : PreferenceProvider {
         prefs.all
 }
 
-/** 迁移完成标记, 放在 default SP 里, 避免每次启动都去加载旧文件。 */
-private const val LEGACY_MIGRATED_KEY = "legadoConfigSpMigrated"
-
 /**
  * 把旧 `legado_config` SP 文件中的配置一次性并入 default SP。
  *
@@ -117,7 +114,7 @@ private const val LEGACY_MIGRATED_KEY = "legadoConfigSpMigrated"
  */
 @Suppress("UNCHECKED_CAST")
 private fun migrateLegacyConfigOnce(target: SharedPreferences) {
-    if (target.getBoolean(LEGACY_MIGRATED_KEY, false)) return
+    if (target.getBoolean(LocalConfigKeys.legacyConfigSpMigrated, false)) return
     val legacy = App.instance.getSharedPreferences("legado_config", Context.MODE_PRIVATE)
     target.edit {
         legacy.all.forEach { (key, value) ->
@@ -131,7 +128,7 @@ private fun migrateLegacyConfigOnce(target: SharedPreferences) {
                 is Set<*> -> putStringSet(key, value as Set<String>)
             }
         }
-        putBoolean(LEGACY_MIGRATED_KEY, true)
+        putBoolean(LocalConfigKeys.legacyConfigSpMigrated, true)
     }
 }
 

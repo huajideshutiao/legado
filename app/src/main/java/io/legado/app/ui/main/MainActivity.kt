@@ -46,7 +46,6 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.constant.appInfo
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
-import io.legado.app.help.StartupMaintenanceShared
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocal
@@ -60,8 +59,6 @@ import io.legado.app.help.image.registerReaderImageResolver
 import io.legado.app.help.storage.Backup
 import io.legado.app.model.ActiveReadBookRegistry
 import io.legado.app.model.fileBook.FileBook
-import io.legado.app.help.extension.AndroidMangaExtensionHost
-import io.legado.app.help.extension.MangaExtensionHostProviders
 import io.legado.app.help.extension.MangaExtensionManager
 import io.legado.app.help.file.AndroidDirAuthorizations
 import io.legado.app.model.manga.AndroidMangaExtensionPlatform
@@ -607,11 +604,8 @@ class MainActivity : BaseComposeActivity(imageBg = false) {
         ReaderPlatformProviders.register(readerPlatform)
         AudioPlayPlatformProviders.register(SharedAudioPlayPlatformProvider)
         MangaReaderScreenModel.Providers.register(AndroidMangaReaderPlatform)
-        // 漫画插件服务 (管理页/搜索筛选条; 状态组装已下沉 ui 层 SharedMangaExtensionPlatform,
-        // 平台面经 MangaExtensionHostProviders 注入 PackageManager 装载/安装/广播)
-        // 进程级单例 (只持 applicationContext): Activity 重建不得新建, 否则旧实例的
-        // 状态流收集器与进行中的安装任务会成为孤儿
-        MangaExtensionHostProviders.register(AndroidMangaExtensionHost.get(applicationContext))
+        // 漫画插件服务 (管理页/搜索筛选条; 状态组装已下沉 ui 层 SharedMangaExtensionPlatform):
+        // 宿主已在 App.onCreate 注册 (进程级单例, 须早于启动期自动同步), 此处只注册服务
         MangaExtensionServiceProviders.register(AndroidMangaExtensionPlatform.get(applicationContext))
         // 启动即装载扩展注册表 (后台异步): 虚拟行同步/登录标记/取数委派都依赖注册表内存态,
         // 不能等首次进插件管理页才装载 (2026-10-05 用户拍板回归启动装载)
@@ -820,8 +814,6 @@ class MainActivity : BaseComposeActivity(imageBg = false) {
             // 崩溃后重启提示: 与其余三端同一份 shared 实现 (原版 MainActivity.notifyAppCrash 的
             // 读标记/清标记/弹框语义与位置一致; appCrash 标记由 CrashHandler 落盘时置位)
             notifyAppCrash(BuildConfig.DEBUG)
-            //备份同步
-            backupSync()
             // 启动静默检查更新 (对照原版 AppUpdate.check(silent=true)): 无等待框无 toast,
             // 有新版本才弹 updateDialog Overlay
             if (AppConfig.autoCheckUpdate) {
@@ -890,27 +882,6 @@ class MainActivity : BaseComposeActivity(imageBg = false) {
             }
             cancelButton {
                 LocalConfig.password = ""
-            }
-        }
-    }
-
-    /**
-     * 备份同步
-     */
-    private fun backupSync() {
-        lifecycleScope.launch {
-            // 判定与"已提示过的最新云端备份时间"回写已下沉 :data commonMain (StartupMaintenanceShared),
-            // 四端共用一份; 开关 autoCheckNewBackup 也在下沉件内判。lastBackUp 走网络,
-            // 下沉件自身不切线程, 故仍必须留在 IO
-            val result = withContext(IO) { StartupMaintenanceShared.checkNewWebDavBackup() }
-            if (result !is StartupMaintenanceShared.NewBackupCheckResult.NewBackup) {
-                return@launch
-            }
-            alert(androidAppString("restore"), androidAppString("webdav_after_local_restore_confirm")) {
-                cancelButton()
-                okButton {
-                    viewModel.restoreWebDav(result.name)
-                }
             }
         }
     }
