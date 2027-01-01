@@ -252,7 +252,7 @@ object NativeJsEngine : JsEngine {
             dangerousApi = bindings.dangerousApi
         }
         try {
-            // 注入 bootstrap (bindingsStack + Java 类相关 stub + JsExtensions 桥接工厂)
+            // 注入 bootstrap (bindingsStack + JsExtensions 桥接工厂)
             evalInternal(ctx, BOOTSTRAP_CODE, "<bootstrap>", checkException = true)
             // 注册 native 分派函数 __nativeDispatch 到 globalThis (供 JsExtensions 桥接 JS 层回调)
             registerNativeDispatch(ctx)
@@ -1426,18 +1426,8 @@ object NativeJsEngine : JsEngine {
      * 仅注入 [evalInSubScope] 需要的 bindings 子 scope 栈 (与 quickjs JsBootstrap 一致):
      * - `__bindingsStack__` / `__currentBindings` / `__enterBindings` / `__exitBindings`
      *
-     * Java 类相关 (Packages/JavaImporter/JavaAdapter/__loadJavaClass 等): native 无 Java 反射,
-     * LiveConnect 通路恒失败 (桩函数返回 0/false/null 或抛异常), 书源需改用 java.* JsExtensions 绑定:
-     * - `__loadJavaClass` → 0 (类加载恒失败)
-     * - `__classExists` → false
-     * - `__isInterface` → false
-     * - `__callStaticMethod` → null
-     * - `__newJavaInstance` / `__getStaticField` / `__setStaticField` → null/false (无对象实例化/字段反射)
-     * - `__newJavaAdapter` → 抛异常 (native 无 Java 反射)
-     * - `__getDangerousApi` → true (native 无安全模型, 无 Java 反射可旁路)
-     *
-     * 这些桩让 bootstrap 不依赖 native binding (quickjs 通过 nativeDefineBinding 注册),
-     * JS 层直接定义全局函数, 行为等价于"binding 调用 Kotlin 后返回桩值"。
+     * Java 类相关: native 无 Java 反射, 也不加载 quickjs JsBootstrap 的 Packages/JavaImporter/
+     * importClass/JavaAdapter JS 层, 书源 JS 引用即 ReferenceError, 需改用 java.* JsExtensions 绑定。
      */
     private val BOOTSTRAP_CODE: String = """
 // ============ bindings 子 scope 栈 (与 quickjs JsBootstrap 一致) ============
@@ -1490,60 +1480,6 @@ function __exitBindings() {
             }
         }
     }
-}
-
-// ============ Java 类兼容面 (native 无 Java 反射, LiveConnect 通路恒失败) ============
-// 与 quickjs 端一致: Packages/importClass/JavaAdapter 等 rhino LiveConnect 兼容 API 通过
-// __loadJavaClass/__callStaticMethod 等桩函数回 Kotlin 分派。native 无 Java 反射, 桩函数
-// 恒定返回 0/false/null, 书源 JS 明确失败 (规则层 runCatching 后呈现为规则错误);
-// 跨端书源请改用 java.* JsExtensions 绑定 (native 全量支持)。
-
-function __getDangerousApi() {
-    // native 无 Java 反射亦无安全模型: 不存在可旁路的任意类加载, dangerousApi 语义
-    // 天然全放行 (放行也不会新增能力, 仅让书源走 java.* 路径)
-    return true;
-}
-
-function __loadJavaClass(fullName, dangerousApi) {
-    // native 无 Java 反射: 类加载恒失败, 返回 0 (类句柄, 表示加载失败)
-    return 0;
-}
-
-function __classExists(fullName, dangerousApi) {
-    return false;
-}
-
-function __isInterface(classHandle, dangerousApi) {
-    return false;
-}
-
-function __newJavaInstance(classHandle, args, dangerousApi) {
-    // native 无对象实例化 (无反射), 返回 null 让书源明确失败
-    return null;
-}
-
-function __callStaticMethod(classHandle, methodName, args, dangerousApi) {
-    return null;
-}
-
-function __getStaticField(classHandle, fieldName, dangerousApi) {
-    return null;
-}
-
-function __setStaticField(classHandle, fieldName, value, dangerousApi) {
-    return false;
-}
-
-function __newJavaAdapter(classHandle, jsFnHandle, dangerousApi) {
-    throw new Error('JavaAdapter not supported on native (no Java reflection); use java.* JsExtensions bindings instead');
-}
-
-function __registerJsFunctionNative(jsObjectExpr, dangerousApi) {
-    return 0;
-}
-
-function __wrapJavaHandle(handle) {
-    return null;
 }
     """.trimIndent() + "\n" + NativeJsExtensionsBridge.JS_FACTORY_CODE
 

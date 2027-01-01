@@ -4,7 +4,6 @@
 // 由宿主启动注册; 未注册时跳过求解, 挑战响应交回调用方 (对齐桌面引擎未注册分支)。
 package eu.kanade.tachiyomi.network.interceptor
 
-import io.legado.app.constant.AppLog
 import io.legado.app.help.http.CookieStoreProviders
 import io.legado.app.help.http.KmpResponse
 import io.ktor.http.protocolWithAuthority
@@ -108,10 +107,7 @@ object NativeChallenge {
         }
         val engine = NativeChallengeEngines.get()?.takeIf { it.isAvailable() } ?: return response
         // 解出的 cookie 带不上就没必要开引擎等一整个挑战窗 (对齐 ChallengeInterceptorBase)
-        if (!enableCookieJar) {
-            AppLog.put("请求未启用 CookieJar, 解出的挑战 cookie 带不上, 跳过求解")
-            return response
-        }
+        if (!enableCookieJar) return response
 
         val request = challengeRequest(response)
         val state = synchronized(hostStatesLock) {

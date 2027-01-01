@@ -581,7 +581,6 @@ object NativeJsExtensionsBridge {
                 byteArrayToJsArray(ctx, plainBytes)
             }
             obj is NativeSymmetricCrypto && methodId == 1004 -> {
-                // setIv(iv) → 真实存 IV (iv 支持 Utf8String|ByteArray); JS 层返回 this
                 args.getOrNull(0).toBytesOrNull()?.let { obj.setIv(it) }
                 jsUndefined()
             }
@@ -602,13 +601,11 @@ object NativeJsExtensionsBridge {
 
             // ============ AsymmetricCrypto 对象方法 (1100-1199, iOS Security.framework / 鸿蒙 napi 桥接) ============
             obj is AsymmetricCrypto && methodId == 1101 -> {
-                // setPrivateKey(key) → this
-                obj.setPrivateKey(args.getString(0))
-                qjs_NewFloat64(ctx, 1.0) // JS 层返回 this, 此处不实际使用
+                obj.setPrivateKey(args.keyArg(0))
+                qjs_NewFloat64(ctx, 1.0)
             }
             obj is AsymmetricCrypto && methodId == 1102 -> {
-                // setPublicKey(key) → this
-                obj.setPublicKey(args.getString(0))
+                obj.setPublicKey(args.keyArg(0))
                 qjs_NewFloat64(ctx, 1.0)
             }
             obj is AsymmetricCrypto && methodId == 1103 -> {
@@ -639,13 +636,11 @@ object NativeJsExtensionsBridge {
 
             // ============ Sign 对象方法 (1200-1299, iOS Security.framework 真实 / 鸿蒙 napi) ============
             obj is Sign && methodId == 1201 -> {
-                // setPrivateKey(key) → this
-                obj.setPrivateKey(args.getString(0))
+                obj.setPrivateKey(args.keyArg(0))
                 qjs_NewFloat64(ctx, 1.0)
             }
             obj is Sign && methodId == 1202 -> {
-                // setPublicKey(key) → this
-                obj.setPublicKey(args.getString(0))
+                obj.setPublicKey(args.keyArg(0))
                 qjs_NewFloat64(ctx, 1.0)
             }
             obj is NativeSign && methodId == 1203 -> {
@@ -1372,6 +1367,10 @@ function __createJsUrlObj(handle) {
         is List<*> -> ByteArray(size) { (this[it] as? Number)?.toInt()?.toByte() ?: 0 }
         else -> null
     }
+
+    /** 非对称/签名密钥参数: JS 字节数组或字符串 → 原始字节, 其余类型点名抛出。 */
+    private fun List<Any?>.keyArg(index: Int): ByteArray =
+        requireNotNull(getOrNull(index).toBytesOrNull()) { "key must be a byte array or string" }
 
     // ============ 规则引擎核心方法 (AnalyzeRuleCore / AnalyzeUrlCore 共用, [X4] 补齐) ============
 

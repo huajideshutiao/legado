@@ -4,7 +4,6 @@
 // cookie 契约, 故把状态机收在本类, 两端只实现"怎么解"。
 package eu.kanade.tachiyomi.network.interceptor
 
-import io.legado.app.constant.AppLog
 import io.legado.app.help.http.cookieJarHeader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -95,10 +94,7 @@ abstract class ChallengeInterceptorBase : Interceptor {
             return response
         }
         // 解出的 cookie 带不上就没必要开引擎等一整个挑战窗 (见 [canCarrySolvedCookies])
-        if (!canCarrySolvedCookies(request)) {
-            AppLog.put("请求未启用 CookieJar, 解出的挑战 cookie 带不上, 跳过求解")
-            return response
-        }
+        if (!canCarrySolvedCookies(request)) return response
         prepareEngine()
 
         val challengedRequest = response.request
