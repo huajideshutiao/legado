@@ -114,6 +114,7 @@ jobs:
           key: ios-native-idroid-${{ runner.os }}-${{ hashFiles('modules/quickjs/src/main/cinterop/quickjs-ng/**', 'scripts/build-ios-native.sh', 'iosApp/project.yml') }}
 
       - name: Build iOS (inside iDroid guest)
+        id: build
         env:
           GUEST_ROOT: ${{ steps.xcode.outputs.root }}
           GUEST_RUNNER: ${{ steps.xcode.outputs.runner }}
@@ -161,6 +162,9 @@ jobs:
             bash scripts/build-ios-native.sh ios_arm64 2>&1 | tee ci-logs/10-build-ios-native.log
           fi
 
+          JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-XX:ErrorFile=/work/hs_err_pid%p.log"
+          export JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS -Xlog:gc,gc+init,gc+heap:file=/work/ios-gc-%p.log:utctime,pid,level,tags:filesize=1M,filecount=1"
+
           case "$STAGE" in
             klib)
               ./gradlew :ui:compileKotlinIosArm64 -PenableIosTarget=true "${GRADLE_FLAGS[@]}" 2>&1 \
@@ -207,11 +211,48 @@ jobs:
           if [ "$STAGE" = ipa ]; then
             source .github/scripts/native-link.sh
           fi
+          {
+            date '+started=%F %T'
+            awk '$1 == "oom_kill" {print "oom_kill=" $2}' /proc/vmstat
+          } >> "$GITHUB_OUTPUT"
           "$GUEST_RUNNER" \
             --root "$GUEST_ROOT" \
             --ikernel "$GUEST_IKERNEL" \
+            --log "$RUNNER_TEMP/ios-ikernel.log" \
             --timeout 6600 \
             -- /bin/bash /work/legado-ios-build.sh "$STAGE" "$APP_VERSION" "${NATIVE_CACHE_HIT:-false}"
+
+      - name: Collect iOS failure diagnostics
+        if: failure() && steps.build.outputs.started != ''
+        env:
+          GUEST_WORK: ${{ steps.xcode.outputs.root }}/work
+          STARTED: ${{ steps.build.outputs.started }}
+          OOM_BEFORE: ${{ steps.build.outputs.oom_kill }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for log in "$GUEST_WORK"/ios-gc-*.log{,.0}; do
+            cp "$log" ci-logs/
+          done
+
+          # 原始崩溃报告含命令行和环境变量，只取错误、信号和故障帧。
+          for log in "$GUEST_WORK"/hs_err_pid*.log; do
+            awk '
+              /^-----/ {exit}
+              /^# +(SIG[A-Z]+|Internal Error|Out of Memory Error|There is insufficient memory|Native memory allocation|Problematic frame:|[CJjVv] +)/
+            ' "$log" > "ci-logs/${log##*/}"
+          done
+          awk -F': ' '
+            /^ikernel: (guest .*: signal [0-9]+|host fault signal |pid [0-9]+ .* (ended |exits, status )|jetsam: pid |fatal:)/
+            /^ikernel: (abort|terminate)_with_payload / {print $1 ": " $2}
+            /^  (host )?frame +[0-9]+ (0x[[:xdigit:]]+|0)$/
+          ' "$RUNNER_TEMP/ios-ikernel.log" > ci-logs/ikernel.log
+
+          {
+            echo "oom_kill before: $OOM_BEFORE"
+            awk '$1 == "oom_kill" {print "oom_kill after:", $2}' /proc/vmstat
+            sudo dmesg --since "$STARTED" --time-format iso | awk '/oom-kill:|Killed process [0-9]+ |oom_reaper: reaped process /'
+          } | tee ci-logs/linux-oom.log
 
       - name: Package unsigned IPA
         if: inputs.stage == 'ipa'
@@ -246,6 +287,7 @@ jobs:
           path: |
             ${{ github.workspace }}/ci-logs/**
             ${{ github.workspace }}/ui/build/reports/**
+            !${{ github.workspace }}/**/*.hprof
           if-no-files-found: ignore
           retention-days: 14
 
