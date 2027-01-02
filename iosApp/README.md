@@ -1,14 +1,14 @@
 # iosApp - legado KMP iOS 宿主工程
 
-legado iOS 端的 Xcode 工程骨架, 用 SwiftUI App 生命周期 (`@main`) + `UIViewControllerRepresentable`
-包装 shared 模块的 `MainViewController()` (Compose Multiplatform `ComposeUIViewController`)。
+UIKit 宿主通过 `LegadoRootViewController` 承载 `:ui` 导出的 `MainViewController()`（Compose Multiplatform）。
 
 ## 工程结构
 
 ```
 iosApp/
-├── iOSApp.swift       # SwiftUI App 入口 (@main), WindowGroup { ContentView() }
-├── ContentView.swift  # UIViewControllerRepresentable 包装 MainViewControllerKt.MainViewController()
+├── iOSApp.swift       # UIKit 入口 AppDelegate 和场景委托 LegadoSceneDelegate
+├── ContentView.swift  # 窗口根控制器 LegadoRootViewController
+├── ShareExtension/    # 随主应用嵌入的分享扩展
 ├── Info.plist         # iOS App 配置 (屏幕方向/ATS/后台模式/Bundle ID/文档类型)
 ├── project.yml        # XcodeGen 配置 (生成 .xcodeproj, 避免 git 二进制冲突)
 ├── AppIcon.png        # 主图标 (由 scripts/GenerateIosIcons.kt 从 Android 矢量图生成)
@@ -31,18 +31,9 @@ iosApp/
 
 ## iOS 宿主侧接线 (与 Kotlin 侧的分工)
 
-以下三项的**宿主侧**已在 `iOSApp.swift` / `Info.plist` / `project.yml` 就位, 与之配套的
-Kotlin 侧改动不属本工程 (见各条说明):
-
-| 能力 | 宿主侧已做的事 | Kotlin 侧还需什么 |
-| --- | --- | --- |
-| 通知点击跳转 | `AppDelegate` 兼 `UNUserNotificationCenterDelegate`, `didReceive` 认 `legadoRoute`/`route`/`uri` 三种 userInfo 键并交 `handleIosLaunchRequest(uri:)` | **冲突待拍板**: Kotlin `IosNotificationPublisher.installDelegate()` 写的是同一个 `UNUserNotificationCenter.delegate` 槽位且后执行, 当前生效的是 Kotlin 那份; 要留宿主侧这份需删掉 Kotlin 的 `installDelegate()` 调用 (理由见 `iOSApp.swift` 注释) |
-| 主屏快捷项 | `Info.plist` 静态三项 (bookshelf/lastRead/readAloud) + `LegadoSceneDelegate` 接住 | readAloud 类型上到宿主后的落地动作 |
-| 本地网络 | `NSLocalNetworkUsageDescription` | 无 |
-
-`LegadoSceneDelegate` 是 `UIWindowSceneDelegate`, 只为了接 SwiftUI 生命周期没有入口的
-两件事 (主屏快捷项 + 场景 URL); 场景本体仍由 SwiftUI 托管 (Apple `UIApplicationDelegateAdaptor`
-文档的官方写法: 在 `configurationForConnecting` 里只填 `delegateClass`)。
+`AppDelegate` 在启动时注册 Kotlin 侧服务并安装 `IosNotificationDelegate`，通知点击由 Kotlin 处理。
+`LegadoSceneDelegate` 创建主窗口、挂载 Compose 根控制器，接收主屏快捷项（bookshelf、lastRead、readAloud）与外部 URL。
+`project.yml` 中的 `NSLocalNetworkUsageDescription` 提供本地网络权限说明。
 
 ## App 显示名本地化
 
@@ -63,75 +54,65 @@ iOS 的 App 名以各 `<lang>.lproj/InfoPlist.strings` 的 `CFBundleDisplayName`
 ## 调用链
 
 ```
-iOSApp (SwiftUI App)
-  └── ContentView (UIViewControllerRepresentable)
-        └── MainViewControllerKt.MainViewController()  [shared framework, Kotlin]
-              └── ComposeUIViewController
-                    └── AppTheme { LegadoApp(navigator, screenModelStore) }
-                          └── shared RouteContent 统一分发 53 路由
+AppDelegate → LegadoSceneDelegate → LegadoRootViewController
+  └── MainViewControllerKt.MainViewController()  [shared.framework]
+        └── ComposeUIViewController → AppTheme → LegadoApp → RouteContent
 ```
 
-## macOS 构建步骤 (Windows 无法编译 iOS target)
+## iOS 构建范围
 
-### 1. 环境要求
+[手动工作流](../.github/workflows/ios.yml) 在 `ubuntu-24.04-arm` 的 iDroid 客体中运行 macOS 工具链。
 
-- macOS 12.0+ (Monterey 或更新)
-- Xcode 14.0+ (App Store 安装)
-- JDK 17 (项目根目录 `gradlew` 已配置)
-- Kotlin Multiplatform iOS 工具链 (Kotlin 2.x 自带, 无需额外安装)
-- [XcodeGen](https://github.com/yonaskolb/XcodeGen) (可选, 用于从 project.yml 生成 .xcodeproj)
+| `stage` | 最后执行的构建步骤 | 发布 |
+| --- | --- | --- |
+| `klib` | `:ui:compileKotlinIosArm64`，含真实 cinterop | 否 |
+| `link` | `:ui:linkDebugFrameworkIosArm64` | 否 |
+| `ipa` | `:ui:linkReleaseFrameworkIosArm64` → Xcode 归档 → 未签名 IPA | 成功后更新 `multiplatform-test` 的 IPA |
 
-### 2. 安装 XcodeGen (可选)
+`link` 不验证 Release 优化。只复现 Release 链接、不归档发布时，在 macOS 上准备好下述静态库后，
+从仓库根目录运行 `./gradlew :ui:linkReleaseFrameworkIosArm64`。本项目的 iOS 链接默认在 Gradle JVM 内执行，
+`org.gradle.jvmargs` 的 `-Xmx` 只限制 Java 堆，不限制 LLVM 的原生内存。
+
+## macOS 本地构建
+
+使用完整的 Git 历史、JDK 21、Xcode（含 iOS 27 SDK）和 [XcodeGen](https://github.com/yonaskolb/XcodeGen)。
+`syncIosVersion` 依赖提交数，会更新 `iosApp/project.yml` 与 `Info.plist`，应在生成工程前执行。
+从路径不含空格的仓库根目录运行：
 
 ```bash
-brew install xcodegen
+bash scripts/build-ios-native.sh
+./gradlew syncIosVersion
+(cd iosApp && xcodegen generate)
+open iosApp/iosApp.xcodeproj
 ```
 
-### 3. 生成 Xcode 工程
-
-```bash
-cd iosApp
-xcodegen generate
-# 生成 iosApp.xcodeproj
-```
-
-> 如果不装 XcodeGen, 也可手动用 Xcode 创建工程 (File > New > Project > iOS App),
-> 然后手动添加 iOSApp.swift / ContentView.swift / Info.plist, 配置 framework 搜索路径。
-
-### 4. shared framework 直接集成
+静态库脚本默认构建真机和模拟器的 `libquickjs.a`，只需真机时可传 `ios_arm64`。
+没有 Android SDK 的 iOS 专用构建环境可在其 `$GRADLE_USER_HOME/gradle.properties` 设置
+`enableAndroidNative=false`，使 Xcode 调用 Gradle 时也跳过 Android NDK 配置。
 
 `project.yml` 使用 Kotlin 官方 `embedAndSignAppleFrameworkForXcode` 任务。Xcode 每次构建会根据
 当前 `SDK_NAME`、`ARCHS` 和 Debug/Release 自动选择正确的 Kotlin target，复制 framework 到
-`TARGET_BUILD_DIR` 并完成签名，不再依赖硬编码的 `ui/build/bin/...` 路径。
+`TARGET_BUILD_DIR`，按构建设置签名。CI 归档明确关闭签名。
 
 直接在 Xcode 构建即可；如由 Android Studio/IntelliJ 的 iOS 运行配置发起，脚本会通过
 `OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED` 避免重复调用 Gradle。
 
-### 5. 打开 Xcode 运行
+## Windows 编译检查
 
-```bash
-open iosApp/iosApp.xcodeproj
-# 在 Xcode 中选择模拟器或真机, 点 Run (⌘R)
-```
-
-## Windows 开发说明
-
-Windows 上**无法**编译 iOS target (需要 macOS + Xcode + Kotlin/Native iOS 工具链)。
-
-Windows 开发者做 jvm/android/desktop 时, 建议关闭 iOS target 加速 gradle 配置:
+非 macOS 默认不开启 iOS 目标。Windows 可显式启用该目标，检查大部分 Kotlin 源码：
 
 ```powershell
-.\gradlew :app:assembleGithubDebug -PenableIosTarget=false
+.\gradlew.bat -PenableIosTarget=true :ui:compileKotlinIosArm64
 ```
 
-iOS 端代码改动 (iosMain/) 在 Windows 上无法编译验证, 但 IDE (Android Studio / IDEA)
-仍可做语法检查 / 跳转 / 自动补全。**真实编译验证必须在 macOS 上进行**。
+`core`、`data`、`ui` 在非 macOS 主机上排除依赖 Apple SDK 的部分实现，使用 `iosWindowsCheckMain` 替代。
+这不验证真实 cinterop、`shared.framework` 链接或 Xcode 归档。
 
 ## Bundle ID
 
 - App: `shutiao.reader`（Debug 构建 `shutiao.reader.debug`，Release 构建 `shutiao.reader.release`，与安卓
   applicationId 对齐）
-- 共享 framework: `io.legado.shared` (:ui 模块 iOS framework baseName)
+- 共享 framework: `shutiao.reader.shared`（`:ui` 模块，`baseName = "shared"`）
 
 ## 签名
 
@@ -178,7 +159,3 @@ ComposeUIViewController
 | 进度通知                | `NotificationProgress.ios.kt` (UNUserNotificationCenter 本地通知 + 权限请求, NSLog 兜底)                                |
 | Crypto              | `NativeSignOps.ios.kt` / `NativeKryptoOps.ios.kt` / `NativeAsymmetricCryptoOps.ios.kt` / `IosCryptoNative.kt` |
 | 其他                  | `IosFilePicker.ios.kt` / `IosImagePicker.ios.kt` / `IosOpenUrlProvider.kt` / `NativeUserAgentProvider.kt` 等   |
-
-> 注: 上述 iOS target 代码在 Windows 上无法编译验证, 真实编译验证必须在 macOS 上进行
-> (`./gradlew :ui:compileKotlinIosArm64`)。UIAlertController/UNNotificationRequest 工厂方法
-> 与 NS_OPTIONS 位运算等少数 ObjC 桥接细节如遇编译报错, 按文件内 TODO 注释微调即可。
