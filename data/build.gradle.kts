@@ -303,11 +303,8 @@ kotlin {
             }
             maybeCreate("ohosArm64Main").apply {
                 dependsOn(ohosMain)
-                // sqlite-framework 的 klib 供 KSP 生成的 DAO (prepare/step) 编译使用,
-                // 声明在叶源集上确保进 ohosArm64 主编译 classpath (经 ohosMain 的
-                // implementation 在 K/N klib 传递中不可靠)。
                 dependencies {
-                    implementation(libs.androidx.sqlite.framework)
+                    implementation(libs.androidx.sqlite.bundled)
                 }
                 kotlin.srcDir(layout.buildDirectory.dir("generated/nativeInterop/ohosArm64Main"))
                 kotlin.srcDir(layout.buildDirectory.dir("generated/ksp/ohosArm64/ohosArm64Main/kotlin"))

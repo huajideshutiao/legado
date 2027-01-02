@@ -305,7 +305,7 @@ internal fun String.docsUriToMountPath(): String =
  * `mime:<type>|<uri>` 同串捎带
  * (两种前缀都只存在于本对象与 ArkTS EntryAbility 之间, napi 导出签名不变);
  * 系统分享进来的文本由 ArkTS 宿主加 `text:` 前缀 (文本可能含任意字符, 也与普通 uri 无法区分)。
- * 由 [io.legado.app.napi.LegadoNativeExports.handleLaunchRequest] 调用。
+ * 由 [io.legado.app.napi.handleLaunchRequest] 调用。
  */
 object OhosLaunchRequests {
 

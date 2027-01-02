@@ -29,6 +29,7 @@ docs/
 # hvigor 构建时经 CMake 前置的 gradle 任务自动重新生成, 不进版本库）
 ohosApp/entry/libs/
 ohosApp/entry/src/main/cpp/include/arm64-v8a/
+ohosApp/entry/src/main/resources/rawfile/composeResources/
 
 # 图标生成脚本的编译输出（scripts/Generate*Icons.kt 手工跑时的临时 classes 目录）
 /scripts/*-icons-out/

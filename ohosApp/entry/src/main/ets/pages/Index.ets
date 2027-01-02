@@ -138,9 +138,9 @@ function LegadoVideoSurfaceBuilder(param: object) {
 
 // ===== Markdown 查看器 Web 组件 (interop builder) =====
 // K/N MarkdownContent 的 ArkUIView2(name="legadoMarkdownWeb") 混排到 Compose 层级时由 CPF 调用本
-// builder, 在 Compose 槽位内创建一个 Web 组件。页面内容不是 rawfile: 完整 viewer HTML 由 K/N
-// 运行时从 composeResources 直读模板 + marked/hljs/css 内联拼装 (legado.buildMarkdownViewerHtml),
-// MarkdownBridgeHandler 在首个 onPageEnd 后 loadData 加载 (零拷贝零重复, 见 bridge/MarkdownBridgeHandler.ets)。
+// builder, 在 Compose 槽位内创建一个 Web 组件。完整 viewer HTML 由 K/N 从 HAP rawfile 内的
+// composeResources 读取模板 + marked/hljs/css 内联拼装 (legado.buildMarkdownViewerHtml),
+// MarkdownBridgeHandler 在首个 onPageEnd 时构建并经 loadData 加载 (见 bridge/MarkdownBridgeHandler.ets)。
 // controller 为模块级单例, 与后台抓取 Web 实例相互独立。
 const markdownWebController: webview.WebviewController = new webview.WebviewController();
 

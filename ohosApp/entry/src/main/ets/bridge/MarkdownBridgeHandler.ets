@@ -10,10 +10,10 @@ import legado from 'liblegado_napi.so';
  *   [handleMarkdownRequest] (ArkTS 主线程) → 缓存 latest 渲染参数,
  *   Web 组件就绪后 runJavaScript 注入 renderMarkdown(...) 渲染。
  *
- * # 页面来源 (零拷贝零重复)
- * 完整 viewer HTML 由 K/N 运行时从 composeResources 直读模板 + marked/highlight/
+ * # 页面来源
+ * 完整 viewer HTML 由 K/N 从 HAP rawfile 内的 composeResources 读取模板 + marked/highlight/
  * github-markdown 亮暗 css 内联拼装 (legado.buildMarkdownViewerHtml, 进程内缓存),
- * 本处理器经 WebviewController.loadData 交给 Web 组件 —— 仓库与 HAP 均无资源副本。
+ * 首次 handlePageEnd (!htmlLoaded) 时构建一次并复用 viewerHtml, 经 loadData 交给 Web 组件。
  *
  * # 生命周期状态机
  * Web 组件由 Index.ets 的 registerComposeInteropBuilder('legadoMarkdownWeb') 创建,
@@ -52,7 +52,7 @@ let webController: webview.WebviewController | undefined;
 /** ArkTS → KMP 事件回送函数 (EntryAbility 注入, 内部调 legado.markdownEvent)。 */
 let eventCallback: ((json: string) => void) | null = null;
 
-/** 完整 viewer HTML (K/N composeResources 直读内联, initMarkdownBridge 时预构建, 进程内缓存)。 */
+/** 完整 viewer HTML (首次 handlePageEnd 时经 legado.buildMarkdownViewerHtml 构建并复用)。 */
 let viewerHtml: string = '';
 
 /** viewer 页面是否已 loadData 到 Web 组件 (false = 当前还是 about:blank)。 */
@@ -91,14 +91,6 @@ const jsProxy = new MarkdownJsProxy();
 export function initMarkdownBridge(controller: webview.WebviewController, onEvent: (json: string) => void): void {
   webController = controller;
   eventCallback = onEvent;
-  // 预构建 viewer HTML (composeResources 直读内联, 纯内存读取, 主线程同步安全; 进程内缓存)
-  try {
-    viewerHtml = legado.buildMarkdownViewerHtml();
-    console.info('[MarkdownBridge] viewer html built, length=' + viewerHtml.length);
-  } catch (e) {
-    console.error('[MarkdownBridge] buildMarkdownViewerHtml failed: ' + JSON.stringify(e));
-    viewerHtml = '';
-  }
   console.info('[MarkdownBridge] controller injected');
 }
 
@@ -130,6 +122,13 @@ export function handlePageEnd(): void {
   // 1. 首次: 从 about:blank 切到 viewer 页面 (loadData 触发新一轮 onPageBegin/onPageEnd)
   if (!htmlLoaded) {
     htmlLoaded = true;
+    try {
+      viewerHtml = legado.buildMarkdownViewerHtml();
+      console.info('[MarkdownBridge] viewer html built, length=' + viewerHtml.length);
+    } catch (e) {
+      console.error('[MarkdownBridge] buildMarkdownViewerHtml failed: ' + JSON.stringify(e));
+      viewerHtml = '';
+    }
     if (viewerHtml.length > 0) {
       try {
         webController?.loadData(viewerHtml, 'text/html', 'utf-8', 'about:blank');

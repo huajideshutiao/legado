@@ -42,11 +42,11 @@ import kotlin.native.CName
  * # 四层桥 (照抄仓库既有 Battery/Crypto 模式: tsfn 发请求 + @CName 回调返回结果)
  * 1. Kotlin 本对象 `OhosVisibleWebViewBridge` 经 tsfn lambda 发命令 JSON;
  * 2. C++ `ohos_web_controller_dispatch` → `napi_call_threadsafe_function` → ArkTS 主线程
- *    `WebControllerCallJs` → ArkTS `registerWebController` 注册的回调;
+ *    `WebControllerCallJs` → ArkTS `legado.registerWebControllerCallback` 注册的回调;
  * 3. ArkTS 完成操作后调 `legado.webControllerCallback(requestId, resultJson)` → C++ dlsym
  *    `legado_web_controller_callback` → 本文件 [onOhosWebControllerCallback] → 唤醒
  *    [OhosVisibleWebViewBridge.invokeSync] 中阻塞的 CompletableDeferred, 或投递页面事件;
- * 4. tsfn 注入由 C++ `registerWebController` 经 @CName [registerOhosWebControllerFn] 完成。
+ * 4. tsfn 注入由 C++ `RegisterWebControllerCallback` 经 @CName [registerOhosWebControllerFn] 完成。
  *
  * # 协议 (与 ArkTS 侧逐字段对齐, 详见 ArkTS handler 注释)
  * 请求 (Kotlin → ArkTS) 为
@@ -72,7 +72,7 @@ import kotlin.native.CName
  * [io.legado.app.help.http.CookieStoreProviders] (对齐 Android/Ios slot 的 onPageFinished 语义)。
  *
  * # 未就绪降级
- * ArkTS 未调 `legado.registerWebController` 时 [isReady] 为 false, 所有命令静默丢弃, slot 保持占位
+ * ArkTS 未调 `legado.registerWebControllerCallback` 时 [isReady] 为 false, 所有命令静默丢弃, slot 保持占位
  * (与既有桥 "未注册 tsfn 即降级" 一致), 不影响其他端。
  *
  * # 线程
@@ -81,7 +81,7 @@ import kotlin.native.CName
  * 执行 (与 [io.legado.app.napi.OhosPlatformEventChannel] 同口径, Compose 状态更新即在此线程)。
  */
 
-/** ArkTS `registerWebController` 发来的前台 Web 命令 (Kotlin → ArkTS, 与既有桥请求同形)。 */
+/** ArkTS `legado.registerWebControllerCallback` 回调处理的前台 Web 命令 (Kotlin → ArkTS, 与既有桥请求同形)。 */
 @Serializable
 private data class OhosWebControllerRequest(
     val requestId: Long,
@@ -184,7 +184,7 @@ object OhosVisibleWebViewBridge {
     /** 页面事件监听器 (Compose slot 按实例注册; 事件 JSON 带 instanceId 路由)。 */
     private val pageListeners = mutableMapOf<String, OhosWebViewPageListener>()
 
-    /** ArkTS `registerWebController` 是否已完成 (tsfn 注入)。 */
+    /** ArkTS `legado.registerWebControllerCallback` 是否已调用 (tsfn 注入)。 */
     fun isReady(): Boolean = dispatch != null
 
     /** 注入 tsfn (由 @CName [registerOhosWebControllerFn] 调用)。 */
@@ -397,13 +397,11 @@ object OhosVisibleWebViewBridge {
 /**
  * 注入前台 Web 控制器 tsfn (由 C++ legado_napi.cpp RegisterWebControllerCallback 调用)。
  *
- * 调用链: `ArkTS legado.registerWebController(cb)` → C++ 创建 napi_threadsafe_function →
- * C++ dlsym("legado_register_web_controller_fn") → 本函数 → [OhosVisibleWebViewBridge.registerDispatch]。
+ * 调用链: `ArkTS legado.registerWebControllerCallback(cb)` → C++ `RegisterWebControllerCallback`
+ * 创建 napi_threadsafe_function → dlsym("legado_register_web_controller_fn") → 本函数 →
+ * [OhosVisibleWebViewBridge.registerDispatch]。
  *
- * # 顶层 @CName (非 object 成员)
- * 本函数刻意定义为顶层函数: C++ 侧 dlsym 后按 `void(*)(const char*)` 调用, 只压入逻辑实参
- * (与既有 `legado_register_toast_fn` 等由 object 成员导出、编译后仍额外占一个 thiz 寄存器的
- * 历史形态不同)。顶层函数无 thiz, x0 即 dispatch 指针, 调用约定与 C++ 侧逐字一致。
+ * 一项参数是 dispatch 函数指针, 顶层导出不带 thiz。
  *
  * @param dispatch C++ tsfn dispatch 入口 (`ohos_web_controller_dispatch`), 类型 `void(*)(const char*)`
  */

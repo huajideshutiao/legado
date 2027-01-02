@@ -33,7 +33,6 @@ object OhosAudioLyricOverlayHost {
         if (attached) return
         attached = true
         scope.launch {
-            // registerOhosProviders 早于 EntryAbility 的 media tsfn 注入; 早发一定被丢弃
             while (isActive && !OhosNativeBridge.isMediaBridgeReady()) delay(50)
             // 先查询系统能力, 不支持时入口保持隐藏, 不建 AVSession、不尝试组件。
             // StateFlow 初值 false 是"未查询"; first { it } 等 ArkTS 回投 true, 即使

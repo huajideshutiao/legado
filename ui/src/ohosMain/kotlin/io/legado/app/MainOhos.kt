@@ -29,6 +29,7 @@ import io.legado.app.ui.about.notifyAppCrash
 import io.legado.app.ui.about.preferenceUpVersionStore
 import io.legado.app.ui.about.upVersion
 import io.legado.app.ui.book.audio.AudioPlayPlatformProviders
+import io.legado.app.ui.book.audio.OhosAudioLyricOverlayHost
 import io.legado.app.ui.book.info.LocalBlurCoverBgSlot
 import io.legado.app.ui.book.info.SharedBlurCoverBg
 import io.legado.app.ui.book.audio.SharedAudioPlayPlatformProvider
@@ -90,7 +91,10 @@ fun MainOhos() {
     // 首帧组合取串), 默认数据 provider 须在其之前注册 (core 序列里的 directLinkUpload
     // 依赖 DefaultDataResourceProvider)。
     remember { registerComposeDefaultDataResourceProvider() }
-    remember { registerOhosProviders() }
+    remember {
+        registerOhosProviders()
+        OhosAudioLyricOverlayHost.attach()
+    }
     // 注册平台能力 (供 shared LegadoApp 经 PlatformCapabilityProviders.get() 取能力)
     remember { PlatformCapabilityProviders.register(OhosPlatformCapabilities) }
     // 注册平台服务 (11 项能力经 napi 桥接 ArkTS, 供 shared LegadoApp 经 PlatformServiceProviders.get() 取用)

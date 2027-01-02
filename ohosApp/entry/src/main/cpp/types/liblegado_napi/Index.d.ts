@@ -649,10 +649,10 @@ export interface LegadoNativeBridge {
   /**
    * 构建 Markdown 查看器完整 HTML (ArkTS → Kotlin 同步调用)。
    *
-   * 鸿蒙端 composeResources 打包进 liblegado_shared.so 内嵌资源, Web 组件无法直接按路径访问;
-   * 本函数运行时从 composeResources 直读模板 + marked/highlight/github-markdown 亮暗 css,
-   * 内联拼成完整 HTML (单一数据源, 无平台端资源副本), 供 WebviewController.loadData 加载。
-   * 结果进程内缓存; 主线程同步调用安全 (纯内存读取)。
+   * 鸿蒙端 composeResources 位于 HAP rawfile; 本函数运行时经 WebAssetSources 读取模板 +
+   * marked/highlight/github-markdown 亮暗 css, 内联拼成完整 HTML, 供 WebviewController.loadData 加载。
+   * 结果进程内缓存; 内部同步读取 rawfile (非纯内存, 须待 CPF OhosAssetReader.setContext 完成后调用,
+   * 由 MarkdownBridgeHandler 在首个 handlePageEnd 调用一次)。
    *
    * @return 完整 viewer HTML 字符串; 读取失败时为空串 (调用方跳过 loadData)
    */

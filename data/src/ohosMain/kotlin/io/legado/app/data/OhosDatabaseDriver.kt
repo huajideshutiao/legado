@@ -2,7 +2,7 @@ package io.legado.app.data
 
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
-import androidx.sqlite.driver.NativeSQLiteDriver
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import io.legado.app.data.AppDatabase.Companion.DATABASE_NAME
 import io.legado.app.help.file.AppFilesDirs
 import kotlinx.coroutines.Dispatchers
@@ -10,43 +10,9 @@ import kotlinx.coroutines.IO
 import io.legado.app.utils.File
 
 /**
- * 鸿蒙 (OHOS) 端 [AppDatabase] 单例持有者: **Room KMP + NativeSQLiteDriver 真实数据库**。
+ * 鸿蒙 (OHOS) 端 [AppDatabase] 单例持有者: Room KMP + [BundledSQLiteDriver]。
  *
- * 鸿蒙 KMP 使用 CPF 的 ohosArm64 目标，并通过 sqlite-framework 的 OHOS 变体接入系统 SQLite。
- *
- * # 实现要点 (与 jvmMain BundledDatabaseDriver / iosMain IosDatabaseDriver 行为对齐)
- * - **驱动**: [NativeSQLiteDriver] (CPF `androidx.sqlite:sqlite-framework` 的 OHOS 变体)
- * - **数据库路径**: 默认 `{AppFilesDirs.filesDir}/legado.db` (鸿蒙应用沙盒 filesDir 下, 持久化)
- * - **查询协程上下文**: [Dispatchers.IO] (鸿蒙端 Ktor CIO + Dispatchers.IO 可用, 与 iOS 端一致)
- * - **迁移策略**: 与 Android 端同源 —— 仅 v1..79 旧库破坏性重建, 80..83 手写 Migration +
- *   83..87 走 @Database autoMigrations, 无迁移路径时让 Room 显式抛错而非静默清库
- *
- * # 与 iosMain IosDatabaseDriver 区别
- * - **目录创建**: iOS 用 NSFileManager, 鸿蒙用 [kotlin.io.File] (Kotlin/Native linuxArm64 标准库
- *   基于 POSIX fs, 行为与 JVM java.io.File 等价, OhosPreferenceProvider 已用同模式)
- * - **路径分隔符**: 恒为 "/" (POSIX 文件系统, 与 iOS 一致)
- * - **空串退化**: 当 [AppFilesDirs.filesDir] 为空串 ([OhosAppFilesDir] stub 默认状态) 时,
- *   退化为 `{System.getProperty("user.dir")}/legado_data/legado.db` (POSIX getcwd 解析当前工作目录),
- *   让单元测试与早期骨架可运行; 真实接入鸿蒙原生 `@ohos.file.fs` 后 [registerOhosAppFilesDir]
- *   应先注入有效路径, 本退化路径不再生效
- * - **KSP 生成**: 鸿蒙复用 linuxArm64Main 源集, build.gradle 已配置
- *   `kspLinuxArm64(libs.room.compiler)` (enableOhosTarget=true 时启用, 见 data/build.gradle.kts 末尾)
- *
- * # Room KMP linuxArm64 支持说明
- * Room KSP 早期不支持 linuxArm64 target (Room 官方限制);
- * KP5 sharedUiMain 源集分离完成后该阻塞已解除 (见 build.gradle 注释:
- * "KP5: 鸿蒙 linuxArm64 target 启用阻塞解除 (sharedUiMain 源集分离完成), 恢复 kspLinuxArm64"),
- * 故本文件直接采用真实实现而非 stub。若后续在 DevEco 环境验证时发现 Room KSP 仍有问题,
- * 可临时回退为 stub (各方法抛 UnsupportedOperationException + TODO 标注)。
- *
- * CPF 的 `sqlite-framework` OHOS 变体通过 CInterop 绑定鸿蒙侧 SQLite，避免把 Linux 原生
- * sqlite-bundled 库误认为可以直接加载到 OHOS 进程。最终仍需 HAP/真机运行时验证数据库打开、迁移和关闭。
- *
- * # 共享实例
- * [appDatabase] lazy 单例, 经 [NativeAppDatabaseProvider] 委托注册到 [AppDatabaseProviders],
- * 避免重复构造。
- *
- * @param dbPath 数据库文件绝对路径, 默认 `{AppFilesDirs.filesDir}/legado.db`
+ * @param dbPath 数据库文件路径, 默认 `{AppFilesDirs.filesDir}/legado.db`
  */
 class OhosDatabaseDriver(
     dbPath: String = defaultDbPath()
@@ -65,17 +31,11 @@ class OhosDatabaseDriver(
         }
     }
 
-    /**
-     * 鸿蒙端 [AppDatabase] 单例 (真实 Room 数据库)。
-     *
-     * lazy 构造: 首次访问时执行 `Room.databaseBuilder<AppDatabase>` + `NativeSQLiteDriver`。
-     * 与 iosMain IosDatabaseDriver.appDatabase 行为完全一致, 仅数据库路径与父目录创建方式不同。
-     */
     override val appDatabase: AppDatabase by lazy {
         Room.databaseBuilder<AppDatabase>(
             name = dbFile
         )
-            .setDriver(NativeSQLiteDriver())
+            .setDriver(BundledSQLiteDriver())
             .setQueryCoroutineContext(Dispatchers.IO)
             // 与 app 端一致: 仅旧包名 (io.legado.app) 时代的 v1..79 旧库属于不同应用、无法原地升级,
             // 走破坏性重建; 其余版本宁可让 Room 抛错也不静默清库 (dropAllTables 会丢光书架/分组/进度)。
@@ -106,16 +66,7 @@ class OhosDatabaseDriver(
 
     companion object {
         /**
-         * 默认数据库路径: `{AppFilesDirs.filesDir}/legado.db`。
-         *
-         * - 鸿蒙应用沙盒 filesDir (持久化, 应用卸载时随之清除)
-         * - 与 iOS 端 `Documents/legado.db` / 桌面端 `~/.legado/legado.db` 行为等价 (持久化)
-         * - 路径分隔符恒为 "/" (POSIX 文件系统), 数据库文件名跨平台同名, 便于库文件互通
-         *
-         * 退化策略: 当 [AppFilesDirs.filesDir] 为空串 ([OhosAppFilesDir] stub 默认状态) 时,
-         * 退化为当前工作目录下的 `legado_data/legado.db`；真实宿主应在启动时注册有效的
-         * 沙盒 `filesDir`，因此该分支只用于早期骨架和编译验证。
-         * 真实接入鸿蒙原生 `@ohos.file.fs` 后此分支不再触发。
+         * 默认数据库路径: `{AppFilesDirs.filesDir}/legado.db`；`filesDir` 为空串时为 `./legado_data/legado.db`。
          */
         fun defaultDbPath(): String {
             val filesDir = AppFilesDirs.get().filesDir

@@ -874,7 +874,7 @@ static napi_value RegisterAppVersion(napi_env env, napi_callback_info info) {
 
 // napi 包装: registerScreenSize(widthPx: number, heightPx: number): void  注入显示物理像素尺寸
 // 调用方: EntryAbility.onWindowStageCreate (loadContent 之前, 任何 shared 对话框尺寸计算之前),
-// 由 Kotlin LegadoNativeExports.registerScreenSize → OhosNativeBridge.registerScreenSizeFn 存储;
+// 由 Kotlin 顶层函数 registerScreenSize (LegadoNativeExports.kt) → OhosNativeBridge.registerScreenSizeFn 存储;
 // sharedUiMain AppDialogSizes 兜底取 ScreenInfoProviders.get() (未注册时 error 导致对话框崩溃)。
 static napi_value RegisterScreenSize(napi_env env, napi_callback_info info) {
     size_t argc = 2;

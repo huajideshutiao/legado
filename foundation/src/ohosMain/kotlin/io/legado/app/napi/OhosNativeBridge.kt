@@ -98,28 +98,24 @@ data class NotificationButton(
  * 鸿蒙 napi 桥接基础设施: Kotlin → ArkTS 反向调用 (KP7+)。
  *
  * # 设计目的
- * 与 [LegadoNativeExports] (ArkTS → Kotlin, 用 @CName 导出) 反向。
+ * 与 LegadoNativeExports.kt 顶层 @CName 导出函数 (ArkTS → Kotlin) 反向。
  * 鸿蒙 `@ohos.promptAction.showToast` / `@ohos.notificationManager.publish` 仅提供 ArkTS API,
  * 无 NDK C 接口, Kotlin/Native 无法直接调用。本桥接通过 threadsafe_function 把 Kotlin 业务线程
  * 的调用调度到 ArkTS 主线程执行。
  *
  * # tsfn 注入模型
- * 当前阶段 cinterop (node_api.h) 未接入, tsfn 以 Kotlin lambda `(String) -> Unit` 抽象表示,
- * 接收 JSON 字符串并 dispatch 到 ArkTS。后续 legado_napi.cpp 实现 registerToastCallback /
- * registerNotificationCallback 后, 由 C++ 侧创建真实 napi_threadsafe_function 并通过 @CName
- * 注入口注入到此 object。
+ * tsfn 以 Kotlin lambda `(String) -> Unit` 抽象表示, 接收 JSON 字符串并 dispatch 到 ArkTS。
+ * 由 legado_napi.cpp 的 RegisterXxxCallback 创建 napi_threadsafe_function, 经 @CName 顶层
+ * 注入函数写入此 object。
  *
  * # 降级策略
- * 未注册 tsfn 时命令丢弃, 只经 [dispatchTsfn] 留一条 recordLog 门控的降级痕迹
- * (兼容当前未接入 napi 阶段)。
+ * 未注册 tsfn 时命令丢弃, 只经 [dispatchTsfn] 留一条 recordLog 门控的降级痕迹。
  *
  * # 跨语言传递格式
  * JSON 字符串 (与 LegadoNativeExports.kt 一致), 见 [ToastPayload] / [NotificationPayload]。
  *
  * # 线程安全
- * tsfn 引用用 [lock] + synchronized 块保护 (KMP 业务代码可能在 worker 线程调用)。
- *
- * 模式参考 [LegadoNativeExports] 与 nativeMain 下 NativeLocalBookLocator 的 synchronized 用法。
+ * tsfn 引用用 [lock] + synchronized 块保护 (KMP 业务代码可能在 worker 线程调用, 同 NativeLocalBookLocator)。
  */
 object OhosNativeBridge {
 
@@ -295,9 +291,7 @@ object OhosNativeBridge {
      * 注入鸿蒙应用沙盒 filesDir 路径 (由 @CName legado_register_file_dir 调用)。
      *
      * 时机: 须在 [io.legado.app.help.config.registerOhosProviders] 之前注入, 使
-     * OhosDatabaseDriver.defaultDbPath / BookStorage 等读到真实沙盒路径; 即便迟到
-     * (LegadoNativeExports init 块提前触发 registerOhosProviders), AppFilesDirs 用计算 getter,
-     * 显式 registerOhosProviders 重注册时 OhosDatabaseDriver 重建即读到真实路径 (自愈)。
+     * OhosDatabaseDriver.defaultDbPath / BookStorage 等读到真实沙盒路径。
      */
     fun registerFileDirFn(path: String) {
         synchronized(lock) {

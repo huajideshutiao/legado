@@ -51,6 +51,7 @@ val ohosDependencyVersions = mapOf(
     // Gradle consistent resolution 会把 androidx.sqlite 原子组内版本对齐,
     // 若不加此映射, 组内其余请求方的官方 2.7.0 会把 fork 版拉回去。
     "androidx.sqlite:sqlite" to ohosVersion("sqlite-ohos"),
+    "androidx.sqlite:sqlite-bundled" to ohosVersion("sqlite-ohos"),
     "androidx.sqlite:sqlite-framework" to ohosVersion("sqlite-ohos"),
     "androidx.sqlite:sqlite-async" to ohosVersion("sqlite-ohos"),
 )
@@ -148,9 +149,18 @@ val stageLinkTask = ":ui:link${ohosBuildTypeCapitalized}SharedOhosArm64"
 val stagedLibDir = ohosLibsDir.asFile
 val stagedIncludeDir = ohosIncludeDir.asFile
 
+val stageOhosComposeResources = tasks.register<Sync>("stageOhosComposeResources") {
+    group = "ohos"
+    description = "Stage aggregated OHOS Compose resources into rawfile."
+    dependsOn(":ui:ohosArm64AggregateResources")
+    from(layout.projectDirectory.dir("ui/build/kotlin-multiplatform-resources/aggregated-resources/ohosArm64/composeResources"))
+    into(layout.projectDirectory.dir("ohosApp/entry/src/main/resources/rawfile/composeResources"))
+}
+
 val stageOhosNativeLibraries = tasks.register<Copy>("stageOhosNativeLibraries") {
     group = "ohos"
     description = "Build and stage CPF-KMP-CMP OHOS shared library and generated API header."
+    dependsOn(stageOhosComposeResources)
     val abis = stageAbis
     val sharedLib = ohosSharedLibrary
     val sharedOutputDir = ohosSharedOutputDir

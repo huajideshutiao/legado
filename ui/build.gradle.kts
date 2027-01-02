@@ -141,6 +141,7 @@ kotlin {
                     linkerOpts(
                         "-lnative_drawing",
                         "-limage_source",
+                        "-limage_packer",
                         "-lpixelmap",
                         "-lpixelmap_ndk.z",
                         "-lnative_window",
@@ -289,7 +290,7 @@ kotlin {
                 dependsOn(sharedUiMain)
                 dependsOn(iosAndOhosUiMain!!)
                 dependencies {
-                    implementation(libs.androidx.sqlite.framework)
+                    implementation(libs.androidx.sqlite.bundled)
                     implementation(libs.ktor.client.core)
                     implementation(libs.ktor.client.cio)
                     // K/N 2.x link 检查: sharedLib.export 导出 compose export klib, 其依赖

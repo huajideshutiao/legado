@@ -6,14 +6,12 @@ import kotlin.concurrent.Volatile
 import kotlinx.coroutines.runBlocking
 
 /**
- * 构建 Markdown 查看器完整 HTML (运行时从 composeResources 直读, 零拷贝零重复)。
+ * 构建 Markdown 查看器完整 HTML (运行时读取 composeResources 内联拼装)。
  *
  * # 单一数据源
- * web 资源唯一数据源在 `ui/src/commonMain/composeResources/files/web/help/`
- * (Android assets / 桌面 classpath / iOS / 鸿蒙四端同一份, 见 [WebAssetSources])。
- * 鸿蒙端 composeResources 打包进 liblegado_shared.so 内嵌资源, Web 组件无法直接按路径访问,
- * 故由本对象把模板 + js/css 内联拼成完整 HTML (经 [LegadoNativeExports.buildMarkdownViewerHtml]
- * 导出给 ArkTS loadData), **不产生任何平台端资源副本**。
+ * web 资源源文件在 `ui/src/commonMain/composeResources/files/web/help/` (见 [WebAssetSources]),
+ * 鸿蒙端打包在 HAP rawfile 内, 由本对象把模板 + js/css 读取后内联拼成完整 HTML
+ * (经顶层 [buildMarkdownViewerHtml] 导出给 ArkTS loadData)。
  *
  * # 内联安全
  * - js 内容中的 `</script` 转义为 `<\/script` (JS 字符串等价, 但不会提前闭合 <script> 标签);
@@ -23,7 +21,8 @@ import kotlinx.coroutines.runBlocking
  * 首次构建后缓存 (viewer 打开多次不重复读文件/拼接; 约 200KB 内存, 可忽略)。
  *
  * # 线程
- * 内部 runBlocking + 纯内存读取 (不涉及 tsfn), ArkTS 主线程同步调用安全。
+ * 内部 runBlocking 读取 rawfile (不涉及 tsfn), 须待 CPF OhosAssetReader.setContext 完成后调用
+ * (由 ArkTS 在 Markdown Web 首个 handlePageEnd 调用一次)。
  */
 object OhosMarkdownViewer {
 

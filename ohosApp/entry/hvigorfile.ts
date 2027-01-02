@@ -54,7 +54,7 @@ function legadoNativeLibrariesPlugin(): HvigorPlugin {
             console.error(stderr);
           }
         },
-        postDependencies: ['default@ConfigureCmake']
+        postDependencies: ['default@ConfigureCmake', 'default@ProcessResource']
       });
     }
   };
