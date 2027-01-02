@@ -520,6 +520,9 @@
     <string name="crash_log">Nhật ký sự cố</string>
     <string name="image_style">Kiểu hình ảnh</string>
     <string name="system_tts">TTS hệ thống</string>
+    <string name="system_voice">Giọng nói hệ thống</string>
+    <string name="voice_quality_enhanced">Nâng cao</string>
+    <string name="voice_quality_premium">Cao cấp</string>
     <string name="export_type">Định dạng tệp xuất</string>
     <string name="checkAuthor">Kiểm tra theo tác giả</string>
     <string name="export_all">Xuất tất cả</string>

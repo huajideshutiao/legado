@@ -112,6 +112,7 @@ object BackupConfigShared {
         PreferKey.windowWidth,
         PreferKey.windowHeight,
         PreferKey.windowMaximized,
+        PreferKey.ttsVoice,
         LocalConfigKeys.lastBackup,
         LocalConfigKeys.lastCacheCleanup,
         LocalConfigKeys.readHelpVersion,

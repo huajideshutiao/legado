@@ -1,8 +1,13 @@
 package io.legado.desktop.tts
 
+import com.sun.jna.Function
+import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
 import com.sun.jna.WString
+import com.sun.jna.platform.win32.COM.COMException
+import com.sun.jna.platform.win32.COM.COMInvokeException
 import com.sun.jna.platform.win32.COM.COMLateBindingObject
+import com.sun.jna.platform.win32.COM.COMUtils
 import com.sun.jna.platform.win32.COM.IDispatch
 import com.sun.jna.platform.win32.Guid
 import com.sun.jna.platform.win32.OaIdl
@@ -12,6 +17,7 @@ import com.sun.jna.platform.win32.Variant
 import com.sun.jna.platform.win32.Variant.VARIANT
 import com.sun.jna.platform.win32.WinDef
 import io.legado.app.constant.AppLog
+import io.legado.app.help.tts.SystemTtsVoice
 import io.legado.app.utils.ignoreError
 import kotlinx.coroutines.CancellationException
 import java.util.concurrent.ArrayBlockingQueue
@@ -42,15 +48,6 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
 
     /** SpVoice 包装, 只允许在 [comThread] 上访问; 建不出来时为 null, 下次用到时重试。 */
     private var voice: SpVoice? = null
-
-    @Volatile private var voiceCache: List<DesktopTtsVoice>? = null
-
-    @Volatile private var selectedVoiceId: String? = null
-
-    /** 启动时的默认音色 token, 供 selectVoice(null) 还原。 */
-    @Volatile private var defaultVoiceId: String? = null
-
-    override val currentVoiceId: String? get() = selectedVoiceId
 
     /** 当前朗读代号, 每次 speak 自增; 轮询线程用它判断自己是否已过期。 */
     private val generation = AtomicLong(0)
@@ -92,10 +89,7 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
         voice?.let { return it }
         return runCatching { SpVoice() }.onFailure {
             AppLog.put("SAPI 语音对象创建失败", it)
-        }.getOrNull()?.also { created ->
-            voice = created
-            defaultVoiceId = runCatching { created.currentVoiceToken() }.getOrNull()
-        }
+        }.getOrNull()?.also { voice = it }
     }
 
     /** 把任务派到 COM 线程并等结果; 取不到 COM 对象/没排上队/超时返回 null。 */
@@ -150,26 +144,14 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
     // 最长阻塞 5s, 只应在后台线程调 (DesktopSystemTtsEngine 启动或用到时探, 不落 EDT)
     fun isAvailable(): Boolean = onCom { true } == true
 
-    override fun voices(): List<DesktopTtsVoice> {
-        voiceCache?.let { return it }
-        // 枚举失败不写缓存: 后端一时不可用不该让本次运行内再也选不了音色
-        val list = onCom { it.enumVoices() } ?: return emptyList()
-        voiceCache = list
-        return list
-    }
+    override fun voices(): List<SystemTtsVoice> = onCom { it.enumVoices() } ?: emptyList()
 
-    override fun selectVoice(voiceId: String?): Boolean {
-        // null 要真的切回系统默认音色, 所以用 COM 对象建好时记下的默认 token
-        val target = voiceId ?: defaultVoiceId ?: return false
-        val applied = onCom { it.selectVoiceById(target) } ?: false
-        if (applied) selectedVoiceId = voiceId
-        return applied
-    }
-
-    override fun speak(text: String, rate: Float, utteranceId: String, listener: TtsBackendListener) {
+    override fun speak(text: String, rate: Float, voiceId: String?, utteranceId: String, listener: TtsBackendListener) {
         val gen = generation.incrementAndGet()
         val accepted = offerCom(
-            onFailed = { listener.onError(utteranceId, ERROR_SPEAK_FAILED) },
+            onFailed = {
+                if (generation.get() == gen) listener.onError(utteranceId, ERROR_SPEAK_FAILED)
+            },
         ) { sp ->
             if (generation.get() != gen) return@offerCom
             // 对照原版 Android TTS: 段间串行推进用 QUEUE_ADD 追加队列, 只有主动跳段才 flush。
@@ -180,6 +162,8 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
             // 需要打断当前段的路径 (stop / nextParagraph / prevParagraph / 切章重开) 都先经
             // [stop] 显式 purge, 串行推进的上一段已 DONE, 新段自然排在队尾且 stream 号递增。
             // IS_NOT_XML 避免正文里的尖括号被当标记
+            sp.applyVoice(voiceId)
+            if (generation.get() != gen) return@offerCom
             sp.setRate(rateToSapi(rate))
             listener.onStart(utteranceId)
             val flags = SPF_ASYNC or SPF_IS_NOT_XML
@@ -301,20 +285,13 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
      */
     private class SpVoice : COMLateBindingObject("SAPI.SpVoice", false) {
 
+        private var selectedVoiceId: String? = null
+        private var missingVoiceId: String? = null
+
         fun speak(text: String, flags: Int): Int =
             invoke("Speak", VARIANT(text), VARIANT(flags))?.intValue() ?: -1
 
         fun setRate(rate: Int) = setProperty("Rate", rate)
-
-        /** 当前 Voice 的 token id。 */
-        fun currentVoiceToken(): String? {
-            val cur = Wrapped(getAutomationProperty("Voice") ?: return null)
-            return try {
-                cur.str("Id")
-            } finally {
-                ignoreError { cur.release() }
-            }
-        }
 
         fun pause() = invokeNoReply("Pause")
 
@@ -340,21 +317,20 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
             }
         }
 
-        fun enumVoices(): List<DesktopTtsVoice> {
+        fun enumVoices(): List<SystemTtsVoice> {
             val col = Wrapped(getAutomationProperty("GetVoices"))
-            return try {
+            val list = try {
                 val n = col.int("Count")
                 (0 until n).mapNotNull { i ->
                     val tok = Wrapped(col.item(i) ?: return@mapNotNull null)
                     try {
-                        val tokenId = runCatching { tok.str("Id") }.getOrNull() ?: return@mapNotNull null
-                        val desc = runCatching { tok.call("GetDescription")?.stringValue() }.getOrNull()
-                        DesktopTtsVoice(
+                        val tokenId = try { tok.str("Id") } catch (_: COMException) { return@mapNotNull null }
+                        val desc = try { tok.str("GetDescription") } catch (_: COMException) { null }
+                        val lang = try { tok.strCall("GetAttribute", "Language") } catch (_: COMException) { null }
+                        SystemTtsVoice(
                             id = tokenId,
                             name = desc ?: tokenId.substringAfterLast('\\'),
-                            locale = runCatching {
-                                tok.call("GetAttribute", VARIANT("Language"))?.stringValue()
-                            }.getOrNull()?.let { lcidToLocale(it) },
+                            locale = lang?.let { lcidToLocale(it) },
                         )
                     } finally {
                         ignoreError { tok.release() }
@@ -363,34 +339,75 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
             } finally {
                 ignoreError { col.release() }
             }
+            selectedVoiceId?.let { sel ->
+                if (list.none { it.id == sel }) missingVoiceId = sel
+            }
+            missingVoiceId?.let { miss ->
+                if (list.any { it.id == miss }) missingVoiceId = null
+            }
+            return list
         }
 
-        fun selectVoiceById(voiceId: String): Boolean {
-            val col = Wrapped(getAutomationProperty("GetVoices"))
-            return try {
-                val n = col.int("Count")
-                for (i in 0 until n) {
-                    val tok = Wrapped(col.item(i) ?: continue)
-                    val matched = runCatching { tok.str("Id") }.getOrNull() == voiceId
-                    if (matched) {
-                        val hr = putRefVoice(tok.dispatch)
-                        ignoreError { tok.release() }
-                        return hr
-                    }
-                    ignoreError { tok.release() }
+        fun applyVoice(voiceId: String?) {
+            val target = voiceId?.takeIf { it != missingVoiceId }
+            if (target == selectedVoiceId) return
+            if (target != null) {
+                if (applyToken(target)) {
+                    selectedVoiceId = target
+                    return
                 }
-                false
+                missingVoiceId = target
+            }
+            if (selectedVoiceId != null) {
+                restoreDefault()
+            }
+            selectedVoiceId = null
+        }
+
+        private fun applyToken(id: String): Boolean {
+            val token = SpeechObjectToken()
+            try {
+                try {
+                    token.setId(id)
+                } catch (e: COMException) {
+                    if (!isTokenMissing(e)) throw e
+                    return false
+                }
+                putRefVoice(token.getIDispatch())
+                return true
             } finally {
-                ignoreError { col.release() }
+                ignoreError { token.release() }
+            }
+        }
+
+        private fun restoreDefault() {
+            val voiceToken = getAutomationProperty("Voice")
+                ?: throw COMException("SAPI voice token unavailable")
+            val cur = Wrapped(voiceToken)
+            try {
+                val currentId = cur.str("Id")
+                val category = cur.obj("Category")
+                    ?: throw COMException("SAPI voice category unavailable")
+                val cat = Wrapped(category)
+                val defaultId = try {
+                    cat.str("Default")
+                } finally {
+                    ignoreError { cat.release() }
+                }
+                if (currentId != defaultId && !applyToken(defaultId)) {
+                    throw COMException("Failed to restore SAPI default voice")
+                }
+            } finally {
+                ignoreError { cur.release() }
             }
         }
 
         /**
          * `Voice` 是 by-reference 属性, 必须用 DISPATCH_PROPERTYPUTREF 且带
-         * DISPID_PROPERTYPUT(-3) 具名实参, 普通 setProperty 会报 0x80020003。
+         * DISPID_PROPERTYPUT 具名实参, 普通 setProperty 会报 0x80020003。
          */
-        private fun putRefVoice(token: IDispatch): Boolean {
-            val disp = getIDispatch() ?: return false
+        private fun putRefVoice(token: IDispatch) {
+            val disp = getIDispatch()
             val dispId = OaIdl.DISPIDByReference()
             val lcid = WinDef.LCID(0x0409L)
             val hr = disp.GetIDsOfNames(
@@ -400,13 +417,11 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
                 lcid,
                 dispId,
             )
-            if (hr.toInt() != 0) return false
+            COMUtils.checkRC(hr)
             val arg = VARIANT().apply { setValue(Variant.VT_DISPATCH, token) }
             val params = OleAuto.DISPPARAMS.ByReference().apply {
                 setArgs(arrayOf(arg))
-                setRgdispidNamedArgs(arrayOf(OaIdl.DISPID(DISPID_PROPERTYPUT)))
-                cArgs = WinDef.UINT(1L)
-                cNamedArgs = WinDef.UINT(1L)
+                setRgdispidNamedArgs(arrayOf(OaIdl.DISPID_PROPERTYPUT))
                 write()
             }
             val invoked = disp.Invoke(
@@ -419,17 +434,40 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
                 null,
                 null,
             )
-            return invoked.toInt() == 0
+            COMUtils.checkRC(invoked)
         }
     }
 
-    /** 任意 IDispatch 的读属性/调方法包装 (Status / voice token / 集合共用)。 */
     private class Wrapped(val dispatch: IDispatch) : COMLateBindingObject(dispatch) {
         fun int(name: String): Int = getIntProperty(name)
         fun str(name: String): String = getStringProperty(name)
+        fun obj(name: String): IDispatch? = getAutomationProperty(name)
         fun item(index: Int): IDispatch? = getAutomationProperty("Item", VARIANT(index))
-        fun call(name: String, vararg args: VARIANT): VARIANT? =
-            if (args.isEmpty()) invoke(name) else invoke(name, arrayOf(*args))
+
+        fun strCall(name: String, arg: String): String? {
+            val input = VARIANT(arg)
+            try {
+                val result = invoke(name, input)
+                return try {
+                    result.stringValue()
+                } finally {
+                    OleAuto.INSTANCE.VariantClear(result)
+                }
+            } finally {
+                OleAuto.INSTANCE.VariantClear(input)
+            }
+        }
+    }
+
+    private class SpeechObjectToken : COMLateBindingObject(Guid.CLSID(CLSID_SPOBJECT_TOKEN), false) {
+        fun setId(id: String) {
+            val arg = VARIANT(id)
+            try {
+                invokeNoReply("SetId", arg)
+            } finally {
+                OleAuto.INSTANCE.VariantClear(arg)
+            }
+        }
     }
 
     private companion object {
@@ -441,25 +479,34 @@ internal class WindowsSapiTtsBackend : DesktopTtsBackend {
          * 段末过渡时可能 3=朗读中|读完 同时置位。 */
         const val SPRS_DONE = 0x1
         const val SPRS_IS_SPEAKING = 0x2
-        const val DISPID_PROPERTYPUT = -3
         const val POLL_INTERVAL_MS = 50L
 
         /** 本段没能交给系统语音: COM 对象建不出来 / 任务未排上队列 / 调用失败。 */
         const val ERROR_SPEAK_FAILED = -3
 
-        /** SAPI 的 Language 属性是十六进制 LCID 字符串, 只映射常见几个, 其余原样带出。 */
+        private const val CLSID_SPOBJECT_TOKEN = "{EF411752-3736-4CB4-9C8C-8EF4CCB58EFE}"
+        private const val LOCALE_NAME_MAX_LENGTH = 85
+
+        private val TOKEN_MISSING_CODES = setOf(
+            0x8004503AL.toInt(), // SPERR_NOT_FOUND
+            0x80045045L.toInt(), // SPERR_TOKEN_DELETED
+            0x80045041L.toInt(), // SPERR_INVALID_TOKEN_ID
+            0x80070002L.toInt(), // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
+        )
+
+        private val lcidToLocaleName = NativeLibrary.getInstance("kernel32")
+            .getFunction("LCIDToLocaleName", Function.ALT_CONVENTION)
+
+        private fun isTokenMissing(e: COMException): Boolean {
+            val scode = (e as? COMInvokeException)?.getScode()
+            return TOKEN_MISSING_CODES.any { e.matchesErrorCode(it) || (scode != null && scode == it) }
+        }
+
         fun lcidToLocale(hex: String): String? {
             val lcid = hex.trim().substringBefore(';').toIntOrNull(16) ?: return null
-            return when (lcid) {
-                0x804 -> "zh-CN"
-                0x404 -> "zh-TW"
-                0xC04 -> "zh-HK"
-                0x409 -> "en-US"
-                0x809 -> "en-GB"
-                0x411 -> "ja-JP"
-                0x412 -> "ko-KR"
-                else -> null
-            }
+            val buffer = CharArray(LOCALE_NAME_MAX_LENGTH)
+            val length = lcidToLocaleName.invokeInt(arrayOf(lcid, buffer, LOCALE_NAME_MAX_LENGTH, 0))
+            return if (length > 0) buffer.concatToString(0, length - 1) else null
         }
     }
 }

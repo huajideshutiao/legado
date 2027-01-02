@@ -515,6 +515,9 @@
     <string name="crash_log">Crash log</string>
     <string name="image_style">Style of Images</string>
     <string name="system_tts">System tts</string>
+    <string name="system_voice">システム音声</string>
+    <string name="voice_quality_enhanced">強化</string>
+    <string name="voice_quality_premium">プレミアム</string>
     <string name="export_type">Exported file format</string>
     <string name="checkAuthor">Check by author</string>
     <string name="export_all">Export all</string>

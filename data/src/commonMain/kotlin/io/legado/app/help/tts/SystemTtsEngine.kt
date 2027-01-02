@@ -1,5 +1,7 @@
 package io.legado.app.help.tts
 
+import io.legado.app.constant.PreferKey
+import io.legado.app.help.config.PreferenceProviders
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
@@ -60,6 +62,33 @@ interface SystemTtsEngine {
     fun shutdown()
 
     fun synthesizeToBuffer(text: String, utteranceId: String): ByteArray? = null
+}
+
+enum class SystemTtsVoiceQuality {
+    DEFAULT,
+    ENHANCED,
+    PREMIUM,
+}
+
+data class SystemTtsVoice(
+    val id: String,
+    val name: String,
+    val locale: String? = null,
+    val quality: SystemTtsVoiceQuality? = null,
+)
+
+interface SystemTtsVoiceSelector {
+    fun availableVoices(): List<SystemTtsVoice>
+
+    /** 单 ID 直查；属性为 null 表示不支持直查，查无声音返回 null。 */
+    val voiceById: ((String) -> SystemTtsVoice?)? get() = null
+}
+
+fun selectedSystemTtsVoiceId(): String? =
+    PreferenceProviders.get().getStringOrNull(PreferKey.ttsVoice)
+
+fun saveSystemTtsVoiceId(id: String?) {
+    PreferenceProviders.get().putString(PreferKey.ttsVoice, id)
 }
 
 /** 不透明监听订阅 token；身份即注册表 key，不携带 previous-listener 栈。 */

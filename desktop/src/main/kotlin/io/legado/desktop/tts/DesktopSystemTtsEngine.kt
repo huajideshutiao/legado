@@ -1,6 +1,9 @@
 package io.legado.desktop.tts
 
 import io.legado.app.help.tts.SystemTtsEngine
+import io.legado.app.help.tts.SystemTtsVoice
+import io.legado.app.help.tts.SystemTtsVoiceSelector
+import io.legado.app.help.tts.selectedSystemTtsVoiceId
 import io.legado.app.utils.ignoreError
 import io.legado.app.help.tts.TtsProgressListener
 import java.util.concurrent.atomic.AtomicBoolean
@@ -22,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 探测结果只缓存"有后端": 没探到时下次用到再探 —— 后端起不来 (如 Windows SAPI 对象一时建不出)
  * 常是一次性的环境原因, 记死会让本次运行内再也朗读不了。
  */
-class DesktopSystemTtsEngine : SystemTtsEngine {
+class DesktopSystemTtsEngine : SystemTtsEngine, SystemTtsVoiceSelector {
 
     private val osName: String = System.getProperty("os.name", "").lowercase()
 
@@ -110,7 +113,7 @@ class DesktopSystemTtsEngine : SystemTtsEngine {
         lastUtteranceId = utteranceId
         pausedField = false
         speakingField = true
-        engine.speak(text, rateMultiplier, utteranceId, backendListener)
+        engine.speak(text, rateMultiplier, selectedSystemTtsVoiceId(), utteranceId, backendListener)
         return true
     }
 
@@ -138,7 +141,7 @@ class DesktopSystemTtsEngine : SystemTtsEngine {
         val text = lastText ?: return
         val id = lastUtteranceId ?: return
         speakingField = true
-        engine.speak(text, rateMultiplier, id, backendListener)
+        engine.speak(text, rateMultiplier, selectedSystemTtsVoiceId(), id, backendListener)
     }
 
     override fun stop() {
@@ -156,16 +159,7 @@ class DesktopSystemTtsEngine : SystemTtsEngine {
         backendField?.shutdown()
     }
 
-    // ===== 音色 (供设置界面) =====
-
-    /** 当前平台可选音色; 无后端或后端不支持时为空。 */
-    fun availableVoices(): List<DesktopTtsVoice> = backend()?.voices().orEmpty()
-
-    /** 选择音色, null 恢复系统默认。 */
-    fun selectVoice(voiceId: String?): Boolean = backend()?.selectVoice(voiceId) ?: false
-
-    /** 当前音色 id, null 表示系统默认。 */
-    fun currentVoiceId(): String? = backend()?.currentVoiceId
+    override fun availableVoices(): List<SystemTtsVoice> = backend()?.voices().orEmpty()
 
     /** 无可用后端时的安装提示, 有后端时为 null。 */
     fun unsupportedMessage(): String? {

@@ -1414,6 +1414,9 @@ Windows: winget install shinchiro.mpv 或 scoop install mpv,
     <string name="style_name">样式名称：</string>
     <string name="sure_clear_search_history">是否确认清除所有搜索历史记录</string>
     <string name="system_tts">系统 TTS</string>
+    <string name="system_voice">系统语音</string>
+    <string name="voice_quality_enhanced">增强</string>
+    <string name="voice_quality_premium">优质</string>
     <string name="telegram_group_url" translatable="false">https://t.me/+mT22ceIeiSllM2U1</string>
     <string name="text">文字</string>
     <string name="text_bg_style">文字颜色和背景（长按自定义）</string>

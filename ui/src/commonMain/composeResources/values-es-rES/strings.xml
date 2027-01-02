@@ -515,6 +515,9 @@
     <string name="crash_log">Registro de fallos</string>
     <string name="image_style">Formato de imagen</string>
     <string name="system_tts">Sistema TTS</string>
+    <string name="system_voice">Voz del sistema</string>
+    <string name="voice_quality_enhanced">Mejorada</string>
+    <string name="voice_quality_premium">Premium</string>
     <string name="export_type">Formato de exportación</string>
     <string name="checkAuthor">Verificar por autor</string>
     <string name="export_all">Exportar todo</string>

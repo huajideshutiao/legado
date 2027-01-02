@@ -10,6 +10,10 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.cinterop.useContents
 import platform.AVFAudio.AVSpeechBoundary
+import platform.AVFAudio.AVSpeechSynthesisVoice
+import platform.AVFAudio.AVSpeechSynthesisVoiceQualityDefault
+import platform.AVFAudio.AVSpeechSynthesisVoiceQualityEnhanced
+import platform.AVFAudio.AVSpeechSynthesisVoiceQualityPremium
 import platform.AVFAudio.AVSpeechSynthesizer
 import platform.AVFAudio.AVSpeechSynthesizerDelegateProtocol
 import platform.AVFAudio.AVSpeechUtterance
@@ -68,7 +72,7 @@ import platform.darwin.NSObject
  * ./gradlew :data:compileKotlinIosSimulatorArm64
  * ```
  */
-class IosSystemTtsEngine : SystemTtsEngine {
+class IosSystemTtsEngine : SystemTtsEngine, SystemTtsVoiceSelector {
 
     /** AVSpeechSynthesizer 单例 (整个引擎生命周期复用)。 */
     private val synthesizer: AVSpeechSynthesizer = AVSpeechSynthesizer()
@@ -240,6 +244,7 @@ class IosSystemTtsEngine : SystemTtsEngine {
                 AVSpeechUtteranceMinimumSpeechRate,
                 AVSpeechUtteranceMaximumSpeechRate
             )
+            voice = selectedSystemTtsVoiceId()?.let { AVSpeechSynthesisVoice.voiceWithIdentifier(it) }
         }
         bindId(utterance, utteranceId)
         synthesizer.speakUtterance(utterance)
@@ -298,6 +303,27 @@ class IosSystemTtsEngine : SystemTtsEngine {
         speakingState = false
         pausedState = false
     }
+
+    override fun availableVoices(): List<SystemTtsVoice> =
+        AVSpeechSynthesisVoice.speechVoices().mapNotNull { item ->
+            (item as? AVSpeechSynthesisVoice)?.toSystemTtsVoice()
+        }
+
+    override val voiceById: (String) -> SystemTtsVoice? = { id ->
+        AVSpeechSynthesisVoice.voiceWithIdentifier(id)?.toSystemTtsVoice()
+    }
+
+    private fun AVSpeechSynthesisVoice.toSystemTtsVoice() = SystemTtsVoice(
+        id = identifier,
+        name = name,
+        locale = language,
+        quality = when (quality) {
+            AVSpeechSynthesisVoiceQualityDefault -> SystemTtsVoiceQuality.DEFAULT
+            AVSpeechSynthesisVoiceQualityEnhanced -> SystemTtsVoiceQuality.ENHANCED
+            AVSpeechSynthesisVoiceQualityPremium -> SystemTtsVoiceQuality.PREMIUM
+            else -> null
+        },
+    )
 
     // ===== synthesizeToBuffer =====
     // 默认返回 null (SystemTtsEngine 接口默认实现), iOS P0 阶段不支持合成到 Buffer

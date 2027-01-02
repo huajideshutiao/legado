@@ -20,12 +20,19 @@ import io.legado.app.help.config.PreferenceProviders
 import io.legado.app.help.coroutine.IoDispatcher
 import io.legado.app.help.storage.BackupFileOps
 import io.legado.app.help.tts.OneShotTts
+import io.legado.app.help.tts.SystemTtsVoice
+import io.legado.app.help.tts.SystemTtsVoiceQuality
+import io.legado.app.help.tts.SystemTtsVoiceSelector
+import io.legado.app.help.tts.TtsEngineProvider
+import io.legado.app.help.tts.saveSystemTtsVoiceId
+import io.legado.app.help.tts.selectedSystemTtsVoiceId
 import io.legado.app.model.ActiveReadBookRegistry
 import io.legado.app.service.defaultTtsEngineConfig
 import io.legado.app.ui.book.read.config.ReadAloudConfigScreen
 import io.legado.app.ui.book.read.config.SpeakEngineDialog
 import io.legado.app.ui.compose.component.AppDialogScaffold
 import io.legado.app.ui.compose.component.AppDialogSizes
+import io.legado.app.ui.compose.component.AppSelectorDialog
 import io.legado.app.ui.root.FileFilter
 import io.legado.app.ui.root.PlatformCapabilityProviders
 import io.legado.app.ui.root.PlatformServiceProviders
@@ -47,7 +54,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import legado.ui.generated.resources.Res
 import legado.ui.generated.resources.aloud_config
+import legado.ui.generated.resources.system_default
 import legado.ui.generated.resources.system_tts
+import legado.ui.generated.resources.system_voice
+import legado.ui.generated.resources.text_default
+import legado.ui.generated.resources.voice_quality_enhanced
+import legado.ui.generated.resources.voice_quality_premium
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -146,11 +158,77 @@ private fun ReadAloudConfigContent(
         }
     }
 
+    val voiceSelector = remember { TtsEngineProvider.get() as? SystemTtsVoiceSelector }
+    var systemVoiceSummary: String? = null
+    var onSystemVoice: (() -> Unit)? = null
+    if (voiceSelector != null) {
+        val systemDefaultStr = stringResource(Res.string.system_default)
+        val textDefaultStr = stringResource(Res.string.text_default)
+        val enhancedStr = stringResource(Res.string.voice_quality_enhanced)
+        val premiumStr = stringResource(Res.string.voice_quality_premium)
+
+        fun voiceLabel(voice: SystemTtsVoice): String {
+            val detail = listOfNotNull(
+                voice.locale?.takeIf { it.isNotBlank() },
+                when (voice.quality) {
+                    SystemTtsVoiceQuality.DEFAULT -> textDefaultStr
+                    SystemTtsVoiceQuality.ENHANCED -> enhancedStr
+                    SystemTtsVoiceQuality.PREMIUM -> premiumStr
+                    else -> null
+                },
+            ).joinToString(" · ")
+            return if (detail.isEmpty()) voice.name else "${voice.name} ($detail)"
+        }
+
+        var summaryText by remember {
+            val id = selectedSystemTtsVoiceId()
+            val lookup = voiceSelector.voiceById
+            val voice = if (id != null && lookup != null) lookup(id) else null
+            mutableStateOf(
+                when {
+                    voice != null -> voiceLabel(voice)
+                    id == null || lookup != null -> systemDefaultStr
+                    else -> null
+                }
+            )
+        }
+        var showVoiceDialog by remember { mutableStateOf(false) }
+        systemVoiceSummary = summaryText
+        onSystemVoice = { showVoiceDialog = true }
+
+        if (showVoiceDialog) {
+            var voices by remember { mutableStateOf<List<SystemTtsVoice>>(emptyList()) }
+            LaunchedEffect(voiceSelector) {
+                val loaded = withContext(IoDispatcher) {
+                    voiceSelector.availableVoices()
+                        .distinctBy { it.id }
+                        .sortedWith(compareBy<SystemTtsVoice>({ it.locale }, { it.name }, { it.quality }))
+                }
+                voices = loaded
+                val currentId = selectedSystemTtsVoiceId()
+                val matched = currentId?.let { id -> loaded.firstOrNull { it.id == id } }
+                summaryText = if (matched != null) voiceLabel(matched) else systemDefaultStr
+            }
+            AppSelectorDialog(
+                onDismissRequest = { showVoiceDialog = false },
+                title = stringResource(Res.string.system_voice),
+                items = listOf(systemDefaultStr) + voices.map { voiceLabel(it) },
+                onItemSelected = { index ->
+                    val chosen = if (index == 0) null else voices[index - 1]
+                    saveSystemTtsVoiceId(chosen?.id)
+                    summaryText = chosen?.let { voiceLabel(it) } ?: systemDefaultStr
+                },
+            )
+        }
+    }
+
     ReadAloudConfigScreen(
         pausePhoneCallsEnabled = pausePhoneCallsEnabled,
         speakEngineSummary = speakEngineSummary,
         onTtsEngine = { showSpeakEngineDialog = true },
         onSysTtsConfig = onSysTtsConfig,
+        systemVoiceSummary = systemVoiceSummary,
+        onSystemVoice = onSystemVoice,
     )
 
     if (showSpeakEngineDialog) {

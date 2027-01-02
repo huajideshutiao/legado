@@ -20,6 +20,7 @@ import legado.ui.generated.resources.stream_read_aloud_audio
 import legado.ui.generated.resources.stream_read_aloud_audio_summary
 import legado.ui.generated.resources.sys_tts_config
 import legado.ui.generated.resources.sys_tts_config_summary
+import legado.ui.generated.resources.system_voice
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -41,6 +42,8 @@ fun ReadAloudConfigScreen(
     speakEngineSummary: String,
     onTtsEngine: () -> Unit,
     onSysTtsConfig: () -> Unit,
+    systemVoiceSummary: String? = null,
+    onSystemVoice: (() -> Unit)? = null,
 ) {
     val titlePausePhoneCalls = stringResource(Res.string.pause_read_aloud_while_phone_calls_title)
     val summaryPausePhoneCalls =
@@ -56,6 +59,7 @@ fun ReadAloudConfigScreen(
     val titleSpeakEngine = stringResource(Res.string.speak_engine)
     val titleSysTtsConfig = stringResource(Res.string.sys_tts_config)
     val summarySysTtsConfig = stringResource(Res.string.sys_tts_config_summary)
+    val systemVoiceTitle = if (onSystemVoice != null) stringResource(Res.string.system_voice) else null
 
     AppTheme {
         PreferenceScreen {
@@ -98,6 +102,13 @@ fun ReadAloudConfigScreen(
                 summary = speakEngineSummary,
                 onClick = onTtsEngine,
             )
+            if (systemVoiceTitle != null) {
+                preference(
+                    title = systemVoiceTitle,
+                    summary = systemVoiceSummary,
+                    onClick = onSystemVoice,
+                )
+            }
             preference(
                 title = titleSysTtsConfig,
                 summary = summarySysTtsConfig,

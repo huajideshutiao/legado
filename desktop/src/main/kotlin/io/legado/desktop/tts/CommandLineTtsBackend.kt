@@ -1,9 +1,11 @@
 package io.legado.desktop.tts
 
 import io.legado.app.constant.AppLog
+import io.legado.app.help.tts.SystemTtsVoice
 import io.legado.app.utils.ignoreError
 import io.legado.desktop.help.DesktopCommandRunner
 import kotlinx.coroutines.CancellationException
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -28,49 +30,42 @@ abstract class CommandLineTtsBackend : DesktopTtsBackend {
     /** 朗读代号, stop 后自增使在跑的等待线程失效。 */
     private val generation = AtomicLong(0)
 
-    @Volatile private var voiceCache: List<DesktopTtsVoice>? = null
+    @Volatile private var voiceIds: Set<String>? = null
 
-    @Volatile private var selectedVoiceField: String? = null
-
-    /** 已选音色, 子类构造命令时用。 */
-    protected val selectedVoice: String? get() = selectedVoiceField
-
-    override val currentVoiceId: String? get() = selectedVoiceField
-
-    /** 构造朗读命令; 返回 null 表示构造失败。 */
-    protected abstract fun buildSpeakCommand(text: String, rate: Float): List<String>?
+    /** 构造朗读命令; voiceId 为 null 时不传音色参数; 返回 null 表示构造失败。 */
+    protected abstract fun buildSpeakCommand(text: String, rate: Float, voiceId: String?): List<String>?
 
     /** 文本是否通过 stdin 传给子进程 (say / espeak-ng 需要, spd-say 走 argv)。 */
     protected open val textViaStdin: Boolean = false
 
-    /** 枚举音色, 默认无。返回 null 表示这一次没取到 (调用方不得把"没取到"当成结论缓存)。 */
-    protected open fun loadVoices(): List<DesktopTtsVoice>? = emptyList()
+    /** 枚举音色 (仅用户点开列表经 voices() 调用), 默认无。返回 null 表示这一次没取到。 */
+    protected open fun loadVoices(): List<SystemTtsVoice>? = emptyList()
 
     /** 停止时的额外动作 (如 spd-say 需要另起 `-C` 取消 daemon 队列)。 */
     protected open fun onStop() = Unit
 
-    override fun voices(): List<DesktopTtsVoice> {
-        voiceCache?.let { return it }
-        // 没取到时只回空, 不写缓存: 后端一时不可用不该让本次运行内再也选不了音色
-        val list = runCatching { loadVoices() }.getOrNull() ?: return emptyList()
-        voiceCache = list
+    override fun voices(): List<SystemTtsVoice> {
+        val list = loadVoices() ?: return emptyList()
+        voiceIds = list.map { it.id }.toSet()
         return list
     }
 
-    override fun selectVoice(voiceId: String?): Boolean {
-        selectedVoiceField = voiceId
-        return true
+    protected open fun resolveVoiceId(voiceId: String?): String? {
+        if (voiceId == null) return null
+        val ids = voiceIds ?: return voiceId
+        return voiceId.takeIf { it in ids }
     }
 
-    override fun speak(text: String, rate: Float, utteranceId: String, listener: TtsBackendListener) {
+    override fun speak(text: String, rate: Float, voiceId: String?, utteranceId: String, listener: TtsBackendListener) {
         val gen = generation.incrementAndGet()
         killActive()
-        val command = buildSpeakCommand(text, rate)
-        if (command == null) {
-            listener.onError(utteranceId, ERROR_NO_COMMAND)
-            return
-        }
         Thread({
+            val command = buildSpeakCommand(text, rate, resolveVoiceId(voiceId))
+            if (generation.get() != gen) return@Thread
+            if (command == null) {
+                listener.onError(utteranceId, ERROR_NO_COMMAND)
+                return@Thread
+            }
             listener.onStart(utteranceId)
             val process = try {
                 ProcessBuilder(command)
@@ -145,17 +140,11 @@ abstract class CommandLineTtsBackend : DesktopTtsBackend {
         const val ERROR_LAUNCH_FAILED = -2
         const val ERROR_NO_COMMAND = -4
 
-        /** 跑一条辅助命令 (音色枚举 / 取消) 并取 stdout, 失败返回 null。 */
+        /** 跑一条辅助命令 (探测 / 音色枚举 / 取消) 并取 stdout, 失败返回 null。 */
         fun runCapture(command: List<String>, timeoutMs: Long = 4000): String? = runCatching {
             val result = DesktopCommandRunner.run(command, timeoutMs)
             if (result.isOk) result.output else null
         }.getOrNull()
-
-        /** 命令是否存在 (能跑起来即算存在, 退出码不看 —— 很多工具 --help 返回非零)。 */
-        fun commandExists(name: String): Boolean = runCatching {
-            DesktopCommandRunner.run(listOf(name, "--version"), 3000)
-            true
-        }.getOrDefault(false)
     }
 }
 
@@ -171,21 +160,21 @@ class MacSayTtsBackend : CommandLineTtsBackend() {
     override val id: String = "say"
     override val textViaStdin: Boolean = true
 
-    override fun buildSpeakCommand(text: String, rate: Float): List<String> {
+    override fun buildSpeakCommand(text: String, rate: Float, voiceId: String?): List<String> {
         val wpm = (rate * 200f).toInt().coerceIn(90, 500)
         return buildList {
-            add("say")
+            add(SAY_BIN)
             add("-r")
             add(wpm.toString())
-            selectedVoice?.let {
+            voiceId?.let {
                 add("-v")
                 add(it)
             }
         }
     }
 
-    override fun loadVoices(): List<DesktopTtsVoice>? {
-        val out = runCapture(listOf("say", "-v", "?")) ?: return null
+    override fun loadVoices(): List<SystemTtsVoice>? {
+        val out = runCapture(listOf(SAY_BIN, "-v", "?")) ?: return null
         return out.lineSequence().mapNotNull { line ->
             if (line.isBlank()) return@mapNotNull null
             // 先按 # 切掉示例句, 余下末尾 token 是 locale, 其前是音色名 (名字可能含空格)
@@ -194,7 +183,7 @@ class MacSayTtsBackend : CommandLineTtsBackend() {
             val locale = head.substringAfterLast(' ', "").trim()
             val name = head.substringBeforeLast(' ', head).trim()
             if (name.isEmpty()) return@mapNotNull null
-            DesktopTtsVoice(
+            SystemTtsVoice(
                 id = name,
                 name = name,
                 locale = locale.ifEmpty { null }?.replace('_', '-'),
@@ -203,7 +192,9 @@ class MacSayTtsBackend : CommandLineTtsBackend() {
     }
 
     companion object {
-        fun isAvailable(): Boolean = runCapture(listOf("say", "-v", "?")) != null
+        private const val SAY_BIN = "/usr/bin/say"
+
+        fun isAvailable(): Boolean = File(SAY_BIN).canExecute()
     }
 }
 
@@ -219,7 +210,7 @@ class LinuxSpeechDispatcherBackend : CommandLineTtsBackend() {
 
     override val id: String = "spd-say"
 
-    override fun buildSpeakCommand(text: String, rate: Float): List<String> {
+    override fun buildSpeakCommand(text: String, rate: Float, voiceId: String?): List<String> {
         // 倍率 → -100..100: 1.0x → 0, 2.0x → +100, 0.5x → -100
         val r = if (rate >= 1f) ((rate - 1f) * 100f).toInt() else ((rate - 1f) * 200f).toInt()
         return buildList {
@@ -227,7 +218,7 @@ class LinuxSpeechDispatcherBackend : CommandLineTtsBackend() {
             add("-w")
             add("-r")
             add(r.coerceIn(-100, 100).toString())
-            selectedVoice?.let {
+            voiceId?.let {
                 add("-y")
                 add(it)
             }
@@ -240,13 +231,12 @@ class LinuxSpeechDispatcherBackend : CommandLineTtsBackend() {
         runCapture(listOf("spd-say", "-C"), timeoutMs = 1500)
     }
 
-    override fun loadVoices(): List<DesktopTtsVoice>? {
+    override fun loadVoices(): List<SystemTtsVoice>? {
         val out = runCapture(listOf("spd-say", "-L")) ?: return null
         return out.lineSequence().mapNotNull { line ->
-            val cols = line.trim().split(Regex("\\s+"))
-            if (cols.size < 2 || cols[0].equals("NAME", true)) return@mapNotNull null
-            val name = cols.dropLast(2).joinToString(" ").ifEmpty { cols[0] }
-            DesktopTtsVoice(id = name, name = name, locale = cols[cols.size - 2])
+            val cols = line.trim().split(Regex("\\s{2,}"))
+            if (cols.size != 3 || cols[0].equals("NAME", true)) return@mapNotNull null
+            SystemTtsVoice(id = cols[0], name = cols[0], locale = cols[1])
         }.toList()
     }
 
@@ -261,12 +251,15 @@ class LinuxSpeechDispatcherBackend : CommandLineTtsBackend() {
  *
  * 文本走 `--stdin`, 进程阻塞直到读完才退出。
  */
-class LinuxEspeakNgBackend(private val binary: String) : CommandLineTtsBackend() {
+class LinuxEspeakNgBackend(
+    private val binary: String,
+    private val dataDir: String?,
+) : CommandLineTtsBackend() {
 
     override val id: String = binary
     override val textViaStdin: Boolean = true
 
-    override fun buildSpeakCommand(text: String, rate: Float): List<String> {
+    override fun buildSpeakCommand(text: String, rate: Float, voiceId: String?): List<String> {
         // espeak WPM 80..450, 默认 175; 以 175 作 1.0x 基准
         val wpm = (rate * 175f).toInt().coerceIn(80, 450)
         return buildList {
@@ -274,29 +267,49 @@ class LinuxEspeakNgBackend(private val binary: String) : CommandLineTtsBackend()
             add("--stdin")
             add("-s")
             add(wpm.toString())
-            selectedVoice?.let {
+            voiceId?.let {
                 add("-v")
                 add(it)
             }
         }
     }
 
-    override fun loadVoices(): List<DesktopTtsVoice>? {
+    override fun resolveVoiceId(voiceId: String?): String? {
+        val id = super.resolveVoiceId(voiceId) ?: return null
+        val root = dataDir ?: return null
+        val subDirs = if (binary == "espeak-ng") listOf("voices", "lang") else listOf("voices")
+        val exists = subDirs.any { sub ->
+            val dir = File(root, sub).toPath().normalize()
+            val file = dir.resolve(id).normalize()
+            file.startsWith(dir) && file.toFile().isFile
+        }
+        return id.takeIf { exists }
+    }
+
+    override fun loadVoices(): List<SystemTtsVoice>? {
         val out = runCapture(listOf(binary, "--voices")) ?: return null
         return out.lineSequence().mapNotNull { line ->
             val cols = line.trim().split(Regex("\\s+"))
             // Pty Language Age/Gender VoiceName File ...
-            if (cols.size < 4 || cols[0].equals("Pty", true)) return@mapNotNull null
-            val lang = cols[1]
-            val name = cols[3]
-            DesktopTtsVoice(id = name, name = name.replace('_', ' '), locale = lang)
+            if (cols.size < 5 || cols[0].equals("Pty", true)) return@mapNotNull null
+            SystemTtsVoice(
+                id = cols[4],
+                name = cols[3].replace('_', ' '),
+                locale = cols[1],
+            )
         }.toList()
     }
 
     companion object {
         /** 优先 espeak-ng, 老发行版只有 espeak。 */
         fun detect(): LinuxEspeakNgBackend? = listOf("espeak-ng", "espeak")
-            .firstOrNull { commandExists(it) }
-            ?.let { LinuxEspeakNgBackend(it) }
+            .firstNotNullOfOrNull { bin ->
+                runCapture(listOf(bin, "--version"), timeoutMs = 3000)?.let { out ->
+                    val dataDir = out.lineSequence()
+                        .map { it.substringAfter("Data at:", "").trim() }
+                        .firstOrNull { it.isNotEmpty() }
+                    LinuxEspeakNgBackend(bin, dataDir)
+                }
+            }
     }
 }

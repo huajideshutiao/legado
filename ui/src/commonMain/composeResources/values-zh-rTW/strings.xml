@@ -532,6 +532,9 @@
     <string name="crash_log">當機日誌</string>
     <string name="image_style">圖片樣式</string>
     <string name="system_tts">系統TTS</string>
+    <string name="system_voice">系統語音</string>
+    <string name="voice_quality_enhanced">增強</string>
+    <string name="voice_quality_premium">優質</string>
     <string name="export_type">匯出格式</string>
     <string name="checkAuthor">校驗作者</string>
     <string name="search_src">搜尋原始碼</string>
