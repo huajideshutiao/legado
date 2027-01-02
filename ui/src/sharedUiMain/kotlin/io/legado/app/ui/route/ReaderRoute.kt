@@ -36,7 +36,6 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.PageAnim
 import io.legado.app.data.AppDbProviders
 import io.legado.app.data.entities.Book
-import io.legado.app.data.entities.BookProgress
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.config.AppConfigProviders
 import io.legado.app.help.config.HelpVersion
@@ -125,14 +124,12 @@ import legado.ui.generated.resources.cancel
 import legado.ui.generated.resources.chapter_pay
 import legado.ui.generated.resources.chapter_jump_confirm
 import legado.ui.generated.resources.chapter_jump_confirm_msg
-import legado.ui.generated.resources.cloud_progress_exceeds_current
 import legado.ui.generated.resources.draw
 import legado.ui.generated.resources.name
 import legado.ui.generated.resources.no
 import legado.ui.generated.resources.ok
 import legado.ui.generated.resources.read_aloud_pause
 import legado.ui.generated.resources.restore_last_book_process
-import legado.ui.generated.resources.sync_book_progress_t
 import legado.ui.generated.resources.yes
 import org.jetbrains.compose.resources.stringResource
 
@@ -748,29 +745,10 @@ fun ReaderRoute(
         }
     }
 
-    // 云进度同步确认对话框 (对照 app 端 ReadBookActivity.sureNewProgress)
-    var syncProgress by remember { mutableStateOf<BookProgress?>(null) }
-    LaunchedEffect(screenModel) {
-        ReadBookEvents.newProgressConfirm.collect { progress ->
-            syncProgress = progress
-        }
-    }
-    syncProgress?.let { progress ->
-        AppAlertDialog(
-            onDismissRequest = {
-                screenModel.viewModel.dismissSyncProgress()
-                syncProgress = null
-            },
-            title = stringResource(Res.string.sync_book_progress_t),
-            message = stringResource(Res.string.cloud_progress_exceeds_current),
-            okButton = AlertButton(stringResource(Res.string.ok)) {
-                screenModel.viewModel.confirmSyncProgress(progress)
-                syncProgress = null
-            },
-            cancelButton = AlertButton(stringResource(Res.string.no)) {
-                screenModel.viewModel.dismissSyncProgress()
-                syncProgress = null
-            },
+    if (isTopEntry) {
+        SyncProgressDialog(
+            confirmation = screenModel.viewModel.syncProgressConfirmation,
+            onConfirm = { screenModel.viewModel.confirmSyncProgress(it) },
         )
     }
 

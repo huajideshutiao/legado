@@ -51,6 +51,7 @@ import io.legado.app.model.session.BookSession
 import io.legado.app.model.session.BookSessionState
 import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.webBook.WebBook
+import io.legado.app.ui.book.SyncProgressConfirmation
 import io.legado.app.ui.book.read.ReadBookViewModelShared.LayoutConfig.Companion.DEFAULT
 import io.legado.app.ui.book.read.page.PageDelegateShared
 import io.legado.app.ui.book.read.page.ReaderFontWeights
@@ -467,6 +468,8 @@ class ReadBookViewModelShared(
     // region 当前书任务子树 (换书/换源时整树取消并等真正退休)
     private var contentScope: CoroutineScope = newContentScope()
 
+    internal val syncProgressConfirmation = SyncProgressConfirmation()
+
     private var downloadScope: CoroutineScope = newDownloadScope()
 
     private fun newContentScope(): CoroutineScope =
@@ -501,6 +504,7 @@ class ReadBookViewModelShared(
         layoutDebounceJob = null
         synchronized(syncLock) { reviewCountDeferred.clear() }
         retired?.cancel()
+        syncProgressConfirmation.clear()
         return retired
     }
     // endregion
@@ -2298,10 +2302,7 @@ class ReadBookViewModelShared(
      * 交接快照落库后的云端收尾: 独立 scope, 不进入新书装载等待 (时机与次数同原交接)。
      */
     fun uploadHandoffProgress(snapshot: ChapterProgressSnapshot) {
-        if (snapshot.book.isNotShelf) return
-        progressSyncScope.launch {
-            ChapterProgressStore.uploadSaved(snapshot.book.bookUrl)
-        }
+        ChapterProgressStore.uploadSaved(progressSyncScope, snapshot.book)
     }
 
     /**
@@ -2342,35 +2343,17 @@ class ReadBookViewModelShared(
     /**
      * 打开书时同步云进度（对照原版 ReadBookViewModel.initBook 的同步段）：
      * 每次打开书都触发，仅同书 + 朗读运行中跳过（原版 `!(isSameBook && BaseReadAloudService.isRun)`）。
-     * 原版另有 chapterChanged 跳过（intent extra，shared 无对应概念）与 inBookshelf 守卫；
+     * 原版另有 chapterChanged 跳过（intent extra，shared 无对应概念）；未入架书由 [ChapterProgressStore.pullCloud] 拦截。
      * 同步入口由 ReaderScreenModel.initBook 调用，换章等 loadChapter 路径不触发。
-     *
-     * 注意：原版 initBook 每次调用都同步，不存在“每本书只同步一次”的限频；
-     * 云端较新时弹确认框（[ReadBookEvents.newProgressConfirm]），确认后云端进度回写，
-     * 下次进入比对相等不再弹，不会重复打扰。
+     * 云端较新时写入 [syncProgressConfirmation] 弹确认框。
      */
     fun syncProgressOnBookOpen(book: Book, isSameBook: Boolean) {
         if (isSameBook && ReadBookPlatforms.get().isReadAloudRun) return
-        if (book.isNotShelf) return
-        pullCloudProgress(book)
-    }
-
-    /**
-     * 打开书时拉取云进度并三路比对（原版 BaseReadViewModel.syncProgress，syncBookProgressPlus 路径）：
-     * - 云端无进度或本地较新 → 上传本地进度
-     * - 云端较新 → 发 [ReadBookEvents.newProgressConfirm] 确认事件（replay=1），
-     *   UI 弹窗后由 [confirmSyncProgress] / [dismissSyncProgress] 收尾
-     * - 相等 → 无操作（原版 syncSuccessAction 仅手动菜单路径使用）
-     *
-     * 网络/解析失败 [AppWebDavShared.getBookProgress] 内部已捕获返回 null（与当前 app 端
-     * AppWebDav.getBookProgress 委托实现同语义），走上传分支由上传自身的失败捕获兜底。
-     */
-    private fun pullCloudProgress(book: Book) {
         ChapterProgressStore.pullCloud(
             scope = contentScope,
             book = book,
             enabled = PreferenceProviders.get().getBoolean(PreferKey.syncBookProgressPlus, false),
-            onNewProgress = { ReadBookEvents.postConfirmNewProgress(it) },
+            onNewProgress = syncProgressConfirmation.callback(contentScope),
         )
     }
 
@@ -2400,14 +2383,8 @@ class ReadBookViewModelShared(
      * 跳转后经正文接纳落库。
      */
     fun confirmSyncProgress(progress: BookProgress) {
-        ReadBookEvents.clearNewProgressConfirm()
         if (!positionChanged(progress.durChapterIndex, progress.durChapterPos)) return
         openChapter(progress.durChapterIndex, progress.durChapterPos, saveOnAccept = true)
-    }
-
-    /** 用户取消同步云端进度：仅清事件 replay 缓存，避免 UI 重建时重复弹窗。 */
-    fun dismissSyncProgress() {
-        ReadBookEvents.clearNewProgressConfirm()
     }
 
     /**
@@ -2434,8 +2411,8 @@ class ReadBookViewModelShared(
      *
      * [pageCleanup] 是页面侧与实例同寿命的收尾（摘注册表/补传进度/取消 UI scope）。
      *
-     * 落库上传不在这里做：[uploadProgress] 每次调用都是一次真实 WebDav PUT（无去重/节流，
-     * 见 AppWebDavShared.uploadBookProgress），由宿主按"活跃期结束"调一次即可。
+     * 落库上传不在这里做，由宿主按活跃期结束时机调 [uploadProgress] 或 [saveProgressOnExit]。
+     * 实际 PUT 由 WebDav 层比对云端进度后决定。
      */
     fun onCleared(pageCleanup: () -> Unit) {
         val handedOver = if (ReadBookPlatforms.get().isReadAloudRun) {
@@ -3288,20 +3265,21 @@ class ReadBookViewModelShared(
     /**
      * 手动同步云进度（对照 app 端 BaseReadViewModel.syncProgress, manual=true）。
      *
-     * 与 [pullCloudProgress] 同一套三路比对：云端无/较旧 → 上传（成功后回调
-     * [uploadSuccessAction]）；云端较新 → 发确认事件由 UI 弹窗；相等 → 回调
-     * [syncSuccessAction]。手动路径与自动拉取共用 progressSyncScope。
+     * 与打开书自动拉取共用三路比对：云端无/较旧 → 上传（成功后回调
+     * [uploadSuccessAction]）；云端较新 → 写入确认状态由 UI 弹窗；相等 → 回调
+     * [syncSuccessAction]。
      */
     fun syncProgressManual(uploadSuccessAction: () -> Unit, syncSuccessAction: () -> Unit) {
         val snapshot = currentProgressSnapshot(forHandoff = true) ?: return
         val book = snapshot.book
         ChapterProgressStore.enqueueSave(snapshot)
+        val onNewProgress = syncProgressConfirmation.callback(contentScope)
         progressSyncScope.launch {
             ChapterProgressStore.flush(snapshot.book.bookUrl)
             AppWebDavShared.syncProgress(
                 book = book,
                 manual = true,
-                onNewProgress = { ReadBookEvents.postConfirmNewProgress(it) },
+                onNewProgress = onNewProgress,
                 onUploadSuccess = { scope.launch(mainDispatcher) { uploadSuccessAction() } },
                 onSyncEqual = { scope.launch(mainDispatcher) { syncSuccessAction() } },
             )

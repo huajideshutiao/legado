@@ -626,7 +626,7 @@ object AppWebDavShared {
     }
 
     /**
-     * 上传单本书籍进度到 WebDav `bookProgress/`: 方向为 PUSH/BOTH 且本机更靠前时直接写入。
+     * 上传单本书籍进度到 WebDav `bookProgress/`: 方向为 PUSH/BOTH 且云端缺失或本地更靠前时写入。
      * 仅实际写入成功时更新 [Book.syncTime] 并回调 [onSuccess]。
      */
     suspend fun uploadBookProgress(
@@ -634,11 +634,7 @@ object AppWebDavShared {
         toast: Boolean = false,
         onSuccess: (() -> Unit)? = null
     ) {
-        val auth = authorization ?: return
-        if (!PreferenceProviders.get().getBoolean(PreferKey.syncBookProgress, true)) return
-        if (!isNetworkAvailable()) return
-        val dir = CloudSync.direction(SyncCategory.PROGRESS)
-        if (dir != SyncDirection.PUSH && dir != SyncDirection.BOTH) return
+        val auth = uploadProgressAuth() ?: return
         try {
             val local = AppDbProviders.get().bookDao.getBook(book.bookUrl) ?: return
             if (local.isNotShelf || local.origin != book.origin ||
@@ -665,11 +661,7 @@ object AppWebDavShared {
      * 上传预制 [BookProgress] 实体到 WebDav `bookProgress/` (按阅读位置防回退)。
      */
     suspend fun uploadBookProgress(bookProgress: BookProgress, onSuccess: (() -> Unit)? = null) {
-        val auth = authorization ?: return
-        if (!PreferenceProviders.get().getBoolean(PreferKey.syncBookProgress, true)) return
-        if (!isNetworkAvailable()) return
-        val dir = CloudSync.direction(SyncCategory.PROGRESS)
-        if (dir != SyncDirection.PUSH && dir != SyncDirection.BOTH) return
+        val auth = uploadProgressAuth() ?: return
         try {
             if (uploadProgressIfNewer(auth, bookProgress)) {
                 val local = AppDbProviders.get().bookDao.all().firstOrNull {
@@ -692,24 +684,46 @@ object AppWebDavShared {
         }
     }
 
-    private suspend fun uploadProgressIfNewer(auth: Authorization, payload: BookProgress): Boolean {
-        val url = progressUrlIn(rootWebDavUrl, payload.name, payload.author)
-        val dav = WebDav(url, auth, dynamicAuth)
+    private fun uploadProgressAuth(): Authorization? {
+        val auth = authorization ?: return null
+        if (!PreferenceProviders.get().getBoolean(PreferKey.syncBookProgress, true)) return null
+        if (!isNetworkAvailable()) return null
+        val dir = CloudSync.direction(SyncCategory.PROGRESS)
+        if (dir != SyncDirection.PUSH && dir != SyncDirection.BOTH) return null
+        return auth
+    }
+
+    private suspend fun uploadProgressIfNewer(
+        auth: Authorization,
+        payload: BookProgress,
+        canPush: Boolean = true,
+        onNewProgress: ((BookProgress) -> Unit)? = null,
+        onSyncEqual: (() -> Unit)? = null,
+    ): Boolean {
+        val dav = WebDav(progressUrlIn(rootWebDavUrl, payload.name, payload.author), auth, dynamicAuth)
         val cloud = readCloudProgress(dav)
         if (cloud != null) {
             requireProgressIdentity(cloud, payload.name, payload.author)
-            if (compareProgressPosition(
-                    payload.durChapterIndex, payload.durChapterPos,
-                    cloud.durChapterIndex, cloud.durChapterPos,
-                ) <= 0
-            ) return false
+            val cmp = compareProgressPosition(
+                payload.durChapterIndex, payload.durChapterPos,
+                cloud.durChapterIndex, cloud.durChapterPos,
+            )
+            if (cmp < 0) {
+                onNewProgress?.invoke(cloud)
+                return false
+            }
+            if (cmp == 0) {
+                onSyncEqual?.invoke()
+                return false
+            }
         }
+        if (!canPush) return false
         dav.upload(GSON.toJson(payload).encodeToByteArray(), "application/json")
         return true
     }
 
-    private suspend fun readCloudProgress(dav: WebDav): BookProgress? =
-        if (dav.exists()) decodeProgress(dav.download()) else null
+    internal suspend fun readCloudProgress(dav: WebDav): BookProgress? =
+        dav.downloadIfExists()?.let(::decodeProgress)
 
     /** 进度目录 URL (相对传入根地址)。 */
     internal fun progressDirUrl(root: String): String =
@@ -843,29 +857,21 @@ object AppWebDavShared {
                 localRow.name != book.name || localRow.author != book.author
             ) return
             val payload = BookProgress(localRow)
-            val cloud = readCloudProgress(WebDav(progressFileUrl(rootWebDavUrl, getProgressFileName(payload.name, payload.author)), auth, dynamicAuth))
-            if (cloud != null) requireProgressIdentity(cloud, payload.name, payload.author)
-            val cmp = if (cloud == null) 1 else compareProgressPosition(
-                payload.durChapterIndex, payload.durChapterPos,
-                cloud.durChapterIndex, cloud.durChapterPos,
+            val uploaded = uploadProgressIfNewer(
+                auth = auth,
+                payload = payload,
+                canPush = canPush,
+                onNewProgress = if (canPull) onNewProgress else null,
+                onSyncEqual = onSyncEqual,
             )
-            when {
-                cmp > 0 && canPush -> {
-                    if (uploadProgressIfNewer(auth, payload)) {
-                        val now = systemCurrentTimeMillis()
-                        AppDbProviders.get().bookDao.upSyncTime(
-                            localRow.bookUrl, localRow.origin, localRow.name, localRow.author, now,
-                        )
-                        localRow.syncTime = now
-                        book.syncTime = now
-                        onUploadSuccess?.invoke()
-                    }
-                }
-                cmp < 0 && canPull && cloud != null -> {
-                    onNewProgress?.invoke(cloud)
-                }
-                cmp == 0 -> onSyncEqual?.invoke()
-                else -> Unit
+            if (uploaded) {
+                val now = systemCurrentTimeMillis()
+                AppDbProviders.get().bookDao.upSyncTime(
+                    localRow.bookUrl, localRow.origin, localRow.name, localRow.author, now,
+                )
+                localRow.syncTime = now
+                book.syncTime = now
+                onUploadSuccess?.invoke()
             }
             if (!manual) syncHighFrequencyAuto()
         } catch (e: CancellationException) {

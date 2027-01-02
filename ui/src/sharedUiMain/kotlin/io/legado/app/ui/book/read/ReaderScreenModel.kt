@@ -1345,7 +1345,7 @@ class ReaderScreenModel(
     override fun onPreRemoved() {
         // 导航 pop 动画开始前先落库 (对照原版返回键按下即 onPause → ReadBook.saveRead):
         // 不等动画播完后的 retain → onCleared, 退出阅读回书架立即可见最新进度。
-        // 只落库不 WebDav 上传: 上传由 onCleared 的 uploadProgress 触发一次, 避免双上传;
+        // 只落库不上云: 上传由 onPause/onCleared 按活跃期触发, 避免重复触发;
         // 落库幂等, onCleared 再落一次无害
         viewModel.saveProgress()
     }
@@ -1367,7 +1367,7 @@ class ReaderScreenModel(
         ReadTimeRecorder.endImmediately(ReadTimeRecorder.Source.READ_BOOK)
         viewModel.onCleared(pageCleanup = {
             ActiveReadBookRegistry.detach(readBook)
-            // 同一已生效内容本活跃期已上传过就不再上传: 每次上传都是一次真实 WebDav PUT。
+            // 同一已生效内容本活跃期已触发过上传就不再补传 (云端比对后才决定是否 PUT)。
             // 宿主整体销毁等没走 [onPause] 的路径在此补一次, 不丢进度
             viewModel.saveProgressOnExit(
                 upload = progressUploadedIdentity != viewModel.publishedIdentity,
@@ -1394,8 +1394,8 @@ class ReaderScreenModel(
     }
 
     /**
-     * 本次活跃期已上传进度的内容身份 (null = 未传): [onPause] 上传后置位, [onResume]/换内容重开。
-     * [onCleared] 只在同一已生效内容已传过时跳过重复上传 (进度落库幂等, WebDav PUT 不幂等)。
+     * 本次活跃期已触发上传的进度内容身份 (null = 未触发): [onPause] 触发上传后置位, [onResume]/换内容重开。
+     * [onCleared] 只在同一已生效内容未触发过上传时补传。
      */
     private var progressUploadedIdentity: BookContentKey? = null
 

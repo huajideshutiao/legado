@@ -1181,9 +1181,7 @@ object AudioPlayShared {
 
     suspend fun saveHandoff(snapshot: ChapterProgressSnapshot) {
         ChapterProgressStore.saveAwait(snapshot)
-        if (!snapshot.book.isNotShelf) {
-            saveReadScope.launch { ChapterProgressStore.uploadSaved(snapshot.book.bookUrl) }
-        }
+        ChapterProgressStore.uploadSaved(saveReadScope, snapshot.book)
     }
 
     /**

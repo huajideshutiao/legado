@@ -297,6 +297,7 @@ class VideoPlayViewModelShared(
         private set
 
     private fun publishVideoInput(input: AnalyzeUrlCore) {
+        lastScheduledExitPosition = null
         val key = directTarget?.url ?: activeChapterUrl
         playbackIdentity = key?.let {
             VideoPlaybackIdentity(
@@ -420,7 +421,7 @@ class VideoPlayViewModelShared(
                 withContext(NonCancellable) {
                     ChapterProgressStore.saveAwait(outgoingSnapshot)
                 }
-                uploadHandoffProgress(outgoingSnapshot)
+                ChapterProgressStore.uploadSaved(progressSyncScope, outgoingSnapshot.book)
             }
             if (!isCurrentContent(epoch)) return@launch
             when (target) {
@@ -906,16 +907,6 @@ class VideoPlayViewModelShared(
             }
         }
         return null
-    }
-
-    /**
-     * 交接快照落库后的云端收尾: 独立 scope, 不进入新内容装载等待 (时机与次数同原交接)。
-     */
-    private fun uploadHandoffProgress(snapshot: ChapterProgressSnapshot) {
-        if (snapshot.book.isNotShelf) return
-        progressSyncScope.launch {
-            ChapterProgressStore.uploadSaved(snapshot.book.bookUrl)
-        }
     }
 
     /**
@@ -1600,23 +1591,18 @@ class VideoPlayViewModelShared(
         publishAcceptedBookRef()
     }
 
-    /**
-     * 上传阅读进度到 WebDav (对照 app `BaseReadViewModel.uploadProgress` +
-     * `ReadBookViewModelShared.uploadProgressAwait`)。
-     *
-     * 走 [progressSyncScope] (不随 UI scope 取消), 先读 DB 最新行再上传,
-     * 避免内存 book 实体与 DB 不一致。仅在书架内 (非 notShelf) 且开启同步时上传。
-     */
+    /** 在书架内时走 [progressSyncScope] 通知书架并按云端比对结果上传进度。 */
     fun uploadProgress() {
         val book = curBook ?: return
-        if (book.isNotShelf) return
-        progressSyncScope.launch {
-            ChapterProgressStore.uploadSaved(book.bookUrl)
-        }
+        ChapterProgressStore.uploadSaved(progressSyncScope, book)
     }
+
+    /** 本次活跃期最后安排的在架退出实读位置 (非上传成功标记), 新媒体发布与 onResume 清空。 */
+    private var lastScheduledExitPosition: Pair<Long, Long>? = null
 
     /** 进入活跃期 (对照原版 VideoPlayActivity.onResume): 开始阅读计时。 */
     fun onResume() {
+        lastScheduledExitPosition = null
         // 直投不进阅读计时 (外部分享一个链接不构成任何一本书的阅读行为)
         if (isDirect) return
         ReadTimeRecorder.start(ReadTimeRecorder.Source.VIDEO, curBook?.name ?: "")
@@ -1633,7 +1619,8 @@ class VideoPlayViewModelShared(
      * 再在 [validPosition] 有效时保存进度并发布书架事件/上传。
      *
      * 退出计时与位置有效性无关; 进度、书架事件与 WebDav 上传按既有语义只在
-     * 位置可用且快照可建立时执行。
+     * 位置可用且快照可建立时执行。在架书实读 (位置, 时长) 与本活跃期已安排的退出
+     * 位置完全相同时只收尾计时, 不重复提交快照与通知/上云。
      *
      * @param validPosition 确实属于当前媒体且播放器就绪的 (位置, 时长);
      *   null = 未就绪/身份不匹配, 此时只收敛计时, 不把 0 当真实进度写库。
@@ -1652,6 +1639,10 @@ class VideoPlayViewModelShared(
         val index = _curChapterIndex.value
         val chapter = chapterList?.firstOrNull { it.url == chapterUrl } ?: return
         if (chapter.index != index) return
+        if (!book.isNotShelf) {
+            if (lastScheduledExitPosition == validPosition) return
+            lastScheduledExitPosition = validPosition
+        }
         val snapshot = ChapterProgressSnapshot(
             book,
             encodedLivePosition(positionMs, durationMs),

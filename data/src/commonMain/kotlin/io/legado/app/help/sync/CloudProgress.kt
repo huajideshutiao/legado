@@ -91,7 +91,7 @@ internal object CloudProgress {
                 '/' !in fileName && '\\' !in fileName && fileName.endsWith(".json")
         ) { syncGetString("cloud_progress_invalid_filename", fileName) }
         val dav = round.webDav(AppWebDavShared.progressFileUrl(round.root, fileName))
-        return if (dav.exists()) AppWebDavShared.decodeProgress(dav.download()) else null
+        return AppWebDavShared.readCloudProgress(dav)
     }
 
     private suspend fun upload(round: SyncRound, book: Book, progress: BookProgress) {

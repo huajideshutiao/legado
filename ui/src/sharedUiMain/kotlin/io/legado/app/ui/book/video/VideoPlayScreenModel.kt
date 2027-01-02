@@ -492,7 +492,7 @@ class VideoPlayScreenModel : ScreenModel {
     private val _videoAspectRatio = MutableStateFlow<Float?>(null)
     val videoAspectRatio: StateFlow<Float?> = _videoAspectRatio.asStateFlow()
 
-    /** 活跃期结束/尚未进入标记: 初始未活跃, 仅 [onResume] 转活跃; [onExit] 保证一次活跃期只保存一次 */
+    /** 活跃期结束/尚未进入标记: 初始未活跃, 仅 [onResume] 转活跃; 非 force 的 [onExit] 仅首次生效 */
     private var exited = true
 
     /** 标题净化计算任务 (章节列表变更时重算, 旧任务取消) */
@@ -763,7 +763,6 @@ class VideoPlayScreenModel : ScreenModel {
         val identity = shared.playbackIdentity ?: return null
         // 只保存与当前媒体身份匹配、播放器确实就绪的位置; 拿不到就不写, 避免把零写成进度。
         val (pos, dur) = c.playbackPositionFor(identity) ?: return null
-        val atEnd = dur > 0 && pos > dur - 1000L
         val book = shared.curBook ?: return null
         val chapterUrl = shared.activeChapterUrl ?: return null
         val index = shared.curChapterIndex.value
@@ -772,7 +771,7 @@ class VideoPlayScreenModel : ScreenModel {
         if (shared.videoUrl.value == null) return null
         return ChapterProgressSnapshot(
             book = book,
-            durChapterPos = (if (atEnd) -1L else pos).toInt(),
+            durChapterPos = shared.encodedLivePosition(pos, dur),
             chapter = chapter,
             chapterUrl = chapterUrl,
             resolveCurrentChapter = { shared.chapters.firstOrNull { it.url == chapterUrl } },
@@ -1129,7 +1128,7 @@ class VideoPlayScreenModel : ScreenModel {
     /** 当前倍速 (键盘长按前快照用): 直读控制器快照, 不在 UiState 里缓存副本 */
     fun currentSpeed(): Float = controller?.playback?.value?.speed ?: 1f
 
-    /** 进入活跃期 (对照原版 onResume): 开始计时; 重开 [exited] 让本次活跃期结束时能再保存。 */
+    /** 进入活跃期 (对照原版 onResume): 开始计时, 重开 [exited] 并由 shared 重置上次退出进度记录。 */
     fun onResume() {
         exited = false
         shared.onResume()
@@ -1137,7 +1136,7 @@ class VideoPlayScreenModel : ScreenModel {
         platform?.onControllerVisible(controller)
     }
 
-    /** 离开活跃期 (对照原版 onPause: 结束计时 + 落库 + 上传), 走 [onExit] 保证一次活跃期只保存一次。 */
+    /** 离开活跃期 (对照原版 onPause: 结束计时 + 落库 + 上传), 经 [onExit] 触发保存。 */
     fun onPause() {
         // 先注销登记再收尾: 被压栈/退到后台后不应再作为暂停目标
         platform?.onControllerInvisible(controller)
@@ -1150,8 +1149,8 @@ class VideoPlayScreenModel : ScreenModel {
      * 由宿主 [io.legado.app.ui.route.VideoPlayRoute] 的活跃期回调调用, [onCleared] 兜底
      * (防回调未触发)。先取播放器真实位置保存, 再释放 controller (位置读取后才有意义)。
      *
-     * [force] =无视 [exited] 幂等屏障 (仅 onCleared 用): 画中画窗口期活跃期回调已保存过
-     * 一次, 而视频在小窗里继续播, 那份位置已过期 —— 兜底必须再存一次最新位置;
+     * [force] = 无视 [exited] 提前返回并重读位置 (仅 [onCleared] 用, 供小窗续播等位置变化补存);
+     * 在架书是否重复提交快照/通知/上云由 shared.onExit 按本活跃期最后安排的退出进度去重,
      * controller 在本调用之后才释放, 读到的是真实进度。
      */
     fun onExit(force: Boolean = false) {
@@ -1170,16 +1169,15 @@ class VideoPlayScreenModel : ScreenModel {
     }
 
     override fun onPreRemoved() {
-        // 导航 pop 动画开始前先保存视频进度: onExit 幂等 (exited 标志保证 onCleared 跳过),
-        // 此处提前取 controller 真实位置保存 (对照原版返回键按下即 onPause 保存),
-        // 书架返回立即可见最新进度
+        // 导航 pop 动画开始前先取 controller 真实位置保存 (对照原版返回键按下即 onPause 保存),
+        // 书架返回立即可见最新进度; onCleared 仍会重读位置, 位置未变时由 shared 去重
         onExit()
     }
 
     override fun onCleared() {
         // 对照原版 VideoPlayActivity.onDestroy: 立即结束阅读计时 (不等 end 的延迟结算)
         ReadTimeRecorder.endImmediately(ReadTimeRecorder.Source.VIDEO)
-        // 先保存进度 (controller 释放前取真实位置): 画中画窗口期播放的进度只在这次兜底落库
+        // 先重读进度 (controller 释放前取真实位置): 位置变化或此前未安排保存时在此补存
         try {
             onExit(force = true)
         } catch (e: CancellationException) {

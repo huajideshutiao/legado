@@ -713,16 +713,15 @@ class MangaReaderScreenModel : ScreenModel {
     /** 子页 (书籍详情等) 返回后补载缺失章节 (对照原版 ReadMangaViewModel.loadOrUpContent) */
     fun loadOrUpContent() = shared.loadOrUpContent()
 
-    /** 用户确认同步云端进度 (对照 app 端 ReadMangaActivity.sureNewProgress okButton → viewModel.setProgress) */
+    internal val syncProgressConfirmation get() = shared.syncProgressConfirmation
+
+    /** 用户确认同步云端进度 (对照 app 端 ReadMangaActivity.sureNewProgress okButton → setProgress) */
     fun confirmSyncProgress(progress: BookProgress) {
         // 守卫拒绝 (章号越界/位置未变) 时不发定位请求: 该请求对应的章并未生效
-        if (shared.confirmSyncProgress(progress)) {
+        if (shared.setProgress(progress)) {
             requestJumpTo(progress.durChapterIndex, abs(progress.durChapterPos))
         }
     }
-
-    /** 用户取消同步云端进度 (对照 app 端 noButton) */
-    fun dismissSyncProgress() = shared.dismissSyncProgress()
 
     override fun onPreRemoved() {
         // 导航 pop 动画开始前先落库 (对照原版返回键按下即 onPause → saveRead):

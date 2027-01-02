@@ -467,6 +467,19 @@ object ChapterProgressStore {
         uploadAwait(bookUrl)
     }
 
+    /** 交接落库后在传入的独立 scope 上传在架书进度。 */
+    fun uploadSaved(scope: CoroutineScope, book: Book) {
+        if (book.isNotShelf) return
+        scope.launch { uploadSaved(book.bookUrl) }
+    }
+
+    /** 普通路径复用 [uploadSaved] 通知并上传; 增强路径发一次书架事件后三路比对。 */
+    suspend fun uploadCloud(book: Book, syncBookProgressPlus: Boolean) {
+        if (!syncBookProgressPlus) return uploadSaved(book.bookUrl)
+        postEvent(EventBus.UP_BOOKSHELF, book.bookUrl)
+        AppWebDavShared.syncProgress(book = book, manual = false)
+    }
+
     /**
      * 上传进度: 读 DB 最新行上传, 成功后只落同步时间。
      *

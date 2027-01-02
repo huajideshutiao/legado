@@ -6,7 +6,6 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.BookSource
-import io.legado.app.help.AppWebDavShared
 import io.legado.app.help.book.BookStorageProviders
 import io.legado.app.help.book.TocActiveProgress
 import io.legado.app.help.book.isLocal
@@ -31,6 +30,7 @@ import io.legado.app.model.session.BookSessionState
 import io.legado.app.model.session.BookSessionStore
 import io.legado.app.model.session.sessionCopy
 import io.legado.app.model.webBook.WebBook
+import io.legado.app.ui.book.SyncProgressConfirmation
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
 import io.legado.app.ui.book.manga.config.MangaFooterConfig
 import io.legado.app.ui.book.manga.entities.BaseMangaPage
@@ -38,7 +38,6 @@ import io.legado.app.ui.book.manga.entities.MangaChapter
 import io.legado.app.ui.book.manga.entities.MangaContent
 import io.legado.app.ui.book.manga.entities.MangaPage
 import io.legado.app.ui.book.manga.entities.ReaderLoading
-import io.legado.app.ui.book.read.ReadBookEvents
 import io.legado.app.ui.book.changesource.onBookSourceChangeCommitted
 import io.legado.app.ui.root.BookContentKey
 import io.legado.app.ui.root.BookRef
@@ -307,6 +306,9 @@ class MangaReaderViewModelShared(
 
     // region 当前书任务子树 (换书/换源时整树取消并等真正退休)
     private var contentScope: CoroutineScope = newContentScope()
+
+    internal val syncProgressConfirmation = SyncProgressConfirmation()
+
     private var downloadScope: CoroutineScope = newDownloadScope()
 
     private fun newContentScope(): CoroutineScope =
@@ -330,6 +332,7 @@ class MangaReaderViewModelShared(
         loadGuard = ChapterLoadingGuard(contentScope)
         preDownloader = newPreDownloader()
         old?.cancel()
+        syncProgressConfirmation.clear()
         return old
     }
 
@@ -560,7 +563,16 @@ class MangaReaderViewModelShared(
                     ChapterProgressStore.saveAwait(handoff)
                 }
             }
-            if (handoff != null) uploadHandoffProgress(handoff)
+            if (handoff != null) {
+                val syncBookProgressPlus = config.syncBookProgressPlus
+                progressSyncScope.launch {
+                    if (handoff.book.isNotShelf) {
+                        postEvent(EventBus.UP_BOOKSHELF, handoff.book.bookUrl)
+                    } else {
+                        ChapterProgressStore.uploadCloud(handoff.book, syncBookProgressPlus)
+                    }
+                }
+            }
             currentCoroutineContext().ensureActive()
             if (acceptedKey != request.key) return
 
@@ -697,7 +709,13 @@ class MangaReaderViewModelShared(
         loadContentWindow(clearBeforeLoad = false)
         if (!st.book.isNotShelf && !chapterChanged && cloudSyncedBookUrl != st.book.bookUrl) {
             cloudSyncedBookUrl = st.book.bookUrl
-            pullCloudProgress(st.book.sessionCopy())
+            // 跟当前书子树: 换书即取消, 旧书云结果不得弹到新书上
+            ChapterProgressStore.pullCloud(
+                scope = contentScope,
+                book = st.book.sessionCopy(),
+                enabled = config.syncBookProgressPlus,
+                onNewProgress = syncProgressConfirmation.callback(contentScope),
+            )
         }
         onPositionRequested?.invoke(openedIndex, openedPage)
     }
@@ -1038,22 +1056,6 @@ class MangaReaderViewModelShared(
     fun reportTocCommitError(error: Throwable) {
         AppLog.put("提交选章进度失败\n${error.message}", error)
         _loadState.value = ChapterLoadState.Error("提交选章进度失败\n${error.message}")
-    }
-
-    /**
-     * 交接快照落库后的云端收尾: 独立 scope, 不进入新书装载等待 (时机与次数同原交接)。
-     */
-    private fun uploadHandoffProgress(snapshot: ChapterProgressSnapshot) {
-        val syncBookProgressPlus = config.syncBookProgressPlus
-        progressSyncScope.launch {
-            postEvent(EventBus.UP_BOOKSHELF, snapshot.book.bookUrl)
-            if (snapshot.book.isNotShelf) return@launch
-            if (syncBookProgressPlus) {
-                AppWebDavShared.syncProgress(book = snapshot.book, manual = false)
-            } else {
-                uploadProgressAwait(snapshot.book.bookUrl)
-            }
-        }
     }
 
     /**
@@ -1615,8 +1617,7 @@ class MangaReaderViewModelShared(
      * 离开活跃期 (对照 app 端 ReadMangaActivity.onPause)：被压栈 / 退到后台 / 出栈时,
      * 结束阅读计时 → 在架的书落库并上传进度 → 取消预下载。
      *
-     * 走进程级 [progressSyncScope]，UI 侧 scope 取消不打断本次落库/上传
-     * (口径同 [io.legado.app.ui.book.read.ReadBookViewModelShared.onLeaveReader])。
+     * 走进程级 [progressSyncScope]，UI 侧 scope 取消不打断本次落库/上传。
      */
     fun onLeave() {
         ReadTimeRecorder.end(ReadTimeRecorder.Source.MANGA)
@@ -1628,68 +1629,10 @@ class MangaReaderViewModelShared(
             val syncBookProgressPlus = config.syncBookProgressPlus
             progressSyncScope.launch {
                 saveReadAwait(snapshot)
-                // 通知书架刷新: 落库后 books 表 durChapterTime 已更新,
-                // UP_BOOKSHELF 让书架重查 (双保险; Room 灰发推送实证正常, 见 Book.kt equals 定案)
-                // (对齐阅读器 uploadProgress 行为, 回归 2026-08)。
-                postEvent(EventBus.UP_BOOKSHELF, snapshot.book.bookUrl)
-                // 原版 onPause: syncBookProgressPlus → syncProgress() 三路比对 (云端较新则不上传,
-                // 避免旧进度覆盖云端); 未开启 → 无条件上传
-                if (syncBookProgressPlus) {
-                    syncProgressOnLeave(snapshot.book)
-                } else {
-                    uploadProgressAwait(snapshot.book.bookUrl)
-                }
+                ChapterProgressStore.uploadCloud(snapshot.book, syncBookProgressPlus)
             }
         }
         cancelPreDownloadTask()
-    }
-
-    /**
-     * 退出阅读时的云进度比对 (原版 ReadMangaActivity.onPause 的 syncProgress() 无 newProgressAction):
-     * 云端无进度或本地较新 → 上传; 云端较新/相等 → 不上传。
-     */
-    private suspend fun syncProgressOnLeave(book: Book) {
-        AppWebDavShared.syncProgress(
-            book = book,
-            manual = false,
-        )
-    }
-
-    /**
-     * 拉云进度三路比对 (实现已收敛至 [ChapterProgressStore.pullCloud], 四模式共用):
-     * 云端较新 → 发 [ReadBookEvents.newProgressConfirm] 确认事件, UI 弹窗后由
-     * [confirmSyncProgress] / [dismissSyncProgress] 收尾。
-     */
-    private fun pullCloudProgress(book: Book) {
-        if (!config.syncBookProgressPlus || book.isNotShelf) return
-        // 入场云拉取跟当前书子树并在 IO 执行: 换书即取消, 旧书云结果不得弹到新书上
-        ChapterProgressStore.pullCloud(
-            scope = contentScope,
-            book = book,
-            enabled = true,
-            onNewProgress = { ReadBookEvents.postConfirmNewProgress(it) },
-        )
-    }
-
-    /**
-     * 用户确认同步云端进度 (原版 ReadMangaActivity.sureNewProgress okButton → viewModel.setProgress)：
-     * 清事件 replay 缓存后按云端进度跳转。
-     *
-     * @return 同 [setProgress]: false 表示进度被守卫拒绝, 调用方不得发定位请求
-     */
-    fun confirmSyncProgress(progress: BookProgress): Boolean {
-        ReadBookEvents.clearNewProgressConfirm()
-        return setProgress(progress)
-    }
-
-    /** 用户取消同步云端进度：仅清事件 replay 缓存，避免 UI 重建时重复弹窗。 */
-    fun dismissSyncProgress() {
-        ReadBookEvents.clearNewProgressConfirm()
-    }
-
-    /** 上传进度 (实现已收敛至 [ChapterProgressStore.uploadAwait], 四模式共用)。 */
-    private suspend fun uploadProgressAwait(bookUrl: String) {
-        ChapterProgressStore.uploadAwait(bookUrl)
     }
 
     /**
