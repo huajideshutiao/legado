@@ -86,11 +86,18 @@ fun MoreConfigScreen(
         // 宽屏自动分列: 单列 640dp→2 列、1000dp→3 列, 之后每 +400dp 加一列 (窄屏恒单列)
         PreferenceScreen(columns = rememberResponsiveColumns(1)) {
             if (hasScreenOrientation) {
+                val (directionEntries, directionValues) = if (caps.hasReversePortrait()) {
+                    screenDirectionEntries to screenDirectionValues
+                } else {
+                    screenDirectionEntries.zip(screenDirectionValues)
+                        .filter { it.second != "4" }
+                        .unzip()
+                }
                 listPreference(
                     prefKey = PreferKey.screenOrientation,
                     title = titleScreenDirection,
-                    entries = screenDirectionEntries,
-                    values = screenDirectionValues,
+                    entries = directionEntries,
+                    values = directionValues,
                     defaultValue = "0",
                     isBottomBackground = true,
                     onValueChange = { onPrefChange(PreferKey.screenOrientation) },

@@ -487,6 +487,9 @@ interface PlatformCapabilities {
     /** 是否支持锁定屏幕方向 (决定 MoreConfig 的屏幕方向选项显隐) */
     fun hasScreenOrientation(): Boolean = true
 
+    /** 是否支持反向竖屏 */
+    fun hasReversePortrait(): Boolean = true
+
     /**
      * 服务是否真持唤醒锁 (决定其它设置页"音频服务唤醒锁"/"web 服务唤醒锁"两项显隐)。
      * 仅 Android 前台 AudioPlayService / WebService 消费这两个 pref, 其余端拨了没效果。

@@ -88,14 +88,18 @@ fun readerSystemBarsPolicy(menuVisible: Boolean): SystemBarsPolicy {
 /**
  * 阅读页屏幕方向策略：读 screenOrientation pref 映射 [OrientationPolicy]
  * (对照原版 `ReadBookActivity.setOrientation` 的 "0"~"4" 分支)：
- * "0"=跟随系统 "1"=竖向 "2"=横向 "3"=跟随传感器 "4"=反向竖屏。
+ * "0"=跟随系统 "1"=竖向 "2"=横向 "3"=跟随传感器 "4"=反向竖屏（不支持时跟随系统）。
  * 桌面端 setOrientation 为 no-op，策略值无副作用（设置项按 hasScreenOrientation 隐藏）。
  */
 fun readerOrientationPolicy(): OrientationPolicy = when (AppConfigProviders.get().screenOrientation) {
     "1" -> OrientationPolicy.Portrait
     "2" -> OrientationPolicy.Landscape
     "3" -> OrientationPolicy.Sensor
-    "4" -> OrientationPolicy.ReversePortrait
+    "4" -> if (PlatformCapabilityProviders.get().hasReversePortrait()) {
+        OrientationPolicy.ReversePortrait
+    } else {
+        OrientationPolicy.Unspecified
+    }
     else -> OrientationPolicy.Unspecified
 }
 

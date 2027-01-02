@@ -652,6 +652,8 @@ object IosPlatformCapabilities : NativePlatformCapabilities {
         NSProcessInfo.processInfo.operatingSystemVersion.useContents { majorVersion >= 16 } &&
             !isTablet()
 
+    override fun hasReversePortrait(): Boolean = isTablet()
+
     // 当前是否横屏: UIScreen.bounds 随界面方向变化 (nativeBounds 恒竖屏基准, 不能用)
     override fun isLandscape(): Boolean =
         UIScreen.mainScreen.bounds.useContents { size.width > size.height }
