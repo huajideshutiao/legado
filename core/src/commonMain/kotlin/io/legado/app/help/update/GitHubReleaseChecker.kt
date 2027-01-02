@@ -33,13 +33,7 @@ class GitHubReleaseChecker(
         if (!AppVersions.isNewer(latestVersion, request.currentVersionName)) {
             return UpdateCheckResult.UpToDate
         }
-        val asset = if (native) {
-            null
-        } else {
-            release.gitReleaseToAppReleaseInfo(request.platform)
-                .filter { it.isCoexist == request.isCoexistPackage }
-                .minByOrNull { assetRank(it.name, request.platform, request.supportedAbis) }
-        }
+        val asset = if (native) null else release.matchingAsset(request)
         UpdateCheckResult.NewVersion(
             UpdateCheckInfo(
                 versionName = latestVersion,
@@ -54,6 +48,20 @@ class GitHubReleaseChecker(
             )
         )
     }.getOrElse { UpdateCheckResult.Failed(it) }
+
+    private fun GithubRelease.matchingAsset(request: UpdateCheckRequest): AppReleaseInfo? {
+        val abis = AbiTokens.normalize(request.supportedAbis)
+        val candidates = gitReleaseToAppReleaseInfo(request.platform)
+            .filter { it.isCoexist == request.isCoexistPackage }
+        return request.platform.assetSuffixes.firstNotNullOfOrNull { suffix ->
+            val packages = candidates.filter { it.name.endsWith(suffix, ignoreCase = true) }
+            packages.firstOrNull { it.matchesAbi(abis) }
+                ?: packages.firstOrNull { it.matchesAbi(AbiTokens.universalTokens) }
+        }
+    }
+
+    private fun AppReleaseInfo.matchesAbi(tokens: List<String>): Boolean =
+        name.lowercase().split('_', '-', '.').any { it in tokens }
 
     private fun GithubRelease.nativeVersion(platform: UpdatePlatform): String {
         val assetList = assets ?: throw NoStackTraceException("获取新版本出错")
@@ -89,25 +97,5 @@ class GitHubReleaseChecker(
 
     companion object {
         const val DEFAULT_REPO = "huajideshutiao/legado"
-
-        /**
-         * 资产排序权重: 先按平台后缀优先级 (msi 优于 zip), 再按架构匹配度
-         * (本机架构 0 < 通用包 1 < 其它架构 2)。与旧 Android abi 匹配语义一致。
-         */
-        fun assetRank(
-            assetName: String,
-            platform: UpdatePlatform,
-            supportedAbis: List<String>
-        ): Int {
-            val lower = assetName.lowercase()
-            val suffixIdx = platform.assetSuffixes.indexOfFirst { lower.endsWith(it) }
-                .let { if (it < 0) platform.assetSuffixes.size else it }
-            val archRank = when {
-                AbiTokens.normalize(supportedAbis).any { lower.contains(it) } -> 0
-                AbiTokens.universalTokens.any { lower.contains(it) } -> 1
-                else -> 2
-            }
-            return suffixIdx * 10 + archRank
-        }
     }
 }
