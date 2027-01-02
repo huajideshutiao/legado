@@ -175,6 +175,10 @@ jobs:
                 | tee ci-logs/40-link-framework.log
               ;;
             ipa)
+              # 避开 iDroid 为部分原生分配限定的 20–30 GiB 虚拟地址区间，不改变 Java 堆大小。
+              JAVA_TOOL_OPTIONS+=" -XX:HeapBaseMinAddress=64g"
+              JAVA_TOOL_OPTIONS+=" -Xlog:gc+heap+coops=debug:file=$PWD/ci-logs/heap-%p.log:utctime,pid,level,tags"
+
               # 先跑 syncIosVersion 再 xcodegen generate: xcodegen 会用 project.yml 重写 Info.plist。
               ./gradlew syncIosVersion :ui:linkReleaseFrameworkIosArm64 \
                 -PappVersion="$APP_VERSION" -PenableIosTarget=true "${GRADLE_FLAGS[@]}" 2>&1 \
@@ -196,6 +200,7 @@ jobs:
                 DEVELOPMENT_TEAM="" \
                 PROVISIONING_PROFILE_SPECIFIER="" \
                 JAVA_HOME="$JAVA_HOME" \
+                JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS" \
                 GRADLE_USER_HOME="$GRADLE_USER_HOME" \
                 KONAN_DATA_DIR="$KONAN_DATA_DIR" \
                 LEGADO_APP_VERSION="$APP_VERSION") 2>&1 | tee ci-logs/60-archive.log
