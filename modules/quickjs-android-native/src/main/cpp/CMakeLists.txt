@@ -206,8 +206,10 @@ elseif (MSVC)
     )
 else ()
     # 桌面 Linux/macOS/MinGW: GCC/Clang + GNU ld / Apple ld / lld
-    # ThinLTO 仅 Clang 支持, 通过编译器检测决定是否启用
-    if (CMAKE_C_COMPILER_ID STREQUAL "Clang" OR CMAKE_C_COMPILER_ID STREQUAL "AppleClang")
+    # Zig 的 Mach-O 链接器不支持 LTO。
+    if (APPLE AND ZIG)
+        set(LEGADO_QUICKJS_LTO_FLAG "")
+    elseif (CMAKE_C_COMPILER_ID STREQUAL "Clang" OR CMAKE_C_COMPILER_ID STREQUAL "AppleClang")
         target_compile_options(quickjs_ng PRIVATE -flto=thin)
         target_compile_options(legado_quickjs PRIVATE -flto=thin)
         set(LEGADO_QUICKJS_LTO_FLAG "-flto=thin")

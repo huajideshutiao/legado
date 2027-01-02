@@ -1,22 +1,27 @@
-name: macOS arm64 JDK 21 into iDroid guest
-description: 客体里跑 Gradle / cinterop / link 要 macOS arm64 JDK (Linux 宿主的 JDK 不能在客体执行); 从 Azul 元数据取 latest GA 并校验 sha256
+name: macOS JDK 21
+description: 从 Azul 下载对应架构的 macOS JDK，校验 SHA-256 后放入指定根目录的 opt/jdk
 inputs:
   guest-root:
-    description: iDroid 客体 rootfs 在宿主上的路径
+    description: iDroid 客体或交叉打包的根目录
     required: true
+  arch:
+    description: Azul 架构名，arm 或 x86，均为 64 位
+    default: arm
 runs:
   using: composite
   steps:
     - shell: bash
       env:
         GUEST_ROOT: ${{ inputs.guest-root }}
+        JDK_ARCH: ${{ inputs.arch }}
       run: |
         set -euo pipefail
         readarray -t META < <(python3 - <<'PY'
-        import json, urllib.request
+        import json, os, urllib.request
         base = "https://api.azul.com/metadata/v1/zulu/packages/"
+        arch = os.environ["JDK_ARCH"]
         query = (
-            "?java_version=21&os=macos&arch=arm&hw_bitness=64"
+            f"?java_version=21&os=macos&arch={arch}&hw_bitness=64"
             "&archive_type=tar.gz&java_package_type=jdk"
             "&javafx_bundled=false&crac_supported=false"
             "&latest=true&release_status=ga"
@@ -24,7 +29,7 @@ runs:
         with urllib.request.urlopen(base + query, timeout=30) as resp:
             pkgs = json.load(resp)
         if not pkgs:
-            raise SystemExit("no Zulu JDK 21 macOS arm64 package found")
+            raise SystemExit(f"no Zulu JDK 21 macOS {arch} 64-bit package found")
         with urllib.request.urlopen(f"{base}{pkgs[0]['package_uuid']}", timeout=30) as resp:
             pkg = json.load(resp)
         print(pkg["download_url"])

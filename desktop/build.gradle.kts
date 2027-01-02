@@ -156,7 +156,17 @@ tasks.named("compileKotlin").configure { dependsOn(generateMediaRuntimeConfig) }
 // 故 jpackage 产物与便携包里都不会出现它; 仅手动挂到 :desktop:run 的 classpath 上供开发期用。
 val mediaRuntimeOnly = configurations.create("mediaRuntimeOnly")
 
+val macX64Natives = configurations.create("macX64Natives") {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+
 dependencies {
+    macX64Natives(libs.jna)
+    macX64Natives("org.jetbrains.skiko:skiko-awt-runtime-macos-x64:${libs.versions.skiko.get()}")
+    // 2.7.1 不再发布 osx_x64，2.6.2 的 JNI 接口和 SQLite 内核相同。
+    macX64Natives("androidx.sqlite:sqlite-bundled-jvm:2.6.2")
+
     // 引入 shared 模块 jvm target (传递 commonMain + jvmMain 全部 API)
     implementation(project(":ui"))
     // shared 模块 commonMain 已声明 kotlinx-serialization-json api, 但 jvm target 传递依赖可能不完整, 显式补
@@ -276,6 +286,17 @@ dependencies {
     testImplementation(
         "org.jetbrains.compose.ui:ui-test-junit4:${ohosVersion("composeMultiplatform-jvm")}"
     )
+}
+
+tasks.register<Sync>("stageMacX64Natives") {
+    from({ macX64Natives.files.map(::zipTree) })
+    include(
+        "libskiko-macos-x64.dylib", "libskiko-macos-x64.dylib.sha256",
+        "com/sun/jna/darwin-x86-64/libjnidispatch.jnilib",
+        "natives/osx_x64/libsqliteJni.dylib",
+    )
+    includeEmptyDirs = false
+    into(layout.buildDirectory.dir("macos-x64/natives"))
 }
 
 // 测试 JVM 读的是自身的系统属性: 命令行 -D / 环境变量只到 Gradle 进程, 不转发则测试里
