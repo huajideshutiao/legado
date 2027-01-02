@@ -171,8 +171,6 @@ class GB18030 private constructor() : Charset("GB18030", null) {
                             var offset = (((byte1 - 0x81) * 10 +
                                     (byte2 - 0x30)) * 126 +
                                     byte3 - 0x81) * 10 + byte4 - 0x30
-                            (offset shr 8) and 0xFF
-                            (offset and 0xFF)
 
                             // Mixture of table lookups and algorithmic calculation
                             // of character values.
@@ -256,8 +254,6 @@ class GB18030 private constructor() : Charset("GB18030", null) {
                             var offset = (((byte1 - 0x81) * 10 +
                                     (byte2 - 0x30)) * 126 +
                                     byte3 - 0x81) * 10 + byte4 - 0x30
-                            (offset shr 8) and 0xFF
-                            (offset and 0xFF)
 
                             // Mixture of table lookups and algorithmic calculation
                             // of character values.
